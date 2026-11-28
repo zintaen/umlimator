@@ -174,7 +174,7 @@ def detect(path, text):
     """The format, from the content, else from the file's extension; None if neither says."""
     if text.lstrip()[:1] in "{[":
         try:
-            d = json.loads(text)
+            d = json.loads(text, parse_int=lenient)
         except (ValueError, RecursionError):  # too deep for Python's parser: cmd_import says so
             d = None
         if isinstance(d, dict) and isinstance(d.get("model"), dict) and isinstance(d.get("views"), dict):
@@ -382,9 +382,17 @@ def _finite(s):
 
 
 def _whole(s):
-    if abs(x := int(s)) > sys.float_info.max:  # JavaScript reads it as Infinity
+    # past 1.8e308 JavaScript reads it as Infinity. More than 309 digits always is, and is refused before int(), whose
+    # 4,300-digit limit made a valid file "not valid JSON ... is it cut short?" (audit 79)
+    if len(s.lstrip("-")) > 309 or abs(x := int(s)) > sys.float_info.max:
         raise ValueError(f"the number {s[:40]}... is out of range")
     return x
+
+
+def lenient(s):
+    """An integer as JavaScript reads it, past int()'s 4,300-digit limit too: detect() tells the format of a file whose
+    number loads() then refuses, with what it is (audit 79)."""
+    return float(s) if len(s.lstrip("-")) > 309 else int(s)
 
 
 def _no_constant(c):

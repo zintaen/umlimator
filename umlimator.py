@@ -560,8 +560,9 @@ def _finite(s):
 
 
 def _whole(s):
-    x = int(s)
-    if abs(x) > sys.float_info.max:  # JavaScript reads it as Infinity
+    # past 1.8e308 JavaScript reads it as Infinity. More than 309 digits always is, and is refused before int(), whose
+    # 4,300-digit limit made a valid file "not valid JSON ... is it cut short?" (audit 79)
+    if len(s.lstrip("-")) > 309 or abs(x := int(s)) > sys.float_info.max:
         raise ValueError(f"the number {s[:40]}... is out of range")
     return x
 
@@ -2012,7 +2013,7 @@ def cmd_import(a):
     fmt = a.format or imp.detect(a.file, text)
     if not fmt and text.lstrip()[:1] in ("{", "["):  # JSON that does not parse (cut short?) is not a format it can't tell
         try:
-            json.loads(text)
+            json.loads(text, parse_int=imp.lenient)  # a number with 4,300 digits is JSON (audit 79)
         except ValueError as e:
             sys.exit(f"import: {a.file} is not valid JSON ({e}): is it cut short? (give --format if it is not JSON)")
         except RecursionError:

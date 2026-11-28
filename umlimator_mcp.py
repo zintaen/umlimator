@@ -1391,6 +1391,8 @@ STEP = {"[": 1, "{": 1, "]": -1, "}": -1}  # a bracket's step in depth; a string
 
 def _number(s):
     """An integer as JavaScript reads it: past 1.8e308, Infinity (float() of the digits)."""
+    if len(s.lstrip("-")) > 309:  # past 1.8e308, and maybe past int()'s 4,300-digit limit (audit 79)
+        return float(s)
     x = int(s)
     return x if abs(x) <= sys.float_info.max else float(s)
 
