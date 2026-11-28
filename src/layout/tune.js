@@ -1,5 +1,4 @@
-/* The layout's tuning constants, in one place (docs/diagrams/notes/layout-flow.md section 9.1): the only file the weekly
-   propose-measure-keep loop may change. Each value is the one the code had before it moved here, so moving them changed no
+/* The layout's tuning constants, in one place (docs/diagrams/notes/layout-flow.md section 9.1). Each value is the one the code had before it moved here, so moving them changed no
    picture; tests/tune.test.mjs pins every value and checks the code reads it from here. */
 
 // untangle (layered.js): alternating barycentre sweeps over the columns, down then up, the order that crosses least kept
@@ -32,7 +31,7 @@ const BRANCH_BALANCE = 2, STABLE_SLACK = 1;
 const STABLE_WEIGHTS = Object.freeze({ hard: 1000, cross: 100, through: 100, labels: 60, reverse: 40, straight: 30, moved: 200, length: 1 / 15, points: 12, area: 1 / 4e5 });
 // the snake (section 14, context.js snakeOf): an arranged map view whose main flow has more than SNAKE_AT cards wraps it onto
 // rows of at most SNAKE_AT cards, each running back under the one before; a cut is one of the main cards within SNAKE_SLACK of
-// the middle. The loop may move SNAKE_AT between 8 and 16
+// the middle
 const SNAKE_AT = 10, SNAKE_SLACK = 2;
 
 export { BARY_SWEEPS, ROW_SWEEPS, FLOW_MIN, FLOW_CAP, FLOW_WAYS, FAN_IN, FAN_TRIES, CROSS_CAP, OUTSIDE_TRIES, SCORE_WEIGHTS, LABEL_PASSES, BRANCH_BALANCE, STABLE_SLACK, STABLE_WEIGHTS, SNAKE_AT, SNAKE_SLACK };

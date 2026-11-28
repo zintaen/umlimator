@@ -1973,7 +1973,7 @@ def cmd_record(a):
 # a map view, and a view of a type that reads the flow (its registry entry gives flowRole or zoneOf; tests/flow-defaults.test.mjs
 # holds this list to the registry). Any other type takes no arrange, as it would change nothing (validate() warns of it on a
 # type that does not rank). Opt-in: on the import fixtures the arranged layout scores worse than the ranked one today
-# (.evolve/decisions.md D13), so a default import lays out as before
+# (bench/models/a8.json, layout-flow.md section 13, question 2), so a default import lays out as before
 FLOW_TYPES = ("map", "c4.context", "c4.container", "c4.component", "c4.dynamic", "c4.landscape", "flowchart", "dfd", "uml.activity",
               "uml.interaction-overview", "uml.use-case", "bpmn", "aws", "azure", "gcp")
 

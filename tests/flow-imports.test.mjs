@@ -1,4 +1,4 @@
-// Layout by business flow, step 14 (docs/diagrams/notes/layout-flow.md section 12, .evolve/decisions.md D13): the imported maps
+// Layout by business flow, step 14 (docs/diagrams/notes/layout-flow.md section 12, and section 13's question 2): the imported maps
 // arranged. A longest-path main flow keeps off a two-way line and off lines into or out of the zones (mainFlow's pairs and
 // avoid); an under card's flow lines keep it past the column they come from; a boxed arranged view keeps the way of laying out
 // its stores and zones that draws the fewest problems; render's layout search keeps the main row. bench/models/a8.json holds

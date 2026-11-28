@@ -14,8 +14,21 @@ import { readFileSync, writeFileSync, readdirSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { apply, validate } from '../lib/umlimator-all.js';
-import { seeded } from '../tools/evolve/args.mjs';
 import { isMain } from '../tools/main.mjs';
+
+// mulberry32 seeded from a string (FNV-1a hash), so a seed gives the same sequence every run
+function seeded(seed) {
+  let h = 2166136261 >>> 0;
+  for (const c of String(seed)) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  let a = h || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const OUT = resolve(ROOT, 'bench/edits/edits.json');

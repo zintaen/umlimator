@@ -12,9 +12,7 @@ const dir = new URL('./', import.meta.url);
 const CLOCK = /performance\s*\.\s*now|process\s*\.\s*hrtime|process\s*\.\s*cpuUsage|Date\s*\.\s*now\s*\(/;
 // the tests that read a clock but assert no time: each with why
 const NOT_TIMED = {
-  'evolve.test.mjs': { 'lease: a lock left by a crashed writer is broken once stale; a fresh one makes the writer wait and give up': 'dates a lock file an hour back' },
   'model.test.mjs': { 'the layout search render bakes stops on work, not on a clock: a slow machine bakes the same layout (audit 7)': 'slows the clock down and asserts the same layout' },
-  'strategy-sync.test.mjs': { 'the templates call no clock or random source: the workflow runtime throws on Date.now(), an argless new Date() and Math.random() (audit 65 stopped on one)': 'names the clock calls a template may not make' },
 };
 
 test('every test that reads a clock is marked timed in its title, and every test so marked reads one', () => {

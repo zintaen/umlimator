@@ -341,7 +341,7 @@ ok("audit 12 · view_for: a line to a port, to a box, to a port on a part's type
    at == ["inner"] * 4, at)
 
 
-# ---- the edit tools (evolve-plan.md product item 2): each the page's own gesture, written as one undo step, in process here
+# ---- the edit tools: each the page's own gesture, written as one undo step, in process here
 # (the page reloading with a change, and the same change made on the page, are below with Chrome)
 keep_ed = (mcp.MODEL, mcp.page, mcp.URL)
 mcp.page, mcp.URL = (lambda: ("v", None)), "http://127.0.0.1:1"

@@ -1,5 +1,5 @@
 {
- "note": "The pins of the values of src/layout/tune.js that the weekly layout loop may change (tools/evolve/tune-loop.mjs RANGES): tests/tune.test.mjs holds tune.js to these. The loop moves a pin in the same commit as its value, and the maintainer reviews both; a hand edit of tune.js moves its pin here too. The fixed values stay pinned in the test.",
+ "note": "The pins of the values of src/layout/tune.js that are not pinned in tests/tune.test.mjs's FIXED list: the test holds tune.js to these and to that list. An edit of one of these values in tune.js moves its pin here in the same commit, and the maintainer reviews both. One value a line, so moving a pin changes one line.",
  "values": {
   "BARY_SWEEPS": 8,
   "ROW_SWEEPS": [1, -1, 1],

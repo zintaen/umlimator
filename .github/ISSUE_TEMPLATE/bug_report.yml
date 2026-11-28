@@ -45,7 +45,7 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Numbered steps from a fresh start, with the exact code you ran or the command line, and what you did on the page. A maintainer may run the bug agent on this issue, which tries these steps as written.
+      description: Numbered steps from a fresh start, with the exact code you ran or the command line, and what you did on the page.
     validations:
       required: true
   - type: textarea

@@ -683,7 +683,7 @@ function mapContext(model, opts = {}) {
      the column their lines come down into clear of cards or in the column of their cards' median (still), and, when its zones
      come from the defaults (section 7.3), without them too, as bestFlow does a plain view. A store under a box's flow whose
      line has to pass the cards beside it, or a last card whose column the main row's lines have to cross, read worse than
-     ranked (the imported maps of .evolve/decisions.md D13). And laid out ranked, as without arrange (ranked, above), which
+     ranked (the imported maps of bench/models/a8.json). And laid out ranked, as without arrange (ranked, above), which
      it keeps only when that draws no more problems (bad) than its best arranged way and section 4's score puts it lower by more
      than RANKED_GAIN: the import fixtures' boxed C4 views (bench a8's dsl-containers, dsl-api-components and puml-components)
      drew 5 to 12 percent worse arranged than ranked, with layout check problems the ranked layout lacks */
@@ -760,7 +760,7 @@ function mapContext(model, opts = {}) {
      steps), it keeps off a two-way line and, as typedMain does, off a line into a first card or out of a last one and off a
      line to or from an under card, by the card's zone or the map's default (section 7.2) for it, where it can: a flow that
      ran on into a store, or along a line and its pair, put the store on the main row and the lines of the cards that use it
-     round the row's end (the imported maps of .evolve/decisions.md D13) */
+     round the row's end (the imported maps of bench/models/a8.json) */
   const mapMain = (vid, lp, dep) => { const v = V[vid] || {}, zr = O(), zone = i => { if (!(i in zr)) zr[i] = mapZone(vid, i, lp); return zr[i]; };
     const avoid = new Set(); if (!plainMain.get(vid)) lp.edges.forEach((e, k) => { if (zone(e.to) === 'first' && zone(e.from) !== 'first' || zone(e.from) === 'last' && zone(e.to) !== 'last' || [e.from, e.to].some(i => zone(i) === 'under')) avoid.add(k); });
     return mainFlow(lp.edges, { back: lp.back, dep, cards: v.nodeIds, run: v.render === 'sequence', pairs: !v.keepPairs, avoid }); };
@@ -913,7 +913,7 @@ function mapContext(model, opts = {}) {
   /* An under card's column (section 7): c, moved past the columns its flow lines come from and short of those they go to where
      a column of the view (or box) from 0 to last lies between, so they run the reading way. A store only written to went in its
      writer's column, its line straight down, which the route audit reads as right to left (the imported maps of
-     .evolve/decisions.md D13: Order API to Orders DB, Ride store to Ride queue); it goes a column on, under the row */
+     bench/models/a8.json: Order API to Orders DB, Ride store to Ride queue); it goes a column on, under the row */
   const reading = (i, c, pos, last, flow, edges, clear = true) => { const two = new Set(), es = edges.filter(e => e.from !== e.to && flow(e));
     es.forEach(e => { if (es.some(o => o.from === e.to && o.to === e.from)) two.add(e); }); // a two-way line reads no way
     const end = to => es.filter(e => !two.has(e) && (to ? e.from === i : e.to === i)).map(e => pos[to ? e.to : e.from]).filter(Boolean).map(p => p[0]);
@@ -1428,7 +1428,7 @@ function mapContext(model, opts = {}) {
     const hub = subjectOf(v), hubCol = hub && pos[hub] ? pos[hub][0] : null;
     // an arranged view (layout-flow.md sections 6 and 7) keeps its flow: a main card keeps its place on the main row, and a card
     // swaps only with one of its own zone (the search, which scores no main row, baked a store onto it and a main card off it:
-    // the imported maps of .evolve/decisions.md D13 drew problems in the page that layout() did not)
+    // the imported maps of bench/models/a8.json drew problems in the page that layout() did not)
     const MF = mainOf(vid), onMain = new Set(MF ? MF.cards : []), ZN = arranged(vid) ? zonesOf(vid, ids) : O();
     const same = (a, b) => !onMain.has(a) && !onMain.has(b) && (ZN[a] || '') === (ZN[b] || '');
     const tryPos = cand => { evals++; const s = scoreGeo(buildGeo(vid, cand, false, true)); if (s < best - 0.5) { best = s; pos = cand; return true; } return false; };

@@ -945,7 +945,7 @@ with tempfile.TemporaryDirectory() as tmp:
         c = run("check", str(page)) if r.returncode == 0 else r
         rep = json.loads(c.stdout[c.stdout.find("{"):]) if c.returncode == 0 and "{" in c.stdout else {}
         ok(f"{name} · renders, and its layout check is clean", rep.get("checked") and not rep.get("problems") and not rep.get("errors"), rep or c.stderr[-1500:])
-    # arrange "flow" (layout-flow.md section 12 step 14, .evolve/decisions.md D13): opt-in with --arrange, on map views and the
+    # arrange "flow" (layout-flow.md section 12 step 14, section 13 question 2): opt-in with --arrange, on map views and the
     # typed views whose type reads the flow; a default import writes none, so its views lay out by rank as before
     for name, typed in (("tests/fixtures/integration.dsl", []), ("tests/import/checkout.mmd", []), ("tests/import/flowchart.mmd", ["--typed"]),
                         ("tests/import/classes.mmd", [])):
