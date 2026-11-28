@@ -592,3 +592,21 @@ test('audit 78: no two associations of one actor cross, right and down', () => {
     assert.deepEqual(same, [], `${k}, ${direction}: ${JSON.stringify(said)}`);
     if (k.startsWith('one actor')) assert.deepEqual(said, [], `${k}, ${direction}`); }
 });
+
+// audit 79 finding 3: two actors, the first associated with a use case, the second with it and with a use case that includes
+// it, crossed: the two actors are level (the same mean row), and the first, put first, ran its line round the including use
+// case and across the second's line into it. A view check() finds crossings in is laid out once more with level actors in the
+// order of their use cases' columns, the nearer first, and that kept when it has fewer crossings and no more problems
+test('audit 79: two level actors, one reaching an including use case, do not cross, right and down', () => {
+  const As = (id, from, to) => ({ id, type: 'uml.Association', from, to }), A = (id, label) => ({ id, type: 'uml.Actor', label }), U = (id, label, parent) => ({ id, type: 'uml.UseCase', label, ...(parent && { parent }) });
+  const views = {
+    'the reported view': [[A('a0', 'Actor 0'), A('a1', 'Actor 1'), U('u0', 'Case 0'), U('u1', 'Case 1')], [As('e1', 'a0', 'u0'), As('e2', 'a1', 'u1'), { id: 'e3', type: 'uml.Include', from: 'u1', to: 'u0' }, As('e4', 'a1', 'u0')]],
+    'in a subject': [[{ id: 's', type: 'uml.Subject', label: 'Shop' }, A('a0', 'Clerk'), A('a1', 'Shopper'), U('u0', 'Sign in', 's'), U('u1', 'Check out', 's')], [As('e1', 'a0', 'u0'), As('e2', 'a1', 'u1'), { id: 'e3', type: 'uml.Include', from: 'u1', to: 'u0' }, As('e4', 'a1', 'u0')]],
+    'one actor, its use case and the one including it': [[A('a0', 'Actor 0'), A('a1', 'Actor 1'), U('u0', 'Case 0'), U('u1', 'Case 1')], [As('e1', 'a0', 'u0'), As('e2', 'a0', 'u1'), As('e3', 'a1', 'u1'), { id: 'e4', type: 'uml.Include', from: 'u1', to: 'u0' }]],
+  };
+  for (const [k, [nodes, edges]] of Object.entries(views)) for (const direction of ['right', 'down']) {
+    const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.use-case', direction, nodeIds: nodes.map(n => n.id) }] };
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], k);
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], `${k}, ${direction}`);
+    assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${k}, ${direction}: the same picture twice`); }
+});
