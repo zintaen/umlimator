@@ -5871,7 +5871,7 @@ Size: `lib/umlimator.js`, what a map host loads, is 348.4 kB (348,357 B) with `g
 
 ## After 0.46.0: changes not yet released
 
-These changes come after 0.46.0 and are in no release yet; the release that ships them gives this section its number. They are the fixes of audits 76 to 78, each code fix with a test that fails without it. Audit 76's 4 low findings, open in 0.46.0 (its Known gaps), are closed here (the three audit 76 items below). Every example view draws as before but the gallery's parametric `delivery-frame` laid out down (SysML frames and their header, below).
+These changes come after 0.46.0 and are in no release yet; the release that ships them gives this section its number. They are the fixes of audits 76 to 79, each code fix with a test that fails without it. Audit 76's 4 low findings, open in 0.46.0 (its Known gaps), are closed here (the three audit 76 items below). Every example view draws as before but the gallery's parametric `delivery-frame` laid out down (SysML frames and their header, below).
 
 What changes for callers:
 
