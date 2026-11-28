@@ -598,3 +598,20 @@ test('audit 75: a view with self connectors draws no two connectors on one track
   }
   assert.deepEqual(check(build(...cases[0], 'right'), 'v').map(p => p.message), [], 'the reported view is clean');
 });
+// audit 79 finding 4: a triangle of three lifelines with a fourth off one of them drew the first one's line to the third round
+// the second's bottom, 3 px under it, and across the second's own line to the third; a self connector on a lifeline with three
+// neighbours crossed one of them. Laid out with each lifeline in the column after its nearest sender, or by its distance
+// over the connectors (a ring of four as a diamond), when that has fewer problems. Each model: lifelines, then connectors a-b,
+// each with a message from a to b when marked +
+test('audit 79: small planar communication views draw no crossing, right and down', () => {
+  const build = (n, spec, direction) => { const nodes = [...Array(n)].map((_, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: `life${i}` })), edges = [];
+    spec.split(' ').forEach((s, k) => { const [, a, b, msg] = s.match(/^(\d)-(\d)(\+?)$/); edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` });
+      if (msg) edges.push({ id: `m${k}`, type: 'uml.Message', from: `l${a}`, to: `l${b}`, label: `msg${k}`, props: { sort: 'call' } }); });
+    return { schemaVersion: 2, title: 't', nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', title: 'v', direction, nodeIds: nodes.map(x => x.id), edges: edges.map(e => e.id) }] }; };
+  const cases = [[4, '0-1 0-2 1-2 1-3'], [4, '0-2 1-1 1-2 1-3'], [4, '0-2 0-3 1-2 1-3'], [4, '0-1 0-3 1-2 1-3'], [4, '0-3 1-1 1-2 1-3'], [4, '0-1+ 0-2 1-2+ 1-3']];
+  for (const [n, spec] of cases) for (const dir of ['right', 'down']) {
+    const m = build(n, spec, dir), tag = `${spec} ${dir}`;
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], tag);
+    assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${tag}: the same picture twice`);
+  }
+});

@@ -5,7 +5,7 @@ import { esc, fit, textW, trimDash, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { rowsFor, settlePins, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { routeAudit } from '../layout/audit.js';
+import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
 import { brLines } from '../typed/draw.js';
 import './frame.js'; // SHAPE.lifeline, the head a lifeline is drawn with
 import { IA_GONE, interactionWalk, messageNumbers, replyCallFor, INTERACTION_RULES, interactionProblems, interactionGone, interactionCounts } from './interaction.js';
@@ -89,8 +89,9 @@ const cmLegendOf = sorts => [cmLegendItem('<path d="M2 8H26" stroke="var(--um-mu
    its stack on opposite sides and its rows' arrows point both ways. A lifeline no connector reaches goes in a row under the rest. A view's
    pins (`layout`, by lifeline) win, in the same columns and rows, which a drag or Alt + arrows on a lifeline writes; a
    node a pin would cover moves down. The host's ranking (`pos`) is not used: it has no place for a stack */
-// each node's column: the longest path to it over the links, cycles broken depth first; fwd, the links kept
-function cmRank(ids, links) {
+// each node's column: the longest path to it over the links, cycles broken depth first; fwd, the links kept. tight: each node
+// in the column after its nearest sender's instead, and after its stacks' (commGeo's second try, audit 79)
+function cmRank(ids, links, tight = false) {
   const outs = new Map(ids.map(id => [id, []])), back = new Set(), st = new Map();
   links.forEach((l, k) => outs.get(l[0]).push(k));
   const dfs = u => { const fr = [[u, 0]]; st.set(u, 1); // a stack of frames, not recursion: a chain of any length
@@ -100,10 +101,20 @@ function cmRank(ids, links) {
   const fwd = links.filter((l, k) => !back.has(k)), rank = Object.create(null);
   ids.forEach(id => { rank[id] = 0; });
   for (let it = 0, more = true; more && it <= ids.length; it++) { more = false; fwd.forEach(([a, b]) => { if (rank[b] < rank[a] + 1) { rank[b] = rank[a] + 1; more = true; } }); }
+  if (tight) { const ins = new Map(ids.map(id => [id, []])); fwd.forEach(([a, b]) => ins.get(b).push(a));
+    [...ids].sort((a, b) => rank[a] - rank[b]).forEach(id => { const p = ins.get(id), st = p.filter(a => a[0] === CM_STACK), q = p.filter(a => a[0] !== CM_STACK);
+      if (p.length) rank[id] = Math.max(q.length ? Math.min(...q.map(a => rank[a])) + 1 : 0, ...st.map(a => rank[a] + 1)); }); } // a stack's lifeline stays after it
   return { rank, fwd };
 }
-function cmPlace(ids, links, pins) {
-  const { rank, fwd } = cmRank(ids, links), lined = new Set(links.flatMap(l => l));
+// each lifeline's distance over the connectors (either way) from the first of its group in ids
+function cmHops(ids, pairs) {
+  const nb = new Map(ids.map(id => [id, []])), rank = Object.create(null);
+  pairs.forEach(([a, b]) => { nb.get(a).push(b); nb.get(b).push(a); });
+  ids.forEach(id => { if (id in rank) return; rank[id] = 0; for (let q = [id], i = 0; i < q.length; i++) nb.get(q[i]).forEach(v => { if (!(v in rank)) { rank[v] = rank[q[i]] + 1; q.push(v); } }); });
+  return rank;
+}
+function cmPlace(ids, links, pins, tight = false) {
+  const { rank, fwd } = cmRank(ids, links, tight), lined = new Set(links.flatMap(l => l));
   const seen = Object.create(null); links.forEach(l => l.forEach(id => { seen[id] ??= Object.keys(seen).length; }));
   const at = Object.create(null), cols = [];
   ids.filter(id => lined.has(id)).forEach(id => (cols[rank[id]] ||= []).push(id));
@@ -123,24 +134,47 @@ function cmPlace(ids, links, pins) {
 function commGeo({ model, view, memo }) {
   const I = commIndex(model, view), nums = messageNumbers(model, view), L = CM_OBJ(view.layout) ? view.layout : {};
   const pins = new Map(I.ids.filter(id => Object.hasOwn(L, id) && Array.isArray(L[id]) && L[id].length === 2 && L[id].every(Number.isFinite)).map(id => [id, L[id]]));
-  const nodes = I.ids.map(id => { const n = I.N.get(id), d = { id, label: cmHeadText(n), type: n.type || 'uml.Lifeline', kind: 'file', shape: 'lifeline', stereotypes: cmStereoOf(n),
+  const heads = I.ids.map(id => { const n = I.N.get(id), d = { id, label: cmHeadText(n), type: n.type || 'uml.Lifeline', kind: 'file', shape: 'lifeline', stereotypes: cmStereoOf(n),
     aria: `Lifeline ${cmHeadText(n)}${cmStereoOf(n).length ? ` (${cmStereoOf(n).join(', ')})` : ''}` };
     return { ...d, ...SHAPE.lifeline.size(d) }; });
-  // each link's way, from the lifelines ranked alone: a stack ranked after both its lifelines leaves both halves on one side,
-  // its arrows the same way and one half back across the picture
-  const { rank } = cmRank(I.ids, I.connectors.filter(c => c.from !== c.to).map(c => { const f = (I.on.get(c.id)[0] || c).from; return [f, f === c.from ? c.to : c.from]; }));
-  const onward = (a, b) => (rank[a] <= rank[b] ? [a, b] : [b, a]);
-  const edges = [], links = [], stacks = new Map(), conAria = c => `Connector ${c.from === c.to ? `from ${cmNameOf(I.N.get(c.from))} to itself` : `between ${cmNameOf(I.N.get(c.from))} and ${cmNameOf(I.N.get(c.to))}`}, ${cmPlural(I.on.get(c.id).filter(m => isGone(c) || !isGone(m)).length, 'message')}`; // the model after's count on the diff page (audit 56)
-  I.connectors.forEach(c => {
-    const ms = I.on.get(c.id), plain = { id: c.id, _id: c.id, type: c.type, from: c.from, to: c.to, end: { from: 'none', to: 'none' }, aria: conAria(c) };
-    if (!ms.length) { edges.push(plain); if (c.from !== c.to) links.push(onward(c.from, c.to)); return; }
-    const [s, t] = onward(c.from, c.to), texts = ms.map(m => cmRowText(m, nums.get(m.id))), id = CM_STACK + c.id;
-    const st = { id, label: '', name: `the messages on ${cmNameOf(I.N.get(c.from))}–${cmNameOf(I.N.get(c.to))}`, kind: 'file', w: Math.max(...texts.map(cmRowW)), h: texts.reduce((a, t) => a + cmRowH(t), 0) }; // name: what a warning calls it
-    nodes.push(st); stacks.set(c.id, { st, ms, texts, s, t });
-    links.push([s, id], ...(s === t ? [] : [[id, t]]));
-    edges.push({ ...plain, id: id + CM_STACK + 'a', from: s, to: id }, { ...plain, id: id + CM_STACK + 'b', from: id, to: t });
-  });
-  const at = cmPlace(nodes.map(n => n.id), links, pins);
+  const conAria = c => `Connector ${c.from === c.to ? `from ${cmNameOf(I.N.get(c.from))} to itself` : `between ${cmNameOf(I.N.get(c.from))} and ${cmNameOf(I.N.get(c.to))}`}, ${cmPlural(I.on.get(c.id).filter(m => isGone(c) || !isGone(m)).length, 'message')}`; // the model after's count on the diff page (audit 56)
+  const pairs = I.connectors.filter(c => c.from !== c.to).map(c => { const f = (I.on.get(c.id)[0] || c).from; return [f, f === c.from ? c.to : c.from]; });
+  // the nodes and lines laid out, each link the way rank gives it: a stack ranked after both its lifelines leaves both halves
+  // on one side, its arrows the same way and one half back across the picture
+  const build = rank => {
+    const onward = (a, b) => (rank[a] <= rank[b] ? [a, b] : [b, a]);
+    const nodes = heads.map(n => ({ ...n })), edges = [], links = [], stacks = new Map();
+    I.connectors.forEach(c => {
+      const ms = I.on.get(c.id), plain = { id: c.id, _id: c.id, type: c.type, from: c.from, to: c.to, end: { from: 'none', to: 'none' }, aria: conAria(c) };
+      if (!ms.length) { edges.push(plain); if (c.from !== c.to) links.push(onward(c.from, c.to)); return; }
+      const [s, t] = onward(c.from, c.to), texts = ms.map(m => cmRowText(m, nums.get(m.id))), id = CM_STACK + c.id;
+      const st = { id, label: '', name: `the messages on ${cmNameOf(I.N.get(c.from))}–${cmNameOf(I.N.get(c.to))}`, kind: 'file', w: Math.max(...texts.map(cmRowW)), h: texts.reduce((a, t) => a + cmRowH(t), 0) }; // name: what a warning calls it
+      nodes.push(st); stacks.set(c.id, { st, ms, texts, s, t });
+      links.push([s, id], ...(s === t ? [] : [[id, t]]));
+      edges.push({ ...plain, id: id + CM_STACK + 'a', from: s, to: id }, { ...plain, id: id + CM_STACK + 'b', from: id, to: t });
+    });
+    return { nodes, edges, links, stacks };
+  };
+  // each link's way, from the lifelines ranked alone (the longest path to each)
+  const B = build(cmRank(I.ids, pairs).rank), ids = B.nodes.map(n => n.id), at0 = cmPlace(ids, B.links, pins);
+  let best = cmLay(B.nodes, B.edges, B.stacks, at0, I, nums, view, memo);
+  // a view of up to 30 cards and no pins that check() finds problems in is laid out twice more: each lifeline in the column
+  // after its nearest sender (cmRank's tight), not its farthest; and each in the column of its distance over the connectors
+  // from the first one, either way, the links' ways from that (a ring of four drawn as a diamond, not two columns joined by an
+  // X); the one with the fewest problems and no more crossings kept. A line from the first of three linked lifelines to the
+  // third ran round the second's bottom and across the second's own line to the third (audit 79)
+  const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
+  if (!pins.size && B.nodes.length <= 30) { let a = told(best); if (a[1]) {
+    const tries = [[B, cmPlace(ids, B.links, pins, true)]], C = build(cmHops(I.ids, pairs)); tries.push([C, cmPlace(ids, C.links, pins, true)]);
+    const own = new Set([JSON.stringify(ids.map(id => at0[id]))]);
+    // (a try with a stack not in a column between its two lifelines' is skipped: its halves would leave it on one side)
+    const between = (T, at) => [...T.stacks.values()].every(({ st, s, t }) => s === t || (at[s][0] - at[st.id][0]) * (at[t][0] - at[st.id][0]) < 0);
+    tries.forEach(([T, at], k) => { const sig = JSON.stringify(ids.map(id => at[id])) + (k ? JSON.stringify(T.links) : ''); if (own.has(sig) || !a[1] || !between(T, at)) return; own.add(sig);
+      const m = memo && ((memo.cmTries ||= {})[k] ||= {}); if (m) m.noSwap = memo.noSwap; const h = cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, m), b = told(h);
+      if (b[0] <= a[0] && b[1] < a[1]) { best = h; a = b; } }); } }
+  return best;
+}
+function cmLay(nodes, edges, stacks, at, I, nums, view, memo) {
   nodes.forEach(n => { [n.col, n.row] = at[n.id]; });
   // a self connector's loop through its stack, which the router would leave crossing itself. Three ways, in the layout's own
   // axes (which a view laid out down turns): in the same row, straight into the stack's near side and back over the top into
