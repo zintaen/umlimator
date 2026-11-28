@@ -232,8 +232,11 @@ const clNewId = (model, base) => { const used = new Set(); usedIds(model, used);
 function clConnect(F, model, view, from, to) {
   const I = clIndex(model); if (!clInside(F, I, from, to)) return null;
   const g = from === to || I.holds(from, to) ? from : to;
-  return { error: `A line cannot join ${clThe(clKindWord(F, I.at.get(g)))} and what it holds` };
+  return { error: clInsideSay(F, I.at.get(g)) };
 }
+// line-inside in the hint line's words, the holder by its kind: "the VPC", or a service a hand-edited model has another in by its
+// own ("the product Shop API", audit 80: every holder was "the group")
+const clInsideSay = (F, x) => `A line cannot join ${x.type === F.group ? clThe(clKindWord(F, x)) : `${clThe(clWord(F, x))} ${clName(x)}`} and what it holds`;
 // a new owner for id that would put it, or what it holds, inside a group its line joins (line-inside): that group, else null (audit 19)
 // (a line of the model, or one of a view's own: the owner is the model's, so every view's own lines count, audit 21)
 function clBlocks(F, I, id, parent, model) {
@@ -243,10 +246,14 @@ function clBlocks(F, I, id, parent, model) {
   return e ? (mine(e.from) && up.has(e.to) ? e.to : e.from) : null;
 }
 // owner: the Owner field's choice, and a drop into another group's box (src/typed/edit.js asks it where a type has no moveTo):
-// refused into a group a line of it (or of what it holds) joins, in connect's words; else the default reparent
+// refused into a group a line of it (or of what it holds) joins, in connect's words; else the default reparent. An owner that is no
+// group (a service, a user: the MCP move_to_box names any element) is refused in group-nesting's words, as the Owner field offers
+// groups only (audit 80: it was accepted, and validate() then warned)
 function clOwner(F, model, view, id, parent) {
-  const I = clIndex(model), g = clBlocks(F, I, id, parent, model);
-  return g == null ? null : { error: `A line cannot join ${clThe(clKindWord(F, I.at.get(g)))} and what it holds` };
+  const I = clIndex(model), p = parent != null && I.at.get(parent), x = I.at.get(id);
+  if (p && p.type !== F.group && x && (x.parent ?? null) !== parent) return { error: `${clName(p)} is no group: ${x.type === F.group ? 'a group' : 'a service'} sits in a group or in none` };
+  const g = clBlocks(F, I, id, parent, model);
+  return g == null ? null : { error: clInsideSay(F, I.at.get(g)) };
 }
 // add: the palette's entry (a group's kind in its props) into the group selected, else at the top
 function clAdd(F, model, view, entry, label, at) {

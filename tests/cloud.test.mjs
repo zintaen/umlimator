@@ -797,3 +797,45 @@ test('audit 71: check() names a line through a box that holds neither of its end
   const toBox = { ...line(A, B, [[40, 15], [300, 15]]), t: { id: 'g' }, to: 'g' };
   assert.deepEqual(boxThroughIssues(geo([toBox], [box('g', 120)]), 'v'), [], 'the box is an end');
 });
+
+// audit 80 finding 4: the owner hook let a move into a service (or a user) through, which the Owner field never offers and
+// group-nesting then warns of ("sits in ..., which is no group"); and a refusal called the holder "the group" when it was a
+// service a hand-edited model has another in. The hook refuses an owner that is no group in group-nesting's words, and names
+// a holder by its kind (Owner field, a drop and MCP move_to_box, through the page's editor). Reads tests/fixtures only
+test('audit 80: a cloud element is not moved into a service (Owner field, drop, move_to_box), in group-nesting\'s words, and a refusal names a service holder by its kind', async () => {
+  const F = read('./fixtures/bookshop-aws.json'), V = 'aws-on-aws', Vw = F.views.find(v => v.id === V), D = CLOUD_DEFS.aws, G = D.elements[0].type;
+  const lab = id => F.nodes.find(n => n.id === id).label ?? id, noGroup = (o, x) => ({ error: `${lab(o)} is no group: ${x.type === G ? 'a group' : 'a service'} sits in a group or in none` });
+  // every element into every element that is no group: refused, and each such move is one group-nesting warns of
+  const warns = m => new Set(validate(m).filter(p => p.rule === 'group-nesting').map(p => p.message));
+  const base = warns(F); let n = 0;
+  for (const x of F.nodes) for (const o of F.nodes) { if (o.type === G || o.id === x.id || (x.parent ?? null) === o.id) continue;
+    assert.deepEqual(D.edits.owner(F, Vw, x.id, o.id), noGroup(o.id, x), `${x.id} -> ${o.id}`); n++;
+    let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o.id }]); } catch { continue; } // inside itself: apply() refuses it
+    assert.ok([...warns(after)].some(s => !base.has(s) && s.endsWith(`sits in ${JSON.stringify(lab(o.id))}, which is no group`)), `${x.id} -> ${o.id}: group-nesting`); }
+  assert.ok(n > 300, String(n));
+  // a group, and none, still go through as before; the Owner field offers groups only
+  assert.equal(D.edits.owner(F, Vw, 'aws-worker', 'aws-private-a'), null); assert.equal(D.edits.owner(F, Vw, 'aws-worker', null), null);
+  assert.ok(D.owners(F, F.nodes.find(x => x.id === 'aws-worker')).every(o => F.nodes.find(x => x.id === o.id).type === G));
+  // a service a hand-edited model put in another: a line between them is refused naming the service, not "the group"
+  const H = structuredClone(F); H.nodes.find(x => x.id === 'aws-worker').parent = 'aws-queue';
+  assert.deepEqual(D.edits.connect(H, H.views[0], 'aws-queue', 'aws-worker'), { error: `A line cannot join the service ${lab('aws-queue')} and what it holds` });
+  assert.deepEqual(D.edits.connect(F, Vw, 'aws-vpc', 'aws-alb'), { error: 'A line cannot join the VPC and what it holds' }, 'a group: its kind, as before');
+  // the Owner field and a drop, through the page's editor
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const ed = () => { const got = [], status = [];
+    const I = typedEditor({ root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s), emit: c => got.push(...c), view: () => V, model: () => F,
+      picked: () => [], sel: () => null, geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {} });
+    return { I, got, status }; };
+  const nest = noGroup('aws-alb', F.nodes.find(x => x.id === 'aws-public-b')).error;
+  const d = ed(); assert.equal(d.I.drop({ id: 'aws-public-b', x: 0, y: 0, w: 100, h: 40, col: 0, row: 0 }, { x: 50, y: 20, col: 0, row: 0 }, 'aws-alb', null), false);
+  assert.deepEqual(d.got, []); assert.deepEqual(d.status, [nest]);
+  const f = ed(); f.I.owner('aws-public-b', 'aws-alb'); assert.deepEqual(f.got, []); assert.deepEqual(f.status, [nest]);
+  const g = ed(); g.I.owner('aws-worker', 'aws-private-a'); assert.deepEqual(g.got.filter(c => c.op === 'reparent'), [{ op: 'reparent', id: 'aws-worker', parent: 'aws-private-a' }]);
+  // MCP move_to_box (umlimator_edit.mjs, the page's editor)
+  const { spawnSync } = await import('node:child_process');
+  const mcp = steps => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: F, steps }), encoding: 'utf8' }).stdout);
+  assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-public-b', box: 'aws-alb' }]).error, `move_to_box: ${nest}`);
+  assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-queue' }]).error, `move_to_box: ${noGroup('aws-queue', { type: 'aws.Service' }).error}`);
+  assert.deepEqual(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-private-a' }]).commands, [{ op: 'reparent', id: 'aws-worker', parent: 'aws-private-a' }]);
+});

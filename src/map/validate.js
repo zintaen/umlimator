@@ -110,6 +110,7 @@ export function validate(model) {
   const ids = new Set(), vids = new Set(), lineIds = new Set();
   // schema version 2: typed lines and typed views are the typed core's to check (src/core/model.js), the rest is a map's
   const typed = m.schemaVersion === 2, typedView = v => typed && v.diagram != null && v.diagram !== 'map';
+  let ctx; // the model laid out, for what a typed view draws when its type does not say (audit 39), and whether a map view takes the hub plan, made once and only if asked
   const card = (n, at, onMap, hDrawn) => {
     if (!n || typeof n.id !== 'string' || !n.id) return err(at + '.id', 'a card needs an id');
     if (ids.has(n.id)) err(at + '.id', `card id "${n.id}" is used twice`); ids.add(n.id);
@@ -120,29 +121,34 @@ export function validate(model) {
     ['when', 'what', 'how', 'origin', 'author', 'note'].forEach(k => { if (n[k] != null && typeof n[k] !== 'string') warn(`${at}.${k}`, `${k} is text: drawn as written`); });
     if (n.source != null && !(typeof n.source === 'string' || Array.isArray(n.source) && n.source.every(s => typeof s === 'string'))) warn(at + '.source', 'source is a path or a list of paths: what is not text is ignored');
     list(n, at, 'verbs');
-    shapeIs(n, at); if (onMap) bigW(n, at); if (hDrawn) bigW(n, at, 'h');
+    shapeIs(n, at); bigW(n, at, 'w', onMap); bigW(n, at, 'h', hDrawn);
   };
   const shapeIs = (n, at) => { if (n && n.shape != null && !SHAPE_NAMES.includes(String(n.shape).toLowerCase())) warn(at + '.shape', `unknown shape "${n.shape}": drawn by its kind (the shapes: ${SHAPE_NAMES.join(', ')})`);
   };
   // a w or h over CARD_MAX is drawn at CARD_MAX (layered.js layoutPass, audit 77: w 1e306 threw in layout()): said only where it is
   // drawn, a map card's w (its own, or a map view's override) and its h where a map view draws it, a card with a kind: a card with
-  // none (a script card) is drawn 42 high whatever its h says (layoutPass), a typed card's size is its type's (audits 78, 79)
-  const bigW = (n, at, k = 'w') => { if (n && Number.isFinite(n[k]) && n[k] > CARD_MAX) warn(`${at}.${k}`, `${k} ${n[k]} is over ${CARD_MAX} px: drawn as ${CARD_MAX}`); };
+  // none (a script card) is drawn 42 high whatever its h says (layoutPass), a typed card's size is its type's (audits 78, 79), and a
+  // view that takes the hub plan draws each card at its measured width and its own row height (context.js hubGeo, audit 80).
+  // drawn: whether a view draws that size, asked only of a size over CARD_MAX (a hub view's plan is laid out to be known)
+  const bigW = (n, at, k = 'w', drawn = () => true) => { if (n && Number.isFinite(n[k]) && n[k] > CARD_MAX && drawn()) warn(`${at}.${k}`, `${k} ${n[k]} is over ${CARD_MAX} px: drawn as ${CARD_MAX}`); };
+  // the hub decision layout() takes (context.js planOf): a subject or single trigger card with three lines out, no boxes, no main flow
+  const hubOf = new Map(), hubView = v => { if (!hubOf.has(v)) { let h = false; try { h = !!(held(() => (ctx ||= mapContext(m)).planOf(v.id))[0] || {}).hub; } catch { h = false; } hubOf.set(v, h); } return hubOf.get(v); };
   const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k), ovOf = (v, id) => (v.nodeOverrides && typeof v.nodeOverrides === 'object' && own(v.nodeOverrides, id) ? v.nodeOverrides[id] : null);
   // a card is drawn with its view's override over it (context.js nodeIn): its kind there, and whose h
   const sized = (n, o) => !!n && typeof n === 'object' && kindOf((own(o, 'kind') ? o : n).kind, true) !== 'm-script';
   const mapViews = views.filter(v => !typedView(v)), onMap = new Set(mapViews.flatMap(v => arr(v.nodeIds))), viewsOf = new Map(), cardById = new Map();
   mapViews.forEach(v => new Set(arr(v.nodeIds)).forEach(id => { if (!viewsOf.has(id)) viewsOf.set(id, []); viewsOf.get(id).push(v); }));
   arr(m.nodes).forEach(n => { if (n && typeof n === 'object' && !cardById.has(n.id)) cardById.set(n.id, n); });
-  const hOn = (n, vs) => vs.some(v => { const o = ovOf(v, n.id); return !own(o, 'h') && sized(n, o); });
+  const hOn = (n, vs) => vs.some(v => { const o = ovOf(v, n.id); return !own(o, 'h') && sized(n, o) && !hubView(v); });
+  const wOn = (n, vs) => vs.some(v => !own(ovOf(v, n.id), 'w') && !hubView(v));
   // a field that must be a list and is not: drawn as if missing (a view's cards: none)
   // a view's edges that is not a list is read as none named: every line between its cards drawn, not the ones it names (audit 65)
   const list = (x, at, k, box) => { if (x[k] != null && !Array.isArray(x[k])) (k == 'nodeIds' || k == 'edges' ? err : warn)(`${at}.${k}`, `${k} is a list: ${k == 'edges' ? 'read as not given, so the view draws the lines between its cards' : k != 'nodeIds' ? 'ignored' : box ? 'the box holds no cards' : 'the view draws no cards'}`); };
   const gone = (x, at) => { if (x && x.shapes !== undefined) warn(at + 'shapes', 'shapes is no longer read: maps draw in one style'); }; // the box/c4/uml choice, removed in 0.21.0
   gone(m, '');
   if (m.meta && m.meta.root != null && typeof m.meta.root !== 'string') warn('meta.root', 'meta.root is a path: drawn as written');
-  arr(m.nodes).forEach((n, i) => card(n, `nodes[${i}]`, !!n && onMap.has(n.id), !!n && onMap.has(n.id) && hOn(n, viewsOf.get(n.id) || [])));
-  views.forEach((v, i) => arr(v.nodes).forEach((n, j) => card(n, `views[${i}].nodes[${j}]`, !typedView(v), !typedView(v) && !!n && hOn(n, [v]))));
+  arr(m.nodes).forEach((n, i) => card(n, `nodes[${i}]`, () => !!n && onMap.has(n.id) && wOn(n, viewsOf.get(n.id) || []), () => !!n && onMap.has(n.id) && hOn(n, viewsOf.get(n.id) || [])));
+  views.forEach((v, i) => arr(v.nodes).forEach((n, j) => card(n, `views[${i}].nodes[${j}]`, () => !typedView(v) && !!n && wOn(n, [v]), () => !typedView(v) && !!n && hOn(n, [v]))));
   views.forEach((v, i) => { if (typeof v.id !== 'string' || !v.id) err(`views[${i}].id`, 'a view needs an id'); else if (vids.has(v.id)) err(`views[${i}].id`, `view id "${v.id}" is used twice`); else vids.add(v.id);
     const t = labelProblem(v, `views[${i}]`, 'title'); if (t) out.push(t); // a title that is not text, as a card's label (audit 31)
     // its caption, description and note are drawn too: the About box, the PDF's contents and page header, a walkthrough's note (audit 39)
@@ -192,8 +198,8 @@ export function validate(model) {
     if (v.parent != null && !vids.has(v.parent) && !ids.has(v.parent)) err(at + '.parent', `parent "${v.parent}" is not a view`);
     arr(v.nodeIds).forEach((id, j) => { if (!ids.has(id)) err(`${at}.nodeIds[${j}]`, `"${id}" is not a card`); else if (mine.has(id)) warn(`${at}.nodeIds[${j}]`, `"${id}" is listed twice: drawn twice`); mine.add(id); });
     const local = new Map(arr(v.nodes).filter(n => n && typeof n === 'object').map(n => [n.id, n]));
-    Object.entries(v.nodeOverrides || {}).forEach(([id, o]) => { if (!ids.has(id)) err(`${at}.nodeOverrides.${id}`, `"${id}" is not a card`); later(o, `${at}.nodeOverrides.${id}`); shapeIs(o, `${at}.nodeOverrides.${id}`); bigW(o, `${at}.nodeOverrides.${id}`);
-      if (sized(local.get(id) || cardById.get(id) || {}, o)) bigW(o, `${at}.nodeOverrides.${id}`, 'h');
+    Object.entries(v.nodeOverrides || {}).forEach(([id, o]) => { if (!ids.has(id)) err(`${at}.nodeOverrides.${id}`, `"${id}" is not a card`); later(o, `${at}.nodeOverrides.${id}`); shapeIs(o, `${at}.nodeOverrides.${id}`); bigW(o, `${at}.nodeOverrides.${id}`, 'w', () => !hubView(v));
+      bigW(o, `${at}.nodeOverrides.${id}`, 'h', () => sized(local.get(id) || cardById.get(id) || {}, o) && !hubView(v));
       const l = labelProblem(o, `${at}.nodeOverrides.${id}`); if (l) out.push(l); }); // its label is the card's here (audit 31)
     arr(v.nodes).forEach((n, j) => later(n, `${at}.nodes[${j}]`));
     ['stepIds', 'tour'].forEach(k => arr(v[k]).forEach((id, j) => { if (!mine.has(id)) err(`${at}.${k}[${j}]`, `"${id}" is not one of the view's cards`); }));
@@ -269,7 +275,6 @@ export function validate(model) {
   // a line written in a view is that view's (audit 39: a step on another view named it, and selected nothing there)
   const drewOf = new Map(), geoOf = new Map(), posLines = lineNames(m), sids = new Set(), inline = new Map();
   views.forEach(v => arr(v.edges).forEach(e => { if (e && e.id != null && !inline.has(e.id)) inline.set(e.id, v.id); }));
-  let ctx; // the model laid out, for what a typed view draws when its type does not say (audit 39), made once and only if asked
   arr(m.stories).forEach((s, i) => {
     const at = `stories[${i}]`;
     if (s && typeof s === 'object') titled(s, at);
