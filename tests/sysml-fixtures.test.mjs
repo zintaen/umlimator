@@ -63,7 +63,7 @@ const PINNED = {
   'block-definition-minimal': { v: { right: [0, 0, 0], down: [0, 0, 0] } },
   'block-definition-stress': { 'edge-cases': { right: [0, 0, 0], down: [0, 0, 0] }, all: { right: [49, 0, 0], down: [48, 0, 0] } },
   'internal-block-minimal': { v: { right: [0, 0, 0], down: [0, 0, 0] } },
-  'internal-block-stress': { 'edge-cases': { right: [1, 0, 0], down: [2, 0, 0] }, 'ec-ports-only': { right: [0, 0, 0], down: [0, 0, 0] }, all: { right: [5, 0, 0], down: [20, 1, 0] } }, // fewer since audit 38: lines between two parts keep their ports' order
+  'internal-block-stress': { 'edge-cases': { right: [1, 0, 0], down: [2, 0, 0] }, 'ec-ports-only': { right: [0, 0, 0], down: [0, 0, 0] }, all: { right: [1, 0, 0], down: [20, 1, 0] } }, // fewer since audit 38: lines between two parts keep their ports' order; right 1 (5) since audit 79
   'parametric-minimal': { v: { right: [0, 0, 0], down: [0, 0, 0] } },
   'parametric-stress': { 'edge-cases': { right: [1, 0, 0], down: [1, 0, 0] }, 'ec-constraint-block': { right: [0, 0, 0], down: [0, 0, 0] }, all: { right: [208, 16, 0], down: [201, 18, 0] } },
 };

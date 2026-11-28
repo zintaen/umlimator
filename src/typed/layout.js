@@ -1,6 +1,6 @@
 import { TYPED } from '../core/registry.js';
-import { warn } from '../core/warn.js';
-import { FAR, MAIN_SIDE, NW, OWN_ROUTE, PLAIN, SPAN, TURNS, labelW, layoutGraph } from '../layout/layered.js';
+import { held, warn } from '../core/warn.js';
+import { FAR, FAR_78, MAIN_SIDE, NW, OWN_ROUTE, PLAIN, SPAN, TURNS, labelW, layoutGraph } from '../layout/layered.js';
 import { SHUT_BOXES, boxThroughIssues, leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
 
 /* A typed view's layout (work package 1.4): layoutGraph's plain layout with what a typed view needs, none of it on a map.
@@ -51,9 +51,12 @@ function layoutTyped(dg0, memo) {
       return m || d || w ? { ...e, ...(m && { mainLine: true }), ...(d && { dep: true }), ...(w && { dir: w }) } : e; }) } : dg0;
   const key = memo && geometryKey(dg);
   if (memo && memo.key === key) { const g = repaint(memo.g, memo.dg, dg); memo.dg = dg; return g; }
-  const t = { ...dg, typed: true, noSwap: !!(memo && memo.noSwap) }, lay = u => { const g = dg.direction === 'down'
+  // each layout tried keeps its warnings back (held), and only the one kept says them, at the end: a try dropped for another
+  // (FAR's above all, run on every small view with a crossing) named a line through a card the view drawn has not (audit 79)
+  const said0 = new WeakMap();
+  const t = { ...dg, typed: true, noSwap: !!(memo && memo.noSwap) }, lay = u => { const [g, w] = held(() => { const g = dg.direction === 'down'
     ? transpose(layoutGraph({ ...u, turned: true, nodes: (dg.nodes || []).map(n => ({ ...n, w: n.h || dg.nodeH || 64, h: n.w || NW })) }, false))
-    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; };
+    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; }); said0.set(g, w); return g; };
   // a layout that took audit 38's ways (nesting the lines between one pair, a box grown for them, a route that meets its end's
   // stub from the side) and that check() still has more than crossings to say of: the view is laid out as before them too, and
   // the one with fewer such issues kept (then fewer in all), so none is drawn worse than it was
@@ -97,11 +100,17 @@ function layoutTyped(dg0, memo) {
   // that holds neither of their ends either, which the layout score weighs as crossings (D17): audit 74's class view laid out
   // down took FAR's two fewer crossings for a second line through a package
   const boxed = h => (h[SHUT_BOXES] ? boxThroughIssues(seen(h), '').length : 0);
-  if (g.far && !dg.noFar) { const a = told(g); if (a[0]) { const u = { ...u0, [FAR]: true }, [h, ht] = best(u), b = told(h); if (b[0] < a[0] && b[1] <= a[1] && boxed(h) <= boxed(g)) { g = h; tried = ht; u0 = u; } } }
+  // (one that still has crossings laid out once more with FAR as audit 78 left it, and the better of the two tried: audit 79's
+  // ways gave returns and lines to two linked states their way in most views, and in some of the rest drew a crossing more)
+  const fewer = (b, a, h, g) => b[0] < a[0] && b[1] <= a[1] && boxed(h) <= boxed(g);
+  if (g.far && !dg.noFar) { const a = told(g); if (a[0]) { let u = { ...u0, [FAR]: true }, [h, ht] = best(u), b = told(h);
+    if (b[0]) { const v = { ...u, [FAR_78]: true }, [h2, ht2] = best(v), b2 = told(h2); if (fewer(b2, b, h2, h)) { h = h2; ht = ht2; b = b2; u = v; } }
+    if (fewer(b, a, h, g)) { g = h; tried = ht; u0 = u; } } }
   // a layout that kept a side swap (dg.sideSwap, layoutPass) is laid out without them too, and the swap kept only where check()
   // says no more of it, crossings or other (audit 71: a do-while loop among 25 other cards, laid out down, kept a swap that its
   // two lines judged better and the finished view drew one crossing more)
   if (g.side && t.sideSwap) { const a = told(g), [h, ht] = best({ ...u0, sideSwap: false }), b = told(h); if (a[0] > b[0] || a[1] > b[1]) { g = h; tried = ht; } }
+  (said0.get(g) || []).forEach(warn);
   delete g.far; // the layout's own note (layoutPass) that FAR may be tried: not part of the geometry, which is as before audit 78
   if (memo) Object.assign(memo, { key, g, dg, runs: (memo.runs || 0) + 1, rr: !!g.rr && !tried });
   return g;

@@ -798,3 +798,17 @@ test('audit 77: the Owner field offers no owner c4-owner or c4-level would call 
   assert.equal(D.edits.owner(k, k.views[0], 'i1', 'n2'), null);
   assert.deepEqual(D.ownerRequired, T.ownerRequired);
 });
+
+// audit 79 finding 5: a layout layoutTyped tried and dropped (its FAR try, src/typed/layout.js) said its warnings all the same: a
+// dense context view printed that a line ran through a card where the view drawn has no such line. Each try now holds its
+// warnings back (held, src/core/warn.js), and only the layout kept says them
+test('audit 79: a layout try that is dropped says no warning; the view drawn has no line through a card', () => {
+  const kinds = 'SPSPPPPSPSS', pairs = '0:10>4 1:7>10 2:5>9 3:6>1 4:3>8 5:5>3 6:8>2 7:2>6 8:2>3 9:1>9 10:6>2 12:1>7 13:8>5';
+  const nodes = [...kinds].map((k, i) => ({ id: 'n' + i, type: k === 'P' ? 'c4.Person' : 'c4.SoftwareSystem', label: 'N' + i }));
+  const edges = pairs.split(' ').map(s => { const [, i, a, b] = s.match(/(\d+):(\d+)>(\d+)/); return { id: 'e' + i, type: 'c4.Relationship', from: 'n' + a, to: 'n' + b, label: 'uses' + i }; });
+  const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.context', subject: 'n0', nodeIds: nodes.map(n => n.id) }] };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const [g, warned] = said(() => layout(m, 'v'));
+  assert.deepEqual(throughIssues(g, ''), [], 'no line runs through a card');
+  assert.deepEqual(warned.filter(w => /runs through card/.test(w)), [], 'and none is said to');
+});

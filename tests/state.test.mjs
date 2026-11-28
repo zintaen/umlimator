@@ -1130,3 +1130,28 @@ test('audit 78: returns from the last state to the first, and returns two states
     const edges = [Tr('t0', 'i', 's0'), ...Array.from({ length: k - 1 }, (_, j) => Tr('n' + j, 's' + j, 's' + (j + 1), 'next' + j)), Tr('fin', 's' + (k - 1), 'f', 'done'), ...backs.map(([x, y], j) => Tr('b' + j, 's' + x, 's' + y, 'back' + j))];
     assert.deepEqual(run(nodes, edges), [['right', []], ['down', []]], `${k} states, back ${JSON.stringify(backs)}`); }
 });
+
+// audit 79 findings 1 and 2: a chain whose last state returns to the first and to the second crossed its two returns, laid out
+// right (the outer return found no track below the inner one, the grid's lines merged into the row's gap line) and down (the
+// inner return turned between its card and the outer return's run out); and a state with a line to each of two linked states,
+// with an initial and a final state, sent the line to the far state over the near one and back under it, across the line to
+// the near state. FAR (src/layout/layered.js) keeps a track beside a line that goes round, holds a return's run out until it is
+// routed, keeps the lines to level cards in the middle of the side, and moves the line that climbs most for its run
+test('audit 79: returns from the last state to the first and the second draw with no crossing, right and down', () => {
+  const S = (id, label) => ({ id, type: 'uml.State', label }), Tr = (id, from, to, trigger) => ({ id, type: 'uml.Transition', from, to, ...(trigger ? { props: { trigger } } : {}) });
+  const run = (nodes, edges, direction) => { const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', ...(direction ? { direction } : {}), nodeIds: nodes.map(n => n.id) }] };
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], direction); return check(m, 'v').map(p => p.message); };
+  for (const k of [4, 5, 6, 7, 8, 10]) for (const init of [false, true]) for (const trig of [false, true]) for (const direction of ['right', 'down']) {
+    const nodes = [...(init ? [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }] : []), ...Array.from({ length: k }, (_, j) => S('s' + j, 'State ' + j))];
+    const edges = [...(init ? [Tr('t0', 'i', 's0')] : []), ...Array.from({ length: k - 1 }, (_, j) => Tr('n' + j, 's' + j, 's' + (j + 1), trig && 'next' + j)),
+      Tr('r1', 's' + (k - 1), 's0', trig && 'cancel'), Tr('r2', 's' + (k - 1), 's1', trig && 'retry')];
+    assert.deepEqual(run(nodes, edges, direction), [], `${k} states${init ? ', an initial state' : ''}${trig ? ', triggers' : ''}, ${direction}`); }
+});
+test('audit 79: a state with lines to two linked states, an initial and a final state, draws with no crossing', () => {
+  const S = (id, label) => ({ id, type: 'uml.State', label }), Tr = (id, from, to) => ({ id, type: 'uml.Transition', from, to });
+  const run = (nodes, edges, direction) => { const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', ...(direction ? { direction } : {}), nodeIds: nodes.map(n => n.id) }] };
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], direction); return check(m, 'v').map(p => p.message); };
+  const nodes = [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }, S('s0', 's0'), S('s1', 's1'), S('s2', 's2'), { id: 'f', type: 'uml.FinalState' }];
+  const edges = [Tr('t0', 'i', 's0'), { ...Tr('a', 's2', 's0'), label: 'ev0' }, { ...Tr('b', 's2', 's1'), label: 'ev1' }, Tr('c', 's1', 's0'), Tr('tf', 's2', 'f')];
+  for (const direction of [undefined, 'right', 'down']) assert.deepEqual(run(nodes, edges, direction), [], `s2 to s0 and s1, ${direction || 'own direction'}`);
+});
