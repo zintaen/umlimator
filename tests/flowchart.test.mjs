@@ -476,8 +476,9 @@ test('zoneOf: the start terminal first, an end terminal last, a data or document
 // audit 70: a long chain was cubic in its steps: the repair passes asked routeAudit about one line at a time, and each ask still
 // walked every pair of lines (1,000 steps 8 s, 14 s arranged flow). Timed by growth against a quarter, the quarter's best of two
 const fcView = (nodes, edges, more) => ({ schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'flowchart', nodeIds: nodes.map(n => n.id), ...more }] });
+// (the full size's best of two as well, so one slow run on a loaded machine does not fail it)
 const fcGrowth = (make, n) => { const time = m => { const t = performance.now(), g = layout(m, 'v'); return [performance.now() - t, g]; };
-  const q = Math.min(time(make(n / 4))[0], time(make(n / 4))[0]), [ms, g] = time(make(n)); return [ms, q, g]; };
+  const q = Math.min(time(make(n / 4))[0], time(make(n / 4))[0]), [ms, g] = time(make(n)), [ms2] = time(make(n)); return [Math.min(ms, ms2), q, g]; };
 test('a long flowchart chain, plain and arranged flow, lays out in near-quadratic time (audit 70) (timed)', () => {
   const chain = (n, more) => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }], edges = [];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'p' + i, type: 'flow.Process', label: 'Step ' + i }); edges.push({ id: 'f' + i, type: 'flow.Flow', from: i ? 'p' + (i - 1) : 's', to: 'p' + i }); }
@@ -494,8 +495,10 @@ test('a long flowchart chain, plain and arranged flow, lays out in near-quadrati
 test('a decision with many labelled exits lays out in near-quadratic time, every exit labelled (audit 70) (timed)', () => {
   const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
-  const [ms, q, g] = fcGrowth(fan, 200); // cubic was about 22x a quarter, here about 11x
-  assert.ok(ms < 300 || ms / Math.max(q, 1) < 16, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+  // cubic (before audit 70, c0fa63e2's parent) was about 22x a quarter, 23x on Linux (CI's runner, node 24.22); quadratic is
+  // 16x, and on Linux it is about 16x on 0.46.0's main and 17x since audit 78's side swap, so the bound sits between the two
+  const [ms, q, g] = fcGrowth(fan, 200);
+  assert.ok(ms < 300 || ms / Math.max(q, 1) < 20, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.ok(g.edges.filter(e => e.label).every(e => e.lbl && e.pts.length >= 2), 'every exit drawn and labelled');
 });
 
