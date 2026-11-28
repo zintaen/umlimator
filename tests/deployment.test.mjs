@@ -569,3 +569,12 @@ test('audit 76: a device or node is not moved into a target it has a line to (Ow
   assert.deepEqual(T.edits.owner(DEP, dv, 'shopper-device', 'edge-node'), refused);
   assert.ok(!T.owners(DEP, DEP.nodes.find(n => n.id === 'shopper-device')).some(o => o.id === 'edge-node'));
 });
+// audit 80 finding 2: laid out down, two communication paths from an execution environment box (and one it holds) to a node box
+// ran through a third node box that holds neither end, one across its title: the box pass skipped a line whose ends are both
+// boxes. Each end of such a line is tried on each side of its box now
+test('audit 80: a line between two boxes keeps out of a third box and its title, right and down', () => {
+  const m = {"schemaVersion": 2, "nodes": [{"id": "n0", "type": "uml.Artifact", "label": "Order.jar"}, {"id": "n1", "type": "uml.ExecutionEnvironment", "label": "Customer"}, {"id": "n2", "type": "uml.Artifact", "label": "Payment gateway.jar", "parent": "n1"}, {"id": "n3", "type": "uml.ExecutionEnvironment", "label": "Invoice", "parent": "n1"}, {"id": "n5", "type": "uml.Artifact", "label": "Catalog.jar", "parent": "n3"}, {"id": "n6", "type": "uml.Node", "label": "Basket"}, {"id": "n7", "type": "uml.Node", "label": "Stock", "parent": "n6"}, {"id": "n8", "type": "uml.Node", "label": "Auth"}, {"id": "n9", "type": "uml.Device", "label": "Notifier", "parent": "n8"}, {"id": "n10", "type": "uml.Device", "label": "Ledger"}], "edges": [{"id": "e1", "type": "uml.CommunicationPath", "from": "n9", "to": "n10", "label": "HTTPS"}, {"id": "e4", "type": "uml.CommunicationPath", "from": "n7", "to": "n3", "label": "HTTPS"}, {"id": "e5", "type": "uml.Deployment", "from": "n0", "to": "n8"}, {"id": "e8", "type": "uml.CommunicationPath", "from": "n1", "to": "n8", "label": "HTTPS"}, {"id": "e9", "type": "uml.CommunicationPath", "from": "n8", "to": "n6", "label": "HTTPS"}, {"id": "e10", "type": "uml.CommunicationPath", "from": "n3", "to": "n8", "label": "HTTPS"}], "views": [{"id": "v", "diagram": "uml.deployment", "nodeIds": ["n0", "n1", "n2", "n3", "n5", "n6", "n7", "n8", "n9", "n10"], "direction": "down"}]};
+  for (const dir of ['right', 'down']) { m.views[0].direction = dir;
+    assert.deepEqual(validate(m), [], dir);
+    assert.deepEqual(check(m, 'v', { throughBoxes: true }).map(p => p.message).filter(x => / header crossed | runs through box /.test(x)), [], dir); }
+});

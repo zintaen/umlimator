@@ -615,3 +615,31 @@ test('audit 79: small planar communication views draw no crossing, right and dow
     assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${tag}: the same picture twice`);
   }
 });
+// audit 80 finding 3: a pin on one lifeline (a drag, Alt + arrows, an MCP move) skipped audit 79's retry, so a view a retry
+// drew went back to the first way: the other lifelines jumped to other columns and the crossing came back in the saved model.
+// The way is chosen with no pins and kept under them: a pin at a lifeline's own slot, or one row lower, moves no other one
+// (but one it lands on)
+test('audit 80: a pin on one lifeline of a view audit 79\'s retry drew leaves the others where they were, and the view clean', () => {
+  const build = (names, spec, direction) => { const nodes = names.map((x, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: x })), edges = [];
+    spec.split(' ').forEach((s, k) => { const [, a, b] = s.match(/^(\d)-(\d)$/); edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` }); });
+    return { schemaVersion: 2, title: 't', nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', title: 'v', direction, nodeIds: nodes.map(x => x.id), edges: edges.map(e => e.id) }] }; };
+  const at = g => Object.fromEntries(g.nodes.filter(n => /^l\d$/.test(n.id)).map(n => [n.id, [n.col, n.row]]));
+  const four = ['life0', 'life1', 'life2', 'life3'], cases = [[['Client', 'Server', 'Cache', 'Store'], '0-2 0-3 1-2 1-3'], [four, '0-1 0-2 1-2 1-3'], [four, '0-2 1-1 1-2 1-3'], [four, '0-1 0-3 1-2 1-3'], [four, '0-3 1-1 1-2 1-3']];
+  let tried = 0;
+  for (const [names, spec] of cases) for (const dir of ['right', 'down']) {
+    const m = build(names, spec, dir), a0 = at(layout(m, 'v'));
+    if (check(m, 'v').length) continue; // (a view no retry makes clean is not this test's)
+    for (const id of Object.keys(a0)) for (const down of [0, 1]) {
+      const m2 = structuredClone(m), pin = [a0[id][0], a0[id][1] + down], tag = `${spec} ${dir}: ${id} pinned at ${pin}`; m2.views[0].layout = { [id]: pin }; tried++;
+      const a1 = at(layout(m2, 'v'));
+      assert.deepEqual(a1[id], pin, tag);
+      Object.keys(a0).filter(x => x !== id && !(a0[x][0] === pin[0] && Math.abs(a0[x][1] - pin[1]) < 1)).forEach(x => assert.deepEqual(a1[x], a0[x], `${tag}: ${x} stays`)); // (one it lands on moves)
+      if (!down) assert.deepEqual(check(m2, 'v').map(p => p.message), [], tag);
+    }
+  }
+  assert.ok(tried >= 40, `${tried} pins tried`);
+  // the reported one: Store one row lower (one Alt + Down), check() clean
+  const m = build(['Client', 'Server', 'Cache', 'Store'], '0-2 0-3 1-2 1-3', 'right'), a0 = at(layout(m, 'v'));
+  m.views[0].layout = { l3: [a0.l3[0], a0.l3[1] + 1] };
+  assert.deepEqual(check(m, 'v').map(p => p.message), []);
+});
