@@ -588,3 +588,20 @@ test('audit 78: what a [*] node or a note\'s line carries that Mermaid has no pl
   // the plain fixture says nothing of them: its [*] and its note's line carry nothing more
   assert.deepEqual(base.filter(l => /^(created|delivered|hold-note-link):/.test(l)), []);
 });
+
+// audit 79 finding 7: a transition whose label is kept as written (it does not read as trigger [guard] / effect) skipped the loop
+// that names its other properties, and an internal transition's props were never looked at past trigger, guard and effect: a
+// stereotype (the page's Stereotypes field) went with no word. Each is named now, as on any other transition
+test('audit 79: a kept-as-written transition label and an internal transition name the properties they do not write in a "%% not written" line', () => {
+  const lost = t => t.split('\n').filter(l => l.trim().startsWith('%% not written: ')).map(l => l.trim().slice(16));
+  const src = 'stateDiagram-v2\n  A : ev / act\n  A --> B : refund (pending\n  B --> C : pay\n  C --> D : x [y\n  D : go [ok] / run\n';
+  const base = read(src).model;
+  assert.deepEqual(lost(write(base)), [], 'nothing more, nothing said');
+  const get = (m, id) => m.edges.find(e => e.id === id) || m.nodes.flatMap(n => n.members || []).find(x => x.id === id);
+  for (const [id, more] of [['A-B', { stereotypes: ['audited'] }], ['C-D', { stereotypes: ['a'], weight: 2 }], ['B-C', { stereotypes: ['audited'] }], ['A.t1', { stereotypes: ['audited'] }], ['D.t1', { note: 'n' }]]) {
+    const m = structuredClone(base), x = get(m, id); assert.ok(x, id); x.props = { ...x.props, ...more };
+    const t = write(m);
+    assert.deepEqual(lost(t), Object.keys(more).map(k => `${id}: property ${k}`), `${id} ${JSON.stringify(more)}`);
+    // the label itself is still written, and reads back to the same trigger
+    assert.deepEqual(get(read(t).model, id).props.trigger, x.props.trigger, id); }
+});

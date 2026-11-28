@@ -124,3 +124,31 @@ test('audit 78: validate() says a w over CARD_MAX is held only where a map draws
   // a version-1 model: every view a map
   assert.deepEqual(said({ nodes: [{ id: 'a', w: big, h: big }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }), [`nodes[0].w: w ${big} is over ${CARD_MAX} px: drawn as ${CARD_MAX}`]);
 });
+
+// audit 79 finding 0: audit 78 took the h warning off every map card, but a map card with a kind is drawn at its h (layoutPass
+// size()), held at CARD_MAX; only a card with no kind (a script card) is drawn 42 high whatever h says. Said exactly where drawn
+test('audit 79: validate() says an h over CARD_MAX is held where a map view draws it (a card with a kind, its own or a view\'s override), and nothing of a script card\'s or a typed card\'s h', async () => {
+  const { layout } = await import('../src/map/api.js');
+  const { validate } = await import('../src/map/validate.js');
+  const { CARD_MAX } = await import('../src/layout/layered.js');
+  await import('../src/map/typed.js'); await import('../src/uml/class.js');
+  const big = 2 * CARD_MAX, said = m => validate(m).filter(p => /\.h$/.test(p.path)).map(p => `${p.path}: ${p.message}`), msg = `h ${big} is over ${CARD_MAX} px: drawn as ${CARD_MAX}`;
+  const mk = (a, ov, sv = 1) => ({ schemaVersion: sv, nodes: [{ id: 'a', ...a }, { id: 'b', kind: 'service' }], edges: [{ id: 'e', from: 'a', to: 'b' }], views: [{ id: 'v', nodeIds: ['a', 'b'], ...(ov ? { nodeOverrides: { a: ov } } : {}) }] });
+  for (const sv of [1, 2]) for (const [a, ov, h, path] of [
+    [{ kind: 'service', h: big }, null, CARD_MAX, 'nodes[0].h'], [{ kind: 'database', h: 1e306 }, null, CARD_MAX, 'nodes[0].h'],
+    [{ kind: 'service' }, { h: big }, CARD_MAX, 'views[0].nodeOverrides.a.h'], [{}, { kind: 'person', h: big }, CARD_MAX, 'views[0].nodeOverrides.a.h'],
+    [{ h: big }, { kind: 'service' }, CARD_MAX, 'nodes[0].h'],
+    [{ h: big }, null, 42, null], [{ kind: 'nonsense', h: big }, null, 42, null], [{ kind: 'service', h: big }, { kind: 'script' }, 42, null], [{}, { h: big }, 42, null],
+    [{ kind: 'service', h: big }, { h: 300 }, 300, null], [{ kind: 'service', h: 500 }, null, 500, null]]) {
+    const m = mk(a, ov, sv), at = layout(m, 'v').nodes.find(n => n.id === 'a').h, w = said(m);
+    assert.equal(at, h, `v${sv} ${JSON.stringify([a, ov])}: drawn h`);
+    assert.deepEqual(w, path ? [`${path}: ${msg.replace(String(big), String(path.startsWith('nodes') ? a.h : ov.h))}`] : [], `v${sv} ${JSON.stringify([a, ov])}: warned where drawn`); }
+  // a typed card with a kind on a typed view only: its size is its type's, nothing said; on a map view too, said
+  const cls = { schemaVersion: 2, nodes: [{ id: 'a', type: 'uml.Class', kind: 'service', label: 'A', h: big }, { id: 'b', type: 'uml.Class', label: 'B' }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a', 'b'] }] };
+  assert.ok(layout(cls, 'v').nodes.find(n => n.id === 'a').h < CARD_MAX); assert.deepEqual(said(cls), []);
+  const both = structuredClone(cls); both.views.push({ id: 'm', diagram: 'map', nodeIds: ['a', 'b'] });
+  assert.equal(layout(both, 'm').nodes.find(n => n.id === 'a').h, CARD_MAX); assert.deepEqual(said(both), [`nodes[0].h: ${msg}`]);
+  // a card that only a view holds (views[i].nodes)
+  const local = { schemaVersion: 1, nodes: [{ id: 'b', kind: 'service' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'], nodes: [{ id: 'a', kind: 'service', h: big }] }] };
+  assert.deepEqual(said(local), [`views[0].nodes[0].h: ${msg}`]);
+});
