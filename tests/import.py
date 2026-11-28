@@ -945,7 +945,7 @@ with tempfile.TemporaryDirectory() as tmp:
         c = run("check", str(page)) if r.returncode == 0 else r
         rep = json.loads(c.stdout[c.stdout.find("{"):]) if c.returncode == 0 and "{" in c.stdout else {}
         ok(f"{name} · renders, and its layout check is clean", rep.get("checked") and not rep.get("problems") and not rep.get("errors"), rep or c.stderr[-1500:])
-    # arrange "flow" (layout-flow.md section 12 step 14, .evolve/decisions.md D13): opt-in with --arrange, on map views and the
+    # arrange "flow" (layout-flow.md section 12 step 14, section 13 question 2): opt-in with --arrange, on map views and the
     # typed views whose type reads the flow; a default import writes none, so its views lay out by rank as before
     for name, typed in (("tests/fixtures/integration.dsl", []), ("tests/import/checkout.mmd", []), ("tests/import/flowchart.mmd", ["--typed"]),
                         ("tests/import/classes.mmd", [])):
@@ -1477,4 +1477,52 @@ with tempfile.TemporaryDirectory() as tmp:
     said, m = typed(r, t / "vi.json")
     ok("a typed source read in Node (a classDiagram) keeps its letters under a locale that is no UTF-8",
        [n.get("label") for n in m["nodes"]] == ["Khách"] and "tên" in json.dumps(m, ensure_ascii=False), r.stdout + r.stderr)
+
+# fix79-py (audit 79 #8): a JSON integer of over 4,300 digits is valid JSON, but Python's int() refuses it, so a compose or
+# Kubernetes file holding one was "not valid JSON ... is it cut short?". It is out of range, as 1e400 is (audit 31), in
+# every reader: import (format told from the content, or given), load_json (render, diff) and the MCP server's messages
+with tempfile.TemporaryDirectory() as tmp:
+    t79, said = Path(tmp), []
+    huge, long_ = "9" * 5000, "1" + "0" * 309  # past int()'s 4,300 digits; 310 digits, under them but past a double
+    for name, text, fmt in (("c.json", '{"services": {"a": {"image": "x", "cpus": ' + huge + '}}}', "compose"),
+                            ("k.json", '[{"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "a"}, "n": -' + huge + '}]', "kubernetes"),
+                            ("l.json", '{"services": {"a": {"image": "x", "cpus": ' + long_ + '}}}', "compose")):
+        (t79 / name).write_text(text)
+        for given in ([], ["--format", fmt]):
+            r = run("import", str(t79 / name), "--out", str(t79 / "o.json"), *given)
+            said.append(r.returncode == 1 and f"is not {fmt} JSON (the number " in r.stderr and "is out of range): nothing written" in r.stderr
+                        and "cut short" not in r.stderr and "Traceback" not in r.stderr and not (t79 / "o.json").exists())
+    (t79 / "u.json").write_text('{"x": ' + huge + '}')  # JSON of no format it knows: said so, not "not valid JSON"
+    r = run("import", str(t79 / "u.json"), "--out", str(t79 / "o.json"))
+    said.append(r.returncode == 1 and "cannot tell the format" in r.stderr and "not valid JSON" not in r.stderr)
+    (t79 / "cut.json").write_text('{"services": {"a": ' + huge)  # cut short: still said so
+    r = run("import", str(t79 / "cut.json"), "--out", str(t79 / "o.json"))
+    said.append(r.returncode == 1 and "is not valid JSON" in r.stderr and "cut short" in r.stderr)
+    m = imp.loads('{"n": ' + "9" * 308 + ', "m": -' + "1" * 300 + '}')  # within a double: read as ever
+    said.append(m == {"n": int("9" * 308), "m": -int("1" * 300)})
+    errs = []
+    for text in ('{"n": ' + huge + '}', '[-' + huge + ']'):
+        for load in (imp.loads, u.load_json):
+            try:
+                load(text)
+                errs.append(None)
+            except ValueError as e:
+                errs.append(str(e))
+    said.append(all(e and "is out of range" in e and "digits" not in e for e in errs))
+    (t79 / "m.json").write_text('{"title": "t", "n": ' + huge + ', "nodes": [], "views": [{"id": "v"}]}')
+    r = run("render", str(t79 / "m.json"), "--out", str(t79 / "m.html"))
+    said.append(r.returncode == 1 and "is out of range" in r.stderr and "digits" not in r.stderr and not (t79 / "m.html").exists())
+    sys.path.insert(0, str(ROOT))
+    import umlimator_mcp as mcp79
+    try:  # read as JavaScript reads it (Infinity), as 1e400 is, and refused as that where a number must be finite
+        said.append(mcp79.parse('{"a": ' + huge + ', "b": -' + huge + ', "c": 7}') == {"a": float("inf"), "b": float("-inf"), "c": 7})
+    except ValueError:
+        said.append(False)
+    try:
+        mcp79.parse('{"a": ' + huge + '}', strict=True)
+        said.append(False)
+    except ValueError as e:
+        said.append("is out of range" in str(e))
+    ok("compose, kubernetes · an integer of over 4,300 digits (past int()'s limit) is out of range, as 1e400 is, in import, render and the MCP server, never \"not valid JSON ... cut short\" (audit 79)",
+       all(said), (said, errs))
 sys.exit(1 if failed else 0)

@@ -17,6 +17,7 @@ import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { tablesOf } from '../src/page/print.js';
+import { textW } from '../src/core/text.js';
 import '../src/sysml/parametric.js';
 
 const M19 = JSON.parse(readFileSync(new URL('sysml-targets.json', import.meta.url)))['19-parametric'];
@@ -82,12 +83,9 @@ test('a constraint block subject: its parameters on its frame, its constraint pr
   for (const direction of ['right', 'down']) {
     const d = withDir(NEST, direction); d.views.unshift(d.views.splice(1, 1)[0]); d.views[0].direction = direction;
     const g = layout(d, 'model'), F = g.families.find(f => f.id === 'range-model');
-    // down, the frame's parameters on its top side cross its header band with their lines inward: a gap of the composite
-    // geometry's subject box under a long SysML header, pinned here (the note's §9, as built); nothing else is found
-    const found = check(d, 'model'), head = found.filter(x => / header crossed by edge /.test(x.message));
-    assert.deepEqual(found.filter(x => !head.includes(x)), [], direction);
-    assert.ok(head.every(x => x.targets[1].ids.every(id => g.byId[d.edges.find(e => e.id === id).from].side === 'T')), direction);
-    assert.equal(head.length, direction === 'down' ? 2 : 0, direction);
+    // nothing is found, down too: the frame is laid out for its SysML header, so its parameters on its top sit right of it and
+    // their lines keep clear of it (audit 76; down, two lines crossed it)
+    assert.deepEqual(check(d, 'model'), [], direction);
     assert.deepEqual([F.shape, F.title, F.aria], ['sysml-frame', 'par [ConstraintBlock] RangeModel [Range model]', 'Parametric diagram of constraint block RangeModel: Range model']);
     for (const p of ['capacity', 'share', 'consumption', 'range']) { const n = g.byId['range-model.' + p]; assert.equal(n.owner, 'range-model'); assert.ok(onBorder(g, n), `${direction}: ${p} on the frame`); }
     assert.deepEqual(g.nodes.filter(n => n.shape === 'sysml-constraint').map(n => n.id), ['range-model.u', 'range-model.r']);
@@ -374,6 +372,29 @@ test('audit 23: a view\'s own binding (view.edges object) is drawn, named, descr
   assert.deepEqual(at(own), want.map(([r, p]) => [r, p.replace(k, `views[0].edges[${j}]`)]), 'the own line: said alike, at its own path');
 });
 
+// audit 76: the composite geometry laid the subject's box out for UML's title (the constraint block's name), the frame then drew
+// SysML's longer header over it: laid out down, or after one Alt + Up on a frame parameter, a parameter sat on the frame's top
+// under the header and its line ran down through it. The box is laid out for the header now: each parameter on the top sits right
+// of the drawn tag, and no line crosses the header, right and down, after an Alt + arrow on each frame parameter and value
+const tagEnd = f => f.x + textW(String(f.title), 11) + 14; // the pentagon tag as frameTag draws it (src/uml/frame.js)
+const clearOfHead = (g, f) => g.edges.filter(e => e.pts.some(([x, y], i) => i && (([a, b]) => Math.max(a, x) > f.x && Math.min(a, x) < tagEnd(f) && Math.max(b, y) > f.y + 1 && Math.min(b, y) < f.y + 26)(e.pts[i - 1]))).map(e => e.id);
+test('audit 76: a frame parameter on the frame\'s top sits right of the SysML header, and no line crosses the header, right and down, after any Alt + arrow', () => {
+  const E = JSON.parse(readFileSync(new URL('fixtures/sysml-parametric-frame.json', import.meta.url))), vid = 'delivery-frame';
+  let edits = 0;
+  for (const dir of ['right', 'down']) {
+    const m0 = structuredClone(E); m0.views.find(v => v.id === vid).direction = dir;
+    const v0 = m0.views.find(v => v.id === vid), g0 = layout(m0, vid);
+    const ms = [[m0, 'as shipped'], ...g0.nodes.filter(n => n.owner === 'delivery-range' || n.owner === 'delivery-range.usable' || n.owner === 'delivery-range.round').flatMap(n => [[-1, 0], [1, 0], [0, -1], [0, 1]].map(by => {
+      const r = T.edits.moveTo(m0, v0, n.id, { by, geo: g0 }), c = r && (Array.isArray(r) ? r : r.commands); return c && c.length ? [apply(m0, c), `${n.id} ${by}`] : null; }).filter(Boolean))];
+    for (const [m, what] of ms) { const g = layout(m, vid), F = g.families.find(f => f.id === 'delivery-range'), k = `${dir}, ${what}`; edits++;
+      assert.equal(F.title, 'par [ConstraintBlock] DeliveryRange [DeliveryRange, a constraint block as the frame]');
+      assert.deepEqual(check(m, vid).filter(p => / header crossed by /.test(p.message)).map(p => p.message), [], k);
+      assert.deepEqual(clearOfHead(g, F), [], k);
+      g.nodes.filter(n => n.owner === 'delivery-range' && n.side === 'T').forEach(n => assert.ok(n.x > tagEnd(F), `${k}: ${n.id} at ${n.x}, the tag ends at ${tagEnd(F)}`)); }
+  }
+  assert.ok(edits > 20, String(edits));
+});
+
 test('audit 25: a view whose parameter names move inside the frame keeps the layout\'s margin round it, as one where none moves', () => {
   const margin = (m, vid, dir) => { if (dir) { m = structuredClone(m); m.views.find(x => x.id === vid).direction = dir; }
     const g = layout(m, vid), F = g.families[0], B = g.bounds; return [F.x - B.x, F.y - B.y, B.x + B.w - F.x - F.w, B.y + B.h - F.y - F.h]; };
@@ -441,4 +462,17 @@ test('the subject\'s row lists an unnamed typed property as drawn, ": RangeEq", 
     assert.equal(T.rows(bare, bare.views[0], 'bike')[0], 'bike.energy', what);
   }
   assert.deepEqual(T.rows(base, base.views[0], 'bike'), ['energy : Real', 'range : Real', 'eq : RangeEq']);
+});
+
+// audit 78: a constraint block with parameters and no constraint property (its frame a card): a parameter with no line moved to
+// the frame's top by Alt + Up sat on the SysML tag. It sits right of it now, the frame growing for it, right and down
+test('audit 78: a parameter with no line on the frame\'s top sits right of the SysML header, right and down', () => {
+  for (const dir of ['right', 'down']) for (const n of [1, 2]) {
+    const ps = ['d', 'e', 'f'].slice(0, n + 1).map(l => ({ id: `eq.${l}`, type: 'sysml.ConstraintParameter', label: l, props: { valueType: 'Real' } }));
+    let m = { schemaVersion: 2, nodes: [{ id: 'eq', type: 'sysml.ConstraintBlock', label: 'Range', members: ps }], views: [{ id: 'v', diagram: 'sysml.parametric', title: 'Range equation', subject: 'eq', nodeIds: ['eq'], direction: dir }] };
+    for (const p of ps.slice(0, n)) { const r = T.edits.moveTo(m, m.views[0], p.id, { by: [0, -1], geo: layout(m, 'v') }); m = apply(m, Array.isArray(r) ? r : r.commands); }
+    const g = layout(m, 'v'), F = g.families.find(f => f.shape === 'sysml-frame'), top = g.nodes.filter(x => x.owner === 'eq' && x.side === 'T'), k = `${dir}, ${n}`;
+    assert.equal(top.length, n, k);
+    top.forEach(x => { assert.ok(x.x > tagEnd(F), `${k}: ${x.id} at ${x.x}, the tag ends at ${tagEnd(F)}`); assert.ok(x.x + x.w <= F.x + F.w, `${k}: ${x.id} past the frame`); });
+    assert.deepEqual(check(m, 'v'), [], k); }
 });

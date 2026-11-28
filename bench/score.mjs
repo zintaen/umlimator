@@ -12,34 +12,26 @@
 //   node bench/score.mjs --corpus edits                   # the edit corpus (bench/edits/edits.json): each pair laid out
 //                                                         # against its base model (stableFrom), with moved; its expect
 //                                                         # file is bench/score-expected-edits.json
-//   node bench/score.mjs --corpus heldout [--week 2026-W48]   # the held-out corpus, built by bench/gen.py from the seed in
-//                                                         # LAYOUT_HELDOUT_SEED into a temporary folder: totals only
-//   node bench/score.mjs --out <file>                     # also write the run's totals (and, but for heldout, its views)
+//   node bench/score.mjs --out <file>                     # also write the run's totals and views
 //
 // `python3 bench/bench.py --score ...` runs this. Time is a gate, never a term of the score: a view of m50 over 1000 ms or a
 // C4 example over 1500 ms (median), or the corpus over 1.10 times the base lib's time measured in the same run, fails; with a
 // base lib in the run, an over-budget view fails only when it is also over 1.10 times its base time (CI runners differ in speed).
 // The score itself is a function of the geometry only: two runs that lay a view out differently fail the run.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolve, join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import { viewMetrics, scoreView, moved } from '../src/layout/score.js';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2), flag = k => args.includes(k), opt = (k, d) => { const i = args.indexOf(k); return i >= 0 && i + 1 < args.length ? args[i + 1] : d; };
 const fail = msg => { console.error(msg); process.exit(2); };
-const known = new Set(['--corpus', '--views', '--runs', '--lib', '--base-lib', '--expect', '--weights', '--save', '--write-expected', '--out', '--week', '--edits']);
+const known = new Set(['--corpus', '--views', '--runs', '--lib', '--base-lib', '--expect', '--weights', '--save', '--write-expected', '--out', '--edits']);
 for (let i = 0; i < args.length; i++) { if (!known.has(args[i])) fail(`score.mjs: unknown argument ${args[i]}`); if (!['--save', '--write-expected'].includes(args[i])) i++; }
 
 const corpus = opt('--corpus', 'fixed');
-if (!['fixed', 'edits', 'heldout'].includes(corpus)) fail(`score.mjs: --corpus is fixed, edits or heldout, not ${corpus}`);
-// the held-out corpus is read by no one (section 4.3): no view list, no expect file, nothing saved but totals
-const secret = corpus === 'heldout';
-if (secret && ['--views', '--expect', '--save', '--write-expected'].some(flag)) fail('score.mjs: the heldout corpus reports totals only: no --views, --expect, --save or --write-expected');
-if (secret && !process.env.LAYOUT_HELDOUT_SEED) fail('score.mjs: the heldout corpus needs its seed in LAYOUT_HELDOUT_SEED (a secret only CI holds)');
-if (opt('--week') && !/^\d{4}-W\d{2}$/.test(opt('--week'))) fail('score.mjs: --week is YYYY-Www');
+if (!['fixed', 'edits'].includes(corpus)) fail(`score.mjs: --corpus is fixed or edits, not ${corpus}`);
 const runs = Math.max(1, Number(opt('--runs', 5)) | 0);
 const weights = JSON.parse(readFileSync(resolve(ROOT, opt('--weights', 'bench/score-weights.json')), 'utf8'));
 const lib = await import(pathToFileURL(resolve(opt('--lib', resolve(ROOT, 'lib/umlimator-all.js')))).href);
@@ -48,20 +40,9 @@ const baseLib = opt('--base-lib') ? await import(pathToFileURL(resolve(opt('--ba
 // the fixed corpus (section 4.3): bench/models/*.json as b10/overview, every examples/*.json view as examples/<file>/<view>,
 // the typed fixtures tests/*-minimal.json and tests/*-stress.json as tests/<file>/<view>
 const json = dir => readdirSync(resolve(ROOT, dir)).filter(f => f.endsWith('.json')).sort();
-let files = [...json('bench/models').map(f => ['bench/models/' + f, f.slice(0, -5)]),
+const files = [...json('bench/models').map(f => ['bench/models/' + f, f.slice(0, -5)]),
   ...json('examples').map(f => ['examples/' + f, 'examples/' + f.slice(0, -5)]),
   ...json('tests').filter(f => /-(minimal|stress)\.json$/.test(f)).map(f => ['tests/' + f, 'tests/' + f.slice(0, -5)])];
-// the ISO week of a date, YYYY-Www: the held-out seed is hashed with it, so each week's maps are new
-const isoWeek = d => { const t = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())), day = t.getUTCDay() || 7;
-  t.setUTCDate(t.getUTCDate() + 4 - day); const y = t.getUTCFullYear(), w = Math.ceil(((t - Date.UTC(y, 0, 1)) / 864e5 + 1) / 7); return `${y}-W${String(w).padStart(2, '0')}`; };
-let tmpDir = null;
-if (secret) { // built by bench/gen.py into a temporary folder, the seed passed in the environment only, removed at exit
-  tmpDir = mkdtempSync(join(tmpdir(), 'umlimator-heldout-'));
-  process.on('exit', () => { try { rmSync(tmpDir, { recursive: true, force: true }); } catch {} });
-  const r = spawnSync('python3', ['-I', resolve(ROOT, 'bench/gen.py'), '--heldout', '--week', opt('--week', isoWeek(new Date())), '--out', tmpDir], { encoding: 'utf8', env: process.env });
-  if (r.status !== 0) fail(`score.mjs: bench/gen.py --heldout failed (exit ${r.status})`);
-  files = readdirSync(tmpDir).filter(f => f.endsWith('.json')).sort().map(f => [join(tmpDir, f), 'heldout/' + f.slice(0, -5)]);
-}
 const edits = corpus === 'edits' ? JSON.parse(readFileSync(resolve(ROOT, opt('--edits', 'bench/edits/edits.json')), 'utf8')).pairs : null;
 const want = (opt('--views', '') || '').split(',').filter(Boolean);
 const picked = key => !want.length || want.some(w => key === w || key.startsWith(w + '/'));
@@ -89,11 +70,10 @@ function editPair(L, p) {
 const results = {}, base = {}, problems = [];
 const cols = ['hard', 'cross', 'through', 'labels', 'straight', 'reverse', ...(edits ? ['moved'] : [])];
 const show = v => v == null ? '-' : String(v);
-const row = (key, r, b) => { if (!secret) console.log(`${key.padEnd(52)} ${String(r.nodes).padStart(3)} ${String(r.edges).padStart(4)} ${cols.map(c => show(r[c]).padStart(6)).join('')} ${r.score.toFixed(2).padStart(10)} ${r.ms.toFixed(1).padStart(8)}`
+const row = (key, r, b) => { console.log(`${key.padEnd(52)} ${String(r.nodes).padStart(3)} ${String(r.edges).padStart(4)} ${cols.map(c => show(r[c]).padStart(6)).join('')} ${r.score.toFixed(2).padStart(10)} ${r.ms.toFixed(1).padStart(8)}`
   + (b ? `   base ${b.score.toFixed(2)} ${b.ms.toFixed(1)} ms` : '')); };
-// a problem of the held-out corpus is counted, never named: its views are read by no one (section 4.3)
-let hidden = 0; const problem = msg => { if (secret) hidden++; else problems.push(msg); };
-if (!secret) console.log(`${'view'.padEnd(52)} ${'n'.padStart(3)} ${'e'.padStart(4)} ${cols.map(c => c.slice(0, 5).padStart(6)).join('')} ${'score'.padStart(10)} ${'ms'.padStart(8)}`);
+const problem = msg => problems.push(msg);
+console.log(`${'view'.padEnd(52)} ${'n'.padStart(3)} ${'e'.padStart(4)} ${cols.map(c => c.slice(0, 5).padStart(6)).join('')} ${'score'.padStart(10)} ${'ms'.padStart(8)}`);
 if (edits) for (const p of edits) {
   const key = 'edits/' + p.id; if (!picked(key) && !picked(p.id)) continue;
   let a, b = null;
@@ -164,11 +144,9 @@ if (baseLib) {
   console.log(`base: score ${was.toFixed(2)}, hard ${vsBase.hard}; time: ${ratio.toFixed(3)} times the base`);
   if (ratio > 1.10) problems.push(`the corpus takes ${ratio.toFixed(3)} times the base's time (over 1.10)`);
 }
-if (hidden) problems.push(`${hidden} held-out ${hidden === 1 ? 'view fails' : 'views fail'} a rule (not named: the held-out maps are read by no one)`);
 
 const commit = () => { try { return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(); } catch { return 'unknown'; } };
 const strip = r => Object.fromEntries(['hard', ...cols.slice(1), 'score'].map(k => [k, r[k]]));
-if (secret && opt('--out') && resolve(opt('--out')).startsWith(ROOT)) fail('score.mjs: the held-out totals are written outside the repository');
 if (flag('--save')) {
   const dir = resolve(ROOT, 'bench/results'); if (!existsSync(dir)) mkdirSync(dir);
   const out = resolve(dir, `score-${new Date().toISOString().slice(0, 10)}-${commit()}.json`);
@@ -181,7 +159,7 @@ if (flag('--write-expected')) {
   writeFileSync(resolve(ROOT, file), JSON.stringify({ commit: commit(), corpus, total: { views: total.views, score: total.score }, views: Object.fromEntries(keys.map(k => [k, strip(results[k])])) }, null, 1) + '\n');
   console.log('wrote ' + file);
 }
-// --out: what the tuning loop reads (tools/evolve/tune-loop.mjs); the held-out corpus gives its totals only
+// --out: the run's totals and views as JSON, for a script to read
 if (opt('--out')) writeFileSync(resolve(opt('--out')), JSON.stringify({ corpus, runs, total, ...(vsBase ? { base: vsBase } : {}), ...(targets ? { targets } : {}),
-  problems: problems.length, ...(secret ? {} : { views: Object.fromEntries(keys.map(k => [k, strip(results[k])])) }) }, null, 1) + '\n');
+  problems: problems.length, views: Object.fromEntries(keys.map(k => [k, strip(results[k])])) }, null, 1) + '\n');
 if (problems.length) { console.log('FAILED\n  ' + problems.join('\n  ')); process.exit(1); }

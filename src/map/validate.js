@@ -3,7 +3,7 @@ import { TYPED, diagramOf, drawnKind } from '../core/registry.js';
 import { XML_BAD } from '../core/text.js';
 import { held } from '../core/warn.js';
 import { SHAPE_NAMES, shapeOf } from '../draw/shapes.js';
-import { mainFlow } from '../layout/layered.js';
+import { CARD_MAX, mainFlow } from '../layout/layered.js';
 import { boxHolds, mapContext } from './context.js';
 import { ALIAS, KIND, MAPK, hasKey, kindOf } from './kinds.js';
 
@@ -110,7 +110,7 @@ export function validate(model) {
   const ids = new Set(), vids = new Set(), lineIds = new Set();
   // schema version 2: typed lines and typed views are the typed core's to check (src/core/model.js), the rest is a map's
   const typed = m.schemaVersion === 2, typedView = v => typed && v.diagram != null && v.diagram !== 'map';
-  const card = (n, at) => {
+  const card = (n, at, onMap, hDrawn) => {
     if (!n || typeof n.id !== 'string' || !n.id) return err(at + '.id', 'a card needs an id');
     if (ids.has(n.id)) err(at + '.id', `card id "${n.id}" is used twice`); ids.add(n.id);
     const k = String(n.kind ?? '').toLowerCase();
@@ -120,17 +120,29 @@ export function validate(model) {
     ['when', 'what', 'how', 'origin', 'author', 'note'].forEach(k => { if (n[k] != null && typeof n[k] !== 'string') warn(`${at}.${k}`, `${k} is text: drawn as written`); });
     if (n.source != null && !(typeof n.source === 'string' || Array.isArray(n.source) && n.source.every(s => typeof s === 'string'))) warn(at + '.source', 'source is a path or a list of paths: what is not text is ignored');
     list(n, at, 'verbs');
-    shapeIs(n, at);
+    shapeIs(n, at); if (onMap) bigW(n, at); if (hDrawn) bigW(n, at, 'h');
   };
-  const shapeIs = (n, at) => { if (n && n.shape != null && !SHAPE_NAMES.includes(String(n.shape).toLowerCase())) warn(at + '.shape', `unknown shape "${n.shape}": drawn by its kind (the shapes: ${SHAPE_NAMES.join(', ')})`); };
+  const shapeIs = (n, at) => { if (n && n.shape != null && !SHAPE_NAMES.includes(String(n.shape).toLowerCase())) warn(at + '.shape', `unknown shape "${n.shape}": drawn by its kind (the shapes: ${SHAPE_NAMES.join(', ')})`);
+  };
+  // a w or h over CARD_MAX is drawn at CARD_MAX (layered.js layoutPass, audit 77: w 1e306 threw in layout()): said only where it is
+  // drawn, a map card's w (its own, or a map view's override) and its h where a map view draws it, a card with a kind: a card with
+  // none (a script card) is drawn 42 high whatever its h says (layoutPass), a typed card's size is its type's (audits 78, 79)
+  const bigW = (n, at, k = 'w') => { if (n && Number.isFinite(n[k]) && n[k] > CARD_MAX) warn(`${at}.${k}`, `${k} ${n[k]} is over ${CARD_MAX} px: drawn as ${CARD_MAX}`); };
+  const own = (o, k) => !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k), ovOf = (v, id) => (v.nodeOverrides && typeof v.nodeOverrides === 'object' && own(v.nodeOverrides, id) ? v.nodeOverrides[id] : null);
+  // a card is drawn with its view's override over it (context.js nodeIn): its kind there, and whose h
+  const sized = (n, o) => !!n && typeof n === 'object' && kindOf((own(o, 'kind') ? o : n).kind, true) !== 'm-script';
+  const mapViews = views.filter(v => !typedView(v)), onMap = new Set(mapViews.flatMap(v => arr(v.nodeIds))), viewsOf = new Map(), cardById = new Map();
+  mapViews.forEach(v => new Set(arr(v.nodeIds)).forEach(id => { if (!viewsOf.has(id)) viewsOf.set(id, []); viewsOf.get(id).push(v); }));
+  arr(m.nodes).forEach(n => { if (n && typeof n === 'object' && !cardById.has(n.id)) cardById.set(n.id, n); });
+  const hOn = (n, vs) => vs.some(v => { const o = ovOf(v, n.id); return !own(o, 'h') && sized(n, o); });
   // a field that must be a list and is not: drawn as if missing (a view's cards: none)
   // a view's edges that is not a list is read as none named: every line between its cards drawn, not the ones it names (audit 65)
   const list = (x, at, k, box) => { if (x[k] != null && !Array.isArray(x[k])) (k == 'nodeIds' || k == 'edges' ? err : warn)(`${at}.${k}`, `${k} is a list: ${k == 'edges' ? 'read as not given, so the view draws the lines between its cards' : k != 'nodeIds' ? 'ignored' : box ? 'the box holds no cards' : 'the view draws no cards'}`); };
   const gone = (x, at) => { if (x && x.shapes !== undefined) warn(at + 'shapes', 'shapes is no longer read: maps draw in one style'); }; // the box/c4/uml choice, removed in 0.21.0
   gone(m, '');
   if (m.meta && m.meta.root != null && typeof m.meta.root !== 'string') warn('meta.root', 'meta.root is a path: drawn as written');
-  arr(m.nodes).forEach((n, i) => card(n, `nodes[${i}]`));
-  views.forEach((v, i) => arr(v.nodes).forEach((n, j) => card(n, `views[${i}].nodes[${j}]`)));
+  arr(m.nodes).forEach((n, i) => card(n, `nodes[${i}]`, !!n && onMap.has(n.id), !!n && onMap.has(n.id) && hOn(n, viewsOf.get(n.id) || [])));
+  views.forEach((v, i) => arr(v.nodes).forEach((n, j) => card(n, `views[${i}].nodes[${j}]`, !typedView(v), !typedView(v) && !!n && hOn(n, [v]))));
   views.forEach((v, i) => { if (typeof v.id !== 'string' || !v.id) err(`views[${i}].id`, 'a view needs an id'); else if (vids.has(v.id)) err(`views[${i}].id`, `view id "${v.id}" is used twice`); else vids.add(v.id);
     const t = labelProblem(v, `views[${i}]`, 'title'); if (t) out.push(t); // a title that is not text, as a card's label (audit 31)
     // its caption, description and note are drawn too: the About box, the PDF's contents and page header, a walkthrough's note (audit 39)
@@ -179,7 +191,9 @@ export function validate(model) {
     const at = `views[${i}]`, mine = new Set(), boxes = Object.create(null), home = Object.create(null), full = new Set(); // no prototype: a box or card named toString is no box (M3, audit 8)
     if (v.parent != null && !vids.has(v.parent) && !ids.has(v.parent)) err(at + '.parent', `parent "${v.parent}" is not a view`);
     arr(v.nodeIds).forEach((id, j) => { if (!ids.has(id)) err(`${at}.nodeIds[${j}]`, `"${id}" is not a card`); else if (mine.has(id)) warn(`${at}.nodeIds[${j}]`, `"${id}" is listed twice: drawn twice`); mine.add(id); });
-    Object.entries(v.nodeOverrides || {}).forEach(([id, o]) => { if (!ids.has(id)) err(`${at}.nodeOverrides.${id}`, `"${id}" is not a card`); later(o, `${at}.nodeOverrides.${id}`); shapeIs(o, `${at}.nodeOverrides.${id}`);
+    const local = new Map(arr(v.nodes).filter(n => n && typeof n === 'object').map(n => [n.id, n]));
+    Object.entries(v.nodeOverrides || {}).forEach(([id, o]) => { if (!ids.has(id)) err(`${at}.nodeOverrides.${id}`, `"${id}" is not a card`); later(o, `${at}.nodeOverrides.${id}`); shapeIs(o, `${at}.nodeOverrides.${id}`); bigW(o, `${at}.nodeOverrides.${id}`);
+      if (sized(local.get(id) || cardById.get(id) || {}, o)) bigW(o, `${at}.nodeOverrides.${id}`, 'h');
       const l = labelProblem(o, `${at}.nodeOverrides.${id}`); if (l) out.push(l); }); // its label is the card's here (audit 31)
     arr(v.nodes).forEach((n, j) => later(n, `${at}.nodes[${j}]`));
     ['stepIds', 'tour'].forEach(k => arr(v[k]).forEach((id, j) => { if (!mine.has(id)) err(`${at}.${k}[${j}]`, `"${id}" is not one of the view's cards`); }));

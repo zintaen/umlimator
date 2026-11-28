@@ -1,26 +1,38 @@
 // The layout's tuning constants (src/layout/tune.js, docs/diagrams/notes/layout-flow.md section 9.1): each is pinned, so a
-// change to one shows here; and the code reads each from tune.js, not from a literal of its own. The values the weekly loop
-// may change (tools/evolve/tune-loop.mjs RANGES) are pinned in bench/tune-pins.json, which the loop moves in the same commit
-// as the value (section 9.4); the others are pinned below, to the values the code had before they moved to tune.js.
+// change to one shows here; and the code reads each from tune.js, not from a literal of its own. Some are pinned in
+// bench/tune-pins.json (tests/stable-layout.test.mjs reads STABLE_SLACK there too), the others below in FIXED, to the
+// values the code had before they moved to tune.js; every value is pinned in exactly one of the two.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as T from '../src/layout/tune.js';
-import { RANGES, flatten, outOfRange, pinsText } from '../tools/evolve/tune-loop.mjs';
 
 const read = p => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
 const PINS = JSON.parse(read('bench/tune-pins.json'));
 
+// every value by path: NAME, or NAME.key for an object of numbers
+const flatten = values => {
+  const out = {};
+  for (const [k, v] of Object.entries(values)) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(x => typeof x === 'number')) for (const [j, x] of Object.entries(v)) out[`${k}.${j}`] = x;
+    else out[k] = v;
+  }
+  return out;
+};
+// the pins file's text: one value a line, so moving a pin changes one line
+const pinsText = pins => '{\n "note": ' + JSON.stringify(pins.note) + ',\n "values": {\n'
+  + Object.keys(pins.values).map(k => `  ${JSON.stringify(k)}: ${JSON.stringify(pins.values[k]).replace(/,/g, ', ')}`).join(',\n') + '\n }\n}\n';
+
 const NAMES = ['BARY_SWEEPS', 'ROW_SWEEPS', 'FLOW_MIN', 'FLOW_CAP', 'FLOW_WAYS', 'FAN_IN', 'FAN_TRIES', 'CROSS_CAP', 'OUTSIDE_TRIES', 'SCORE_WEIGHTS', 'LABEL_PASSES', 'BRANCH_BALANCE', 'STABLE_SLACK', 'STABLE_WEIGHTS', 'SNAKE_AT', 'SNAKE_SLACK'];
 const WEIGHTS = ['issue', 'cross', 'dropped', 'lengthPer', 'corner', 'areaPer'];
-// the values the loop may not change
+// the values pinned here rather than in bench/tune-pins.json
 const FIXED = {
   FLOW_MIN: 3,
   FLOW_WAYS: [{}, { pull: true }, { packed: true }, { pull: true, packed: true }],
   LABEL_PASSES: { map: [0, 1, 2], typed: [0], mapLate: [4, 3], late: [0, 4, 3, 5, 1, 2] },
   'SCORE_WEIGHTS.issue': 1000,
   'SCORE_WEIGHTS.areaPer': 4e5,
-  // the stability guard's weights are section 4.1's (bench/score-weights.json), which the loop may not change
+  // the stability guard's weights are section 4.1's (bench/score-weights.json)
   ...Object.fromEntries(Object.entries({ hard: 1000, cross: 100, through: 100, labels: 60, reverse: 40, straight: 30, moved: 200, length: 1 / 15, points: 12, area: 1 / 4e5 }).map(([k, v]) => ['STABLE_WEIGHTS.' + k, v])),
 };
 
@@ -32,11 +44,9 @@ test('tune.js exports exactly the named constants, with the pinned values', () =
   for (const [path, value] of Object.entries(pinned)) assert.deepEqual(flat[path], value, path);
 });
 
-test('bench/tune-pins.json pins exactly the values the loop may change, each inside its declared range, and no fixed one', () => {
-  assert.deepEqual(Object.keys(PINS.values).sort(), Object.keys(RANGES).sort(), 'one pin for each range of tools/evolve/tune-loop.mjs');
-  for (const [path, value] of Object.entries(PINS.values)) assert.equal(outOfRange(path, value), null, path);
-  for (const path of Object.keys(FIXED)) assert.ok(!(path in RANGES), path + ' is fixed');
-  assert.equal(read('bench/tune-pins.json'), pinsText(PINS), 'one value a line, as the loop writes it');
+test('bench/tune-pins.json and FIXED pin each value once, and the pins file is one value a line', () => {
+  for (const path of Object.keys(FIXED)) assert.ok(!(path in PINS.values), path + ' is pinned in FIXED only');
+  assert.equal(read('bench/tune-pins.json'), pinsText(PINS), 'one value a line');
 });
 
 test('tune.js\'s lists and weights are frozen, so no caller changes them for the next layout', () => {

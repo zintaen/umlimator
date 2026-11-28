@@ -1,7 +1,7 @@
 import { TYPED } from '../core/registry.js';
-import { warn } from '../core/warn.js';
-import { MAIN_SIDE, NW, OWN_ROUTE, PLAIN, SPAN, TURNS, labelW, layoutGraph } from '../layout/layered.js';
-import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
+import { held, warn } from '../core/warn.js';
+import { FAR, FAR_78, MAIN_SIDE, NW, OWN_ROUTE, PLAIN, SPAN, TURNS, labelW, layoutGraph } from '../layout/layered.js';
+import { SHUT_BOXES, boxThroughIssues, leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
 
 /* A typed view's layout (work package 1.4): layoutGraph's plain layout with what a typed view needs, none of it on a map.
    The parts of layoutPass only a typed view takes are here too (TYPED, registry.js); only lib/umlimator-all.js holds this
@@ -12,7 +12,7 @@ import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout
 
 // what moves a typed view's geometry: every field of the view layoutGraph reads but VIEW_PAINT (a test holds the two lists to
 // layered.js), and these of a node and a line. Anything else (a colour, a `props` field) only repaints
-const VIEW_GEO = ['abs', 'authors', 'blocks', 'containers', 'direction', 'drawn', 'fan', 'flipped', 'gap', 'groups', 'hub', 'intake', 'labelGaps', 'laneGap', 'lanes', 'mainSteps', 'nest', 'nodeH', 'noSwap', 'quick', 'repair', 'reroute', 'rgap', 'shutBoxes', 'sideSwap', 'turned', 'typed'];
+const VIEW_GEO = ['abs', 'authors', 'blocks', 'containers', 'direction', 'drawn', 'fan', 'flipped', 'gap', 'groups', 'hub', 'intake', 'labelGaps', 'laneGap', 'lanes', 'mainSteps', 'nest', 'nodeH', 'noFar', 'noSwap', 'quick', 'repair', 'reroute', 'rgap', 'shutBoxes', 'sideSwap', 'turned', 'typed'];
 const VIEW_PAINT = ['tour', 'subAndChips'], NODE_GEO = ['id', 'col', 'row', 'w', 'h', 'ax', 'ay'], EDGE_GEO = ['id', 'from', 'to', 'label', 'step', 'fromSide', 'toSide', 'back', 'fixed', 'sublabel', 'cut', 'fromPort', 'toPort', 'inner', 'portRank', 'portMin'];
 const geometryKey = dg => JSON.stringify([VIEW_GEO.map(k => dg[k]), (dg.nodes || []).map(n => NODE_GEO.map(k => n[k])), (dg.edges || []).map(e => EDGE_GEO.map(k => e[k]))]);
 
@@ -51,9 +51,12 @@ function layoutTyped(dg0, memo) {
       return m || d || w ? { ...e, ...(m && { mainLine: true }), ...(d && { dep: true }), ...(w && { dir: w }) } : e; }) } : dg0;
   const key = memo && geometryKey(dg);
   if (memo && memo.key === key) { const g = repaint(memo.g, memo.dg, dg); memo.dg = dg; return g; }
-  const t = { ...dg, typed: true, noSwap: !!(memo && memo.noSwap) }, lay = u => { const g = dg.direction === 'down'
+  // each layout tried keeps its warnings back (held), and only the one kept says them, at the end: a try dropped for another
+  // (FAR's above all, run on every small view with a crossing) named a line through a card the view drawn has not (audit 79)
+  const said0 = new WeakMap();
+  const t = { ...dg, typed: true, noSwap: !!(memo && memo.noSwap) }, lay = u => { const [g, w] = held(() => { const g = dg.direction === 'down'
     ? transpose(layoutGraph({ ...u, turned: true, nodes: (dg.nodes || []).map(n => ({ ...n, w: n.h || dg.nodeH || 64, h: n.w || NW })) }, false))
-    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; };
+    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; }); said0.set(g, w); return g; };
   // a layout that took audit 38's ways (nesting the lines between one pair, a box grown for them, a route that meets its end's
   // stub from the side) and that check() still has more than crossings to say of: the view is laid out as before them too, and
   // the one with fewer such issues kept (then fewer in all), so none is drawn worse than it was
@@ -91,10 +94,24 @@ function layoutTyped(dg0, memo) {
   // main cards centred on their row (an arranged view's, memo.flow) are laid out top-aligned too, and that kept when check()
   // has less to say of it: a centred event can push a line into a crossing (tests/bpmn-stress.json's edge cases)
   if (F && (t.nodes || []).some(n => n.mainCard)) { const u = { ...t, nodes: t.nodes.map(n => (n.mainCard ? { ...n, mainCard: false } : n)) }, [h, ht] = best(u); if (less(said(h), said(g))) { g = h; tried = ht; u0 = u; } }
+  // a small layout (g.far: up to 30 cards) with crossings is laid out with FAR too (layoutPass: lines round a card go over or
+  // under by turns, ports slide towards their far ends, audit 78), and that kept when check() finds fewer crossings and no more
+  // other problems; on a view whose type runs the box pass (SHUT_BOXES: the class view's packages), no more lines through a box
+  // that holds neither of their ends either, which the layout score weighs as crossings (D17): audit 74's class view laid out
+  // down took FAR's two fewer crossings for a second line through a package
+  const boxed = h => (h[SHUT_BOXES] ? boxThroughIssues(seen(h), '').length : 0);
+  // (one that still has crossings laid out once more with FAR as audit 78 left it, and the better of the two tried: audit 79's
+  // ways gave returns and lines to two linked states their way in most views, and in some of the rest drew a crossing more)
+  const fewer = (b, a, h, g) => b[0] < a[0] && b[1] <= a[1] && boxed(h) <= boxed(g);
+  if (g.far && !dg.noFar) { const a = told(g); if (a[0]) { let u = { ...u0, [FAR]: true }, [h, ht] = best(u), b = told(h);
+    if (b[0]) { const v = { ...u, [FAR_78]: true }, [h2, ht2] = best(v), b2 = told(h2); if (fewer(b2, b, h2, h)) { h = h2; ht = ht2; b = b2; u = v; } }
+    if (fewer(b, a, h, g)) { g = h; tried = ht; u0 = u; } } }
   // a layout that kept a side swap (dg.sideSwap, layoutPass) is laid out without them too, and the swap kept only where check()
   // says no more of it, crossings or other (audit 71: a do-while loop among 25 other cards, laid out down, kept a swap that its
   // two lines judged better and the finished view drew one crossing more)
   if (g.side && t.sideSwap) { const a = told(g), [h, ht] = best({ ...u0, sideSwap: false }), b = told(h); if (a[0] > b[0] || a[1] > b[1]) { g = h; tried = ht; } }
+  (said0.get(g) || []).forEach(warn);
+  delete g.far; // the layout's own note (layoutPass) that FAR may be tried: not part of the geometry, which is as before audit 78
   if (memo) Object.assign(memo, { key, g, dg, runs: (memo.runs || 0) + 1, rr: !!g.rr && !tried });
   return g;
 }
@@ -171,6 +188,10 @@ function unhook(g, stub) {
    - a box's head: px of header room over stage 2's 24, on the side its title is on (the top; laid out down, the left, which
      becomes the top): a second line of title, a keyword above the name (the deployment type's, decision of 13 Nov 2026);
      its two lines go in the box's kw and name, and its title (both lines) is measured at their 12 px (layered.js headW)
+   - a box's fit: the text the box grows to hold where it is not its title (a type that draws a longer header than the box need
+     hold, cut to it: SysML's frame, audit 76); the lines keep clear of the title as drawn, its ports on the title's side are
+     centred past the fit as before unless that puts them under the title, and the box grows for ports on its title's side
+     (layered.js headPorts) so they sit past the title
    - a view's labelGaps: true lays the view out once more where a line's label found no spot, was cut short or sits on a box's
      border, with the column gap it needs widened by the label's width (a map's labelRoom, layered.js; column gaps only, as a
      typed view's rows are of mixed height; laid out down, the picture's row gaps, by the label's height, so fewer labels
@@ -230,14 +251,20 @@ function spreadPorts({ n, side, ends }, turned, placed, plain) {
   (plain ? was : now).forEach(({ g, faces }, j) => { g.faces = faces; groups[j] = g; });
   groups.forEach(g => { g.need = g.port == null ? 2 : 2 + Math.max(...g.faces.map(f => pitch(f) * f.length));
     g.L = g.port == null ? 2 : Math.max(g.need, ...g.ends.map(least)); });
-  let lo = a0 + 8, hi = a0 + len - 8;
+  let lo = a0 + 8, hi = a0 + len - 8, lo0 = lo;
   if (n.box) { const across = turned ? !v : v; // as layoutPass spreads a box's ends: below the title on a side, off the title and corners elsewhere
-    lo = across ? a0 + 40 : Math.max(a0 + 20, turned && side === 'L' ? n.y + n.hd + 16 : -Infinity, ...(side === 'T' ? n.decoT : []).map(([x, w]) => x + w + 8));
-    hi = a0 + len - (across ? 16 : 20); }
-  const sum = groups.reduce((a, g) => a + g.L, 0), k = groups.length - 1, gap = k ? Math.max(4, Math.min(8, (hi - lo - sum) / k)) : 0;
+    const past = (hd, deco) => (across ? a0 + 40 : Math.max(a0 + 20, turned && side === 'L' ? n.y + hd + 16 : -Infinity, ...(side === 'T' ? deco : []).map(([x, w]) => x + w + 8)));
+    lo = past(n.hd, n.decoT); lo0 = n.decoFit ? past(n.hdFit, n.decoFit) : lo;
+    // the side across from the title, of a box grown past its far end for its ports on its title's side: its ports centred on
+    // the side as it was, in line with what the box holds (audit 76)
+    hi = a0 + len - (across ? 16 : 20) - (n.grew > 0 && side === (turned ? 'R' : 'B') ? n.grew : 0); }
+  // a box with a fit (layoutPass's boxEnd): its ports centred past the title it was sized for, as before, unless that puts them
+  // under the title as drawn; then past that (audit 76)
+  const sum = groups.reduce((a, g) => a + g.L, 0), k = groups.length - 1, spread = a => (k ? Math.max(4, Math.min(8, (hi - a - sum) / k)) : 0);
+  let gap = spread(lo0), s = (lo0 + hi - sum - gap * k) / 2;
+  if (s < lo) { gap = spread(lo); s = (lo + hi - sum - gap * k) / 2; }
   if (sum + gap * k > (n.box ? hi - lo : len)) warn(`the ports on the ${Object.keys(PORT_SIDE).find(w => PORT_SIDE[w] === (turned ? SIDE_T[side] : side))} side of "${n.id}" do not fit it: they need ${Math.ceil(sum + gap * k)} px, it has ${Math.floor(n.box ? hi - lo : len)}`);
   const B = side === 'L' ? n.x : side === 'R' ? n.x + n.w : side === 'T' ? n.y : n.y + n.h;
-  let s = (lo + hi - sum - gap * k) / 2;
   groups.forEach(g => { const box = v ? { x: B - 6, y: s, w: 12, h: g.L } : { x: s, y: B - 6, w: g.L, h: 12 };
     g.faces.forEach(face => face.forEach((x, j) => { const c = g.port == null ? s + 1 : s + (g.L - g.need) / 2 + 6 + pitch(face) * j;
       x.e[x.from ? 'p1' : 'p2'] = v ? [B, c] : [c, B]; if (g.port != null) x.e[x.from ? 'fpb' : 'tpb'] = { ...box };

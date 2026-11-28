@@ -1,4 +1,4 @@
-// The defaults of layout-flow.md section 12, step 14 (the maintainer's call, .evolve/decisions.md D12 and D13): diff() lays the
+// The defaults of layout-flow.md section 12, step 14 (the maintainer's call on section 13's questions 4 and 2): diff() lays the
 // model after out against the model before unless told stable: false; and umlimator.py import --arrange sets arrange "flow" on
 // the views whose type reads the flow, a list (FLOW_TYPES in umlimator.py) held here to the registry.
 import { test } from 'node:test';

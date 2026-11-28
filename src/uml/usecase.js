@@ -4,6 +4,7 @@ import { esc, fit, textW, widest, wrapLines } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
+import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
 import { brLines } from '../typed/draw.js';
 import { closesCycle, commentConnect, commentLinkProblems, lineIn, lineItem } from './class.js'; // SHAPE.note, a comment's look too
 import { ownersOn, placeTabs, readingOrder } from './owners.js';
@@ -202,16 +203,17 @@ const ucLast = (model, view, x) => { if (!UC_OBJ(view) || view.arrange !== 'flow
 // actors first: each actor the view shows outside a box goes to a column before the rest, in the order of the rows of the
 // use cases it is associated with, a specialization after its general; a pinned actor keeps its row. The rest keep the host's
 // places, so a pin, read in the host's ranking, is where it was drawn and moves no other node. pos is the host's ranking, kept
-// (a cache holds it): a new object is returned
-function ucActorsFirst(pos, view, pic, lines, model) {
+// (a cache holds it): a new object is returned. near: two actors level with each other (the same mean row) in the order of
+// their use cases' mean column, the nearer first, not in the view's order (ucGeo's second try, audit 79)
+function ucActorsFirst(pos, view, pic, lines, model, near = false) {
   const A = pic.holds(null).filter(id => pic.at.get(id).type === 'uml.Actor' && Object.hasOwn(pos, id) && !ucLast(model, view, pic.at.get(id))), rest = Object.keys(pos).filter(id => !A.includes(id) && pic.ids.includes(id) && !pic.open.has(id));
   if (!A.length || !rest.length) return pos;
   const L = UC_OBJ(view.layout) ? view.layout : {}, pinned = A.filter(id => Array.isArray(L[id])), c = Math.min(...rest.map(id => pos[id][0])) - 1;
-  const at = id => { const r = lines.filter(e => e.type === 'uml.Association' && (e.from === id || e.to === id)).map(e => (e.from === id ? e.to : e.from)).filter(x => Object.hasOwn(pos, x)).map(x => pos[x][1]); // a box takes no slot
-    return r.length ? r.reduce((a, b) => a + b) / r.length : pos[id][1]; };
+  const mean = (id, k) => { const r = lines.filter(e => e.type === 'uml.Association' && (e.from === id || e.to === id)).map(e => (e.from === id ? e.to : e.from)).filter(x => Object.hasOwn(pos, x)).map(x => pos[x][k]); // a box takes no slot
+    return r.length ? r.reduce((a, b) => a + b) / r.length : pos[id][k]; }, at = id => mean(id, 1);
   const up = new Map(lines.filter(e => e.type === 'uml.Generalization' && A.includes(e.from) && A.includes(e.to) && e.from !== e.to).map(e => [e.from, e.to]));
   const order = [], put = (id, seen = new Set()) => { if (order.includes(id) || seen.has(id)) return; seen.add(id); if (up.has(id)) put(up.get(id), seen); order.push(id); };
-  A.filter(id => !pinned.includes(id)).sort((a, b) => at(a) - at(b)).forEach(id => put(id));
+  A.filter(id => !pinned.includes(id)).sort((a, b) => at(a) - at(b) || (near ? mean(a, 0) - mean(b, 0) : 0)).forEach(id => put(id));
   const out = idTable(Object.fromEntries([...rest.map(id => [id, pos[id]]), ...pinned.map(id => [id, [c, pos[id][1]]])])); // out['__proto__'] = ... is an own key
   order.filter(id => !pinned.includes(id)).reduce((r, id) => { let y = Math.max(r, at(id)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[id] = [c, y]; return y + 1; }, -Infinity);
   return out;
@@ -226,7 +228,21 @@ function ucKeepsRank(model, view, id) {
   return view.direction === 'down' ? 'An actor stays in the actors\' row: Alt + Left or Right moves it along' : 'An actor stays in the actors\' column: Alt + Up or Down moves it along';
 }
 function ucGeo({ model, view, pos: ranked, memo }) {
-  const pic = ucPic(model, view), lines = ucLines(model, view, pic), pos = ucActorsFirst(ranked || {}, view, pic, lines, model), P = id => (Object.hasOwn(pos, id) ? pos[id] : [0, 0]);
+  const pic = ucPic(model, view), lines = ucLines(model, view, pic), pos = ucActorsFirst(ranked || {}, view, pic, lines, model);
+  let g = ucLay(model, view, pic, lines, pos, memo);
+  // a view of up to 30 cards that check() finds crossings in is laid out once more with two level actors in the order of their
+  // use cases' columns, the nearer first (ucActorsFirst's near), and that kept when check() finds fewer crossings and no more
+  // problems in all: of two actors level with each other, the first reaching a use case behind the one the second reaches,
+  // the first's line ran round that use case and across the second's (audit 79)
+  const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
+  if (g.nodes.length <= 30) { const a = told(g); if (a[0]) { const pos2 = ucActorsFirst(ranked || {}, view, pic, lines, model, true);
+    if (Object.keys(pos2).some(id => !Object.hasOwn(pos, id) || pos2[id][0] !== pos[id][0] || pos2[id][1] !== pos[id][1])) {
+      const m = memo && (memo.ucNear ||= {}); if (m) { m.noSwap = memo.noSwap; if (memo.flow) m.flow = memo.flow; else delete m.flow; }
+      const h = ucLay(model, view, pic, lines, pos2, m), b = told(h); if (b[0] < a[0] && b[1] <= a[1]) g = h; } } }
+  return g;
+}
+function ucLay(model, view, pic, lines, pos, memo) {
+  const P = id => (Object.hasOwn(pos, id) ? pos[id] : [0, 0]);
   const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const n = pic.at.get(id), st = ucStereo(n);
     const shape = n.type === 'uml.Comment' ? { shape: 'note' } : n.type === 'uml.Package' ? { shape: 'package', stereotypes: st } : n.type === 'uml.Actor' ? { shape: 'actor', stereotypes: st }
       : n.type === 'uml.UseCase' ? { shape: 'ellipse', stereotypes: st, points: ucPointsOf(n).map(ucName) } : { shape: 'classifier', stereotypes: st, compartments: [], ariaOwn: ucNodeName(model, n, pic) }; // a closed subject, or another node: named as describe() names it (audit 28)
@@ -239,7 +255,7 @@ function ucGeo({ model, view, pos: ranked, memo }) {
   // as the class view (class.js typeGeo): laid out right with boxes, the columns spread by the widest label
   const down = view.direction === 'down', wide = !down && pic.boxes.length ? Math.max(0, ...edges.filter(e => e.label).map(labelW)) : 0;
   const g = placeTabs(layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: down ? 'down' : 'right',
-    gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56, repair: false, reroute: false, shutBoxes: 'titles' }, memo));
+    gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56, repair: false, reroute: false, shutBoxes: 'titles', sideSwap: true }, memo)); // sideSwap: layered.js, audit 78
   // the actors' column is -1 when the host put a node in column 0; the canvas pins no column under 0, and an actor's pinned column
   // is not read, so it says 0. ponytail: a drop then reads the actors' and that column's places as one column (render.js), and
   // an actor's pin can push a node of that column down a row (the host's fillLayout); a rank hook in the host would end both

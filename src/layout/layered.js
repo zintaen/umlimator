@@ -35,6 +35,16 @@ const SPAN = Symbol('span');
 // a typed view whose main line kept its side of a card with room for one port, a line beside it moved instead (audit 68), laid
 // out with the main line moved as before too (layoutTyped): a symbol, as TURNS
 const MAIN_SIDE = Symbol('main side');
+// a typed view of up to 30 cards that check() finds crossings in is laid out once more with FAR (layoutTyped), kept with fewer
+// crossings and no more other problems: lines round a card between two level ones go over or under by turns, a line to the
+// farthest card leaves a full side first, a side's ports slide towards their far ends, and lines out of one side are routed in
+// the order that nests their turns (layoutPass, audit 78): a symbol, as TURNS
+const FAR = Symbol('far');
+// a FAR layout that still has crossings is laid out once more with FAR as audit 78 left it, none of audit 79's ways (layoutPass:
+// the tracks kept beside a line that goes round, a return's run out held, the lines to level cards in the middle of a side, the
+// line that climbs most moved first, the returns routed by their way), and the one with fewer crossings kept (layoutTyped): a
+// symbol, as TURNS
+const FAR_78 = Symbol('far 78');
 // a typed view's labels placed only once routing was done, on a looser spot (layoutPass's last try): they ask for room as a lost one does
 const LOOSE = new WeakSet();
 // ponytail: the searches a label's spot may take with a label near it moved to each of that label's other spots (placeLabel),
@@ -301,14 +311,15 @@ function pinCells(at, P, up, order = Object.keys(at)) {
 /* Geometry: node boxes, ports, orthogonal routes, label slots. A view with lines the router found no route for is laid
    out once more, with room where those lines need it (#40); a view whose lines all route keeps its geometry. */
 function layoutGraph(dg, map) {
-  let g = layoutPass(dg, map, null), rr = g.rr, turns = g.turns, grew = g.grew, kept = g.kept, side = g.side;
-  if (g.room) { const g2 = layoutPass(dg, map, g.room, true); g2.ms.probe = g.ms.probe; g = g2; rr ||= g.rr; turns ||= g.turns; grew ||= g.grew; kept ||= g.kept; side ||= g.side; }
+  let g = layoutPass(dg, map, null), rr = g.rr, turns = g.turns, grew = g.grew, kept = g.kept, side = g.side, farMv = g.far;
+  if (g.room) { const g2 = layoutPass(dg, map, g.room, true); g2.ms.probe = g.ms.probe; g = g2; rr ||= g.rr; turns ||= g.turns; grew ||= g.grew; kept ||= g.kept; side ||= g.side; farMv ||= g.far; }
   // a label with no room where it fits: the view laid out again with room for it, kept with fewer issues and labels cut short
   if (g.labelRoom) { const g2 = layoutPass(dg, map, g.labelRoom, true), cut = h => h.edges.reduce((n, e) => n + (e.label || e.step != null ? !e.lbl ? 2 : e.lbl.short || LOOSE.has(e) ? 1 : 0 : 0), 0) + (snaked(dg) ? leaveIssues(h, '').length : 0); // a label not drawn the worst; on a snake, one that leaves its line too
-    delete g.labelRoom; rr ||= g2.rr; turns ||= g2.turns; grew ||= g2.grew; kept ||= g2.kept; side ||= g2.side; if (routeAudit(g2, '').length + cut(g2) < routeAudit(g, '').length + cut(g)) g = g2; }
+    delete g.labelRoom; rr ||= g2.rr; turns ||= g2.turns; grew ||= g2.grew; kept ||= g2.kept; side ||= g2.side; farMv ||= g2.far; if (routeAudit(g2, '').length + cut(g2) < routeAudit(g, '').length + cut(g)) g = g2; }
   if (turns) g.turns = true; // layoutTyped judges those turns
   if (grew) g.grew = true; // and a side grown over a box's title
   if (kept) g.kept = true; // and a main line that kept its side
+  if (farMv) g.far = true; // and a small typed view, which layoutTyped may lay out with FAR
   if (side) g.side = true; // a side swap kept (dg.sideSwap): layoutTyped judges it by check()
   if (rr) g.rr = true; // a typed view's request/reply swap kept: buildGeo (context.js) judges it by the finished picture
   // two lines that still cross: one takes another side, and the view is laid out so once more, kept if it has fewer issues. A
@@ -364,10 +375,13 @@ function layoutGraph(dg, map) {
   }
   return best;
 }
+const CARD_MAX = 1e5; // the largest w or h a card from a model is drawn at (px)
 function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: px } } (lx, ly: a label's, past the boxes'); last: lay out with it, find no more
-  const __ms = { t: performance.now() }, t0 = __ms.t, NEST = !map && !!dg.typed && !!dg.nest && !dg[PLAIN], BOXES = NEST || (!map && !!dg.typed && !!dg.shutBoxes); let used = false, turns = false, grew = false, kept = false; // NEST: audit 38's ways (PLAIN); used: one of them changed the layout
+  const __ms = { t: performance.now() }, t0 = __ms.t, NEST = !map && !!dg.typed && !!dg.nest && !dg[PLAIN], BOXES = NEST || (!map && !!dg.typed && !!dg.shutBoxes); let used = false, turns = false, grew = false, kept = false, farMoved = false; // NEST: audit 38's ways (PLAIN); used: one of them changed the layout
   const px = x => typeof x === 'number' && x > 0 ? Math.min(x, 2000) : 0; // a gap that is no positive number is the default (audit 9)
-  const size = x => typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : 0; // a card's w or h that is no finite positive number is the default: a string went into the markup as it was (audit cf1)
+  // a card's w or h that is no finite positive number is the default: a string went into the markup as it was (audit cf1); one
+  // over CARD_MAX is held there, as a pin far off the grid is (audit 77: w 1e306 made the layout score Infinity or NaN, so bestFlow kept no way)
+  const size = x => typeof x === 'number' && Number.isFinite(x) && x > 0 ? Math.min(x, CARD_MAX) : 0;
   const CG = px(dg.gap) || (map ? (dg.mainSteps && !(Array.isArray(dg.containers) && dg.containers.length) ? 38 : 66) : CG0), RG = px(dg.rgap) || (map ? 44 : RG0); // family borders also need clearance between columns; containers: [] is no boxes (audit 38)
   const NH = dg.nodeH || 64, pitch = NH + RG;
   const C = map ? 16 : 12, STUB = dg.mainSteps ? C : C + 6, SEP = 10; // maps: 16 px clear of other nodes
@@ -430,6 +444,17 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // grows to hold it; laid out turned (direction down), the 24 px header room goes left, the side that becomes the top
   const familyDefs = dg.containers || [], tagged = n => map && (n.author || n.k === 'm-ext'), TB = !map && dg.turned; // tagged: a name tag hangs under the card
   const headW = f => (map ? textW(f.label || f.id, 11) : linesW(f.title || f.label || f.id, f.head ? 12 : 11)) + 16; // a box's title, as the audit measures it (two lines: at 12 px); a broken one by its widest line (audit 24)
+  // a typed box's fit: the text it grows to hold, where that is not its title (a type that draws a longer header, cut to the box,
+  // than the box need hold: the lines keep clear of the header as drawn, audit 76); none, its title
+  const fitW = f => (!map && typeof f.fit === 'string' ? headW({ ...f, title: f.fit }) : headW(f));
+  // and the room a typed box's ports on its header side take past its title (its lines' ends that name a port there, each port
+  // 2 px and 10 px a line, 8 px apart, as placePorts spreads them): a frame parameter laid out under the title ran its line
+  // through it (audit 76)
+  const headPorts = f => { const H = TB ? 'L' : 'T', by = new Map(), opp = { L: 'R', R: 'L', T: 'B', B: 'T' };
+    (dg.edges || []).forEach(e => ['from', 'to'].forEach(k => { const s = EDGE_SIDE[e[k + 'Side']]; if (e[k] === f.id && e[k + 'Port'] != null && s && (e.inner === k ? opp[s] : s) === H) by.set(e[k + 'Port'], (by.get(e[k + 'Port']) || 0) + 1); }));
+    // and its ports there with no line (bareHead, a count: 12 px each, audit 78)
+    const n = by.size + (Number.isInteger(f.bareHead) && f.bareHead > 0 ? f.bareHead : 0);
+    return n ? [...by.values()].reduce((a, k) => a + 2 + 10 * k, 8 * (n - 1) + 12 * (n - by.size)) : 0; };
   const kids = new Map(), held = new Set(familyDefs.flatMap(f => f.nodeIds || [])); // a box's boxes; the cards in a box
   familyDefs.forEach(f => { kids.has(f.parent) || kids.set(f.parent, []); kids.get(f.parent).push(f); });
   // a card in a box (a port: on its owner's border) is in what it lies within; a card in none is in none, though a deep box's padding covers it
@@ -439,7 +464,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // rule between two boxes moves them apart (audit 41: a deployment node six deep over its parent's artifact)
   // nor does a box grown wider than its cards for its title (byTitle, frameOf's; audit 71: a deployment box's «executionEnvironment»
   // «docker» line, laid out down, grew it over the box beside it, whose artifact it then took for its own)
-  const byTitle = new Set();
+  const byTitle = new Set(), byPorts = new Map(); // byPorts: px a box grew past its far end for its ports on its header side (headPorts)
   const boxesOf = new Map(), upOf = new Map(familyDefs.map(f => [f.id, f.parent])); // a card's boxes; a box's parent (a walk up, no recursion: boxes nest 3,000 deep)
   familyDefs.forEach(f => (f.nodeIds || []).forEach(id => { boxesOf.has(id) || boxesOf.set(id, []); boxesOf.get(id).push(f.id); }));
   const under = (f, id) => (boxesOf.get(id) || []).some(b => { for (let k = 0; b != null && k <= familyDefs.length; b = upOf.get(b), k++) if (b === f.id) return true; return false; });
@@ -486,7 +511,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
       // laid out down, its title runs along its top, and the ports there go right of it: the box holds a port's room for each
       // line out of it, up to four (audit 38: as wide as its title, every line through its top met it at one point, or crossed the title)
       const outs = NEST && TB ? Math.min(4, (dg.edges || []).filter(e => { const i = id => id === f.id || under(f, id); return i(e.from) !== i(e.to); }).length) : 0;
-      if (!map) { const k = TB ? 'h' : 'w', was = Math.max(b[k], headW(f) + 16); if (dg.typed && was > b[k]) byTitle.add(f.id); else byTitle.delete(f.id); b[k] = Math.max(b[k], headW(f) + 16 + (outs ? 36 + 16 * outs : 0)); if (b[k] > was) used = true; }
+      if (!map) { const k = TB ? 'h' : 'w', hp = dg.typed ? headPorts(f) : 0, was = Math.max(b[k], fitW(f) + 16, hp && headW(f) + 36 + hp); if (dg.typed && was > b[k]) byTitle.add(f.id); else byTitle.delete(f.id); b[k] = Math.max(b[k], fitW(f) + 16 + (outs ? 36 + 16 * outs : 0)); if (b[k] > was) used = true; if (hp && was > b[k]) byPorts.set(f.id, was - b[k]); else byPorts.delete(f.id); b[k] = Math.max(b[k], was); }
       return cache[f.id] = dg.typed ? TYPED.frame(b, TB) : b;
     };
     // a box's frame holds its children's: a stack, not recursion, so boxes nest to any depth; a box already on it closes a parent cycle
@@ -584,8 +609,13 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // an end may be a container: the line ends on its box's border, whose title the ports keep clear of (not a box and
   // something inside it: that has no line, but a typed view's inner line)
   const headOf = f => Math.min((TB ? f.h : f.w) - 16, headW(f)); // the length of a box's title along its header
+  // (a box with a fit, its title cut to it: hdFit and decoFit, the title it was sized for, by which placePorts centres its ports as
+  // before, those clear of the title as drawn, audit 76)
+  const headFit = f => Math.min((TB ? f.h : f.w) - 16, fitW(f)), fitted = f => !map && typeof f.fit === 'string';
   const boxEnd = Object.fromEntries(families.map(f => [f.id, { id: f.id, label: f.label || f.id, box: true, x: f.x, y: f.y, w: f.w, h: f.h, hd: TB ? headOf(f) : 0,
-    decoT: TB ? [] : [[f.x + 8, headOf(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])], decoB: [] }]));
+    decoT: TB ? [] : [[f.x + 8, headOf(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])], decoB: [],
+    ...(fitted(f) ? { hdFit: TB ? headFit(f) : 0, decoFit: TB ? [] : [[f.x + 8, headFit(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])] } : {}),
+    ...(byPorts.has(f.id) ? { grew: byPorts.get(f.id) } : {}) }]));
   const endOf = Object.assign(Object.create(null), boxEnd, byId), end = id => endOf[id], holds = (b, n) => b.box && n !== b && n.x >= b.x && n.y >= b.y && n.x + n.w <= b.x + b.w && n.y + n.h <= b.y + b.h;
   // a line between a box and something inside it is no line: inside by what the box holds (its cards, its boxes and theirs), not by
   // where it lies, as viewEdges decides it for a map; a box grown over a card it does not hold dropped that card's line to the box
@@ -643,6 +673,20 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // over a card with a loop ran along the loop's last run); a card's own top holds its lines left of its loop's port
   const loopRooms = LP ? nodes.map(m => { const r = LP.reach(m.id); return r && { m, x: m.x + m.w / 2 - SEP, y: m.y - r.top - SEP, w: m.w / 2 + r.right + 2 * SEP, h: r.top + SEP }; }).filter(Boolean) : [];
   const facesLoop = (n, side) => loopRooms.some(r => r.m !== n && hit(r, side === 'T' ? { x: n.x, y: n.y - STUB, w: n.w, h: STUB } : { x: n.x, y: n.y + n.h, w: n.w, h: STUB }));
+  // a typed view's lines between two cards level with each other with a card between them on their row go round it, over or
+  // under; FAR (layoutTyped's second try) gives each a way, under but where it would cross one that goes under (each spanning
+  // one end of the other, or both the same two cards), shortest first: a line moved off a full side takes the side its way
+  // gives, and on a card's side the lines that go over take the ports above the others and those that go under the ports below
+  // them (audit 78: two returns each two states back, both over the top, crossed; an activity's two decisions' "no" lines,
+  // both under, crossed; two returns from the last state to the first crossed each other)
+  const midY = c => c.y + c.h / 2, midX = c => c.x + c.w / 2, flat = (a, b) => Math.abs(midY(a) - midY(b)) < Math.min(a.h, b.h) / 2;
+  const skips = dg[FAR] ? free.filter(e => e.s !== e.t && !e.inner && /^[LR]$/.test(e.fs) && /^[LR]$/.test(e.ts) && flat(e.s, e.t)
+    && nodes.some(c => c !== e.s && c !== e.t && !c.box && flat(c, e.s) && (midX(c) - midX(e.s)) * (midX(c) - midX(e.t)) < 0)) : [];
+  if (dg.typed && !dg[FAR] && nodes.length <= 30) farMoved = true; // layoutTyped may lay it out with FAR
+  const way = new Map(); if (dg[FAR]) { const span = e => [Math.min(midX(e.s), midX(e.t)), Math.max(midX(e.s), midX(e.t))], cut = (a, b) => (a[0] < b[0] && b[0] < a[1] && a[1] < b[1]) || (b[0] < a[0] && a[0] < b[1] && b[1] < a[1]) || (a[0] === b[0] && a[1] === b[1]);
+    [...skips].sort((a, b) => (span(a)[1] - span(a)[0]) - (span(b)[1] - span(b)[0])).forEach(e => { const p = span(e), hit2 = w => [...way].some(([d, v]) => v === w && cut(p, span(d))); way.set(e, hit2('B') && !hit2('T') ? 'T' : 'B'); }); }
+  // twin: a line that goes round with another out of the same side of its card the same way (FAR's), once each line has its side
+  const twin = o => way.has(o) && free.some(d => d !== o && way.get(d) === way.get(o) && d.s === o.s && d.fs === o.fs);
   for (let pass = 0; pass < 2; pass++) nodes.forEach(n => {
     ['R', 'L'].forEach(side => {
       const mine = free.filter(e => (e.s === n && e.fs === side) || (e.t === n && e.ts === side));
@@ -659,10 +703,16 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
       // the one check() has less to say of (the activity stress view drew a crossing more). A map's lines move as before
       const pin = dg.typed && !dg[MAIN_SIDE], pinned = e => !!(pin && e.mainLine), steep = (a, b) => Math.abs(far(b)) - Math.abs(far(a));
       if (pin && mine.some(e => e.mainLine)) { const was = [...mine].sort(steep).slice(0, over); if (was.some(e => e.mainLine)) kept = true; }
-      const moved = mine.sort((a, b) => pinned(a) - pinned(b) || steep(a, b)).filter(e => !facesLoop(n, far(e) < 0 ? 'T' : 'B')).slice(0, over);
+      // (FAR, a typed view's: of lines as steep, the one to the farthest card moves, as it goes round the nearer ones anyway; by
+      // the model's order, the line to the state beside the first moved under it, and two returns from the last crossed it, audit 78)
+      // (and of lines as steep to cards off its row, the one that climbs most for its run: a line to a card up and far along the row above, moved
+      // over the card, came back down under the row and crossed the line to the near card it had passed, audit 79)
+      const reach = e => Math.abs(oth(e).x + oth(e).w / 2 - (n.x + n.w / 2)), slope = e => (flat(n, oth(e)) ? 0 : Math.abs(far(e)) / Math.max(1, reach(e)));
+      const byFar = (a, b) => pinned(a) - pinned(b) || steep(a, b) || (dg[FAR_78] ? 0 : slope(b) - slope(a)) || reach(b) - reach(a);
+      const moved = mine.sort(dg[FAR] ? byFar : (a, b) => pinned(a) - pinned(b) || steep(a, b)).filter(e => !facesLoop(n, far(e) < 0 ? 'T' : 'B')).slice(0, over);
       moved.forEach(e => {
         const o = oth(e), k = turn.get(o) || 0, all = mine.every(d => oth(d) === o), two = !!(level(o) || NEST && !o.box && Math.abs(far(e)) < 1) && (all || NEST && !dg[TURNS] && (TB || !!level(o)) && moved.filter(d => oth(d) === o).length > 1) && moved.length > 1; turn.set(o, k + 1); if (two && (TB || !level(o))) used = true; if (two && !all) turns = true;
-        const ns = (far(e) < 0) !== (two && k % 2 === 1) ? 'T' : 'B';
+        const ns = way.has(e) && !two ? way.get(e) : (far(e) < 0) !== (two && k % 2 === 1) ? 'T' : 'B';
         if (e.s === n) e.fs = ns; else e.ts = ns;
       });
     });
@@ -704,6 +754,19 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     // under Billing 1's, whose line ran below Reports, and had no way in but round the map)
     const lean = it => Math.atan2(it.other.y + it.other.h / 2 - my, Math.abs(it.other.x + it.other.w / 2 - mx));
     list.sort((a, b) => vertical ? ((a.e.under || 0) - (b.e.under || 0)) || (a.other.y - b.other.y) || (lean(a) - lean(b)) || ((side === 'R' ? -1 : 1) * (a.other.x - b.other.x)) : turn(a) - turn(b));
+    // a typed view's three or more lines to cards level with this one: the line to the nearest takes the middle port and the
+    // rest go above and below it by turns, so the lines that go round it leave over and under it (audit 78: laid out down, two
+    // transitions back to the first state took the two ports above the one to the next state and crossed each other)
+    // (FAR: of the lines to cards level with this one, those that go over take the ports above and those that go under below)
+    let lvMid = -1; if (dg.typed && vertical) { const near = it => Math.abs(it.other.x + it.other.w / 2 - mx), lv = it => Math.abs(it.other.y + it.other.h / 2 - my) < 1 && !it.e.under && !way.has(it.e);
+      const L = list.filter(lv), N = [...L].sort((a, b) => near(a) - near(b)); let out = L;
+      if (dg[FAR] && L.length > 2 && near(N[0]) < near(N[1])) { out = [N[0]]; N.slice(1).forEach((it, i) => { if (i % 2) out.push(it); else out.unshift(it); }); }
+      const T = list.filter(it => way.get(it.e) === 'T').sort((a, b) => near(b) - near(a)), B = list.filter(it => way.get(it.e) === 'B').sort((a, b) => near(a) - near(b));
+      if (out !== L || T.length || B.length) { const all = [...T, ...out, ...B], at = new Set(all); let k = 0; list.forEach((it, i) => { if (at.has(it)) list[i] = all[k++]; }); }
+      // (FAR: and where two lines out of this side go round the same way, the lines to cards level with this one keep the middle
+      // of the side, those that go round above and below them, so the line to the card beside it runs straight and the returns'
+      // runs out keep clear of its turn, audit 79)
+      if (dg[FAR] && !dg[FAR_78] && out.length && list.some(it => it.e.s === n && it.e.fs === side && twin(it.e)) && T.length + out.length + B.length === list.length) lvMid = T.length + (out.length - 1) / 2; }
     const sp = vertical ? null : sideSpan(n, side);
     const len = vertical ? n.h : sp ? sp[1] - sp[0] : n.w, mid = sp ? (sp[0] + sp[1]) / 2 : n.x + n.w / 2;
     // mainPort (layout-flow note, section 6.2): a main-flow line takes the side's middle, the others spread round it in their
@@ -711,9 +774,14 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     // the main row; as near the middle as they fit when even that is too little
     const mp = vertical ? list.findIndex(it => it.e.mainLine) : -1, reach = mp >= 0 ? Math.max(mp, list.length - 1 - mp) : 0;
     const gap = Math.min(vertical ? 16 : 26, (len * 0.84) / Math.max(1, list.length), reach ? Math.max(10, len * 0.42 / reach) : Infinity), cy = n.y + n.h / 2;
-    const lim = len * 0.42 / gap, mid0 = mp >= 0 ? Math.min(lim, Math.max(list.length - 1 - lim, mp)) : (list.length - 1) / 2;
+    const lim = len * 0.42 / gap, at0 = mp >= 0 ? mp : lvMid, mid0 = at0 >= 0 ? Math.min(lim, Math.max(list.length - 1 - lim, at0)) : (list.length - 1) / 2;
+    // (FAR: a left or right side's ports, as many as two or more, slide together towards the middle of their far ends as far as
+    // the side allows: laid out right, an actor's line into a use case whose second line comes from below took the port above
+    // the use case's middle, over the actor's line to the use case above, and the two crossed, audit 78)
+    let slide = 0; if (dg[FAR] && vertical && list.length > 1 && mp < 0 && lvMid < 0) { const want = list.reduce((a, it) => a + it.other.y + it.other.h / 2, 0) / list.length - cy;
+      slide = Math.max(-len * 0.42 - (0 - mid0) * gap, Math.min(len * 0.42 - (list.length - 1 - mid0) * gap, want)); if (!(slide * want > 0)) slide = 0; }
     list.forEach((it, i) => {
-      const off = (i - mid0) * gap;
+      const off = (i - mid0) * gap + slide;
       const p = side === 'R' ? [n.x + n.w, cy + off] : side === 'L' ? [n.x, cy + off]
         : side === 'T' ? [mid + off, n.y] : [mid + off, n.y + n.h];
       portAt(it, side, p);
@@ -796,15 +864,33 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // line before it and whose search, its crossings dear, visits all of it: 30 s). Past it, the last resort keeps off cards,
   // tags and labels but not other lines, whose grid is small and whose search goes nearly straight to its end.
   // ponytail: 4e6 is some six times what the largest test model spends (requirement-stress: 0.66e6)
-  let anyWork = 0; const ANY_WORK = 4e6;
+  let anyWork = 0, ANY_WORK = 4e6;
+  // the work the searches before the last resort (no crossing, then crossings costing) may spend in this pass, in cells built and
+  // visited: each grid holds every line routed before it, so a view of n lines cost some n^3 (audit 77: 300 classes with 450
+  // associations 34 s, 75 of them 0.7 s). Past it, a line takes the plain elbow, which the last resort routes again round cards,
+  // its budget (ANY_WORK) raised for each such line (late) by an eighth of the work a line may spend here, at most to a quarter
+  // of this budget, so the lines left keep off the others where they can. A last resort's cell costs some eight times one here
+  // (a heap and costs): one raise of a quarter at the first late line made the 160 relationships among five tables, whose
+  // passes run a few lines past the budget, spend 48e6 there where 4e6 (13 s, twice as long as with no budget)
+  // ponytail: the floor is twice what every example, fixture and bench view spends (a decision's 200 exits, 96e6; under 18e6
+  // each) bar the test of 160 relationships among five tables (210e6, a few lines late), and 400 per line squared passes it
+  // only past some 700 lines; a cheaper router (one grid kept across a pass) when a bigger view needs it
+  let gridWork = 0; const GRID_WORK = Math.max(2e8, 400 * free.length ** 2), late = new Set();
+  const over = e => { if (!late.has(e)) { late.add(e); ANY_WORK = Math.min(Math.max(ANY_WORK, GRID_WORK / 4), ANY_WORK + GRID_WORK / Math.max(free.length, 1) / 8); } return null; };
   // a search near its ends (win) that fails for its start or end being shut in, where the grid near them is the whole grid's,
   // fails the same on the whole grid: wide() then skips that search, whose grid of the whole view was most of the time a view
   // of many lines into one card spent (audit 55). sealed: the last search so failed (as bare, or not)
   let sealed = null;
+  // (FAR) a line's run out of its card across the gap to the card beyond, which a line that goes round the same way keeps out of
+  // until it is routed (gridRoute), and a label too (fits)
+  const runOut = o => { const [dx, dy] = OUT[o.fs], [x, y] = o.p1; let t = STUB;
+    nodeRects.forEach(r => { const d = dx > 0 ? r.x - C - 1 - x : dx < 0 ? x - (r.x + r.w + C + 1) : dy > 0 ? r.y - C - 1 - y : y - (r.y + r.h + C + 1);
+      if (d >= STUB && (dx ? r.y - C < y && y < r.y + r.h + C : r.x - C < x && x < r.x + r.w + C)) t = t === STUB ? d : Math.min(t, d); });
+    return [o.p1, [x + dx * t, y + dy * t]]; };
   const wide = (e, allowCross, spare) => gridRoute(e, allowCross, 320, spare)
     || (sealed !== null && sealed === (allowCross >= 2 && anyWork > ANY_WORK) ? null : gridRoute(e, allowCross, 0, spare));
   function gridRoute(e, allowCross, win, spare, soft) {
-    sealed = null;
+    sealed = null; if (allowCross < 2 && gridWork > GRID_WORK) return over(e); // past its budget (GRID_WORK): built no more
     const st = [e.p1[0] + OUT[e.fs][0] * STUB, e.p1[1] + OUT[e.fs][1] * STUB];
     const en = [e.p2[0] + OUT[e.ts][0] * STUB, e.p2[1] + OUT[e.ts][1] * STUB];
     // ends that face each other closer than two stubs (a card 32 px beside a box) leave the grid no room: the plain
@@ -832,12 +918,19 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     // (shut, the box pass below) and a box that holds neither end, as a card is
     const own = dg.typed && !loose && !e.inner ? [...[[e.s, e.t], [e.t, e.s]].filter(([b, o]) => b.box && !holds(b, o)).map(([b]) => ({ x: b.x, y: b.y, w: b.w, h: b.h })),
       ...(shut ? families.filter(f => !holds(boxEnd[f.id], e.s) && !holds(boxEnd[f.id], e.t)).map(f => ({ x: f.x, y: f.y, w: f.w, h: f.h })) : [])] : [];
-    const avoid = bare ? [] : [...routed.flatMap(r => segsOf(r.pts)), ...free.filter(o => o !== e && !routed.includes(o)).flatMap(o => o.stubs || [])];
+    // (FAR: a line out of the same side of the same card that goes round the same way and is not routed yet holds its run out
+    // across the gap to the card beyond, so this one turns outside it: laid out down, a return to the second state turned between
+    // the card and the return to the first, whose run out then crossed it, audit 79)
+    const nest = o => dg[FAR] && !dg[FAR_78] && way.has(e) && way.get(o) === way.get(e) && o.s === e.s && o.fs === e.fs;
+    const avoid = bare ? [] : [...routed.flatMap(r => segsOf(r.pts)), ...free.filter(o => o !== e && !routed.includes(o)).flatMap(o => (nest(o) ? [runOut(o), ...(o.stubs || []).slice(1)] : o.stubs || []))];
     const xs = new Set([st[0], en[0], ...gapLinesX]), ys = new Set([st[1], en[1], ...gapLinesY]);
     obs.forEach(r => { xs.add(r.x - 1); xs.add(r.x + r.w + 1); ys.add(r.y - 1); ys.add(r.y + r.h + 1); });
     avoid.forEach(([a, b]) => { if (a[0] === b[0]) { xs.add(a[0]); xs.add(a[0] - SEP); xs.add(a[0] + SEP); } else { ys.add(a[1]); ys.add(a[1] - SEP); ys.add(a[1] + SEP); } });
     const keep = new Set([st[0], en[0], st[1], en[1]]);
     avoid.forEach(([a, b]) => { if (a[0] === b[0]) keep.add(a[0]); else keep.add(a[1]); }); // a route's own line is never merged away
+    // (FAR: and the tracks a line's width either side of a line that goes round over or under: merged into a row's gap line 3 px
+    // off, they left a second return no track outside the first, which it then crossed, audit 79)
+    if (dg[FAR] && !dg[FAR_78] && !bare) routed.forEach(r => { if (way.has(r)) segsOf(r.pts).forEach(([a, b]) => { const v = a[0] === b[0] ? a[0] : a[1]; keep.add(v - SEP); keep.add(v + SEP); }); });
     const co = vals => { const s = Float64Array.from(vals).sort(), o = []; for (let i = 0; i < s.length; i++) if (i === 0 || keep.has(s[i]) || s[i] - s[i - 1] >= 5) o.push(s[i]); return o; };
     families.forEach(f => { xs.add(f.x - 16); xs.add(f.x + f.w + 16); ys.add(f.y - 16); ys.add(f.y + f.h + 16); });
     let X = co([...xs]), Y = co([...ys]);
@@ -845,7 +938,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
       const fx = families.flatMap(f => [f.x, f.x + f.w]), fy = families.flatMap(f => [f.y, f.y + f.h]); X = X.filter(v => far(v, fx)); Y = Y.filter(v => far(v, fy)); } // once, not per line
     const XF = X, YF = Y; // the whole grid's lines, which the window's are among
     if (W) { X = X.filter(v => keep.has(v) || (v >= W.x && v <= W.x2)); Y = Y.filter(v => keep.has(v) || (v >= W.y && v <= W.y2)); }
-    const nx = X.length, ny = Y.length, N = nx * ny; if (any && !bare) anyWork += N;
+    const nx = X.length, ny = Y.length, N = nx * ny; if (any && !bare) anyWork += N; if (!any && (gridWork += N) > GRID_WORK) return over(e);
     // an end that lies in an obstacle (or, without crossings, on an earlier line) fails the search: say so before building the grid
     const blockedAt = p => obs.some(r => inRect(p, r)) || (!allowCross && avoid.some(([a, b]) => onSegInterior(p, a, b)));
     if (blockedAt(st) || blockedAt(en)) { if (!soft) sealed = bare; return null; }
@@ -954,6 +1047,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     const nearOf = (nd, i, j, i2, j2) => (nd < 2 ? nearY[j].some(f => Math.max(X[i], X[i2]) > f.x && Math.min(X[i], X[i2]) < f.x + f.w) : nearX[i].some(f => Math.max(Y[j], Y[j2]) > f.y && Math.min(Y[j], Y[j2]) < f.y + f.h)) ? 2 : 1;
     while (hn) {
       if (any && !bare && ++anyWork > ANY_WORK) return gridRoute(e, allowCross, win, spare, soft); // past the budget: bare
+      if (!any && ++gridWork > GRID_WORK) return over(e); // past its budget: the elbow, routed again by the last resort
       hpop(); const k = pk, cell = k >> 2, dir = k & 3, i = (cell / ny) | 0, j = cell - i * ny;
       if (pd > dist[k] + (hx[i] + hy[j])) continue;
       // (NEST) head on only for up to two bends more than the cheapest way in: a route that kept to it at any cost ran along a
@@ -1028,7 +1122,11 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     // among them, in the order it took them in. Every spot tested every card, label and line, and spots() made a box of each, so a
     // decision of 400 labelled exits took 52 s (audit 70). A line's runs are found once a pass (runsOf: its route is never changed
     // in place, only replaced); the labels are found again after each yield, whose taker may place and take back labels
-    const cards = cardsOf(relax), others = routed.filter(r => r !== e).map(r => runsOf(r.pts)), all = [...others, runsOf(e.pts)];
+    // (FAR: and, in the strict passes, the runs out of lines that go round over or under and are not routed yet, so a label
+    // in the gap beside a card leaves them their way: laid out down, a transition's trigger by the last state shut in its two returns, audit 79)
+    const held = dg[FAR] && !dg[FAR_78] && !relax ? free.filter(o => o !== e && !routed.includes(o) && twin(o)).map(o => { const [a, b] = runOut(o);
+      return { x: Math.min(a[0], b[0]) - 3, y: Math.min(a[1], b[1]) - 3, w: Math.abs(b[0] - a[0]) + 6, h: Math.abs(b[1] - a[1]) + 6 }; }) : [];
+    const cards = held.length ? [...cardsOf(relax), ...held] : cardsOf(relax), others = routed.filter(r => r !== e).map(r => runsOf(r.pts)), all = [...others, runsOf(e.pts)];
     const meets = (r, C) => r.x < C.x + C.w && C.x < r.x + r.w && r.y < C.y + C.h && C.y < r.y + r.h; // hit
     // runs meeting C: as boxes { x, y, w, h } of the other lines' and then e's (box), else as their least and most x and y of
     // the other lines' (segHitsRect); a line whose bounds miss C is passed over whole
@@ -1137,6 +1235,14 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     const nearFirst = e => { const d = e.p1[ax] - e.p2[ax]; return d > 0 ? -e.p2[ax] : d < 0 ? e.p2[ax] - 1e6 : 1e7; };
     const slots = list.map(e => order.indexOf(e)).sort((a, b) => a - b), turns = [...list].sort((a, b) => nearFirst(a) - nearFirst(b));
     slots.forEach((at, i) => { order[at] = turns[i]; }); });
+  // (FAR: and lines out of one side of a card the same way, the one whose port lies least far that way first, so its turn takes
+  // the track nearest its far end and the next turns before it: laid out down, an actor's line to the use case below it turned
+  // over its line to the far one and the two crossed, audit 78)
+  if (dg[FAR]) { const outOf = {}; free.forEach(e => (outOf[e.s.id + '|' + e.fs] ||= []).push(e));
+    Object.entries(outOf).forEach(([k, list]) => { if (list.length < 2) return; const ax = /\|[LR]$/.test(k) ? 1 : 0;
+      const farFirst = e => { const d = ax && !dg[FAR_78] && way.has(e) ? (way.get(e) === 'B' ? 1 : -1) : e.p2[ax] - e.p1[ax]; return d > 0 ? e.p1[ax] : d < 0 ? -e.p1[ax] - 1e6 : 1e7; };
+      const slots = list.map(e => order.indexOf(e)).sort((a, b) => a - b), turns = [...list].sort((a, b) => farFirst(a) - farFirst(b));
+      slots.forEach((at, i) => { order[at] = turns[i]; }); }); }
   // fan-in (issue 111): lines into a card that six or more lines come into go first, in that order, so they take the tracks by
   // the card and the rest go round them (r19's logger has seven; its lines crossed the ones routed before them).
   // ponytail: six fits the bench (five made d24's hub worse); a fan-in card's own layout row is what is left
@@ -1206,7 +1312,8 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     e.how = how; routed.push(e); placeLabel(e); return true; };
   let budget = 2 * free.length, swapped = false, rrSwap = false, sideKept = false;
   // a route moved onto its end's new port: its last run follows it
-  const moved = (e, k, P) => { const [i, j] = k === 'p1' ? [0, 1] : [P.length - 1, P.length - 2], v = P[i][1] === P[j][1];
+  // (a route of two points or fewer has no last run to move: a card 1e-300 px high left one of one point, and P[j] threw, audit 77)
+  const moved = (e, k, P) => { if (P.length <= 2) return false; const [i, j] = k === 'p1' ? [0, 1] : [P.length - 1, P.length - 2], v = P[i][1] === P[j][1];
     return P.length > 2 && simplify(P.map((p, x) => x === i ? e[k] : x === j ? (v ? [p[0], e[k][1]] : [e[k][0], p[1]]) : p)); };
   const segsE = e => e.pts.slice(0, -1).map((p, i) => [p, e.pts[i + 1]]), xing = (a, b) => segsE(a).some(([p, q]) => segsE(b).some(([r, s]) => crosses(p, q, r, s)));
   // with repair off (S19), two lines between the same two cards that cross (a request and its reply, laid out right) swap their
@@ -1224,11 +1331,11 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     by.forEach(l => l.forEach((a, i) => l.slice(i + 1).forEach(b => {
       if (!xing(a, b) || swapBudget <= 0) return;
       const ks = [a.s, a.t].flatMap(n => ['L', 'R', 'T', 'B'].map(side => [endAt(a, n, side), endAt(b, n, side)]).filter(([x, y]) => x && y));
-      if (ks.length !== 2) return;
+      if (!ks.length || ks.length > 2) return; // at one card only where they share a side at only one (a decision's, a connector's one port a side, audit 77)
       const snap = [a, b].map(e => [e, e.pts, e.lbl, e.how, e.p1, e.p2]), snapR = [routed.slice(), reserved.slice(), placed.slice()], ab = new Set([a, b]), was = issueCount(ab), b0 = rims(a, b);
       const undo = () => { snap.forEach(([e, p, lb, hw, p1, p2]) => { Object.assign(e, { pts: p, lbl: lb, how: hw, p1, p2 }); restub(e); });
         routed.splice(0, routed.length, ...snapR[0]); reserved.splice(0, reserved.length, ...snapR[1]); placed.splice(0, placed.length, ...snapR[2]); };
-      for (const sw of [ks, [ks[0]], [ks[1]]]) {
+      for (const sw of ks.length === 2 ? [ks, [ks[0]], [ks[1]]] : [ks]) {
         ripUp(a); ripUp(b);
         let ma = a.pts, mb = b.pts; sw.forEach(([ka, kb]) => { [a[ka], b[kb]] = [b[kb], a[ka]]; ma = ma && moved(a, ka, ma); mb = mb && moved(b, kb, mb); }); restub(a); restub(b);
         let now = Infinity;
@@ -1257,10 +1364,14 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     let fixed = false; __ms.rounds++;
     const pairs = []; edges.forEach((a, i) => edges.slice(i + 1).forEach(b => { if (xing(a, b)) pairs.push([a, b]); }));
     // a crossing pair, or a pair where one shares a node side with the other's crossing partner
-    // each pair once, crossing pairs first; by place, since a model's edges need no id (by id, every pair of r15's was one)
-    const cand = [], seen = new Set(), add = (a, b) => { const k = edges.indexOf(a) + '|' + edges.indexOf(b); if (!seen.has(k)) { seen.add(k); cand.push([a, b]); } };
-    pairs.forEach(([a, b]) => add(a, b)); pairs.forEach(([a, b]) => free.forEach(o => { if (o !== a && o !== b) { add(a, o); add(b, o); } }));
-    outer3: for (const [a, b] of cand.filter(([x, y]) => !x.fixed && !y.fixed)) {
+    // each pair once, crossing pairs first; by place, since a model's edges need no id (by id, every pair of r15's was one), found
+    // in a table and made only as the budget takes them (audit 77: all made first, each found by indexOf, every crossing pair
+    // with every line, cost 160 classes with 480 lines 3 s a round for the few pairs the budget tries)
+    const at = new Map(edges.map((e, i) => [e, i]));
+    const cand = function* () { const seen = new Set(), add = (a, b) => { const k = at.get(a) + '|' + at.get(b); if (seen.has(k)) return false; seen.add(k); return !a.fixed && !b.fixed; };
+      for (const [a, b] of pairs) if (add(a, b)) yield [a, b];
+      for (const [a, b] of pairs) for (const o of free) if (o !== a && o !== b) { if (add(a, o)) yield [a, o]; if (add(b, o)) yield [b, o]; } };
+    outer3: for (const [a, b] of cand()) { if (budget <= 0) break; // as the budget's check below would, for every pair after
       for (const n of [a.s, a.t]) for (const side of ['L', 'R', 'T', 'B']) {
         const ka = endAt(a, n, side), kb = endAt(b, n, side); if (!ka || !kb) continue;
         if (budget <= 0) break outer3;
@@ -1523,7 +1634,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // folded, not spread: a list of over about 120,000 ends overflowed the call stack as arguments (audit bh1: 12,000 nested boxes)
   const least = a => a.reduce((m, v) => Math.min(m, v), Infinity), most = a => a.reduce((m, v) => Math.max(m, v), -Infinity), M = 36, minX = least(xs) - M, minY = least(ys) - M;
   __ms.moves = moves;
-  return { ms: __ms, ...(BOXES && !NEST && !TITLES ? { [SHUT_BOXES]: true } : {}), ...(used ? { nested: true } : {}), ...(turns ? { turns: true } : {}), ...(grew ? { grew: true } : {}), ...(kept ? { kept: true } : {}), ...(labelRoom ? { labelRoom } : {}), ...(rrSwap ? { rr: true } : {}), ...(sideKept ? { side: true } : {}), stats, nodes, edges, subAndChips: !!dg.subAndChips, groups, families, intake, tour: dg.tour || null, byId, map, hub: dg.hub || null, lanes: dg.lanes || [], blocks: dg.blocks || [], bounds: { x: minX, y: minY, w: most(xs) - minX + M, h: most(ys) - minY + M } };
+  return { ms: __ms, ...(BOXES && !NEST && !TITLES ? { [SHUT_BOXES]: true } : {}), ...(used ? { nested: true } : {}), ...(turns ? { turns: true } : {}), ...(grew ? { grew: true } : {}), ...(kept ? { kept: true } : {}), ...(farMoved ? { far: true } : {}), ...(labelRoom ? { labelRoom } : {}), ...(rrSwap ? { rr: true } : {}), ...(sideKept ? { side: true } : {}), stats, nodes, edges, subAndChips: !!dg.subAndChips, groups, families, intake, tour: dg.tour || null, byId, map, hub: dg.hub || null, lanes: dg.lanes || [], blocks: dg.blocks || [], bounds: { x: minX, y: minY, w: most(xs) - minX + M, h: most(ys) - minY + M } };
 }
 
-export { CHG, NW, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };
+export { CARD_MAX, CHG, NW, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, FAR, FAR_78, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };

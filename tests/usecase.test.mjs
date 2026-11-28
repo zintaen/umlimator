@@ -571,3 +571,42 @@ test('audit 72: arranged, a use case view draws no more layout check problems th
     const at = mapContext({ schemaVersion: 2, title: 'Bookshop', root: 'v', nodes, edges, views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: nodes.map(n => n.id), direction }] }).cellsOf('v');
     const pin = { member: at.member }; assert.ok(said(direction, 'flow', pin).length <= said(direction, false, pin).length, `${direction}, the member pinned where it is`); }
 });
+
+// audit 78 finding 7: two associations from one actor crossed each other on a five-line view of two actors sharing a use case
+// (right: the actor's line into the shared use case took the port above its middle, over the line to the use case above;
+// down: it turned over the line to the far use case), and laid out down, one actor with three use cases and an include did
+// too. The lines now swap ports where they leave one side side by side, a side's ports slide towards their far ends and lines
+// out of one side are routed so their turns nest (sideSwap, and layoutTyped's second try, FAR). The two actors' lines that
+// cross between the shared use case and the one below it are the layout's (each actor's use cases in the other's order)
+test('audit 78: no two associations of one actor cross, right and down', () => {
+  const As = (id, from, to) => ({ id, type: 'uml.Association', from, to }), U = (id, label) => ({ id, type: 'uml.UseCase', label, parent: 'shop' });
+  const base = [{ id: 'shop', type: 'uml.Subject', label: 'Online shop' }, { id: 'shopper', type: 'uml.Actor', label: 'Shopper' }, U('browse', 'Browse books'), U('order', 'Place an order'), U('pay', 'Pay')];
+  const views = {
+    'two actors sharing a use case': [[...base, { id: 'clerk', type: 'uml.Actor', label: 'Clerk' }], [As('a1', 'shopper', 'browse'), As('a2', 'shopper', 'order'), As('a3', 'clerk', 'order'), As('a4', 'clerk', 'pay'), As('a5', 'shopper', 'pay')]],
+    'one actor, browse includes pay': [base, [As('a1', 'shopper', 'browse'), As('a2', 'shopper', 'order'), As('a3', 'shopper', 'pay'), { id: 'i1', type: 'uml.Include', from: 'browse', to: 'pay' }]],
+  };
+  for (const [k, [nodes, edges]] of Object.entries(views)) for (const direction of ['right', 'down']) {
+    const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.use-case', direction, nodeIds: nodes.map(n => n.id) }] };
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], k);
+    const said = check(m, 'v').map(p => p.message), same = said.filter(s => { const x = /edges (.+?)→.+? and (.+?)→.+? cross$/.exec(s); return x && x[1] === x[2]; });
+    assert.deepEqual(same, [], `${k}, ${direction}: ${JSON.stringify(said)}`);
+    if (k.startsWith('one actor')) assert.deepEqual(said, [], `${k}, ${direction}`); }
+});
+
+// audit 79 finding 3: two actors, the first associated with a use case, the second with it and with a use case that includes
+// it, crossed: the two actors are level (the same mean row), and the first, put first, ran its line round the including use
+// case and across the second's line into it. A view check() finds crossings in is laid out once more with level actors in the
+// order of their use cases' columns, the nearer first, and that kept when it has fewer crossings and no more problems
+test('audit 79: two level actors, one reaching an including use case, do not cross, right and down', () => {
+  const As = (id, from, to) => ({ id, type: 'uml.Association', from, to }), A = (id, label) => ({ id, type: 'uml.Actor', label }), U = (id, label, parent) => ({ id, type: 'uml.UseCase', label, ...(parent && { parent }) });
+  const views = {
+    'the reported view': [[A('a0', 'Actor 0'), A('a1', 'Actor 1'), U('u0', 'Case 0'), U('u1', 'Case 1')], [As('e1', 'a0', 'u0'), As('e2', 'a1', 'u1'), { id: 'e3', type: 'uml.Include', from: 'u1', to: 'u0' }, As('e4', 'a1', 'u0')]],
+    'in a subject': [[{ id: 's', type: 'uml.Subject', label: 'Shop' }, A('a0', 'Clerk'), A('a1', 'Shopper'), U('u0', 'Sign in', 's'), U('u1', 'Check out', 's')], [As('e1', 'a0', 'u0'), As('e2', 'a1', 'u1'), { id: 'e3', type: 'uml.Include', from: 'u1', to: 'u0' }, As('e4', 'a1', 'u0')]],
+    'one actor, its use case and the one including it': [[A('a0', 'Actor 0'), A('a1', 'Actor 1'), U('u0', 'Case 0'), U('u1', 'Case 1')], [As('e1', 'a0', 'u0'), As('e2', 'a0', 'u1'), As('e3', 'a1', 'u1'), { id: 'e4', type: 'uml.Include', from: 'u1', to: 'u0' }]],
+  };
+  for (const [k, [nodes, edges]] of Object.entries(views)) for (const direction of ['right', 'down']) {
+    const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.use-case', direction, nodeIds: nodes.map(n => n.id) }] };
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], k);
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], `${k}, ${direction}`);
+    assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${k}, ${direction}: the same picture twice`); }
+});

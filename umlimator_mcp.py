@@ -241,30 +241,70 @@ HOSTS, ORIGINS = set(), set()
 # needs it, so a process on this machine that was not given the URL (another account's) reads neither the model nor the
 # TOKEN, and posts nothing (audit cf1). The same for one model on each run, so an open page follows its server's restarts
 BASE = KEY = None
+NAMED = bool(os.environ.get("UMLIMATOR_MCP_KEYS"))  # the user named the key file: it is never written over (audit 78)
 KEYS = Path(os.environ.get("UMLIMATOR_MCP_KEYS") or Path.home() / ".cache" / "umlimator" / "mcp-key")  # the secret each model's KEY is made from
+SHORTEST, LONGEST = 16, 65536  # bytes: the secret a named file holds, stripped
 
 
 def page_key(model):
     """The model's page KEY: an HMAC of its path under a secret kept in KEYS (made on first use, readable by its owner
-    only), so it is the same on each run; a secret of this run's when that file cannot be kept or is not private."""
+    only), so it is the same on each run; a secret of this run's when that file cannot be kept or is not private. The
+    file this tool keeps (~/.cache/umlimator/mcp-key) that holds no key of its own making (empty or cut short: a first run
+    stopped between making it and writing it, or a full disk) is written again, whole, never trusted as a secret of none
+    (audit 77). A file the user named (UMLIMATOR_MCP_KEYS) is made when it is not there and never written after: its text,
+    stripped, is the secret (their own hex or base64 secret), and one too short to be one is said and left as it is (audit 78)."""
+    class Loose(Exception):
+        """KEYS is a link, no plain file, or others can read it: not trusted, and left as it is."""
+
+    def kept():  # the secret KEYS holds, or None: a private file (not a link) holding one; ours holds one as stash writes it
+        st = os.lstat(KEYS)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or (os.name != "nt" and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
+            raise Loose()
+        fd = os.open(KEYS, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "rb") as f:
+            text = f.read(LONGEST + 1).strip() if NAMED else f.read(257).strip()
+        if NAMED:
+            return text if SHORTEST <= len(text) <= LONGEST else None
+        return text if re.fullmatch(rb"[A-Za-z0-9_-]{43,256}", text) else None
+
+    def stash(replace):  # a new secret, written whole into a private file beside KEYS, then put in its place in one step
+        fd, tmp = tempfile.mkstemp(dir=KEYS.parent, prefix=".mcp-key.")
+        try:
+            with os.fdopen(fd, "w", encoding="ascii") as f:
+                f.write(secrets.token_urlsafe(32))
+            if replace:
+                os.replace(tmp, KEYS)  # the file (or a link put there since) is replaced, never written through
+            else:
+                try:
+                    os.link(tmp, KEYS)  # only where none is: two first runs at once keep the one made first
+                except FileExistsError:
+                    pass
+                except OSError:  # a file system with no hard links
+                    if not os.path.lexists(KEYS):
+                        os.replace(tmp, KEYS)
+        finally:
+            if os.path.lexists(tmp):
+                os.unlink(tmp)
+
     secret = None
     try:
         KEYS.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(KEYS, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-        except FileExistsError:
-            pass
-        else:
-            with os.fdopen(fd, "w", encoding="ascii") as f:
-                f.write(secrets.token_urlsafe(32))
-        st = os.lstat(KEYS)
-        if not KEYS.is_symlink() and KEYS.is_file() and (os.name == "nt" or (st.st_uid == os.getuid() and not st.st_mode & 0o077)):
-            secret = KEYS.read_text(encoding="ascii").strip() or None
-        else:
-            print(f"{KEYS} is not a private file of yours: the page's URL holds a key of this run's only", file=sys.stderr)
+        if not os.path.lexists(KEYS):
+            stash(replace=False)
+        secret = kept()
+        if secret is None and NAMED:  # the user's file: never replaced, whatever it holds
+            raise ValueError(f"it holds no secret of {SHORTEST} to {LONGEST} bytes, and a file UMLIMATOR_MCP_KEYS names is left as it is: "
+                             f"put a longer secret in it, or name a file that is not there yet")
+        if secret is None:
+            stash(replace=True)
+            secret = kept()
+        if secret is None:
+            raise ValueError("it holds no key")
+    except Loose:
+        print(f"{KEYS} is not a private file of yours: the page's URL holds a key of this run's only", file=sys.stderr)
     except (OSError, ValueError) as e:
         print(f"cannot keep the page's key in {KEYS} ({getattr(e, 'strerror', None) or e}): the page's URL holds a key of this run's only", file=sys.stderr)
-    return hmac.new((secret or secrets.token_urlsafe(32)).encode(), str(model).encode(), hashlib.sha256).hexdigest()[:32]
+    return hmac.new(secret or secrets.token_urlsafe(32).encode(), str(model).encode(), hashlib.sha256).hexdigest()[:32]
 
 
 lock, rendering = threading.Lock(), threading.Lock()
@@ -606,8 +646,7 @@ def change(steps):
     except ValueError:
         out = None
     if out is None:
-        said = r.stderr.strip()[-2000:]
-        raise Fail((re.findall(r"^\w*Error: .*$", said, re.M) or [said or "the editor ended with no answer"])[-1])
+        raise Fail(cli.node_error(r.stderr, r.returncode) if r.stderr.strip() else "the editor ended with no answer")  # in one line, as the CLI says it (audit 76)
     if "error" in out:
         raise Fail((f"step {out['step'] + 1} of {len(steps)}: " if len(steps) > 1 else "") + out["error"] + "; nothing written")
     out["before"], out["form"] = text, form
@@ -870,8 +909,7 @@ def script(body, *args):
             f"const a = JSON.parse(s); process.stdout.write(JSON.stringify((() => {{ {body} }})()));")
     r = run([nodejs, "--input-type=module", "-e", code], json.dumps(args))
     if r.returncode:
-        said = r.stderr.strip()[-2000:]
-        raise Fail((re.findall(r"^\w*Error: .*$", said, re.M) or [said])[-1])
+        raise Fail(cli.node_error(r.stderr, r.returncode))  # in one line, no stack, banner or path, as the CLI says it (audit 76)
     return json.loads(r.stdout)
 
 
@@ -1353,6 +1391,8 @@ STEP = {"[": 1, "{": 1, "]": -1, "}": -1}  # a bracket's step in depth; a string
 
 def _number(s):
     """An integer as JavaScript reads it: past 1.8e308, Infinity (float() of the digits)."""
+    if len(s.lstrip("-")) > 309:  # past 1.8e308, and maybe past int()'s 4,300-digit limit (audit 79)
+        return float(s)
     x = int(s)
     return x if abs(x) <= sys.float_info.max else float(s)
 

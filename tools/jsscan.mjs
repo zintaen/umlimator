@@ -1,5 +1,4 @@
-// A small JavaScript tokenizer for the repository's own tools: tools/protect.mjs reads test files with it, and
-// tools/evolve/mutate.mjs finds the places it mutates. It knows strings, template literals (with ${} inside), comments,
+// A small JavaScript tokenizer for the repository's own tools: tools/protect.mjs reads test files with it. It knows strings, template literals (with ${} inside), comments,
 // regular expression literals, numbers, names and punctuators, which is all these tools need: it is no parser.
 
 const PUNCT = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||',

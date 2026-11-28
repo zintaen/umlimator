@@ -61,6 +61,54 @@ mcp.want["story"] = None
 deep = mcp.answer(b"[" * 100000 + b"]" * 100000)
 ok("audit 20 · refit() reads a story id that is not a string as no name; a line nested too deep is a parse error, not the server's end",
    said == {"n": 1, "story": "s"} and deep["error"]["code"] == -32700, (said, deep))
+# audit 76: the server's Node runs (script(), node() through it, and change(), the edit tools) said a failure with the
+# pre-audit-75 regex, so a thrown value, a DOMException, a coded error, a broken install and Node out of memory came back as
+# Node's stderr tail (its stack, the source line, file paths, the version banner). Each is one line now, as the CLI says it
+def said76(go):
+    try:
+        go(); return None
+    except mcp.Fail as e:
+        return str(e)
+d76 = Path(tempfile.mkdtemp())
+keep76 = mcp.MODEL, mcp.EDITOR, u.LIB, os.environ.get("NODE_OPTIONS")
+shutil.copy(ROOT / "tests" / "fixtures" / "mcp-class.json", d76 / "model.json")
+mcp.MODEL = d76 / "model.json"
+got76 = {"thrown string": said76(lambda: mcp.script("throw 'the model is odd';")),
+         "thrown object": said76(lambda: mcp.script("throw { why: 'odd' };")),
+         "DOMException": said76(lambda: mcp.script("return structuredClone(() => 1);")),
+         "coded error": said76(lambda: mcp.script("const e = new Error('bad arg'); e.code = 'ERR_X'; throw e;")),
+         "plain TypeError": said76(lambda: mcp.script("null.x;"))}
+for name, body in [("editor throws a string", "throw 'the editor is odd';"),
+                   ("editor DOMException", "structuredClone(() => 1);"),
+                   ("editor coded error", "const e = new Error('bad step'); e.code = 'ERR_STEP'; throw e;"),
+                   ("editor silent", "process.exit(3);")]:
+    (d76 / f"{len(got76)}.mjs").write_text(body)
+    mcp.EDITOR = d76 / f"{len(got76)}.mjs"
+    got76[name] = said76(lambda: mcp.change([]))
+mcp.EDITOR = keep76[1]
+u.LIB = d76 / "lib" / "missing-umlimator.js"  # a broken install: the module file is gone
+got76["broken install (script)"] = said76(lambda: mcp.script("return 1;"))
+got76["broken install (node)"] = said76(lambda: mcp.node("validate", {}))
+u.LIB = keep76[2]
+os.environ["NODE_OPTIONS"] = "--max-old-space-size=16"
+got76["out of memory"] = said76(lambda: mcp.script("const x = []; for (;;) x.push(new Array(1e5).fill(1));"))
+if keep76[3] is None:
+    os.environ.pop("NODE_OPTIONS", None)
+else:
+    os.environ["NODE_OPTIONS"] = keep76[3]
+mcp.MODEL = keep76[0]
+shutil.rmtree(d76, ignore_errors=True)
+want76 = {"thrown string": "Uncaught the model is odd", "thrown object": "Uncaught { why: 'odd' }",
+          "DOMException": "DOMException [DataCloneError]: () => 1 could not be cloned.", "coded error": "Error: bad arg",
+          "plain TypeError": "TypeError: Cannot read properties of null (reading 'x')",
+          "editor throws a string": "Uncaught the editor is odd", "editor DOMException": "DOMException [DataCloneError]: () => 1 could not be cloned.",
+          "editor coded error": "Error: bad step", "editor silent": "the editor ended with no answer"}
+ok("audit 76 · a failed Node run in a tool (script(), node(), change()) is said in one line, as the CLI says it: no stack, banner or path",
+   all(got76.get(k) == v for k, v in want76.items())
+   and all(got76[k] and got76[k].startswith("Error [ERR_MODULE_NOT_FOUND]: Cannot find module ") and "missing-umlimator.js" in got76[k]
+           and " imported from " not in got76[k] for k in ("broken install (script)", "broken install (node)"))
+   and (got76["out of memory"] or "").startswith("Node ran out of memory")
+   and all(v and "\n" not in v and "Node.js v" not in v and " at " not in v and "node:internal" not in v for v in got76.values()), got76)
 # audit 67: Python 3.14's json reads any depth, so a line nested 100000 deep was a batch (-32600), not a parse error, and
 # one 2000 deep was a batch on every Python; an id of NaN or Infinity (which Python's json reads) went back as a bare NaN,
 # which is not JSON, and such a tool argument reached Node as a raw SyntaxError
@@ -293,7 +341,7 @@ ok("audit 12 · view_for: a line to a port, to a box, to a port on a part's type
    at == ["inner"] * 4, at)
 
 
-# ---- the edit tools (evolve-plan.md product item 2): each the page's own gesture, written as one undo step, in process here
+# ---- the edit tools: each the page's own gesture, written as one undo step, in process here
 # (the page reloading with a change, and the same change made on the page, are below with Chrome)
 keep_ed = (mcp.MODEL, mcp.page, mcp.URL)
 mcp.page, mcp.URL = (lambda: ("v", None)), "http://127.0.0.1:1"
@@ -372,6 +420,51 @@ ok("edit · a typed view's hooks decide, as on the page: a reply pairs with its 
    and flow == "FAIL connect: A message flow cannot start at a start event; nothing written"
    and pool == "FAIL move_to_box: Move its sequence flows first: a sequence flow stays in its pool; nothing written"
    and nopin.startswith("FAIL pin: a uml.sequence view places its elements itself"), [call_, reply_, unnamed, flow, pool, nopin])
+# audit 76: a move that would put a line inside its box, or break an assembly, is refused in the rule's words, as the page's
+# Owner field and drop are: a device into the node it has a communication path to; a component into one its assembly joins
+def own_model(name, nodes, edges, view):
+    (ed_dir / name).write_text(json.dumps({"schemaVersion": 2, "nodes": nodes, "edges": edges, "views": [view]}), encoding="utf-8")
+    return edit_on(name, ed_dir / name)
+own_model("dep76.json", [{"id": "phone", "type": "uml.Device", "label": "Phone"}, {"id": "srv", "type": "uml.Node", "label": "Server"},
+                         {"id": "app", "type": "uml.Artifact", "label": "app.jar", "parent": "srv"}, {"id": "rack", "type": "uml.Node", "label": "Rack"}],
+          [{"id": "p1", "type": "uml.CommunicationPath", "from": "phone", "to": "srv", "label": "HTTPS"}],
+          {"id": "d", "diagram": "uml.deployment", "nodeIds": ["phone", "srv", "app", "rack"]})
+dep_in, dep_ok = ed("move_to_box", view="d", id="phone", box="srv"), ed("move_to_box", view="d", id="phone", box="rack")
+own_model("comp76.json", [{"id": "web", "type": "uml.Component", "label": "Web", "members": [{"id": "web.out", "type": "uml.Port", "label": "out"}]},
+                          {"id": "pay", "type": "uml.Component", "label": "Payments", "members": [{"id": "pay.in", "type": "uml.Port", "label": "in"}]},
+                          {"id": "gw", "type": "uml.Component", "label": "Gateway", "parent": "pay"}],
+          [{"id": "a1", "type": "uml.Connector", "from": "web.out", "to": "pay.in", "props": {"kind": "assembly"}}],
+          {"id": "c", "diagram": "uml.component", "nodeIds": ["web", "pay", "gw"]})
+comp_in = ed("move_to_box", view="c", id="web", box="pay")
+ok("edit · move_to_box refuses a device into the node it has a communication path to, and a component into one its assembly joins (audit 76)",
+   dep_in == "FAIL move_to_box: A communication path cannot join a node and what it holds; nothing written"
+   and isinstance(dep_ok, dict) and dep_ok.get("written") is True
+   and comp_in == "FAIL move_to_box: An assembly joins two components or their ports, neither inside the other; nothing written", [dep_in, dep_ok, comp_in])
+own_model("c4o77.json", [{"id": "s1", "type": "c4.SoftwareSystem", "label": "Shop"}, {"id": "s2", "type": "c4.SoftwareSystem", "label": "Bank"},
+                         {"id": "s3", "type": "c4.SoftwareSystem", "label": "Mail"}, {"id": "db", "type": "c4.Container", "label": "DB", "parent": "s1"}], [],
+          {"id": "v", "diagram": "c4.container", "title": "Shop", "subject": "s1", "nodeIds": ["s1", "s2", "db"]})
+c4_none, c4_level, c4_ok = ed("move_to_box", view="v", id="db", box=None), ed("move_to_box", view="v", id="db", box="s2"), ed("move_to_box", view="v", id="db", box="s3")
+own_model("cls77.json", [{"id": "p", "type": "uml.Package", "label": "Shop"}, {"id": "a", "type": "uml.Class", "label": "Order"},
+                         {"id": "b", "type": "uml.Class", "label": "Order", "parent": "p"}], [], {"id": "c", "diagram": "uml.class", "nodeIds": ["p", "a", "b"]})
+cls_in = ed("move_to_box", view="c", id="a", box="p")
+ok("edit · move_to_box refuses a container into no box or under a system the view lists that is not its subject, and a class into a package holding its name (audit 77)",
+   c4_none == "FAIL move_to_box: A container is owned by a software system; nothing written"
+   and c4_level == "FAIL move_to_box: An element is not listed with its owner unless that owner is the view's subject: DB would be listed with Bank in view \"Shop\"; nothing written"
+   and isinstance(c4_ok, dict) and c4_ok.get("written") is True
+   and cls_in == "FAIL move_to_box: Shop has a classifier named Order already; nothing written", [c4_none, c4_level, c4_ok, cls_in])
+# audit 77: a state machine move that brings an error, or stops a transition being drawn, is refused in the rule's words, as the
+# page's Owner field and drop are: an initial to the top, which has one; a state into a composite it has a transition to
+own_model("sm77.json", [{"id": "i", "type": "uml.Pseudostate", "props": {"kind": "initial"}}, {"id": "a", "type": "uml.State", "label": "A"},
+                        {"id": "c", "type": "uml.State", "label": "C"}, {"id": "ci", "type": "uml.Pseudostate", "parent": "c", "props": {"kind": "initial"}},
+                        {"id": "c1", "type": "uml.State", "label": "C1", "parent": "c"}, {"id": "z", "type": "uml.State", "label": "Z"}],
+          [{"id": "t0", "type": "uml.Transition", "from": "i", "to": "a"}, {"id": "t1", "type": "uml.Transition", "from": "a", "to": "c"},
+           {"id": "t2", "type": "uml.Transition", "from": "ci", "to": "c1"}],
+          {"id": "s", "diagram": "uml.state-machine", "nodeIds": ["i", "a", "c", "ci", "c1", "z"]})
+sm_init, sm_inner, sm_ok = ed("move_to_box", view="s", id="ci", box=None), ed("move_to_box", view="s", id="a", box="c"), ed("move_to_box", view="s", id="z", box="c")
+ok("edit · move_to_box refuses a state machine move that brings an error or a transition not drawn, in the rule's words (audit 77)",
+   isinstance(sm_init, str) and sm_init.startswith("FAIL move_to_box: initial-one: the top has 2 initial pseudostates")
+   and sm_inner == 'FAIL move_to_box: composite-inner: t1 joins "A" and "C", which one holds: it is not drawn; nothing written'
+   and isinstance(sm_ok, dict) and sm_ok.get("written") is True, [sm_init, sm_inner, sm_ok])
 # a map view: the commands a host would write (the edit demo page), boxes in the view's containers
 edit_on("map.json", ROOT / "tests" / "fixtures" / "integration.json")
 got = [ed("add_card", view="system", label="Billing", kind="backend", box="rides"), ed("connect", view="system", **{"from": "backend1", "to": "pricing"}, kind="sync", label="prices"),
@@ -1109,4 +1202,37 @@ took6 = time.monotonic() - t6
 mcp.LIMIT, mcp.MODEL, mcp.tried, mcp.why = keep6r[:4]; mcp.drawn[:] = keep6r[4]; mcp.MAPID = keep6r[5]
 ok("audit bh1 6 · a page render past its limit is stopped, and the page says why the model does not render, in one line",
    isinstance(why6, str) and why6.startswith("stopped after ") and "\n" not in why6 and took6 < 30, (shown6, why6, took6))
+# ---- fix78-typed (audit 78): move_to_box in a component view refuses an interface into a package holding an interface of its
+# name, and a class or profile view refuses a stereotype into a profile holding one whose name differs in first-letter case,
+# as the class and profile views' Owner fields and drops do (the page block above leaves MAPID unset: set here, then put back)
+keep78 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+own_model("comp78.json", [{"id": "billing", "type": "uml.Package", "label": "Billing"}, {"id": "pay1", "type": "uml.Interface", "label": "Payments", "parent": "billing"},
+                          {"id": "pay2", "type": "uml.Interface", "label": "Payments"}, {"id": "other", "type": "uml.Package", "label": "Other"}], [],
+          {"id": "c", "diagram": "uml.component", "nodeIds": ["billing", "pay1", "pay2", "other"]})
+cp78_in, cp78_ok = ed("move_to_box", view="c", id="pay2", box="billing"), ed("move_to_box", view="c", id="pay2", box="other")
+sty78 = {}
+for diag in ("uml.class", "uml.profile"):
+    own_model("sty78.json", [{"id": "p1", "type": "uml.Profile", "label": "Web"}, {"id": "p2", "type": "uml.Profile", "label": "Data"}, {"id": "p3", "type": "uml.Profile", "label": "Misc"},
+                             {"id": "s1", "type": "uml.Stereotype", "label": "Entity", "parent": "p1"}, {"id": "s2", "type": "uml.Stereotype", "label": "entity", "parent": "p2"}], [],
+              {"id": "v", "diagram": diag, "nodeIds": ["p1", "p2", "p3", "s1", "s2"]})
+    sty78[diag] = (ed("move_to_box", view="v", id="s2", box="p1"), ed("move_to_box", view="v", id="s2", box="p3"))
+ok("edit · move_to_box refuses an interface into a package holding an interface of its name in a component view, and a stereotype into a profile holding one of its name in either first-letter case (audit 78)",
+   cp78_in == "FAIL move_to_box: Billing has a classifier named Payments already; nothing written" and isinstance(cp78_ok, dict) and cp78_ok.get("written") is True
+   and all(r[0] == "FAIL move_to_box: Web has a stereotype entity already: names meet with the first letter in either case; nothing written"
+           and isinstance(r[1], dict) and r[1].get("written") is True for r in sty78.values()), [cp78_in, cp78_ok, sty78])
+mcp.MAPID = keep78
+# ---- fix79-typed (audit 79 finding 6): move_to_box in a requirement view refuses a test case or block into a requirement, in
+# requirement-nested's words, as the containment gesture refuses it; a requirement into a requirement is still moved
+keep79 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("req79.json", ROOT / "tests" / "fixtures" / "sysml-requirement.json")
+rq79_tc, rq79_blk = ed("move_to_box", view="requirements", id="walkthrough", box="checkout-pages"), ed("move_to_box", view="requirements", id="gateway", box="checkout")
+rq79_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+rq79_ok = ed("move_to_box", view="requirements", id="checkout-pages", box="checkout")
+ok("edit · move_to_box refuses a test case or block into a requirement in a requirement view (requirement-nested), and moves a requirement into one (audit 79)",
+   rq79_tc == rq79_blk == "FAIL move_to_box: requirement-nested: what a requirement owns is a requirement; nothing written"
+   and rq79_left["walkthrough"] == "bookshop" and rq79_left["gateway"] == "payments"
+   and isinstance(rq79_ok, dict) and rq79_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["checkout-pages"] == "checkout", [rq79_tc, rq79_blk, rq79_ok])
+mcp.MAPID = keep79
 sys.exit(1 if failed else 0)

@@ -529,10 +529,14 @@ function writeMermaidState(model, viewId) {
       }
       Object.keys(c).filter(p => !['id', 'type', 'label', 'ext'].includes(p)).forEach(p => lose(c.id, p));
       lostExt(c, 'description');
+      // its line carries only its ends: anything else on it named too (audit 78: a label, props or ext went without a word)
+      Object.keys(link).filter(p => !['id', 'type', 'from', 'to', 'ext'].includes(p)).forEach(p => lose(link.id, p));
+      lostExt(link);
     }
   };
   // a key Mermaid has no place for on a state, a pseudostate, a region or an internal transition (opensView, what, change,
   // sublabel, stereotype ...): named, as the transitions' and comments' are, never dropped without a word (audit 56)
+  const MT_MORE = q => Object.keys(q).filter(x => !['trigger', 'guard', 'effect'].includes(x)); // what a transition's text holds no place for
   const lostKeys = (x, keys) => Object.keys(x).filter(k => !keys.includes(k)).forEach(k => lose(x.id, k));
   const NODE_KEYS = ['id', 'type', 'label', 'parent', 'props', 'members', 'ext'];
   const writeNode = (n, d) => {
@@ -580,7 +584,7 @@ function writeMermaidState(model, viewId) {
         const text = printed && (q.effect === undefined ? printed + ' /' : printed), line = text && mtLine(text);
         if (!line?.internal || !mtSame(line.internal, parts)) { skip(x); continue; }
         const k = (internals.get(n.id) || 0) + 1, h = idOf(x.id, `${n.id}.t${k}`);
-        internals.set(n.id, k); lostKeys(x, ['id', 'type', 'props']);
+        internals.set(n.id, k); lostKeys(x, ['id', 'type', 'props']); MT_MORE(q).forEach(a => lose(x.id, `property ${a}`)); // as a transition's (audit 79)
         put(d, ...(h ? [`%% id: ${h}`] : []), textLine(n, text));
       }
     }
@@ -592,7 +596,8 @@ function writeMermaidState(model, viewId) {
     const lines = [], end = x => {
       const s = stars.get(x);
       if (!s) return names.get(x);
-      if (!seenStar.has(x)) { seenStar.add(x); lostKeys(byId.get(x), NODE_KEYS); const k = keyOf.get(x), h = idOf(x, k ? `${k}.${s}` : s); if (h) lines.push(`%% ${s}-id: ${h}`); }
+      // a node written as [*] keeps no key or ext beyond its kind: named, as writeNode names a state's (audit 78)
+      if (!seenStar.has(x)) { seenStar.add(x); lostKeys(byId.get(x), NODE_KEYS); lostExt(byId.get(x)); const k = keyOf.get(x), h = idOf(x, k ? `${k}.${s}` : s); if (h) lines.push(`%% ${s}-id: ${h}`); }
       return '[*]';
     };
     const a = end(t.from), b = end(t.to), h = idOf(t.id, mtId(`${t.from}-${t.to}`)), p = isObj(t.props) ? t.props : {};
@@ -602,8 +607,9 @@ function writeMermaidState(model, viewId) {
     else if (Object.keys(p).length) {
       const parts = { trigger: p.trigger, guard: p.guard, effect: p.effect }, printed = [p.trigger, p.guard, p.effect].every(v => v === undefined || str(v)) && mtPrint(parts);
       if (printed) label = printed; else lose(t.id, `its label, which does not read back as trigger [guard] / effect`);
-      Object.keys(p).filter(x => !['trigger', 'guard', 'effect'].includes(x)).forEach(x => lose(t.id, `property ${x}`));
     }
+    // a label kept as written (no trigger [guard] / effect read from it) writes the trigger only: the rest named too (audit 79)
+    MT_MORE(p).forEach(x => lose(t.id, `property ${x}`));
     Object.keys(t).filter(x => !['id', 'type', 'from', 'to', 'parent', 'props', 'ext'].includes(x)).forEach(x => lose(t.id, x)); lostExt(t, 'label');
     if (keyOf.get(t.from) !== keyOf.get(t.to)) lines.unshift('%% warning: Mermaid may not draw this');
     put(d, ...lines, ...(h ? [`%% id: ${h}`] : []), `${a} --> ${b}${label ? ' : ' + enc(label) : ''}`);

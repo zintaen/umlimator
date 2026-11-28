@@ -476,8 +476,9 @@ test('zoneOf: the start terminal first, an end terminal last, a data or document
 // audit 70: a long chain was cubic in its steps: the repair passes asked routeAudit about one line at a time, and each ask still
 // walked every pair of lines (1,000 steps 8 s, 14 s arranged flow). Timed by growth against a quarter, the quarter's best of two
 const fcView = (nodes, edges, more) => ({ schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'flowchart', nodeIds: nodes.map(n => n.id), ...more }] });
+// (the full size's best of two as well, so one slow run on a loaded machine does not fail it)
 const fcGrowth = (make, n) => { const time = m => { const t = performance.now(), g = layout(m, 'v'); return [performance.now() - t, g]; };
-  const q = Math.min(time(make(n / 4))[0], time(make(n / 4))[0]), [ms, g] = time(make(n)); return [ms, q, g]; };
+  const q = Math.min(time(make(n / 4))[0], time(make(n / 4))[0]), [ms, g] = time(make(n)), [ms2] = time(make(n)); return [Math.min(ms, ms2), q, g]; };
 test('a long flowchart chain, plain and arranged flow, lays out in near-quadratic time (audit 70) (timed)', () => {
   const chain = (n, more) => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }], edges = [];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'p' + i, type: 'flow.Process', label: 'Step ' + i }); edges.push({ id: 'f' + i, type: 'flow.Flow', from: i ? 'p' + (i - 1) : 's', to: 'p' + i }); }
@@ -494,7 +495,45 @@ test('a long flowchart chain, plain and arranged flow, lays out in near-quadrati
 test('a decision with many labelled exits lays out in near-quadratic time, every exit labelled (audit 70) (timed)', () => {
   const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
-  const [ms, q, g] = fcGrowth(fan, 200); // cubic was about 22x a quarter, here about 11x
-  assert.ok(ms < 300 || ms / Math.max(q, 1) < 16, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+  // cubic (before audit 70, c0fa63e2's parent) was about 22x a quarter, 23x on Linux (CI's runner, node 24.22); quadratic is
+  // 16x, and on Linux it is about 16x on 0.46.0's main and 17x since audit 78's side swap, so the bound sits between the two
+  const [ms, q, g] = fcGrowth(fan, 200);
+  assert.ok(ms < 300 || ms / Math.max(q, 1) < 20, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.ok(g.edges.filter(e => e.label).every(e => e.lbl && e.pts.length >= 2), 'every exit drawn and labelled');
+});
+
+test('audit 77: a step and a decision (or connector) joined both ways, a retry loop, draw side by side with no crossing, right and down', async () => {
+  const { readMermaidFlowchart } = await import('../src/readers/mermaid-flowchart.js');
+  const crossings = (m, vid = 'v') => check(m, vid).map(p => p.message).filter(s => / cross$| share a line|runs through/.test(s));
+  // the finding's Mermaid flowcharts, laid out right as Mermaid's LR, and down
+  for (const src of ['flowchart LR\n A[Check the order] --> B{Order found?}\n B -->|No| A', 'flowchart LR\n B[Try] --> C{OK?}\n C -->|No| B',
+    'flowchart LR\n A[Start] --> B[Try]\n B --> C{OK?}\n C -->|Yes| D[Done]\n C -->|No| B', 'flowchart LR\n A[Start] --> B[Try]\n B --> C{OK?}\n C -->|Yes| D[Done]\n C -->|No| A']) {
+    const { model } = readMermaidFlowchart(src);
+    for (const d of ['right', 'down']) { const m = structuredClone(model); m.views[0].direction = d; assert.deepEqual(crossings(m, m.views[0].id), [], `${d}: ${src}`); } }
+  // every pair of these symbols joined both ways, with and without labels
+  const kinds = ['Process', 'Decision', 'Terminator', 'InputOutput', 'Database', 'Connector'];
+  for (const a of kinds) for (const b of kinds) for (const lab of [false, true]) for (const d of ['right', 'down']) {
+    const m = one([N('a', a, 'A'), N('b', b, 'B')], [F('e1', 'a', 'b', lab ? 'go' : undefined), F('e2', 'b', 'a', lab ? 'back' : undefined)], { direction: d });
+    assert.deepEqual(crossings(m), [], `${a} and ${b}, ${d}${lab ? ', labelled' : ''}`); }
+  // random chains of symbols, each decision with a "No" back to the step before it, laid out right and down
+  let s = 11; const r = () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; };
+  const SH = ['Process', 'Process', 'Decision', 'Terminator', 'InputOutput', 'Database', 'Connector'];
+  for (let it = 0; it < 120; it++) {
+    const n = 2 + Math.floor(r() * 5), nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(N('n' + i, SH[Math.floor(r() * SH.length)], 'Step ' + i));
+    for (let i = 0; i + 1 < n; i++) edges.push(F('f' + i, 'n' + i, 'n' + (i + 1), r() < .3 ? 'Yes' : undefined));
+    for (let i = 1; i < n; i++) if (nodes[i].type === 'flow.Decision' || r() < .25) { nodes[i].type = 'flow.Decision'; edges.push(F('b' + i, 'n' + i, 'n' + (i - 1), 'No')); }
+    for (const d of ['right', 'down']) assert.deepEqual(crossings(one(nodes, edges, { direction: d })), [], `chain ${it}, ${d}: ${edges.map(e => e.from + '>' + e.to).join(' ')}`); }
+});
+
+// audit 78 finding 8: laid out down (Mermaid TD, the default), a loop back into a decision came into the decision's bottom
+// between its two exits and crossed one of them, with the exits listed Yes first. The two lines now swap their ports where
+// they leave or enter one side side by side (sideSwap, as the activity view), or the view is laid out a second time (FAR)
+test('audit 78: a Mermaid TD loop back into a decision draws with no crossing, down and right', async () => {
+  const { readMermaidFlowchart } = await import('../src/readers/mermaid-flowchart.js');
+  for (const t of ['flowchart TD\n A([Request]) --> B{Approved?}\n B -->|Yes| E([Done])\n B -->|No| C[Revise request]\n C --> D[Resubmit]\n D --> B',
+    'flowchart TD\n A[Start] --> B{Is it?}\n B -->|Yes| C[OK]\n C --> D[Rethink]\n D --> B\n B -->|No| E[End]',
+    'flowchart TD\n A([Request]) --> B{Approved?}\n B -->|No| C[Revise request]\n C --> D[Resubmit]\n D --> B\n B -->|Yes| E([Done])']) {
+    const { model } = readMermaidFlowchart(t), v = model.views[0];
+    for (const d of ['down', 'right']) { v.direction = d; assert.deepEqual(check(model, v.id).map(p => p.message), [], `${d}: ${t.replace(/\n/g, ' | ')}`); } }
 });

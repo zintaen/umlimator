@@ -230,7 +230,7 @@ it (`docs/diagrams/notes/stage-2.md` §4). Ownership is `parent`, and it is edit
 
 | Edit | Pointer | Keyboard | Commands |
 |---|---|---|---|
-| put an element in a package, or take it out | drop its card into a package's box, into another box, or outside every box (the box under the drag is highlighted) | the **Owner** field in the properties panel: "none" and every package by its qualified name (`payments::card`); the element's own owner is always listed | `reparent` to that package (outside every box: the view's `subject`, or none); either way, a `set` that removes the card's pin when it had one goes in the same transaction |
+| put an element in a package, or take it out | drop its card into a package's box, into another box, or outside every box (the box under the drag is highlighted) | the **Owner** field in the properties panel: "none" and every package by its qualified name (`payments::card`), less one that holds a classifier (for a classifier) or a package (for a package) of its name, which a drop refuses in the rule's words ("wholesale has a classifier named Order already"); the element's own owner is always listed | `reparent` to that package (outside every box: the view's `subject`, or none); either way, a `set` that removes the card's pin when it had one goes in the same transaction |
 | select a package drawn as a box | a click on its border or its title | the outline of elements | a container selection: F2, Delete, Shift + Delete and the properties panel act on the package |
 | rename it | F2 on the box | `F2`, Enter | `set label`: the package's own name, not the qualified one |
 | hide it from the view | Remove from view (properties) | `Delete` | `hide`: what it held stays on the picture, its names qualified (`sales::Order`) |
@@ -355,7 +355,7 @@ The **state machine diagram** (`uml.state-machine`, `examples/order-states.json`
 | a transition's text | double-click once selected, or the properties panel's Trigger, Guard and Effect | `F2`: `trigger [guard] / effect` | one `set` per part that changed (`undefined` clears one); a text the parser refuses is kept, with why. A transition has no Name field: its label is drawn nowhere |
 | an activity, an internal transition | the state's member rows: a row `entry / …`, `do / …` or `exit / …` sets that activity | F2, Enter | `set props.entry` …, or the member hook |
 | a pseudostate's kind | the properties panel | Enter | `set props.kind`: its shape is drawn again |
-| nest a state | drop it into an open state's box or a region's (a one-region state's drop goes to its region) | the Owner field: states and regions by their path, " / " between | `reparent` |
+| nest a state | drop it into an open state's box or a region's (a one-region state's drop goes to its region); refused on the hint line, in the rule's words, when the move brings an error or makes a transition one that is not drawn (`composite-inner`) or crosses regions (`region-cross`) | the Owner field: states and regions by their path, " / " between, less the owners such a move would need | `reparent` |
 | reorder regions | the state's member rows | `Alt + ↑ / ↓` | the member order: the panel, the PDF and the reading order, not the picture |
 | delete a region | its member row's ✕, or `Shift + Delete` on its box | | `delete`, with what it holds; the hint line says how many |
 | hide a compartment | `present.collapsed: ['activities']`, `present.rows` | | (in the view) |
@@ -512,6 +512,7 @@ gestures (1.7), with each type's hooks:
 | C4 (six views) | an element at the view's level | the palette | `N` | `add`; a container on a container view (or a dynamic view of a system) has the subject as `parent`, a component likewise; one the view's level does not show (a container on a context view) is refused on the hint line |
 | | a level | | `D` on a software system or a container | `addView` of its container or component view, `set` of its `opensView` |
 | | an element's type, an instance's container | | `T`: a picker | `set type` (`c4-owner` and `c4-level` say what no longer fits); `set props.container` |
+| | an element's owner | drop it into a boundary or a deployment node's box | the **Owner** field: a container's software systems, a component's containers, an instance's or a deployment node's deployment nodes, with no "none" but for a deployment node; less an owner a relationship of it would then join (`c4-relationship`) and one a view listing it would then show it under, not that view's subject (`c4-level`) | `reparent`; a move `c4-owner`, `c4-relationship` or `c4-level` would call an error is refused in the rule's words ("A container is owned by a software system") |
 | | description, technology, external, shape | the properties panel | | `set props.<field>` |
 | | a relationship | the handle or a drag | `L` | `add`; on a dynamic view between two elements a relationship already joins, that relationship becomes the last step (`set` of the view's `edges`) |
 | | a step's place | | `Alt + ↑/↓` on a step | `move { id, view, index }` among the steps drawn |

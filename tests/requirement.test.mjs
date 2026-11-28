@@ -66,7 +66,7 @@ test('the definition: sysml.requirement is registered with its palette, its line
     ['verifyMethod', 'enum', ['analysis', 'inspection', 'test', 'demonstration']], ['stereotypes', 'list', undefined]]);
   assert.equal(T.layout.rank, false, 'the type ranks itself, containment among its links (§6.1)');
   for (const k of ['layout', 'boxes', 'validate', 'describe', 'word', 'rows', 'text']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'remove', 'rename']);
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'owner', 'remove', 'rename']);
   assert.deepEqual(Object.keys(T.rules).sort(), ['copy-ends', 'copy-text', 'derive-cycle', 'derive-ends', 'refine-ends', 'requirement-association', 'requirement-general', 'requirement-id',
     'requirement-members', 'requirement-nested', 'requirement-owner', 'requirement-text', 'requirement-typing', 'risk-value', 'satisfy-ends', 'satisfy-from', 'trace-ends', 'verify-ends', 'verify-from', 'verify-method']);
   assert.ok(!validate(M16).some(p => /not drawn by this release/.test(p.message)), 'the view is drawn by this release');
@@ -529,4 +529,35 @@ test('audit 71: a requirement view routes no line through a package that holds n
     assert.deepEqual(through, [], direction);
     assert.deepEqual(check(m, V, { throughBoxes: true }).map(p => p.message).filter(s => / which holds neither of its ends$/.test(s)), [], `${direction}: check()`);
   }
+});
+
+// audit 79 finding 6: the Owner field, a drop into a box and MCP move_to_box nested a test case or a block in a requirement,
+// which the containment gesture refuses and requirement-nested calls an error: the owner hook refuses it in the rule's words
+test('audit 79: a test case or block is not moved into a requirement (Owner field, drop, move_to_box): refused in requirement-nested\'s words; every other owner the hook lets through adds no error', async () => {
+  const F = JSON.parse(readFileSync(new URL('fixtures/sysml-requirement.json', import.meta.url))), Vw = F.views.find(v => v.id === V);
+  const nested = { error: `requirement-nested: ${T.rules['requirement-nested']}` };
+  for (const [id, p] of [['walkthrough', 'checkout-pages'], ['gateway', 'checkout'], ['load-test', 'search-speed'], ['storefront', 'ordering']]) assert.deepEqual(T.edits.owner(F, Vw, id, p), nested, `${id} -> ${p}`);
+  for (const [id, p] of [['walkthrough', 'payments'], ['gateway', null], ['checkout-pages', 'checkout'], ['why-three', 'checkout'], ['card-data', 'bookshop']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  // every element to every owner and none: the hook refuses exactly the moves that add a requirement-nested error
+  const base = new Set(validate(F).filter(p => p.level === 'error').map(p => p.message));
+  for (const x of F.nodes) for (const o of [...F.nodes.map(n => n.id), null]) { if (o === x.id || (x.parent ?? null) === o) continue;
+    let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o }]); } catch { continue; } // inside itself: apply() refuses it
+    const fresh = validate(after).filter(p => p.level === 'error' && p.rule === 'requirement-nested' && !base.has(p.message));
+    assert.equal(!!T.edits.owner(F, Vw, x.id, o), fresh.length > 0, `${x.id} -> ${o}`); }
+  // the Owner field and a drop into the requirement's box, through the page's editor
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const ed = () => { const got = [], status = [];
+    const I = typedEditor({ root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s), emit: c => got.push(...c), view: () => V, model: () => F,
+      picked: () => [], sel: () => null, geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {} });
+    return { I, got, status }; };
+  const d = ed(); assert.equal(d.I.drop({ id: 'walkthrough', x: 0, y: 0, w: 100, h: 40, col: 0, row: 0 }, { x: 50, y: 20, col: 0, row: 0 }, 'checkout-pages', null), false);
+  assert.deepEqual(d.got, []); assert.deepEqual(d.status, [nested.error]);
+  const f = ed(); f.I.owner('gateway', 'checkout'); assert.deepEqual(f.got, []); assert.deepEqual(f.status, [nested.error]);
+  const ok = ed(); ok.I.owner('gateway', 'bookshop'); assert.deepEqual(ok.got.filter(c => c.op === 'reparent'), [{ op: 'reparent', id: 'gateway', parent: 'bookshop' }]);
+  // MCP move_to_box (umlimator_edit.mjs, the page's editor)
+  const { spawnSync } = await import('node:child_process');
+  const mcp = steps => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: F, steps }), encoding: 'utf8' }).stdout);
+  assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'walkthrough', box: 'checkout-pages' }]).error, `move_to_box: ${nested.error}`);
+  assert.deepEqual(mcp([{ tool: 'move_to_box', view: V, id: 'checkout-pages', box: 'checkout' }]).commands, [{ op: 'reparent', id: 'checkout-pages', parent: 'checkout' }]);
 });
