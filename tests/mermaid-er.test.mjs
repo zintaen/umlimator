@@ -469,3 +469,17 @@ test('a file of 160 relationships among five tables lays out in near-quadratic t
   assert.ok(ms < 300 || ms / Math.max(q, 1) < 45, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.equal(g.edges.filter(e => e.pts && e.pts.length >= 2).length, 160, 'every relationship drawn');
 });
+
+// audit 81 finding 7: validate() of an ER model was quadratic in its identifying relationships: erProblems (src/er/er.js) asked
+// R.some of every relationship for each one (5,000 relationships 0.8 s, 20,000 6 s, 40,000 18 s). Timed by growth against a
+// quarter, the quarter's best of two; a cycle of identifying ones, and each pair also joined by a non-identifying one
+test('audit 81: validate() of a Mermaid ER model of 8,000 identifying relationships grows near linearly: a quarter-size model against the full one, alone and each beside a non-identifying one (timed)', () => {
+  const text = (n, both) => 'erDiagram\n' + Array.from({ length: n }, (_, i) => `E${i} ||--o{ E${(i + 1) % n} : x${both ? `\nE${i} ||..o{ E${(i + 1) % n} : y` : ''}`).join('\n');
+  for (const both of [false, true]) {
+    const time = n => { const m = read(text(n, both)).model, t = performance.now(), out = validate(m); return [performance.now() - t, out]; };
+    time(500);
+    const q = Math.min(time(2000)[0], time(2000)[0]), [ms, out] = time(8000); // quadratic was about 15x a quarter, here about 4x
+    assert.ok(ms < 200 || ms / Math.max(q, 1) < 9, `${both ? 'both' : 'identifying'}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+    assert.ok(out.length > 0, 'validate() says something of it');
+  }
+});

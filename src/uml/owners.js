@@ -84,8 +84,12 @@ function ownIndex(model, members = []) {
 function ownersOn(model, view, look = {}) {
   const { boxTypes = OWN_BOXES, qualify = true, qualifyBy = null, members = [], shape = () => 'package', word = x => (x.type === 'uml.Profile' ? 'Profile' : 'Package'), kind = x => x.type } = look;
   const { at, chain, walk, firstUp, up, mems } = ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
-  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => OWN_ARR(at.get(up.get(m)).members).indexOf(at.get(m)); // members holding something shown
-  const many = m => OWN_ARR(at.get(up.get(m)).members).filter(x => OWN_OBJ(x) && members.includes(x.type)).length > 1; // §6.1, 2: two or more in the model
+  // an owner's members read once: how many are of the member types, and each one's place (audit 81: a filter and an indexOf for
+  // every member cost a state of n regions n * n)
+  const memo = new Map(), memOf = o => { let r = memo.get(o); if (r) return r; const ms = OWN_ARR(at.get(o).members), pos = new Map();
+    ms.forEach((x, i) => { if (!pos.has(x)) pos.set(x, i); }); r = { n: ms.filter(x => OWN_OBJ(x) && members.includes(x.type)).length, at: pos }; memo.set(o, r); return r; };
+  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
+  const many = m => memOf(up.get(m)).n > 1; // §6.1, 2: two or more in the model
   const kept = [...live].filter(many).sort((a, b) => place(a) - place(b)), all = [...ids, ...kept], shown = new Set(all);
   const boxy = p => shown.has(p) && (mems.has(p) || boxTypes.includes(kind(at.get(p)))), gh = typeof look.ghost === 'function' ? id => look.ghost(id, at.get(id)) : null, boxUp = firstUp(boxy);
   const ow = new Map(all.filter(id => !gh || !gh(id)).map(id => [id, boxUp(id) ?? null])), owner = id => ow.get(id) ?? null;
