@@ -162,8 +162,11 @@ function unhook(g, stub) {
           if (e0[0] !== d0[0] || e0[1] !== d0[1] || e1[0] !== d1[0] || e1[1] !== d1[1] || uhLen(t[0], t[1]) < Math.min(stub, first) || uhLen(t[m - 1], t[m]) < Math.min(stub, last)) continue;
           if (e.lbl && uhNear(t, e.lbl) > uhNear(p, e.lbl) + 0.5) continue;
           cards ||= uhCards(g, p); if (uhCards(g, t).some(x => !cards.includes(x))) continue;
-          if (was == null) was = new Set(routeAudit(g, '', new Set([e])));
-          e.pts = t; if (routeAudit(g, '', new Set([e])).every(x => was.has(x))) { got = t; break; } e.pts = p; }
+          // (and no line through a card or back inside its own box, throughIssues: a fold moved a line's run out of a box onto
+          // the run back past the box's border, inside it, audit 80)
+          const own = () => [...routeAudit(g, '', new Set([e])), ...throughIssues({ ...g, edges: [e] }, '')];
+          if (was == null) was = new Set(own());
+          e.pts = t; if (own().every(x => was.has(x))) { got = t; break; } e.pts = p; }
         if (got) break; }
       if (!got) break;
     }

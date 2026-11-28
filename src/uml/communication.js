@@ -156,23 +156,31 @@ function commGeo({ model, view, memo }) {
     return { nodes, edges, links, stacks };
   };
   // each link's way, from the lifelines ranked alone (the longest path to each)
-  const B = build(cmRank(I.ids, pairs).rank), ids = B.nodes.map(n => n.id), at0 = cmPlace(ids, B.links, pins);
-  let best = cmLay(B.nodes, B.edges, B.stacks, at0, I, nums, view, memo);
-  // a view of up to 30 cards and no pins that check() finds problems in is laid out twice more: each lifeline in the column
+  const B = build(cmRank(I.ids, pairs).rank), ids = B.nodes.map(n => n.id), C = build(cmHops(I.ids, pairs));
+  // a view of up to 30 cards that check() finds problems in is laid out twice more: each lifeline in the column
   // after its nearest sender (cmRank's tight), not its farthest; and each in the column of its distance over the connectors
   // from the first one, either way, the links' ways from that (a ring of four drawn as a diamond, not two columns joined by an
   // X); the one with the fewest problems and no more crossings kept. A line from the first of three linked lifelines to the
-  // third ran round the second's bottom and across the second's own line to the third (audit 79)
+  // third ran round the second's bottom and across the second's own line to the third (audit 79). Which one is chosen with
+  // no pins; a view with pins is laid out the chosen way, its pins kept: one pin (a drag, Alt + arrows) on a view a retry
+  // drew sent it back to the first way, the other lifelines to other columns and the crossing back (audit 80)
   const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
-  if (!pins.size && B.nodes.length <= 30) { let a = told(best); if (a[1]) {
-    const tries = [[B, cmPlace(ids, B.links, pins, true)]], C = build(cmHops(I.ids, pairs)); tries.push([C, cmPlace(ids, C.links, pins, true)]);
+  // (a try with a stack not in a column between its two lifelines' is skipped: its halves would leave it on one side)
+  const between = (T, at) => [...T.stacks.values()].every(({ st, s, t }) => s === t || (at[s][0] - at[st.id][0]) * (at[t][0] - at[st.id][0]) < 0);
+  const tries = [B, C], placed = (k, P) => cmPlace(ids, tries[k].links, new Map(P), true);
+  const choose = M => { const at0 = cmPlace(ids, B.links, new Map()); let best = cmLay(B.nodes, B.edges, B.stacks, at0, I, nums, view, M), won = -1;
+    if (B.nodes.length > 30) return [best, won];
+    let a = told(best); if (!a[1]) return [best, won];
     const own = new Set([JSON.stringify(ids.map(id => at0[id]))]);
-    // (a try with a stack not in a column between its two lifelines' is skipped: its halves would leave it on one side)
-    const between = (T, at) => [...T.stacks.values()].every(({ st, s, t }) => s === t || (at[s][0] - at[st.id][0]) * (at[t][0] - at[st.id][0]) < 0);
-    tries.forEach(([T, at], k) => { const sig = JSON.stringify(ids.map(id => at[id])) + (k ? JSON.stringify(T.links) : ''); if (own.has(sig) || !a[1] || !between(T, at)) return; own.add(sig);
-      const m = memo && ((memo.cmTries ||= {})[k] ||= {}); if (m) m.noSwap = memo.noSwap; const h = cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, m), b = told(h);
-      if (b[0] <= a[0] && b[1] < a[1]) { best = h; a = b; } }); } }
-  return best;
+    tries.forEach((T, k) => { const at = placed(k, []), sig = JSON.stringify(ids.map(id => at[id])) + (k ? JSON.stringify(T.links) : ''); if (own.has(sig) || !a[1] || !between(T, at)) return; own.add(sig);
+      const m = M && ((M.cmTries ||= {})[k] ||= {}); if (m) m.noSwap = M.noSwap; const h = cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, m), b = told(h);
+      if (b[0] <= a[0] && b[1] < a[1]) { best = h; a = b; won = k; } });
+    return [best, won]; };
+  if (!pins.size) return choose(memo)[0];
+  const free = memo && (memo.cmFree ||= {}); if (free) free.noSwap = memo.noSwap;
+  const [, won] = choose(free), T = won < 0 ? B : tries[won], at = won < 0 ? cmPlace(ids, B.links, pins) : placed(won, pins);
+  if (won >= 0 && !between(T, at)) return cmLay(B.nodes, B.edges, B.stacks, cmPlace(ids, B.links, pins), I, nums, view, memo);
+  return cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, memo);
 }
 function cmLay(nodes, edges, stacks, at, I, nums, view, memo) {
   nodes.forEach(n => { [n.col, n.row] = at[n.id]; });

@@ -833,3 +833,12 @@ test('audit 78: an interface or package is not moved into a package that holds o
         const fresh = validate(apply(EX, [{ op: 'reparent', id: x.id, parent: o.id }])).filter(p => p.level === 'error' && !base.has(p.message) && /-names$/.test(p.rule));
         assert.deepEqual(fresh, [], `${f} ${v.id}: ${x.id} -> ${o.id}`); } } }
 });
+// audit 80 finding 1: laid out right, a usage out of a component box (Order) to a ball left the box, and the fold of a notch
+// near its start (unhook, src/typed/layout.js) moved a run back inside the box. A fold now draws no line through a card or
+// back inside its own box that the route had not
+test('audit 80: a line out of a component box to a ball does not run back inside the box, right and down', () => {
+  const m = {"schemaVersion":2,"nodes":[{"id":"c0","type":"uml.Component","label":"Order","members":[{"id":"c0.p","type":"uml.Port","label":"api"}]},{"id":"c1","type":"uml.Component","label":"Customer","members":[{"id":"c1.p","type":"uml.Port","label":"api"}],"parent":"c0"},{"id":"c2","type":"uml.Component","label":"Payment gateway"},{"id":"c4","type":"uml.Interface","label":"Shipping"},{"id":"c7","type":"uml.Component","label":"Stock"},{"id":"c8","type":"uml.Interface","label":"Auth"},{"id":"c9","type":"uml.Component","label":"Notifier","members":[{"id":"c9.p","type":"uml.Port","label":"api"}]},{"id":"c10","type":"uml.Component","label":"Ledger"}],"edges":[{"id":"e1","type":"uml.Usage","from":"c10","to":"c4"},{"id":"e2","type":"uml.Connector","from":"c9.p","to":"c1","props":{"kind":"assembly"}},{"id":"e3","type":"uml.Usage","from":"c0","to":"c4"},{"id":"e4","type":"uml.Usage","from":"c9.p","to":"c8"},{"id":"e5","type":"uml.Usage","from":"c10","to":"c8"},{"id":"e6","type":"uml.Usage","from":"c7","to":"c8"},{"id":"e8","type":"uml.Connector","from":"c2","to":"c9.p","props":{"kind":"assembly"}},{"id":"e10","type":"uml.Connector","from":"c9","to":"c7","props":{"kind":"assembly"}}],"views":[{"id":"v","diagram":"uml.component","nodeIds":["c0","c1","c2","c4","c7","c8","c9","c10"],"present":{"c4":{"as":"ball"},"c8":{"as":"ball"}},"direction":"right"}]};
+  for (const dir of ['right', 'down']) { m.views[0].direction = dir;
+    assert.deepEqual(validate(m), [], dir);
+    assert.deepEqual(check(m, 'v').map(p => p.message).filter(x => / runs back inside | passes through card /.test(x)), [], dir); }
+});
