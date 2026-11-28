@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- audit 80: lines whose ends BPMN refuses (validate()'s sequence-ends, message-ends and data-ends), as a lenient tool or a hand edit writes them; x1 to x11 are refused, ok1 to ok3 read -->
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs" targetNamespace="http://example.com/x">
+  <collaboration id="c">
+    <participant id="A" processRef="pa" />
+    <participant id="B" processRef="pb" />
+    <messageFlow id="x7" sourceRef="g" targetRef="u" />
+    <messageFlow id="x8" sourceRef="t" targetRef="s2" />
+    <messageFlow id="x9" sourceRef="t" targetRef="g2" />
+    <messageFlow id="x10" sourceRef="s" targetRef="u" />
+    <messageFlow id="ok1" sourceRef="t" targetRef="u" />
+    <messageFlow id="ok2" sourceRef="t" targetRef="m2" />
+  </collaboration>
+  <process id="pa">
+    <startEvent id="s" />
+    <task id="t">
+      <dataOutputAssociation id="x11"><targetRef>e</targetRef></dataOutputAssociation>
+      <dataOutputAssociation id="ok3"><targetRef>d</targetRef></dataOutputAssociation>
+    </task>
+    <endEvent id="e" />
+    <exclusiveGateway id="g" />
+    <dataObjectReference id="d" dataObjectRef="do" />
+    <dataObject id="do" />
+    <boundaryEvent id="b" attachedToRef="t"><timerEventDefinition /></boundaryEvent>
+    <textAnnotation id="n"><text>a note</text></textAnnotation>
+    <subProcess id="sp">
+      <startEvent id="ss" />
+      <task id="st" />
+      <endEvent id="se" />
+      <sequenceFlow id="f5" sourceRef="ss" targetRef="st" />
+      <sequenceFlow id="f6" sourceRef="st" targetRef="se" />
+      <sequenceFlow id="x6" sourceRef="st" targetRef="ss" />
+    </subProcess>
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t" />
+    <sequenceFlow id="f1" sourceRef="t" targetRef="g" />
+    <sequenceFlow id="f2" sourceRef="g" targetRef="sp" />
+    <sequenceFlow id="f3" sourceRef="sp" targetRef="e" />
+    <sequenceFlow id="f4" sourceRef="b" targetRef="e" />
+    <sequenceFlow id="x1" sourceRef="t" targetRef="s" />
+    <sequenceFlow id="x2" sourceRef="e" targetRef="t" />
+    <sequenceFlow id="x3" sourceRef="g" targetRef="b" />
+    <sequenceFlow id="x4" sourceRef="t" targetRef="d" />
+    <sequenceFlow id="x5" sourceRef="t" targetRef="n" />
+  </process>
+  <process id="pb">
+    <startEvent id="s2"><timerEventDefinition /></startEvent>
+    <task id="u" />
+    <exclusiveGateway id="g2" />
+    <endEvent id="e2" />
+    <startEvent id="m2"><messageEventDefinition /></startEvent>
+    <sequenceFlow id="h0" sourceRef="s2" targetRef="u" />
+    <sequenceFlow id="h1" sourceRef="u" targetRef="e2" />
+    <sequenceFlow id="h2" sourceRef="m2" targetRef="u" />
+  </process>
+</definitions>
