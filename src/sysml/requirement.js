@@ -282,6 +282,13 @@ function rqRename(model, view, id, text) {
   return rqIndex(model).is(id, RQ) && m ? [{ op: 'set', id, path: 'label', value: m[2].trim() }, { op: 'set', id, path: 'props.reqId', value: m[1] }] : null;
 }
 rqRename.empty = SYS_FRAME_EMPTY; // an emptied F2 on the frame removes the view's title (audit 21)
+// owner: the Owner field's choice, a drop into a box (src/typed/edit.js) and MCP move_to_box, refused where requirement-nested
+// would call the new owner an error (a test case or block in a requirement), as the containment gesture refuses it; else the
+// default (audit 79)
+function rqOwner(model, view, id, parent) {
+  const I = rqIndex(model, view), x = I.at.get(id);
+  return x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ) ? { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` } : null;
+}
 // Delete or Shift + Delete on a containment line (§6.2): the child goes to its owner's own owner, so one in a package stays in
 // it. Shift + Delete on a requirement or a package (§6.4): what it holds goes to its nearest owner left, then it is deleted (the
 // core's delete would take it along). Anything else, and Delete on a card, the canvas's
@@ -315,7 +322,7 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   validate: rqProblems,
   rules: RQ_RULES,
   describe: rqDescribe,
-  edits: { add: rqAdd, connect: rqConnect, rename: rqRename, remove: rqRemove },
+  edits: { add: rqAdd, connect: rqConnect, rename: rqRename, remove: rqRemove, owner: rqOwner },
   // the PDF's tables (§13): an element's kind; a requirement's id, text whole, risk, verify method and relations; a test case's and a block's relations; a line's keyword
   word: (model, id) => { const x = rqIndex(model).at.get(id); return x && x.from == null && Object.hasOwn(RQ_WORD, x.type) && x.type !== 'uml.Comment' ? RQ_WORD[x.type] : x && x.from == null && !x.type ? 'Element' : null; }, // no type: "Element", as named (audit 29)
   rows: (model, view, id) => { const I = rqIndex(model, view), x = I.at.get(id); if (!x || ![RQ, RQ_TC, 'sysml.Block'].includes(x.type)) return null; const p = RQ_PROPS(x);
@@ -323,4 +330,4 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   text: (model, view, id) => { const e = rqIndex(model, view).at.get(id); return e && Object.hasOwn(RQ_REL, e.type) ? rqLabel(e) : null; },
 });
 
-export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqWrap, rqRank };
+export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqWrap, rqRank };

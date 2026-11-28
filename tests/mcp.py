@@ -1222,4 +1222,17 @@ ok("edit · move_to_box refuses an interface into a package holding an interface
    and all(r[0] == "FAIL move_to_box: Web has a stereotype entity already: names meet with the first letter in either case; nothing written"
            and isinstance(r[1], dict) and r[1].get("written") is True for r in sty78.values()), [cp78_in, cp78_ok, sty78])
 mcp.MAPID = keep78
+# ---- fix79-typed (audit 79 finding 6): move_to_box in a requirement view refuses a test case or block into a requirement, in
+# requirement-nested's words, as the containment gesture refuses it; a requirement into a requirement is still moved
+keep79 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("req79.json", ROOT / "tests" / "fixtures" / "sysml-requirement.json")
+rq79_tc, rq79_blk = ed("move_to_box", view="requirements", id="walkthrough", box="checkout-pages"), ed("move_to_box", view="requirements", id="gateway", box="checkout")
+rq79_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+rq79_ok = ed("move_to_box", view="requirements", id="checkout-pages", box="checkout")
+ok("edit · move_to_box refuses a test case or block into a requirement in a requirement view (requirement-nested), and moves a requirement into one (audit 79)",
+   rq79_tc == rq79_blk == "FAIL move_to_box: requirement-nested: what a requirement owns is a requirement; nothing written"
+   and rq79_left["walkthrough"] == "bookshop" and rq79_left["gateway"] == "payments"
+   and isinstance(rq79_ok, dict) and rq79_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["checkout-pages"] == "checkout", [rq79_tc, rq79_blk, rq79_ok])
+mcp.MAPID = keep79
 sys.exit(1 if failed else 0)
