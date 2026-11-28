@@ -420,3 +420,26 @@ test('node tools/gallery.mjs --docs-of with no path or a bad one says what is wr
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// audit 80 finding 7: a model whose views is not a list (an object, text, a number) gave --docs-of a Node stack trace: one line
+// naming it and exit 1, as the other bad models; views null or missing is still a map's model (the maps guide)
+test('audit 80: node tools/gallery.mjs --docs-of with a model whose views is not a list says so in one line and exits 1', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'umlimator-docs-of-80-'));
+  try {
+    const run = f => spawnSync(process.execPath, ['tools/gallery.mjs', '--docs-of', f], { cwd: new URL('.', root), encoding: 'utf8' });
+    for (const [name, text] of [['obj', '{"views":{}}'], ['str', '{"title":"x","views":"overview"}'], ['num', '{"views":3}'], ['true', '{"views":true}'], ['objv', '{"views":{"0":{"diagram":"uml.class"}}}']]) {
+      const f = join(dir, `${name}.json`); writeFileSync(f, text); const r = run(f);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [1, '', `tools/gallery.mjs: ${f}: views is not a list\n`], name);
+    }
+    for (const [name, text] of [['none', '{"title":"x"}'], ['null', '{"views":null}'], ['empty', '{"views":[]}'], ['holes', '{"views":[null,3,{"diagram":"map"}]}']]) {
+      const f = join(dir, `${name}.json`); writeFileSync(f, text); const r = run(f);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, '../maps/model.html\n', ''], name);
+    }
+    // docsOf itself reads a views that is not a list as none
+    const f = join(dir, 'obj.json'); assert.equal(docsOf(f), '../maps/model.html');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

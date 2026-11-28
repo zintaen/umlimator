@@ -152,3 +152,30 @@ test('audit 79: validate() says an h over CARD_MAX is held where a map view draw
   const local = { schemaVersion: 1, nodes: [{ id: 'b', kind: 'service' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'], nodes: [{ id: 'a', kind: 'service', h: big }] }] };
   assert.deepEqual(said(local), [`views[0].nodes[0].h: ${msg}`]);
 });
+
+// audit 80 finding 0: a view that takes the hub plan (a subject, or one public, lane, verb or external card with three lines out)
+// draws each card at its measured width and its row's height (context.js hubGeo), so a w or h over CARD_MAX there is not drawn:
+// validate() asks the same planOf layout() does, and still says it of a plain view, an override there, or a card a plain view holds too
+test('audit 80: validate() says nothing of a w or h over CARD_MAX that only a hub view holds, and still says it where a plain view draws it', async () => {
+  const { layout } = await import('../src/map/api.js');
+  const { validate } = await import('../src/map/validate.js');
+  const { CARD_MAX } = await import('../src/layout/layered.js');
+  const big = 2 * CARD_MAX, said = m => validate(m).filter(p => /\.(w|h)$/.test(p.path)).map(p => p.path);
+  const mk = (a = {}, v = {}, more = []) => ({ nodes: [{ id: 'web', label: 'Web', kind: 'public' }, { id: 'a', label: 'Orders', kind: 'backend', ...a }, { id: 'b', label: 'Billing', kind: 'backend' }, { id: 'c', label: 'Shipping', kind: 'backend' }],
+    edges: [{ from: 'web', to: 'a' }, { from: 'web', to: 'b' }, { from: 'web', to: 'c' }], views: [{ id: 'v', title: 'Hub', nodeIds: ['web', 'a', 'b', 'c'], ...v }, ...more] });
+  const hub = mk({ w: big, h: big }), a = layout(hub, 'v').nodes.find(n => n.id === 'a');
+  assert.ok(a.w < CARD_MAX && a.h < CARD_MAX, 'the hub view draws its own size');
+  assert.deepEqual(said(hub), []);
+  // the same card by a subject, a view's override, and a card only the hub view holds
+  assert.deepEqual(said(mk({ w: big, h: big }, { subject: 'web' })), []);
+  const ov = mk({}, { nodeOverrides: { a: { w: big, h: big } } }); assert.ok(layout(ov, 'v').nodes.find(n => n.id === 'a').w < CARD_MAX); assert.deepEqual(said(ov), []);
+  const local = mk(); local.nodes.splice(1, 1); local.views[0].nodes = [{ id: 'a', label: 'Orders', kind: 'backend', w: big, h: big }]; assert.deepEqual(said(local), []);
+  // not a hub: a box, a main flow, a process or flow arrangement, two lines out only; the size is drawn and said
+  for (const v of [{ containers: [{ id: 'bx', label: 'Box', nodeIds: ['b', 'c'] }] }, { render: 'process' }, { arrange: 'flow' }]) {
+    const m = mk({ w: big, h: big }, v), d = layout(m, 'v').nodes.find(n => n.id === 'a');
+    assert.equal(d.w, CARD_MAX, JSON.stringify(v)); assert.deepEqual(said(m), ['nodes[1].w', 'nodes[1].h'], JSON.stringify(v)); }
+  const two = mk({ w: big, h: big }); two.edges.pop(); assert.deepEqual(said(two), ['nodes[1].w', 'nodes[1].h']);
+  // the card in a plain view as well: drawn there, said once; an override in the plain view said at the override
+  assert.deepEqual(said(mk({ w: big, h: big }, {}, [{ id: 'p', title: 'Plain', nodeIds: ['a', 'b'] }])), ['nodes[1].w', 'nodes[1].h']);
+  assert.deepEqual(said(mk({}, {}, [{ id: 'p', title: 'Plain', nodeIds: ['a', 'b'], nodeOverrides: { a: { w: big, h: big } } }])), ['views[1].nodeOverrides.a.w', 'views[1].nodeOverrides.a.h']);
+});

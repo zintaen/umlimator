@@ -72,7 +72,7 @@ export function docsOf(file) {
   const p = posix.normalize(String(file).replaceAll('\\', '/')), base = posix.basename(p, '.json');
   if (/(^|\/)examples\/types\/[^/]+\.json$/.test(p)) return `../../types/${base}.html`;
   const A = atlases().find(a => a.file === base); if (A) return `../atlas/${A.page}.html`;
-  const v = (json(p).views || []).find(x => x && typeof x.diagram === 'string' && x.diagram !== 'map');
+  const vs = json(p).views, v = (Array.isArray(vs) ? vs : []).find(x => x && typeof x.diagram === 'string' && x.diagram !== 'map');
   return v ? `../types/${groupOf(v)}.html` : '../maps/model.html';
 }
 
@@ -286,6 +286,7 @@ const model = file => {
   let m;
   try { m = JSON.parse(read(file)); } catch (e) { stop(`${file}: ${e.code === 'ENOENT' ? 'no such file' : e.code === 'EISDIR' ? 'a folder, not a model' : e.code ? e.message : `not JSON (${e.message})`}`); }
   if (!m || typeof m !== 'object' || Array.isArray(m)) stop(`${file}: not a model (a JSON object)`);
+  if (m.views != null && !Array.isArray(m.views)) stop(`${file}: views is not a list`); // docsOf reads its views (audit 80: a stack trace)
   return file;
 };
 

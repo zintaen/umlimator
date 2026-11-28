@@ -1235,4 +1235,18 @@ ok("edit · move_to_box refuses a test case or block into a requirement in a req
    and rq79_left["walkthrough"] == "bookshop" and rq79_left["gateway"] == "payments"
    and isinstance(rq79_ok, dict) and rq79_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["checkout-pages"] == "checkout", [rq79_tc, rq79_blk, rq79_ok])
 mcp.MAPID = keep79
+# ---- fix80-misc (audit 80 finding 4): move_to_box in a cloud view refuses an element into a service (no group), in
+# group-nesting's words, as the Owner field offers groups only; into a group it is still moved
+keep80 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("aws80.json", ROOT / "tests" / "fixtures" / "bookshop-aws.json")
+cl80_grp, cl80_svc = ed("move_to_box", view="aws-on-aws", id="aws-public-b", box="aws-alb"), ed("move_to_box", view="aws-on-aws", id="aws-worker", box="aws-queue")
+cl80_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+cl80_ok = ed("move_to_box", view="aws-on-aws", id="aws-worker", box="aws-private-a")
+ok("edit · move_to_box refuses a cloud group or service into a service, in group-nesting's words, and moves one into a group (audit 80)",
+   cl80_grp.startswith("FAIL move_to_box: ") and cl80_grp.endswith(" is no group: a group sits in a group or in none; nothing written")
+   and cl80_svc.startswith("FAIL move_to_box: ") and cl80_svc.endswith(" is no group: a service sits in a group or in none; nothing written")
+   and cl80_left["aws-public-b"] == "aws-az-b" and cl80_left["aws-worker"] == "aws-private-b"
+   and isinstance(cl80_ok, dict) and cl80_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["aws-worker"] == "aws-private-a", [cl80_grp, cl80_svc, cl80_ok])
+mcp.MAPID = keep80
 sys.exit(1 if failed else 0)
