@@ -275,6 +275,9 @@ async function readBpmnXml(xml, moddle) {
       if (lost.length) say(n.id, 'skipped', `process ${id}${bxStr(c.name) ? ` ("${c.name}")` : ''}, ${n.id}'s: its ${both(lost)} not kept`); }
     // a process's lanes are its participant's members, nested by parent; a flow node is in the deepest lane naming it
     const laneOf = new Map(), depth = new Map(); let flatLane = 0;
+    // every lane naming a flow node, and the lanes read in order (each lane's own after it): a node named by two lanes, neither
+    // inside the other, which BPMN's partition refuses, is read in one and the rest said (audit 80)
+    const namedBy = new Map(), laneUp = new Map(), laneAt = new Map(), lanesRead = [];
     for (const [proc] of queue) {
       if (proc.$type !== 'bpmn:Process') continue;
       const pool = owner.get(proc), stack = (proc.laneSets || []).flatMap(s => (s.lanes || []).map(l => [l, null, 0])).reverse();
@@ -292,8 +295,9 @@ async function readBpmnXml(xml, moddle) {
         (pool.members ??= []).push(m); byId.set(id, m); foreign(l, id); ext(l, id);
         for (const f of l.flowNodeRef || []) {
           if (f.$parent && f.$parent.$type === 'bpmn:Process' && f.$parent !== proc) say(id, 'skipped', `flowNodeRef ${f.id}: a flow node of another process, left in its own`);
-          else if (!(depth.get(f) >= d)) { laneOf.set(f, id); depth.set(f, d); }
+          else { if (!namedBy.has(f)) namedBy.set(f, []); namedBy.get(f).push(l); if (!(depth.get(f) >= d)) { laneOf.set(f, id); depth.set(f, d); } }
         }
+        laneAt.set(l, lanesRead.length); lanesRead.push(l); for (const c of l.childLaneSet?.lanes || []) laneUp.set(c, l);
         const flat = d + 1 >= BX_NEST; // a lane BX_NEST deep: the lanes it holds are read beside it
         if (flat && (l.childLaneSet?.lanes || []).length && !flatLane++) say(id, 'approximated', `lane ${id} is nested ${BX_NEST} deep: the lanes it holds are read flat from there`);
         if (l.childLaneSet) stack.push(...(l.childLaneSet.lanes || []).map(c => flat ? [c, up, d] : [c, id, d + 1]).reverse());
@@ -385,6 +389,13 @@ async function readBpmnXml(xml, moddle) {
       for (let i = tagged.length; i--;) if (tagged[i][1] === n) tagged.splice(i, 1);
       skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
     }
+    // a lane holds the lanes read after it up to its count, as they are read depth first (no walk up a chain per node)
+    const laneCount = new Map(); for (let i = lanesRead.length; i--;) { const l = lanesRead[i], u = laneUp.get(l), k = (laneCount.get(l) || 0) + 1;
+      laneCount.set(l, k); if (u && laneAt.has(u)) laneCount.set(u, (laneCount.get(u) || 0) + k); }
+    const holds = (x, y) => laneAt.get(x) <= laneAt.get(y) && laneAt.get(y) < laneAt.get(x) + laneCount.get(x);
+    for (const [f, ls] of namedBy) { const n = elOf.get(f), at = laneOf.get(f); if (!n || n.parent !== at || ls.length < 2) continue;
+      const read = ls.find(l => idOf(l) === at), also = [...new Set(ls.filter(l => !holds(l, read)).map(idOf))];
+      if (also.length) say(n.id, 'approximated', `${n.id} is in lanes ${both([at, ...also])}: read in ${at} (a flow node is in one lane of a lane set)`); }
     // the groups an element is in: its category values', or for an artifact its umlimator:groups
     const groupOf = new Map(groups);
     for (const [el, n] of tagged) {
@@ -398,6 +409,30 @@ async function readBpmnXml(xml, moddle) {
     const upFind = (x, ok) => { for (let p = x, seen = new Set(); p && !seen.has(p); p = byId.get(laneIn.has(p.id) ? p.parent ?? laneIn.get(p.id) : p.parent)) { seen.add(p); if (ok(p)) return p.id; } return null; };
     const poolOf = x => upFind(x, p => p.type === 'bpmn.Participant'), levelOf = x => upFind(x, p => p !== x && (p.type === 'bpmn.SubProcess' || p.type === 'bpmn.Participant'));
     const isData = x => x.type === 'bpmn.DataObject' || x.type === 'bpmn.DataStoreReference';
+    // a line whose ends validate() refuses (sequence-ends, message-ends, data-ends): the same, after the none event a message flow
+    // leaves or arrives at is read as a message one below (audit 80: a flow into a start or boundary event, out of an end
+    // event, to data or an annotation, a message flow at a gateway or a timer start were read and failed validate())
+    const flowKind = x => BX_ACTIVITY.has(x.type) || x.type.replace('bpmn.', '') in BX_DEFS || x.type === 'bpmn.ExclusiveGateway' || x.type === 'bpmn.ParallelGateway';
+    const what = x => { const d = x.props && x.props.definition, w = `${d && d !== 'none' ? d + ' ' : ''}${x.type.replace('bpmn.', '').replace(/(?<=.)([A-Z])/g, ' $1').toLowerCase()}`;
+      return `the ${w} ${x.id}`; };
+    const msgOr = (x, kinds, none) => kinds.includes(x.type) && x.props && (x.props.definition === 'message' || (none && x.props.definition === 'none'));
+    const badEnds = (type, from, to) => {
+      if (type === 'bpmn.SequenceFlow') {
+        if (!flowKind(from) || !flowKind(to)) return `joining ${what(flowKind(from) ? to : from)} (sequence-ends: a sequence flow joins activities, events and gateways)`;
+        if (to.type === 'bpmn.StartEvent' || to.type === 'bpmn.BoundaryEvent') return `into ${what(to)} (sequence-ends: nothing flows into one)`;
+        if (from.type === 'bpmn.EndEvent') return `out of ${what(from)} (sequence-ends: nothing flows out of one)`;
+      }
+      if (type === 'bpmn.MessageFlow') { const end = x => x.type === 'bpmn.Participant' || BX_ACTIVITY.has(x.type);
+        if (!end(from) && !msgOr(from, ['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'], true)) return `leaving ${what(from)} (message-ends: a message flow leaves a pool, an activity or a message throw or end event)`;
+        if (!end(to) && !msgOr(to, ['bpmn.StartEvent'], true) && !msgOr(to, ['bpmn.IntermediateCatchEvent', 'bpmn.BoundaryEvent'], false)) return `arriving at ${what(to)} (message-ends: a message flow arrives at a pool, an activity or a message start, catch or boundary event)`;
+      }
+      if (type === 'bpmn.DataAssociation') { const d = [from, to].filter(isData), o = isData(from) ? to : from, ev = o.type.replace('bpmn.', '') in BX_DEFS;
+        if (d.length !== 1 || !(BX_ACTIVITY.has(o.type) || ev)) return `joining ${what(from)} and ${what(to)} (data-ends: a data association joins a data object or store with an activity or an event)`;
+        if (o === to && ['bpmn.StartEvent', 'bpmn.IntermediateCatchEvent', 'bpmn.BoundaryEvent'].includes(o.type)) return `into ${what(o)} (data-ends: a catch event only gives data)`;
+        if (o === from && ['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'].includes(o.type)) return `out of ${what(o)} (data-ends: a throw event only takes data)`;
+      }
+      return null;
+    };
     // a line no model holds, which BPMN refuses too, as validate() words it: kept whole under ext.bpmn and said, as a line to an end
     // not read is, so the model read passes validate() (audit 65: a sequence flow across pools, a message flow inside one pool or
     // to a process in no pool, an association with no text annotation were read and the model failed validate(), nothing said)
@@ -414,7 +449,7 @@ async function readBpmnXml(xml, moddle) {
       const id = idOf(el), from = a && elOf.get(a), to = b && elOf.get(b);
       if (!from || !to) { skip(el, null, `whose ${!from ? 'source' : 'target'} is not read`); continue; }
       if (!bxStr(id) || byId.has(id)) { skip(el, null, id ? `has the id ${id}, taken` : 'has no id'); continue; }
-      const why = outOfScope(type, from, to);
+      const why = badEnds(type, from, to) || outOfScope(type, from, to);
       if (why) { skip(el, null, why); continue; }
       const doc = (el.documentation || []).map(x => x.text).filter(bxStr).join('\n'), props = {};
       if (doc) props.documentation = doc;

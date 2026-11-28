@@ -142,7 +142,7 @@ Rules (`src/bpmn/process.js`, the note's §4), each with a passing and a failing
 a sequence flow in one pool and one level, a message flow between two pools, a data association with data at one end and
 an activity or event of its pool, or of any pool for data in none (`data-ends` is an error for one that joins two pools,
 audit 19; connect and a move keep the same rule, audit 20), an
-association with an annotation at one end; anything else is refused with the rule's words. The BPMN XML reader keeps a line these rules refuse for its scope (`sequence-scope`, `message-scope`, `data-ends`) whole under `ext.bpmn.skipped` and says so, so the model it reads passes `validate()` (audit 65).
+association with an annotation at one end; anything else is refused with the rule's words. The BPMN XML reader keeps a line these rules refuse for its scope (`sequence-scope`, `message-scope`, `data-ends`, audit 65) or its ends (`sequence-ends`, `message-ends`, `data-ends`, audit 80) whole under `ext.bpmn.skipped` and says so, so the model it reads passes `validate()`; a none event a message flow leaves or arrives at is read as a message one first, and said (audit 44). A flow node two lanes name, neither inside the other, is read in the first and the others said (audit 80).
 
 **Departures** (2.2.3 allows a tool's own sizes, colours, line styles and text positions; none changes a shape): the name
 of an event, a gateway, a data object or a data store is drawn outside, under the shape, moved aside where a line or a

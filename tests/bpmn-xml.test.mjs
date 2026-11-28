@@ -131,9 +131,10 @@ const DEFAULTS = { 'bpmn.Task': { taskType: 'none' }, 'bpmn.StartEvent': { defin
 const filled = m => ({ ...m, nodes: m.nodes.map(n => (DEFAULTS[n.type] ? { ...n, props: { ...DEFAULTS[n.type], ...n.props } } : n)) });
 
 // a generated model split by validate(): its lines BPMN refuses for their scope (a sequence flow across pools or sub-processes,
-// a message flow inside one pool or to no pool, an association with no text annotation, data joined across pools), which the
-// reader keeps under ext.bpmn and says (audit 65), and the model without them
-const scopeRules = /^(sequence-scope|message-scope|data-ends): /;
+// a message flow inside one pool or to no pool, an association with no text annotation, data joined across pools) or their
+// ends (a sequence flow into a start or boundary event or out of an end event, a message flow at a gateway or a timer start),
+// which the reader keeps under ext.bpmn and says (audits 65 and 80), and the model without them
+const scopeRules = /^(sequence-scope|sequence-ends|message-scope|message-ends|data-ends): /;
 const scoped = m => { const bad = new Set(validate(m).filter(p => scopeRules.test(p.message)).map(p => /^edges\[(\d+)\]$/.exec(p.path)).filter(Boolean).map(x => +x[1]));
   return [{ ...m, edges: m.edges.filter((e, i) => !bad.has(i)) }, m.edges.filter((e, i) => bad.has(i))]; };
 
@@ -713,14 +714,16 @@ test('audit 44: a none event a message flow leaves or arrives at is read as a me
   assert.deepEqual(thr.report.filter(x => x.line).map(x => `${x.line} ${x.message}`), ['got a none start event the message flow m1 arrives at: read as a message start event',
     'sent a none intermediate throw event the message flow m2 leaves: read as a message intermediate throw event']);
   assert.ok(!errors(thr.model).some(e => e.startsWith('message-ends')), errors(thr.model).join('; '));
-  // a message event, or one with no message flow, is read as written and nothing said; a timer start a flow arrives at
-  // is left for validate() to name
+  // a message event, or one with no message flow, is read as written and nothing said; a message flow into a timer start,
+  // which BPMN refuses, is kept under ext.bpmn and said (audit 80; it was left for validate() to name)
   const msg = await read(D('<bpmn:startEvent id="got"><bpmn:messageEventDefinition/></bpmn:startEvent><bpmn:endEvent id="sent"><bpmn:messageEventDefinition/></bpmn:endEvent>', flows), BpmnModdle());
   assert.deepEqual(msg.report.filter(x => x.line), []);
   assert.deepEqual((await read(D(none, ''), BpmnModdle())).model.nodes.filter(n => n.props && n.props.definition === 'message'), []);
   const timer = await read(D('<bpmn:startEvent id="got"><bpmn:timerEventDefinition/></bpmn:startEvent><bpmn:endEvent id="sent"/>', '<bpmn:messageFlow id="m1" sourceRef="send" targetRef="got"/>'), BpmnModdle());
   assert.equal(timer.model.nodes.find(n => n.id === 'got').props.definition, 'timer');
-  assert.deepEqual(errors(timer.model).map(e => e.split(':')[0]), ['message-ends']);
+  assert.ok(!timer.model.edges.some(e => e.id === 'm1'));
+  assert.deepEqual(timer.report.filter(x => x.line === 'm1').map(x => x.message), ['MessageFlow arriving at the timer start event got (message-ends: a message flow arrives at a pool, an activity or a message start, catch or boundary event): kept under ext.bpmn, not read']);
+  assert.deepEqual(errors(timer.model), []);
   // what it reads writes and reads back as it is, with nothing more said
   const back = await read((await write(r.model, r.model.views[0].id, null, BpmnModdle())).xml, BpmnModdle());
   assert.deepEqual(back.report.filter(x => x.line), []);
@@ -840,7 +843,7 @@ test('audit 65: a line BPMN refuses for its scope is kept under ext.bpmn and sai
     const m = generated(seed), [, bad] = scoped(m), back = await read((await write(m, m.root, null, BpmnModdle())).xml, BpmnModdle());
     const ids = new Set(back.model.edges.map(e => e.id));
     for (const e of bad) { assert.ok(!ids.has(e.id), `seed ${seed}: ${e.id}`); said++; } // said by its id in the file (an XML name)
-    assert.equal(back.report.filter(x => x.status === 'skipped' && / (across|inside one pool|with an end in no pool|with no text annotation|from data of one pool)/.test(x.message)).length, bad.length, `seed ${seed}`);
+    assert.equal(back.report.filter(x => x.status === 'skipped' && / (across|inside one pool|with an end in no pool|with no text annotation|from data of one pool)|\((sequence|message|data)-ends: /.test(x.message)).length, bad.length, `seed ${seed}`);
     assert.deepEqual([...ids].sort(), m.edges.filter(e => !bad.includes(e)).map(e => e.id).sort(), `seed ${seed}`);
     assert.deepEqual(validate(back.model).filter(p => scopeRules.test(p.message)), [], `seed ${seed}`);
   }
@@ -907,4 +910,40 @@ test('audit bh1: sub-processes nested over 64 deep and lanes nested 64 deep are 
       ...(n > 64 ? ['sub-process s64 is nested over 64 deep: what it holds is read flat from there'] : [])], `${n}: said once each`);
     assert.deepEqual(validate(model).filter(p => p.level === 'error'), [], `${n}: the model read validates`);
   }
+});
+
+// audit 80: a line whose ends BPMN refuses (a sequence flow into a start or boundary event, out of an end event, to data or a
+// note, in a sub-process too; a message flow at a gateway, a start event or a timer start; a data association with no data
+// end) was read as written and the model failed validate(), nothing said: kept under ext.bpmn and said, as audit 65's are
+test('audit 80: a line whose ends BPMN refuses is kept under ext.bpmn and said, so the model read passes validate()', needs, async () => {
+  const { model, report } = await read(file('fixtures/bpmn-refused-ends.bpmn'), BpmnModdle());
+  const refused = { x1: 'sequence-ends', x2: 'sequence-ends', x3: 'sequence-ends', x4: 'sequence-ends', x5: 'sequence-ends', x6: 'sequence-ends',
+    x7: 'message-ends', x8: 'message-ends', x9: 'message-ends', x10: 'message-ends', x11: 'data-ends' };
+  for (const [id, rule] of Object.entries(refused)) {
+    assert.ok(!model.edges.some(e => e.id === id), id);
+    assert.equal(report.filter(x => x.line === id && x.status === 'skipped' && x.message.includes(`(${rule}: `) && x.message.endsWith(': kept under ext.bpmn, not read')).length, 1, `${id}: ${JSON.stringify(report)}`);
+    assert.ok(model.ext.bpmn.skipped.some(x => x.element.id === id), id);
+  }
+  assert.ok(report.some(x => x.line === 'x8' && x.message.startsWith('MessageFlow arriving at the timer start event s2 ')), JSON.stringify(report));
+  assert.ok(report.some(x => x.line === 'x6' && x.message.startsWith('SequenceFlow into the start event ss ')), JSON.stringify(report));
+  assert.deepEqual(validate(model).filter(p => p.level === 'error'), []);
+  // the lines BPMN takes stay: a message flow between activities and into a message start, data out of a task, the flows
+  assert.deepEqual(model.edges.map(e => e.id).sort(), ['f0', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'h0', 'h1', 'h2', 'ok1', 'ok2', 'ok3']);
+  // a none start or end event at a message flow is still read as a message one (audit 44), not refused
+  const none = file('fixtures/bpmn-refused-ends.bpmn').replace('<messageFlow id="x10" sourceRef="s" targetRef="u" />', '<messageFlow id="y" sourceRef="e" targetRef="u" />');
+  const r = await read(none, BpmnModdle());
+  assert.ok(r.model.edges.some(e => e.id === 'y'));
+  assert.equal(r.model.nodes.find(n => n.id === 'e').props.definition, 'message');
+  assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), []);
+});
+
+// audit 80: a flow node named by two lanes neither inside the other (BPMN's lane partition refuses it) was read into the first,
+// the other dropped with nothing said: still read there, and the other lanes said
+test('audit 80: a flow node in two lanes of one lane set is read in the first and the other lane said', needs, async () => {
+  const { model, report } = await read(file('fixtures/bpmn-two-lanes.bpmn'), BpmnModdle());
+  assert.deepEqual(model.nodes.filter(n => n.type !== 'bpmn.Participant').map(n => `${n.id}:${n.parent}`), ['s:L', 't:L', 'v:L1', 'w:L1', 'e:M']);
+  assert.deepEqual(report.filter(x => x.line), [
+    { line: 't', status: 'approximated', message: 't is in lanes L and M: read in L (a flow node is in one lane of a lane set)' },
+    { line: 'v', status: 'approximated', message: 'v is in lanes L1 and M: read in L1 (a flow node is in one lane of a lane set)' }]);
+  assert.deepEqual(validate(model).filter(p => p.level === 'error'), []);
 });
