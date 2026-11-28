@@ -164,10 +164,12 @@ function dpGeo({ model, view, pos, memo }) {
       ...(e.type === 'uml.CommunicationPath' ? { cut: 280 } : {}), ...(DP_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }; });
   // a small gap with gapAfter's widening, and labelGaps for a label left with no spot (§8, decision 9); stage 2's 12 px padding:
   // a deployment view has no ports (§7); the box pass round a box that holds neither end of a line (shutBoxes 1, audit 71), with
-  // crossings weighed first, as a class view's past 30 cards; no second try with FAR (layoutTyped, audit 78): check() sees no cube
-  // box's faces, and the stress view laid out down so took lines that ran inside them
+  // crossings weighed first, as a class view's past 30 cards. In a view of up to 20 cards and boxes, the second try with FAR
+  // (layoutTyped) and the side swap (layoutPass, audit 70), each kept only with no more lines inside a cube box's faces, which
+  // check() does not see (audit 78 left FAR off, as the stress view laid out down so took lines that ran inside them; a ring of
+  // four nodes and a leaf then crossed in every direction, audit 81); a bigger view has neither, as each lays it out again
   const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: view.direction === 'down' ? 'down' : 'right',
-    gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false, shutBoxes: 1, noFar: true }, memo);
+    gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false, shutBoxes: 1, ...(nodes.length + pic.boxes.length <= 20 ? { sideSwap: true } : { noFar: true }) }, memo);
   // on a copy: a line's end on a cube box's slanted corner goes in on to it, as SHAPE.cube.inset does for a closed cube
   const fams = new Map((g.families || []).map(f => [f.id, f])), at = (f, s, p) => (f && s ? SHAPE.cube.inset(f, s, s === 'T' || s === 'B' ? p[0] : p[1]) : 0);
   const out = g.edges.map(e => { const da = e.pts && at(fams.get(e.from), e.fs, e.pts[0]), db = e.pts && at(fams.get(e.to), e.ts, e.pts.at(-1));

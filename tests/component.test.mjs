@@ -842,3 +842,26 @@ test('audit 80: a line out of a component box to a ball does not run back inside
     assert.deepEqual(validate(m), [], dir);
     assert.deepEqual(check(m, 'v').map(p => p.message).filter(x => / runs back inside | passes through card /.test(x)), [], dir); }
 });
+// audit 81 finding 1: a ring of three components with a leaf (laid out down), or with two leaves (right and by default), took
+// the ring's return line round the side a leaf's line leaves by, and the two crossed. Component views take audit 70's side swap
+// (dg.sideSwap: two crossing lines out of one side of a card swap their ports), kept only where check() says no more of the
+// view, judged against the view laid out without swaps through every other try (FAR's among them)
+test('audit 81: a ring of components with leaves draws no crossing, by default, right and down', () => {
+  const C = (labels, pairs) => ({ schemaVersion: 2, nodes: labels.map((label, i) => ({ id: 'n' + i, type: 'uml.Component', label })), edges: pairs.map(([a, b], i) => E('e' + i, 'Usage', 'n' + a, 'n' + b)),
+    views: [{ id: 'v', diagram: 'uml.component', nodeIds: labels.map((_, i) => 'n' + i) }] });
+  const cases = [C(['Storefront', 'Orders', 'Payments', 'Search'], [[0, 1], [1, 2], [0, 3], [2, 0]]), C(['Storefront', 'Orders', 'Payments', 'Search', 'Mailer'], [[0, 1], [1, 2], [0, 3], [1, 4], [2, 0]]),
+    // trees of components with one more usage, from the audit's sweep, that crossed before
+    C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7'], [[0, 1], [1, 2], [1, 3], [2, 4], [2, 5], [5, 6], [3, 7], [4, 1]]), C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5'], [[0, 1], [0, 2], [2, 3], [2, 4], [2, 5], [0, 3]]),
+    C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7'], [[0, 1], [1, 2], [0, 3], [0, 4], [3, 5], [2, 6], [3, 7], [2, 0]])];
+  cases.forEach((m, k) => { assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], `case ${k}`);
+    for (const dir of [undefined, 'right', 'down']) assert.deepEqual(check(dir ? withDir(m, dir) : m, 'v').map(p => p.message), [], `case ${k} ${dir || 'default'}`); });
+});
+// audit 81 finding 3: the box pass's last round (layered.js, audit 80: a line with an end on a box, each end tried on each side
+// of its box) judged a try by crossings, titles crossed and boxes run through summed, and so traded a line through a box for
+// three more crossings in this boxed component view. Each is counted alone now: none may rise
+test('audit 81: the box pass\'s last round draws no more crossings for a line out of a box, right and down', () => {
+  const m = {"schemaVersion":2,"nodes":[{"id":"n0","type":"uml.Component","label":"Order"},{"id":"n1","type":"uml.Component","label":"Payment gateway"},{"id":"n2","type":"uml.Component","label":"Invoice","parent":"n1"},{"id":"n3","type":"uml.Interface","label":"Stock","parent":"n0"},{"id":"n4","type":"uml.Component","label":"Auth","parent":"n0"},{"id":"n5","type":"uml.Component","label":"Notifier","parent":"n1"},{"id":"n6","type":"uml.Component","label":"Ledger"},{"id":"n7","type":"uml.Component","label":"Catalog","parent":"n6"},{"id":"n8","type":"uml.Component","label":"Basket","parent":"n0"},{"id":"n9","type":"uml.Component","label":"Customer","parent":"n5"},{"id":"n10","type":"uml.Component","label":"Shipping","parent":"n8"},{"id":"n11","type":"uml.Component","label":"Audit","parent":"n6"},{"id":"n12","type":"uml.Component","label":"Order12","parent":"n0"}],"edges":[{"id":"e0","type":"uml.Usage","from":"n3","to":"n9"},{"id":"e1","type":"uml.Usage","from":"n7","to":"n1","label":"sends"},{"id":"e3","type":"uml.Usage","from":"n4","to":"n10","label":"sends"},{"id":"e4","type":"uml.Usage","from":"n12","to":"n8"},{"id":"e5","type":"uml.Usage","from":"n12","to":"n3","label":"uses"},{"id":"e6","type":"uml.Usage","from":"n3","to":"n4","label":"sends"},{"id":"e7","type":"uml.Usage","from":"n6","to":"n12","label":"sends"},{"id":"e8","type":"uml.Usage","from":"n5","to":"n8","label":"uses"},{"id":"e9","type":"uml.Usage","from":"n11","to":"n7","label":"places"},{"id":"e10","type":"uml.Usage","from":"n3","to":"n1"},{"id":"e11","type":"uml.Usage","from":"n12","to":"n6"}],"views":[{"id":"v","diagram":"uml.component","nodeIds":["n0","n1","n2","n3","n4","n5","n6","n7","n8","n9","n10","n11","n12"]}]};
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  for (const dir of ['right', 'down']) { const ps = check(withDir(m, dir), 'v', { throughBoxes: true }).map(p => p.message);
+    assert.ok(ps.filter(x => / cross$/.test(x)).length <= 3 && ps.length <= 4, `${dir}: ${ps.join(' | ')}`); }
+});

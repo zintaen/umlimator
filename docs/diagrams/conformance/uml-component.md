@@ -60,6 +60,7 @@ Layout limits, measured on `examples/bookshop-components.json` and `tests/compon
 - The example lays out clean right and down: no crossing, `check()` finds nothing, every line routed by the grid.
 - A line whose ends are both outside a box is routed round it (the class view's box pass, which here ranks a line through a
   box above a crossing, audit 70), and a port with no line keeps off where a line crosses its box's border.
+- A view of up to 20 cards and boxes takes the side swap (audit 70: two crossing lines out of one side of a card swap their ports), kept only when `check()` finds no more crossings and no more other problems than the view laid out without swaps through every other try, FAR's among them, nor more lines through a box (audit 81: a ring of three components with a leaf crossed laid out down, with two leaves right; `tests/component.test.mjs`). The box pass's last round, a line with an end on a box tried with that end on each side of its box (audit 80), is the deployment view's only (audit 81: here its summed weighing traded a line through a box for three crossings).
 - `tests/stage5-fixtures.test.mjs` pins the stress file. Its `edge-cases` view: laid out right two crossings, down one,
   both between lines of the component whose four ports are pinned to the four sides (a pin against the ranking). Ten
   ports on one side of a box: a box is sized by its contents, not its ports (§4.1), so five are held at the start of the

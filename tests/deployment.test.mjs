@@ -18,6 +18,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { layoutTyped } from '../src/typed/layout.js';
+import { padRun } from '../src/layout/layered.js';
 import '../src/uml/deployment.js';
 
 const DEP = JSON.parse(readFileSync(new URL('../examples/bookshop-deployment.json', import.meta.url)));
@@ -577,4 +578,21 @@ test('audit 80: a line between two boxes keeps out of a third box and its title,
   for (const dir of ['right', 'down']) { m.views[0].direction = dir;
     assert.deepEqual(validate(m), [], dir);
     assert.deepEqual(check(m, 'v', { throughBoxes: true }).map(p => p.message).filter(x => / header crossed | runs through box /.test(x)), [], dir); }
+});
+// audit 81 finding 0: a ring of four nodes and a leaf drew two communication paths crossing in every direction: deployment views
+// had no second try with FAR (layoutTyped), left off as check() does not see a cube box's faces. They have it now, kept only
+// with no more lines inside a box's faces (padRun), and a side swap (dg.sideSwap) judged the same way; a view of more than 20
+// cards and boxes (the stress view's all) has neither, as its edits' time (§14) has no room for them
+test('audit 81: a ring of nodes with leaves draws no crossing, and the second try draws no line inside a cube box\'s faces', () => {
+  const nodes = [['Load balancer', 'Device'], ['Web server', 'Node'], ['Cache', 'Node'], ['App server', 'Node'], ['Database', 'Device']].map(([label, t], i) => N('n' + i, t, label));
+  const m = model(nodes, [[0, 1], [0, 2], [1, 3], [1, 4], [3, 2]].map(([a, b], i) => L('e' + i, 'CommunicationPath', 'n' + a, 'n' + b, 'HTTPS')));
+  assert.deepEqual(validate(m), []);
+  for (const dir of [undefined, 'right', 'down']) assert.deepEqual(check(dir ? withDir(m, dir) : m, 'v').map(p => p.message), [], dir || 'default');
+  // trees of nodes with one more path, from the audit's sweep, each crossed right and down before
+  const ring = pairs => model(Array.from({ length: Math.max(...pairs.flat()) + 1 }, (_, i) => N('n' + i, 'Node', 'N' + i)), pairs.map(([a, b], i) => L('e' + i, 'CommunicationPath', 'n' + a, 'n' + b)));
+  for (const pairs of [[[0, 1], [1, 2], [1, 3], [1, 4], [4, 5], [4, 6], [2, 3]], [[0, 1], [0, 2], [1, 3], [3, 4], [1, 5], [4, 2]], [[0, 1], [1, 2], [1, 3], [1, 4], [0, 5], [5, 6], [0, 6]]])
+    for (const dir of ['right', 'down']) assert.deepEqual(check(withDir(ring(pairs), dir), 'v').map(p => p.message), [], `${JSON.stringify(pairs)} ${dir}`);
+  // a generated view of nine nodes and boxes laid out down: without that guard a try drew a path inside a cube box's faces
+  const f = {"schemaVersion":2,"nodes":[{"id":"n0","type":"uml.Artifact","label":"Notifier.jar"},{"id":"n1","type":"uml.Node","label":"Stock"},{"id":"n2","type":"uml.Node","label":"Payment gateway"},{"id":"n3","type":"uml.Device","label":"Notifier","parent":"n2"},{"id":"n4","type":"uml.Node","label":"Catalog","parent":"n1"},{"id":"n5","type":"uml.ExecutionEnvironment","label":"Invoice","parent":"n1"},{"id":"n6","type":"uml.ExecutionEnvironment","label":"Customer"},{"id":"n7","type":"uml.Artifact","label":"Invoice.jar"},{"id":"n8","type":"uml.ExecutionEnvironment","label":"Auth"}],"edges":[{"id":"e0","type":"uml.CommunicationPath","from":"n2","to":"n4","label":"HTTPS"},{"id":"e1","type":"uml.CommunicationPath","from":"n4","to":"n6","label":"HTTPS"},{"id":"e2","type":"uml.CommunicationPath","from":"n8","to":"n3","label":"HTTPS"},{"id":"e3","type":"uml.CommunicationPath","from":"n6","to":"n4","label":"HTTPS"},{"id":"e4","type":"uml.CommunicationPath","from":"n5","to":"n4","label":"HTTPS"},{"id":"e5","type":"uml.CommunicationPath","from":"n5","to":"n8","label":"HTTPS"},{"id":"e6","type":"uml.CommunicationPath","from":"n8","to":"n6","label":"HTTPS"},{"id":"e7","type":"uml.CommunicationPath","from":"n5","to":"n2","label":"HTTPS"}],"views":[{"id":"v","diagram":"uml.deployment","nodeIds":["n0","n1","n2","n3","n4","n5","n6","n7","n8"]}]};
+  for (const dir of ['right', 'down']) { const g = layout(withDir(f, dir), 'v'); assert.deepEqual(g.edges.filter(e => padRun(e.pts, g.families)).map(e => e.id), [], `${dir}: no line inside a box's faces`); }
 });

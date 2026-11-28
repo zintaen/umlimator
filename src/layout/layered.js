@@ -1541,9 +1541,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     if (nodes.length <= 30) boxBudget = Math.max(boxBudget, Math.min(40, 8 * todo.length)); // a try for each side of each end (audit 71: seven cloud lines through a group used the dozen up)
     const v0 = todo.length ? boxSaid() : null, snap = todo.length ? edges.map(e => [e, e.p1, e.p2, e.fs, e.ts, e.pts, e.how, e.lbl, e.stubs]) : null, snapR = todo.length ? [routed.slice(), reserved.slice(), placed.slice()] : null, used0 = used;
     // a run over 12 px along inside a box's padding past stage 2's 12 px, of a line (the second round below)
-    const inPad = P => families.some(f => { const d = (f.pad || 0) - 12; return d > 0 && segsOf(P).some(([a, b]) => { const v = a[0] === b[0], c = v ? a[0] : a[1], [lo, hi] = v ? [f.x, f.x + f.w] : [f.y, f.y + f.h];
-      const [s0, s1] = v ? [Math.min(a[1], b[1]), Math.max(a[1], b[1])] : [Math.min(a[0], b[0]), Math.max(a[0], b[0])], [o0, o1] = v ? [f.y, f.y + f.h] : [f.x, f.x + f.w];
-      return ((c > lo + .5 && c < lo + d - .5) || (c < hi - .5 && c > hi - d + .5)) && Math.min(s1, o1) - Math.max(s0, o0) > 12; }); });
+    const inPad = P => padRun(P, families);
     // (ends: a box's ends only, the second round below; else every end but a box's)
     const tryLine = (e, ends) => { const k0 = boxSaid(new Set([e])), was = [e.p1, e.p2, e.fs, e.ts, e.pts, e.how, e.lbl]; let best = null; ripUp(e);
       for (const [k, fk, n, o, given] of [['p1', 'fs', e.s, e.t, e.fromSide], ['p2', 'ts', e.t, e.s, e.toSide]]) { if (!n.box === !!ends) continue;
@@ -1573,18 +1571,20 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     const back = (snap, snapR) => { snap.forEach(([e, p1, p2, fs, ts, pts, how, lbl, stubs]) => Object.assign(e, { p1, p2, fs, ts, pts, how, lbl, stubs }));
       routed.splice(0, routed.length, ...snapR[0]); reserved.splice(0, reserved.length, ...snapR[1]); placed.splice(0, placed.length, ...snapR[2]); };
     if (todo.length && !lt3(boxSaid(), v0)) { back(snap, snapR); used = used0; }
-    // then, in a view of up to 30 cards and boxes, a line still through a box or its title with an end on a box: that end on
-    // each side of its box, the route again with every box that holds neither end shut, kept only when the view is better for it
-    // as the pass weighs it and has no more crossings, titles crossed and boxes run through in all. The pass skipped a box's
+    // then, in a deployment view (dg.shutBoxes 1) of up to 30 cards and boxes, a line still through a box or its title with an
+    // end on a box: that end on each side of its box, the route again with every box that holds neither end shut, kept only when
+    // the view is better for it as the pass weighs it and has no more crossings, no more titles crossed and no more boxes run
+    // through, each counted alone (audit 81: open to every boxed view and judged by their sum, a component view traded one box
+    // run for three more crossings). The pass skipped a box's
     // end, so two communication paths from an execution environment and a node box it holds to another node box, laid out down,
     // ran through a third node box, one across its title (audit 80). A route that runs inside a box's padding past stage 2's 12
     // px (a cube box's faces lie there, deployment.js, which the grid does not know) is not taken; on the deployment stress
     // view's 25 cards in 25 boxes, laid out down, the round drew lines inside cube boxes' faces, so a bigger view skips it
-    const twos = nodes.length + families.length <= 30 && !NEST && !TITLES ? free.filter(e => !e.fixed && !e.inner && e.s !== e.t && e.pts && (e.s.box || e.t.box) && (titles(e) || boxIn(e))) : [];
-    if (twos.length) { const v1 = boxSaid(), sum = () => { const ps = routeAudit({ edges, families, byId }, ''); return ps.filter(p => / cross$/.test(p)).length + edges.filter(e => e.pts).reduce((k, e) => k + titles(e) + boxIn(e), 0); }, n1 = sum();
+    const twos = dg.shutBoxes === 1 && nodes.length + families.length <= 30 && !NEST && !TITLES ? free.filter(e => !e.fixed && !e.inner && e.s !== e.t && e.pts && (e.s.box || e.t.box) && (titles(e) || boxIn(e))) : [];
+    if (twos.length) { const v1 = boxSaid(), sum = () => { const ps = routeAudit({ edges, families, byId }, ''), on = edges.filter(e => e.pts); return [ps.filter(p => / cross$/.test(p)).length, on.reduce((k, e) => k + titles(e), 0), on.reduce((k, e) => k + boxIn(e), 0)]; }, n1 = sum();
       const snap2 = edges.map(e => [e, e.p1, e.p2, e.fs, e.ts, e.pts, e.how, e.lbl, e.stubs]), snapR2 = [routed.slice(), reserved.slice(), placed.slice()], used1 = used;
       boxBudget = Math.min(40, 8 * twos.length); twos.forEach(e => tryLine(e, true));
-      if (!lt3(boxSaid(), v1) || sum() > n1) { back(snap2, snapR2); used = used1; } } }
+      if (!lt3(boxSaid(), v1) || sum().some((k, i) => k > n1[i])) { back(snap2, snapR2); used = used1; } } }
   if (!dg.quick) edges.forEach(e => { const n = through(e.pts, e); if (n) warn(`the line for edge ${edgeRefIds(e).join(' / ') || e.from + '->' + e.to} runs through card "${n.name ?? n.id}", which it does not join: no route found around it`); });
   __ms.repair = performance.now() - __ms.t; delete __ms.t;
   // a label on a box's border, cut to its step or with no spot asks for room where it is: the column gap it sits in widens by
@@ -1655,4 +1655,13 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   return { ms: __ms, ...(BOXES && !NEST && !TITLES ? { [SHUT_BOXES]: true } : {}), ...(used ? { nested: true } : {}), ...(turns ? { turns: true } : {}), ...(grew ? { grew: true } : {}), ...(kept ? { kept: true } : {}), ...(farMoved ? { far: true } : {}), ...(labelRoom ? { labelRoom } : {}), ...(rrSwap ? { rr: true } : {}), ...(sideKept ? { side: true } : {}), stats, nodes, edges, subAndChips: !!dg.subAndChips, groups, families, intake, tour: dg.tour || null, byId, map, hub: dg.hub || null, lanes: dg.lanes || [], blocks: dg.blocks || [], bounds: { x: minX, y: minY, w: most(xs) - minX + M, h: most(ys) - minY + M } };
 }
 
-export { CARD_MAX, CHG, NW, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, FAR, FAR_78, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };
+/* A route's run over 12 px along inside a box's padding past stage 2's 12 px (a cube box's faces lie there, deployment.js, which
+   the grid and check() do not know): the box pass's last round (layoutPass) and layoutTyped's second try with FAR and side swap
+   (audit 81) take no route or layout that adds one */
+function padRun(P, families) {
+  return !!P && P.length > 1 && (families || []).some(f => { const d = (f.pad || 0) - 12; return d > 0 && P.slice(0, -1).some((a, i) => { const b = P[i + 1], v = a[0] === b[0], c = v ? a[0] : a[1], [lo, hi] = v ? [f.x, f.x + f.w] : [f.y, f.y + f.h];
+    const [s0, s1] = v ? [Math.min(a[1], b[1]), Math.max(a[1], b[1])] : [Math.min(a[0], b[0]), Math.max(a[0], b[0])], [o0, o1] = v ? [f.y, f.y + f.h] : [f.x, f.x + f.w];
+    return ((c > lo + .5 && c < lo + d - .5) || (c < hi - .5 && c > hi - d + .5)) && Math.min(s1, o1) - Math.max(s0, o0) > 12; }); });
+}
+
+export { CARD_MAX, CHG, NW, padRun, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, FAR, FAR_78, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };
