@@ -1249,4 +1249,17 @@ ok("edit · move_to_box refuses a cloud group or service into a service, in grou
    and cl80_left["aws-public-b"] == "aws-az-b" and cl80_left["aws-worker"] == "aws-private-b"
    and isinstance(cl80_ok, dict) and cl80_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["aws-worker"] == "aws-private-a", [cl80_grp, cl80_svc, cl80_ok])
 mcp.MAPID = keep80
+# ---- fix81-misc (audit 81 finding 5): move_to_box in a requirement view refuses a requirement into a block or a test case, in
+# requirement-owner's words, as the containment gesture refuses it; into a package it is still moved
+keep81 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("req81.json", ROOT / "tests" / "fixtures" / "sysml-requirement.json")
+rq81_blk, rq81_tc = ed("move_to_box", view="requirements", id="ordering", box="storefront"), ed("move_to_box", view="requirements", id="parcel", box="walkthrough")
+rq81_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+rq81_ok = ed("move_to_box", view="requirements", id="parcel", box="payments")
+ok("edit · move_to_box refuses a requirement into a block or a test case in a requirement view (requirement-owner), and moves one into a package (audit 81)",
+   rq81_blk == rq81_tc == "FAIL move_to_box: requirement-owner: a requirement's owner is a requirement or a package; nothing written"
+   and rq81_left["ordering"] == "bookshop" and rq81_left["parcel"] == "bookshop"
+   and isinstance(rq81_ok, dict) and rq81_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["parcel"] == "payments", [rq81_blk, rq81_tc, rq81_ok])
+mcp.MAPID = keep81
 sys.exit(1 if failed else 0)

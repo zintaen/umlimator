@@ -618,7 +618,7 @@ test('audit 79: small planar communication views draw no crossing, right and dow
 // audit 80 finding 3: a pin on one lifeline (a drag, Alt + arrows, an MCP move) skipped audit 79's retry, so a view a retry
 // drew went back to the first way: the other lifelines jumped to other columns and the crossing came back in the saved model.
 // The way is chosen with no pins and kept under them: a pin at a lifeline's own slot, or one row lower, moves no other one
-// (but one it lands on)
+// (but one it lands on); at its own slot the view stays clean, one row lower it may cross (audit 81)
 test('audit 80: a pin on one lifeline of a view audit 79\'s retry drew leaves the others where they were, and the view clean', () => {
   const build = (names, spec, direction) => { const nodes = names.map((x, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: x })), edges = [];
     spec.split(' ').forEach((s, k) => { const [, a, b] = s.match(/^(\d)-(\d)$/); edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` }); });
@@ -642,4 +642,22 @@ test('audit 80: a pin on one lifeline of a view audit 79\'s retry drew leaves th
   const m = build(['Client', 'Server', 'Cache', 'Store'], '0-2 0-3 1-2 1-3', 'right'), a0 = at(layout(m, 'v'));
   m.views[0].layout = { l3: [a0.l3[0], a0.l3[1] + 1] };
   assert.deepEqual(check(m, 'v').map(p => p.message), []);
+});
+
+// audit 81 finding 6: the docs said a pin one row below a lifeline's own slot keeps a clean view clean. It moves no other
+// lifeline, so a crossing the pin itself makes stays: Server pinned one row lower shares Store's row, and Store's line to
+// Client crosses Cache's line to Server. The docs now say so; this pins what they say
+test('audit 81: a pin one row lower moves no other lifeline but may cross lines the pin itself brings together; a pin at the lifeline\'s own slot keeps a clean view clean', () => {
+  const nodes = ['Client', 'Server', 'Cache', 'Store'].map((x, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: x })), edges = [];
+  [[1, 0, 'go1'], [2, 1, 'go2'], [3, 0, 'go3'], [2, 0, null]].forEach(([a, b, msg], k) => { edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` });
+    if (msg) edges.push({ id: `m${k}`, type: 'uml.Message', from: `l${a}`, to: `l${b}`, label: msg, props: { sort: 'call' } }); });
+  const m = { schemaVersion: 2, title: 't', nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', title: 'v', direction: 'right', nodeIds: nodes.map(x => x.id), edges: edges.map(e => e.id) }] };
+  const at = g => Object.fromEntries(g.nodes.filter(n => /^l\d$/.test(n.id)).map(n => [n.id, [n.col, n.row]])), crossings = x => check(x, 'v').filter(p => / cross/.test(p.message)).length;
+  const a0 = at(layout(m, 'v'));
+  assert.deepEqual(a0, { l2: [0, 0], l3: [0, 1], l1: [2, 0], l0: [4, 0] }); assert.equal(crossings(m), 0);
+  for (const id of Object.keys(a0)) { const own = structuredClone(m); own.views[0].layout = { [id]: a0[id] };
+    assert.deepEqual(at(layout(own, 'v')), a0, `${id} at its own slot`); assert.equal(crossings(own), 0, `${id} at its own slot`); }
+  const low = structuredClone(m); low.views[0].layout = { l1: [2, 1] };
+  assert.deepEqual(at(layout(low, 'v')), { ...a0, l1: [2, 1] }, 'no other lifeline moves');
+  assert.equal(crossings(low), 2, 'the crossings the pin makes stay');
 });

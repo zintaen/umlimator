@@ -284,10 +284,12 @@ function rqRename(model, view, id, text) {
 rqRename.empty = SYS_FRAME_EMPTY; // an emptied F2 on the frame removes the view's title (audit 21)
 // owner: the Owner field's choice, a drop into a box (src/typed/edit.js) and MCP move_to_box, refused where requirement-nested
 // would call the new owner an error (a test case or block in a requirement), as the containment gesture refuses it; else the
-// default (audit 79)
+// default (audit 79); and where requirement-owner would warn of it (a requirement in a block or a test case), as the containment
+// gesture refuses that too (audit 81)
 function rqOwner(model, view, id, parent) {
   const I = rqIndex(model, view), x = I.at.get(id);
-  return x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ) ? { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` } : null;
+  if (x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ)) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
+  return x && x.type === RQ && parent != null && I.at.has(parent) && !I.is(parent, RQ) && !I.is(parent, RQ_PKG) ? { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` } : null;
 }
 // Delete or Shift + Delete on a containment line (§6.2): the child goes to its owner's own owner, so one in a package stays in
 // it. Shift + Delete on a requirement or a package (§6.4): what it holds goes to its nearest owner left, then it is deleted (the

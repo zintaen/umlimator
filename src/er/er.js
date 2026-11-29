@@ -266,7 +266,9 @@ function erProblems(model) {
         else if (erProps(r.c).primaryKey !== true && erProps(r.c).unique !== true) say('warning', 'fk-target', `${path}.props.references`, [c.id, r.c.id], `${me} references ${qc(r)}, which is neither a key nor unique`); }
       if (ER_HAS(p.references) && p.foreignKey !== true) say('warning', 'fk-flag', path, [c.id], `${me} references a column but is not marked FK`);
       if (p.foreignKey === true && !ER_HAS(p.references)) say('warning', 'fk-flag', path, [c.id], `${me} is a foreign key that references no column`); }); });
-  const R = erRels(model);
+  // the pairs a non-identifying relationship runs between, found once (audit 81: R.some for every identifying one cost n * n)
+  const R = erRels(model), loose = new Map();
+  R.forEach(x => { if (!erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
   typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || e.type !== 'er.Relationship') return;
     const A = e.from, B = e.to, ent = id => erTable(I.at.get(id));
     ['from', 'to'].forEach(w => { const t = erMult(e, w), b = erBounds(t);
@@ -282,7 +284,7 @@ function erProblems(model) {
     if (b && (b.lower !== 1 || b.upper !== 1)) say('error', 'identifying-parent', `${path}.props.ends.from.multiplicity`, [e.id, A], `${e.id} is identifying, so its parent end at ${q(A)} is 1, not ${jsonText(String(erMult(e, 'from')))}`);
     // a column out of the key may be another relationship's of the pair, a non-identifying one: then one in the key will do.
     // ponytail: the model does not say which columns are which relationship's; a relationship naming its columns would
-    const out2 = fks.filter(c => erProps(c).primaryKey !== true), shared = R.some(x => x !== e && x.from === A && x.to === B && !erIdentifying(x));
+    const out2 = fks.filter(c => erProps(c).primaryKey !== true), shared = !!(loose.get(A) && loose.get(A).has(B));
     if (out2.length && (!shared || out2.length === fks.length)) say('error', 'identifying-key', path, [e.id, B, ...out2.map(c => c.id)], `${e.id} is identifying, but ${erAnd(out2.map(erName))} of ${q(B)} ${out2.length === 1 ? 'is' : 'are'} not in its primary key`); });
   ER_ARR(model && model.views).forEach((v, i) => { if (ER_OBJ(v) && v.diagram === 'er' && v.notation != null && v.notation !== 'crowsfoot' && v.notation !== 'idef1x')
     say('warning', 'notation', `views[${i}].notation`, [v.id], `${jsonText(String(v.id))} has notation ${jsonText(String(v.notation))}, drawn as crowsfoot: write crowsfoot or idef1x`); });

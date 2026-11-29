@@ -605,3 +605,19 @@ test('audit 79: a kept-as-written transition label and an internal transition na
     // the label itself is still written, and reads back to the same trigger
     assert.deepEqual(get(read(t).model, id).props.trigger, x.props.trigger, id); }
 });
+
+// audit 81 finding 8: validate() of a state machine with thousands of regions in one composite state was quadratic: ownersOn
+// (src/uml/owners.js) filtered and searched the state's members for every region, and the state view's words (src/uml/state.js)
+// searched them again for each region's place (2,000 regions 0.24 s, 8,000 2.2 s). Timed by growth against a quarter, the
+// quarter's best of two; regions holding a transition each, and unnamed regions holding a lone state each
+test('audit 81: validate() of a composite state of 8,000 regions grows near linearly: a quarter-size machine against the full one (timed)', () => {
+  const texts = [n => 'stateDiagram-v2\nstate P {\n' + Array.from({ length: n }, (_, i) => `a${i} --> b${i}\n--`).join('\n') + '\n}',
+    n => 'stateDiagram-v2\nstate P {\n' + Array.from({ length: n }, (_, i) => `s${i}`).join('\n--\n') + '\n}'];
+  for (const [k, text] of texts.entries()) {
+    const time = n => { const m = read(text(n)).model, t = performance.now(), out = validate(m); return [performance.now() - t, out, m]; };
+    time(500);
+    const q = Math.min(time(2000)[0], time(2000)[0]), [ms, , m] = time(8000); // quadratic was about 9x to 16x a quarter, here about 4x
+    assert.ok(ms < 200 || ms / Math.max(q, 1) < 8, `machine ${k}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+    assert.ok(m.nodes.find(x => x.id === 'P').members.filter(x => x.type === 'uml.Region').length >= 8000, `machine ${k}: the regions read`);
+  }
+});

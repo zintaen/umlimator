@@ -113,7 +113,11 @@ function stIndex(model) {
   const kids = new Map(); N.forEach(({ x }) => { if (x.parent != null) kids.set(x.parent, [...(kids.get(x.parent) || []), x]); });
   // a state's substates in the model: those it owns, directly or through its regions
   const subs = id => [...(kids.get(id) || []), ...stMembers((N.get(id) || {}).x, 'uml.Region').flatMap(r => kids.get(r.id) || [])];
-  return { N, M, kids, subs };
+  // place(s, r): region r's place among state s's regions, from 1, or 0; each state's read once (audit 81: an indexOf for every
+  // region cost a state of n regions n * n)
+  const rk = new Map(), place = (s, r) => { if (!ST_OBJ(s)) return 0; let m = rk.get(s);
+    if (!m) { m = new Map(); stMembers(s, 'uml.Region').forEach((x, i) => { if (!m.has(x)) m.set(x, i + 1); }); rk.set(s, m); } return m.get(r) || 0; };
+  return { N, M, kids, subs, place };
 }
 // an element's owner (a region's is its state), and whether id is anc or lies under it
 const stUp = (I, id) => { const r = I.M.get(id); return r ? r.owner.id : (I.N.get(id) || { x: {} }).x.parent; };
@@ -130,7 +134,7 @@ const stRows = x => [...stActs(x).map(([k, t]) => `${k} / ${t}`), ...stMembers(x
 function stPic(model, view) {
   const pic = ownersOn(model, view, ST_LOOK), I = stIndex(model);
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id);
-    if (x.type === 'uml.Region') { const s = pic.at.get(b.parent), rs = stMembers(s, 'uml.Region'), k = rs.indexOf(x) + 1; // s: none when ownersOn broke a cycle
+    if (x.type === 'uml.Region') { const s = pic.at.get(b.parent), k = I.place(s, x); // s: none when ownersOn broke a cycle
       const st = stStereo(x); // its «stereotypes» before its name, drawn and said (audit 17)
       // the states the model after draws in it on the diff page, none when it draws no region; a region diff() drew back removed
       // counts what it held, as the model before's (audit 56)
@@ -143,7 +147,7 @@ function stPic(model, view) {
 }
 // what a vertex lies in, as that box is said: an unnamed region by its place among its state's ("region 2 of Moving"), as the
 // region's own name numbers it, never by its id (audit 55)
-const stPlace = (up, I) => { const o = up.type === 'uml.Region' && !ST_HAS(up.label) && I.M.get(up.id), k = o ? stMembers(o.owner, 'uml.Region').indexOf(up) + 1 : 0;
+const stPlace = (up, I) => { const o = up.type === 'uml.Region' && !ST_HAS(up.label) && I.M.get(up.id), k = o ? I.place(o.owner, up) : 0;
   return k ? `region ${k} of ${stName(o.owner)}` : stName(up); };
 // accessible names (§14): "State Placed, entry reserve the books, …, 1 internal transition"; "Composite state Fulfilling,
 // 2 regions"; "Initial pseudostate in Parcel"; "Final state"

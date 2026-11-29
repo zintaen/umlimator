@@ -538,11 +538,12 @@ test('audit 79: a test case or block is not moved into a requirement (Owner fiel
   const nested = { error: `requirement-nested: ${T.rules['requirement-nested']}` };
   for (const [id, p] of [['walkthrough', 'checkout-pages'], ['gateway', 'checkout'], ['load-test', 'search-speed'], ['storefront', 'ordering']]) assert.deepEqual(T.edits.owner(F, Vw, id, p), nested, `${id} -> ${p}`);
   for (const [id, p] of [['walkthrough', 'payments'], ['gateway', null], ['checkout-pages', 'checkout'], ['why-three', 'checkout'], ['card-data', 'bookshop']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
-  // every element to every owner and none: the hook refuses exactly the moves that add a requirement-nested error
-  const base = new Set(validate(F).filter(p => p.level === 'error').map(p => p.message));
+  // every element to every owner and none: the hook refuses exactly the moves that add a requirement-nested error, or (since
+  // audit 81) a requirement-owner warning
+  const base = new Set(validate(F).map(p => p.message));
   for (const x of F.nodes) for (const o of [...F.nodes.map(n => n.id), null]) { if (o === x.id || (x.parent ?? null) === o) continue;
     let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o }]); } catch { continue; } // inside itself: apply() refuses it
-    const fresh = validate(after).filter(p => p.level === 'error' && p.rule === 'requirement-nested' && !base.has(p.message));
+    const fresh = validate(after).filter(p => (p.rule === 'requirement-nested' || p.rule === 'requirement-owner') && !base.has(p.message));
     assert.equal(!!T.edits.owner(F, Vw, x.id, o), fresh.length > 0, `${x.id} -> ${o}`); }
   // the Owner field and a drop into the requirement's box, through the page's editor
   await import('../src/typed/edit.js');
@@ -560,4 +561,34 @@ test('audit 79: a test case or block is not moved into a requirement (Owner fiel
   const mcp = steps => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: F, steps }), encoding: 'utf8' }).stdout);
   assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'walkthrough', box: 'checkout-pages' }]).error, `move_to_box: ${nested.error}`);
   assert.deepEqual(mcp([{ tool: 'move_to_box', view: V, id: 'checkout-pages', box: 'checkout' }]).commands, [{ op: 'reparent', id: 'checkout-pages', parent: 'checkout' }]);
+});
+
+// audit 81 finding 5: the Owner field's path, a drop into a box and MCP move_to_box moved a requirement into a block or a test
+// case, which the containment gesture refuses and requirement-owner warns of: the owner hook refuses it in the rule's words
+test('audit 81: a requirement is not moved into a block or a test case (Owner field, drop, move_to_box): refused in requirement-owner\'s words; into a requirement or a package it is moved', async () => {
+  const F = JSON.parse(readFileSync(new URL('fixtures/sysml-requirement.json', import.meta.url))), Vw = F.views.find(v => v.id === V);
+  const owned = { error: `requirement-owner: ${T.rules['requirement-owner']}` };
+  assert.equal(owned.error, 'requirement-owner: a requirement\'s owner is a requirement or a package');
+  for (const [id, p] of [['ordering', 'storefront'], ['search-speed', 'load-test'], ['card-data', 'gateway'], ['parcel', 'warehouse'], ['checkout-pages', 'walkthrough']]) {
+    assert.deepEqual(T.edits.owner(F, Vw, id, p), owned, `${id} -> ${p}`);
+    // what validate() would say of it, had it been moved
+    assert.ok(validate(apply(F, [{ op: 'reparent', id, parent: p }])).some(x => x.rule === 'requirement-owner' && x.ids[0] === id), `${id} -> ${p}: warned`); }
+  for (const [id, p] of [['ordering', 'payments'], ['parcel', 'checkout'], ['card-data', null], ['search-speed', 'bookshop'], ['why-three', 'storefront']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  // a drop into the block's box and the Owner field, through the page's editor
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const ed = () => { const got = [], status = [];
+    const I = typedEditor({ root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s), emit: c => got.push(...c), view: () => V, model: () => F,
+      picked: () => [], sel: () => null, geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {} });
+    return { I, got, status }; };
+  const d = ed(); assert.equal(d.I.drop({ id: 'ordering', x: 0, y: 0, w: 100, h: 40, col: 0, row: 0 }, { x: 50, y: 20, col: 0, row: 0 }, 'storefront', null), false);
+  assert.deepEqual(d.got, []); assert.deepEqual(d.status, [owned.error]);
+  const f = ed(); f.I.owner('parcel', 'warehouse'); assert.deepEqual(f.got, []); assert.deepEqual(f.status, [owned.error]);
+  const ok = ed(); ok.I.owner('parcel', 'payments'); assert.deepEqual(ok.got.filter(c => c.op === 'reparent'), [{ op: 'reparent', id: 'parcel', parent: 'payments' }]);
+  // MCP move_to_box (umlimator_edit.mjs)
+  const { spawnSync } = await import('node:child_process');
+  const mcp = (model, steps) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }).stdout);
+  assert.equal(mcp(F, [{ tool: 'move_to_box', view: V, id: 'ordering', box: 'storefront' }]).error, `move_to_box: ${owned.error}`);
+  assert.deepEqual(mcp(F, [{ tool: 'move_to_box', view: V, id: 'parcel', box: 'payments' }]).commands, [{ op: 'reparent', id: 'parcel', parent: 'payments' }]);
+  assert.equal(mcp(F, [{ tool: 'move_to_box', view: V, id: 'gateway-api', box: 'gateway' }]).error, `move_to_box: ${owned.error}`);
 });
