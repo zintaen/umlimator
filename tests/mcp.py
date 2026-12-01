@@ -1262,4 +1262,68 @@ ok("edit · move_to_box refuses a requirement into a block or a test case in a r
    and rq81_left["ordering"] == "bookshop" and rq81_left["parcel"] == "bookshop"
    and isinstance(rq81_ok, dict) and rq81_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["parcel"] == "payments", [rq81_blk, rq81_tc, rq81_ok])
 mcp.MAPID = keep81
+# ---- fix82-edit-cli (audit 82 findings 13, 19, 28): renamed() keeps label; connect() picks after line kind; SysML/composite ports & params ----
+keep82 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+# [28] custom id matching auto-id keeps element.label (mindmap, bpmn, communication, activity, map)
+own_model("mm82.json", [{"id": "root", "type": "mindmap.Topic", "label": "Plan"}, {"id": "hosting", "type": "mindmap.Topic", "label": "Hosting", "parent": "root"}],
+          [], {"id": "plan", "diagram": "mindmap", "nodeIds": ["root", "hosting"]})
+mm82_r = ed("add_card", view="plan", label="right", id="mm-right", box="root")
+mm82_w = ed("add_card", view="plan", label="worker", id="worker-node", box="root")
+edit_on("bpmn82.json", ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json")
+bz82 = ed("add_card", view="order-to-shipment", label="worker", type="Task", id="worker-node")
+edit_on("comm82.json", ROOT / "tests" / "fixtures" / "uml-communication.json")
+cm82_n = ed("add_card", view="checkout", label="worker", type="Lifeline", id="worker-node")
+cm82_e = ed("connect", view="checkout", **{"from": "shopper", "to": "storefront"}, type="Call", label="m1", id="my-msg")
+edit_on("map82.json", ROOT / "tests" / "fixtures" / "integration.json")
+mp82 = ed("connect", view="system", **{"from": "monitoring", "to": "riders"}, label="line1", id="my-edge")
+ok("edit · add_card and connect with a custom id preserve element.label and present values when the auto-id matches (audit 82)",
+   isinstance(mm82_w, dict) and mm82_w.get("written") and mm82_w["commands"][-1]["element"]["label"] == "worker"
+   and isinstance(mm82_r, dict) and mm82_r.get("written") and mm82_r["commands"][-1]["element"]["label"] == "right"
+   and mm82_r["commands"][0]["value"] == "right"
+   and isinstance(bz82, dict) and bz82.get("written") and bz82["commands"][0]["element"]["label"] == "worker"
+   and isinstance(cm82_n, dict) and cm82_n.get("written") and cm82_n["commands"][0]["element"]["label"] == "worker"
+   and isinstance(cm82_e, dict) and cm82_e.get("written") and cm82_e["commands"][0]["element"]["label"] == "m1"
+   and isinstance(mp82, dict) and mp82.get("written") and mp82["commands"][0]["element"]["label"] == "line1",
+   [mm82_w, mm82_r, bz82, cm82_n, cm82_e, mp82])
+# [13] connect on uml.information-flow (Information flow) and uml.composite-structure (Role binding) with choose
+edit_on("if82.json", ROOT / "tests" / "fixtures" / "order-information-flow.json")
+if82_ask = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="Information flow")
+if82_lbl = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="Information flow", choose="Order")
+if82_idx = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="uml.InformationFlow", choose=1)
+edit_on("cs82.json", ROOT / "tests" / "fixtures" / "uml-composite-structure.json")
+cs82_rb = ed("connect", view="inside", **{"from": "order-service.orders", "to": "order-events"}, type="Role binding", choose="publisher")
+ok("edit · connect on uml.information-flow and uml.composite-structure role binding forwards choose to the type picker (audit 82)",
+   isinstance(if82_ask, str) and if82_ask.startswith('FAIL connect asks which: "Order", ')
+   and isinstance(if82_lbl, dict) and if82_lbl.get("written") and if82_lbl["commands"][0]["element"]["props"] == {"conveyed": ["order-info"]}
+   and isinstance(if82_idx, dict) and if82_idx.get("written") and if82_idx["commands"][0]["element"]["props"] == {"conveyed": ["card-details"]}
+   and isinstance(cs82_rb, dict) and cs82_rb.get("written") and cs82_rb["commands"][0]["element"]["type"] == "uml.RoleBinding"
+   and cs82_rb["commands"][0]["element"]["label"] == "publisher",
+   [if82_ask, if82_lbl, if82_idx, cs82_rb])
+# [19] describe_view and connect on sysml.parametric and sysml.internal-block
+edit_on("par82.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+par82_desc = mcp.call("describe_view", {"view": "range"})
+par82_geo = ed("connect", view="range", **{"from": "ebike.emptyConsumption", "to": "ebike.empty->range-equation.consumption"}, type="sysml.BindingConnector")
+par82_mem = ed("connect", view="range", **{"from": "ebike.batteryCapacity", "to": "usable-energy.capacity"}, type="Binding")
+par82_amb = ed("connect", view="range", **{"from": "ebike.emptyConsumption", "to": "range-equation.consumption"}, type="Binding")
+edit_on("ibd82.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+ibd82_desc = mcp.call("describe_view", {"view": "inside-ebike"})
+ibd82_geo = ed("connect", view="inside-ebike", **{"from": "ebike.battery->battery.power", "to": "ebike.motor->motor.phases"}, type="sysml.Connector")
+ibd82_mem = ed("connect", view="inside-ebike", **{"from": "battery.bus", "to": "motor.phases"}, type="Connector")
+ibd82_amb = ed("connect", view="inside-ebike", **{"from": "ebike.battery->battery.power", "to": "light.power"}, type="Connector")
+ok("edit · describe_view lists SysML part, port and parameter ids and connect binds parameters and connects part ports (audit 82)",
+   "ebike.empty->range-equation.consumption" in par82_desc and "ebike.emptyConsumption" in par82_desc
+   and isinstance(par82_geo, dict) and par82_geo.get("written")
+   and par82_geo["commands"][0]["element"]["props"] == {"ends": {"to": {"part": "ebike.empty"}}}
+   and isinstance(par82_mem, dict) and par82_mem.get("written")
+   and par82_mem["commands"][0]["element"]["props"] == {"ends": {"to": {"part": "ebike.usable"}}}
+   and isinstance(par82_amb, str) and "ebike.empty->range-equation.consumption" in par82_amb
+   and "ebike.battery->battery.power" in ibd82_desc and "ebike.motor->motor.phases" in ibd82_desc
+   and isinstance(ibd82_geo, dict) and ibd82_geo.get("written")
+   and ibd82_geo["commands"][0]["element"]["props"] == {"ends": {"from": {"part": "ebike.battery"}, "to": {"part": "ebike.motor"}}}
+   and isinstance(ibd82_mem, dict) and ibd82_mem.get("written")
+   and ibd82_mem["commands"][0]["element"]["props"] == {"ends": {"from": {"part": "ebike.battery"}, "to": {"part": "ebike.motor"}}}
+   and isinstance(ibd82_amb, str) and "ebike.frontLight->light.power" in ibd82_amb,
+   [par82_desc, par82_geo, par82_mem, par82_amb, ibd82_desc, ibd82_geo, ibd82_mem, ibd82_amb])
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep82
 sys.exit(1 if failed else 0)
