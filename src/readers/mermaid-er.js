@@ -50,7 +50,7 @@ const ME_WORD = /[*A-Za-z_\u00C0-\uFFFF][A-Za-z0-9\-_[\]().,\u00C0-\uFFFF*]*/y; 
 const ME_KEY = /(?:PK|FK|UK)\b/iy;
 const ME_UNTYPED = 'untyped'; // the type the writer writes for a column of none: Mermaid's row needs one (audit 32)
 // a statement's first word that Mermaid's lexer takes as a keyword: the writer writes no name that starts with one
-const ME_KEYWORDS = new Set(['one', 'many', 'to', 'end', 'class', 'classdef', 'style', 'subgraph', 'erdiagram']);
+const ME_KEYWORDS = new Set(['one', 'many', 'to', 'end', 'class', 'classdef', 'style', 'subgraph', 'erdiagram', 'accdescr', 'acctitle']);
 const ME_DIRECTION = /direction\s+(TB|BT|RL|LR)/gi; // the lexer takes any line holding this as a direction statement
 const meId = name => String(name).replace(/->+/g, '-'); // an id never holds "->" (model.md rule 5)
 const meSkip = (s, k) => { while (k < s.length && /\s/.test(s[k])) k++; return k; }; // the lexer's \s+: a no-break space too

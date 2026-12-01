@@ -621,3 +621,101 @@ test('audit 81: validate() of a composite state of 8,000 regions grows near line
     assert.ok(m.nodes.find(x => x.id === 'P').members.filter(x => x.type === 'uml.Region').length >= 8000, `machine ${k}: the regions read`);
   }
 });
+
+test('audit 82 [24]: reopened composite states and reverse-grafted deep trees enforce the 64-level nesting cap without silently losing parents', () => {
+  const depthOf = (m, id) => {
+    const byId = new Map(m.nodes.map(n => [n.id, n]));
+    let d = 0;
+    for (let p = byId.get(id)?.parent; p && d < 300; p = byId.get(p)?.parent) d++;
+    return d;
+  };
+  const maxDepth = m => Math.max(...m.nodes.map(n => depthOf(m, n.id)));
+
+  // 1) reopen at depth 63: s64 must trigger cap so s65 and inside stay <= 64 deep and nested under s63
+  const reopen64 = [
+    'stateDiagram-v2',
+    ...Array.from({ length: 64 }, (_, i) => `state s${i} {`),
+    '  anchor',
+    ...Array.from({ length: 64 }, () => '}'),
+    'state s63 {',
+    '  state s64 {',
+    '    state s65 {',
+    '      inside',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  const r1 = read(reopen64);
+  assert.ok(r1.report.some(x => x.message.includes('over 64 deep')), 'deep reopen must report nesting cap');
+  assert.ok(maxDepth(r1.model) <= 64, `reopen depth was ${maxDepth(r1.model)}`);
+  const inside1 = r1.model.nodes.find(n => n.id === 'inside');
+  assert.equal(inside1?.parent, 's63');
+  assert.deepEqual(validate(r1.model).filter(p => p.level === 'error'), []);
+
+  // 2) reopen past MT_WALK (256) where under() previously returned true and orphaned the child at top level
+  const deep260 = [
+    'stateDiagram-v2',
+    ...Array.from({ length: 260 }, (_, i) => `state d${i} {`),
+    ...Array.from({ length: 260 }, () => '}'),
+    'state d259 {',
+    '  deepLeaf',
+    '}',
+  ].join('\n');
+  const r2 = read(deep260);
+  assert.ok(r2.report.some(x => x.message.includes('over 64 deep')));
+  assert.ok(maxDepth(r2.model) <= 64, `260-deep reopen depth was ${maxDepth(r2.model)}`);
+  const leaf2 = r2.model.nodes.find(n => n.id === 'deepLeaf');
+  assert.equal(leaf2?.parent, 'd63', 'deepLeaf stays in depth-64 state d63, never orphaned to top');
+  assert.deepEqual(validate(r2.model).filter(p => p.level === 'error'), []);
+
+  // 3) reverse-grafting: shallow composite opened first, then placed inside depth 64
+  const reverseGraft = [
+    'stateDiagram-v2',
+    'state rgA {',
+    '  rgX --> rgB',
+    '  state rgB {',
+    '    [*] --> rgY',
+    '  }',
+    '}',
+    ...Array.from({ length: 64 }, (_, i) => `state g${i} {`),
+    '  anchor --> rgA',
+    ...Array.from({ length: 64 }, () => '}'),
+  ].join('\n');
+  const r3 = read(reverseGraft);
+  assert.ok(r3.report.some(x => x.message.includes('over 64 deep')), 'reverse-graft past 64 must report cap');
+  assert.ok(maxDepth(r3.model) <= 64, `reverse-graft depth was ${maxDepth(r3.model)}`);
+  assert.equal(r3.model.nodes.find(n => n.id === 'rgB')?.parent, 'g63');
+  assert.equal(r3.model.nodes.find(n => n.id === 'rgY')?.parent, 'g63');
+  assert.deepEqual(validate(r3.model).filter(p => p.level === 'error'), []);
+
+  // 4) reverse-grafting with multiple [*] / [*] end states deduplicates pseudo-states inside capped g63
+  const multiStar = [
+    'stateDiagram-v2',
+    'state mA {',
+    '  [*] --> mX',
+    '  mX --> [*]',
+    '  state mB {',
+    '    [*] --> mY',
+    '    mY --> [*]',
+    '  }',
+    '}',
+    ...Array.from({ length: 64 }, (_, i) => `state h${i} {`),
+    '  [*] --> mA',
+    ...Array.from({ length: 64 }, () => '}'),
+  ].join('\n');
+  const r4 = read(multiStar);
+  assert.ok(r4.report.some(x => x.message.includes('over 64 deep')));
+  assert.ok(maxDepth(r4.model) <= 64);
+  const in63 = r4.model.nodes.filter(n => n.parent === 'h63');
+  assert.equal(in63.filter(n => n.type === 'uml.Pseudostate' && n.props?.kind === 'initial').length, 1);
+  assert.equal(in63.filter(n => n.type === 'uml.FinalState').length, 1);
+  assert.deepEqual(validate(r4.model).filter(p => p.level === 'error' && p.rule !== 'initial-out'), []);
+});
+
+test('audit 82 [25]: writeMermaidState warns on empty, whitespace, padded, or non-string view.id without writing broken %% id:', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'S', type: 'uml.State', label: 'S' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.state-machine', nodeIds: ['S'] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+});

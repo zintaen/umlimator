@@ -398,7 +398,7 @@ function msWrite(model, viewId) {
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
   const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
-  const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => nl(id) || txt(id).trim() !== txt(id), has = x => x != null && x !== '';
+  const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id, has = x => x != null && x !== '';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.sequence');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;

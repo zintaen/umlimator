@@ -483,3 +483,25 @@ test('audit 81: validate() of a Mermaid ER model of 8,000 identifying relationsh
     assert.ok(out.length > 0, 'validate() says something of it');
   }
 });
+
+test('audit 82 [14]: accDescr and accTitle entities round-trip cleanly through writeMermaidEr and readMermaidEr', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'accDescr', type: 'er.Entity', label: 'accDescr', members: [{ id: 'accDescr.id', type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: true } }] },
+      { id: 'accTitle', type: 'er.Entity', label: 'accTitle', members: [{ id: 'accTitle.k', type: 'er.Column', label: 'k', props: { dataType: 'string' } }] },
+      { id: 'AccDescr', type: 'er.Entity', label: 'AccDescr' },
+    ],
+    edges: [
+      { id: 'accDescr-accTitle', type: 'er.Relationship', from: 'accDescr', to: 'accTitle', label: 'describes', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['accDescr', 'accTitle', 'AccDescr'] }],
+  };
+  const text = write(m), back = read(text);
+  assert.doesNotMatch(text, /%% not written:/);
+  assert.deepEqual(back.report, [], text);
+  assert.deepEqual(back.model.nodes.map(n => n.id), ['accDescr', 'accTitle', 'AccDescr']);
+  assert.equal(back.model.edges.length, 1);
+  assert.deepEqual([back.model.edges[0].from, back.model.edges[0].to], ['accDescr', 'accTitle']);
+});

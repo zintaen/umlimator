@@ -603,7 +603,7 @@ function writeMermaidClass(model, viewId) {
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
   const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)); // a comment is one line
-  const badId = id => nl(id) || txt(id).trim() !== txt(id); // the reader trims a hint and a name: an id with a space at either end comes back as another
+  const badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id; // the reader trims a hint and a name: an id with a space at either end comes back as another
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.class');
   // a model with views is written through its class view; one with none, whole
@@ -619,7 +619,7 @@ function writeMermaidClass(model, viewId) {
   const has = x => x != null && x !== '', gen = s => String(s).replace(/[<>]/g, '~');
   const enc = s => String(s).replace(/[#\\]/g, c => (c === '#' ? '#35;' : '#92;')).replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\r/g, '#13;').replace(/\n/g, '<br>');
   // a statement keyword in backticks too: the reader takes a line's first word as one (`note -- Order` is a note)
-  const name = id => (/^[\p{L}\p{N}_]+(-[\p{L}\p{N}_]+)*$/u.test(id) && !MC_KEYWORDS.has(id) ? id : '`' + id + '`');
+  const name = id => (/^[\p{L}\p{N}_]+(-[\p{L}\p{N}_]+)*$/u.test(id) && !MC_KEYWORDS.has(id) && !id.startsWith('accTitle') && !id.startsWith('accDescr') ? id : '`' + id + '`');
   // what Mermaid cannot carry: an element, as `<id> (<type>)`, or one property of one, as `<id>: <what>`
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the keys and props Mermaid has a place for; any other (ext, tags) is named, as the ER writer does
