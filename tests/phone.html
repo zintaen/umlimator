@@ -56,7 +56,7 @@ try {
     f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
     f.src = 'fixtures/integration.html#view=overview';
     await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
-    for (let i = 0; i < 600 && !f.contentDocument?.getElementById('m-helpbox'); i++) await wait(50);
+    for (let i = 0; i < 600 && !(f.contentDocument?.getElementById('m-helpbox') && f.contentWindow?.umlimatorMap?.view); i++) await wait(50);
     await wait(80);
     const fd = f.contentDocument, box = fd.getElementById('m-helpbox');
     fd.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true, composed: true, cancelable: true }));
