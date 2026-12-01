@@ -101,8 +101,10 @@ function objectGeo({ model, view, pos, memo }) {
     return { id: e.id, _id: e.id, type: e.type, from, to, label: said || undefined, end: look, aria: `${e.type === 'uml.CommentLink' ? 'Comment link' : e.type === 'uml.Link' ? 'Link' : 'Line'} from ${head(from)}${end('from')} to ${head(to)}${end('to')}${said ? ': ' + said : ''}`,
       ...(OB_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }; });
   // as the class view (class.js typeGeo): laid out right with boxes, the columns spread by the widest label
+  // endSides: a link that still crosses another has an end tried on each other side of its instance (layered.js, audit 81: laid
+  // out right, a ring's back link and the second of two links between one pair crossed, instances one row high)
   const down = view.direction === 'down', wide = !down && pic.boxes.length ? Math.max(0, ...edges.filter(e => e.label).map(labelW)) : 0;
-  const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: down ? 'down' : 'right', gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56 }, memo);
+  const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: down ? 'down' : 'right', gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56, endSides: true }, memo);
   g.legend = obLegend(g.edges); g.order = [...readingOrder(pic), ...edges.map(e => e.id)]; // Tab: the elements, then the lines
   return placeTabs(g);
 }

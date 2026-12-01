@@ -482,3 +482,26 @@ test('audit 64: instance-of takes a slot naming a navigable association end of t
   delete m.edges[0].props.ends.from.navigable; assert.deepEqual(validate(m), []);
   m.nodes[2].members[1].label = 'items'; assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['instance-of', ['o1', 'o1.lines', 'order']]]);
 });
+
+// audit 81: laid out right (the default), a ring of instances drew its back link along the row over the ring's other links,
+// across one, and two links between one pair, the second out of the order's bottom into the customer's top, crossed the first.
+// Instances one slot-row high leave a pair's second link no port on the side that faces; a line that still crosses another has
+// an end tried on each other side of its card (dg.endSides, layered.js), kept only where check() finds less (layoutTyped)
+test('audit 81: a ring of instances and two links between one pair draw with no crossing, either way; so do trees with one more link', () => {
+  const view = (nodes, edges, direction) => ({ schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.object', nodeIds: nodes.map(n => n.id), ...(direction ? { direction } : {}) }] });
+  const ring = [I('o', 'order1042', 'Order'), I('c', 'alice', 'Customer'), I('a', 'home', 'Address'), I('x', 'acct7', 'Account'), I('s', 'sess9', 'Session'), I('p', 'pay1', 'Payment')];
+  const ringLinks = [['o', 'c'], ['c', 'a'], ['a', 'p'], ['c', 'x'], ['x', 's'], ['s', 'o']].map(([f, t], i) => L('l' + i, f, t));
+  const four = [I('o', 'order1042', 'Order'), I('p', 'pay1', 'Payment'), I('c', 'alice', 'Customer'), I('s', 'addr1', 'Address')];
+  const pairs = { 'same way': [['o', 'p'], ['o', 'c', 'placedBy'], ['c', 's', 'lives at'], ['o', 'c', 'billedTo']], 'each way': [['o', 'p'], ['o', 'c', 'placedBy'], ['c', 's', 'lives at'], ['c', 'o', 'owns']],
+    'no names': [['o', 'p'], ['o', 'c'], ['c', 's'], ['o', 'c']] };
+  for (const d of [undefined, 'right', 'down']) {
+    assert.deepEqual(check(view(ring, ringLinks, d), 'v').map(p => p.message), [], `ring, ${d}`);
+    for (const [k, ls] of Object.entries(pairs)) assert.deepEqual(check(view(four, ls.map(([f, t, n], i) => L('l' + i, f, t, null, n)), d), 'v').map(p => p.message), [], `${k}, ${d}`); }
+  // 300 trees of 4 to 8 instances with one more link (no two between one pair), laid out right: 19 crossed before
+  let s = 3; const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32, ri = n => Math.floor(rnd() * n), bad = [];
+  for (let i = 0; i < 300; i++) { const N = 4 + ri(5), seen = new Set(), es = [], add = (a, b) => { const k = [a, b].sort().join(); if (a === b || seen.has(k)) return false; seen.add(k); es.push([a, b]); return true; };
+    for (let j = 1; j < N; j++) add(ri(j), j); for (let t = 0; t < 20 && !add(ri(N), ri(N)); t++);
+    const m = view(Array.from({ length: N }, (_, j) => ({ id: 'n' + j, type: 'uml.InstanceSpecification', label: 'N' + j })), es.map(([a, b], j) => L('e' + j, 'n' + a, 'n' + b)));
+    if (check(m, 'v').some(p => / cross$/.test(p.message))) bad.push(es.map(e => e.join('-')).join(' ')); }
+  assert.deepEqual(bad, []);
+});

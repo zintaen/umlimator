@@ -846,9 +846,10 @@ test('audit 39: six to nine transitions between a composite or a plain state and
 const F39 = JSON.parse(readFileSync(new URL('./state-fuzz39.json', import.meta.url), 'utf8'));
 // the layout as before round 38 was judged with its request/reply swap and lost to the nested one; buildGeo would have laid it
 // out again without the swap, with one crossing, after the choice was made. Now each is judged as it will be drawn
-test('audit 39: a state machine round 38 drew with two transitions between one pair crossing keeps the one crossing it had before', () => {
+// (audit 81: the one crossing it kept is gone too, S2→State with a longer name 3's end moved to another side, dg.endSides)
+test('audit 39: a state machine round 38 drew with two transitions between one pair crossing draws no worse than before', () => {
   const m = F39['down-3-89'];
-  assert.deepEqual(check(m, 'v').map(p => p.message), ['view v: edges S4→S2 and S2→State with a longer name 3 cross']);
+  assert.deepEqual(check(m, 'v').map(p => p.message), []);
 });
 
 // fuzz state machines that drew a transition across a composite's title, two on one track or one along a box's border: each line
@@ -1154,4 +1155,23 @@ test('audit 79: a state with lines to two linked states, an initial and a final 
   const nodes = [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }, S('s0', 's0'), S('s1', 's1'), S('s2', 's2'), { id: 'f', type: 'uml.FinalState' }];
   const edges = [Tr('t0', 'i', 's0'), { ...Tr('a', 's2', 's0'), label: 'ev0' }, { ...Tr('b', 's2', 's1'), label: 'ev1' }, Tr('c', 's1', 's0'), Tr('tf', 's2', 'f')];
   for (const direction of [undefined, 'right', 'down']) assert.deepEqual(run(nodes, edges, direction), [], `s2 to s0 and s1, ${direction || 'own direction'}`);
+});
+
+// audit 81: laid out down, a loop back into the first state (Idle, Running, Paused, back to Idle) drew its return across the
+// first state's other exit (Idle to Failed): the return came in under Idle round a label, past the exit's port. A line that still
+// crosses another has an end tried on each other side of its card (dg.endSides, layered.js), and the layout kept only where check()
+// finds less (layoutTyped). Every 4-state machine of 4 labelled transitions besides the initial one, each state reached from it, draws clean each way
+test('audit 81: a loop back into the first state past its side exit, and every 4-state machine of 4 transitions, draw with no crossing', () => {
+  const machine = (es, direction) => { const ids = [...new Set(es.flat())];
+    const nodes = [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }, ...ids.map(n => ({ id: n, type: 'uml.State', label: n }))];
+    const edges = [['i', es[0][0]], ...es].map(([f, t], k) => ({ id: 't' + k, type: 'uml.Transition', from: f, to: t, ...(k ? { props: { trigger: 'event ' + k } } : {}) }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id), ...(direction ? { direction } : {}) }] }; };
+  const loop = [['Idle', 'Failed'], ['Idle', 'Running'], ['Running', 'Paused'], ['Paused', 'Idle']];
+  for (const d of [undefined, 'right', 'down']) assert.deepEqual(check(machine(loop, d), 'v').map(p => p.message), [], String(d));
+  const S = ['S0', 'S1', 'S2', 'S3'], pairs = S.flatMap(a => S.filter(b => b !== a).map(b => [a, b])), bad = [];
+  const pick = (k, from, cur) => (cur.length === k ? [cur] : pairs.slice(from).flatMap((p, i) => pick(k, from + i + 1, [...cur, p])));
+  for (const es of pick(4, 0, [])) { const seen = new Set(['S0']); let grew = true; while (grew) { grew = false; es.forEach(([a, b]) => { if (seen.has(a) && !seen.has(b)) { seen.add(b); grew = true; } }); }
+    if (seen.size < 4 || es[0][0] !== 'S0') continue; // every state reached from the initial pseudostate, which goes into S0
+    for (const d of [undefined, 'right', 'down']) { const c = check(machine(es, d), 'v'); if (c.length) bad.push(`${d}: ${es.map(e => e.join('>')).join(' ')}: ${c[0].message}`); } }
+  assert.deepEqual(bad, []);
 });

@@ -496,10 +496,22 @@ test('a decision with many labelled exits lays out in near-quadratic time, every
   const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
   // cubic (before audit 70, c0fa63e2's parent) was about 22x a quarter, 23x on Linux (CI's runner, node 24.22); quadratic is
-  // 16x, and on Linux it is about 16x on 0.46.0's main and 17x since audit 78's side swap, so the bound sits between the two
+  // 16x. Audit 78's side swap took it to 17x on Linux (the bound was 20x since): its 1,600 routings of the 200 exits kept a swap
+  // the view was then laid out once more without. Since audit 81 the swap routes at most 96 lines a layout and none in a view of
+  // over 120 lines, and the 200 exits are 6x a quarter here (macOS), back under the 16x bound
   const [ms, q, g] = fcGrowth(fan, 200);
-  assert.ok(ms < 300 || ms / Math.max(q, 1) < 20, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+  assert.ok(ms < 300 || ms / Math.max(q, 1) < 16, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.ok(g.edges.filter(e => e.label).every(e => e.lbl && e.pts.length >= 2), 'every exit drawn and labelled');
+});
+
+// audit 81: the side swap (dg.sideSwap, audit 78) is bounded by work, not time: at most 96 routings a layout (it was eight a line,
+// 408 for 50 exits, 1,600 for 200), and none in a view of over 120 lines. g.ms.sides counts its routings in the layout drawn
+test('the side swap routes at most 96 lines a layout, and none in a view of over 120 lines (audit 81)', () => {
+  const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
+  const a = layout(fan(50), 'v').ms.sides, b = layout(fan(130), 'v').ms.sides;
+  assert.ok(Number.isInteger(a) && a > 0 && a <= 96, `50 exits: ${a} routings`);
+  assert.equal(b, 0, '130 exits');
 });
 
 test('audit 77: a step and a decision (or connector) joined both ways, a retry loop, draw side by side with no crossing, right and down', async () => {

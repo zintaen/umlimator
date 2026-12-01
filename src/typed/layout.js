@@ -12,7 +12,7 @@ import { SHUT_BOXES, boxThroughIssues, leaveIssues, overlapIssues, routeAudit, t
 
 // what moves a typed view's geometry: every field of the view layoutGraph reads but VIEW_PAINT (a test holds the two lists to
 // layered.js), and these of a node and a line. Anything else (a colour, a `props` field) only repaints
-const VIEW_GEO = ['abs', 'authors', 'blocks', 'containers', 'direction', 'drawn', 'fan', 'flipped', 'gap', 'groups', 'hub', 'intake', 'labelGaps', 'laneGap', 'lanes', 'mainSteps', 'nest', 'nodeH', 'noFar', 'noSwap', 'quick', 'repair', 'reroute', 'rgap', 'shutBoxes', 'sideSwap', 'turned', 'typed'];
+const VIEW_GEO = ['abs', 'authors', 'blocks', 'containers', 'direction', 'drawn', 'endSides', 'fan', 'flipped', 'gap', 'groups', 'hub', 'intake', 'labelGaps', 'laneGap', 'lanes', 'mainSteps', 'nest', 'nodeH', 'noFar', 'noSwap', 'quick', 'repair', 'reroute', 'rgap', 'shutBoxes', 'sideSwap', 'turned', 'typed'];
 const VIEW_PAINT = ['tour', 'subAndChips'], NODE_GEO = ['id', 'col', 'row', 'w', 'h', 'ax', 'ay'], EDGE_GEO = ['id', 'from', 'to', 'label', 'step', 'fromSide', 'toSide', 'back', 'fixed', 'sublabel', 'cut', 'fromPort', 'toPort', 'inner', 'portRank', 'portMin'];
 const geometryKey = dg => JSON.stringify([VIEW_GEO.map(k => dg[k]), (dg.nodes || []).map(n => NODE_GEO.map(k => n[k])), (dg.edges || []).map(e => EDGE_GEO.map(k => e[k]))]);
 
@@ -55,9 +55,10 @@ function layoutTyped(dg0, memo) {
   // (FAR's above all, run on every small view with a crossing) named a line through a card the view drawn has not (audit 79)
   const said0 = new WeakMap();
   let sided = false; // a layout tried kept a side swap (dg.sideSwap): the view is laid out without them too, below
+  let moved = false; // a layout tried moved a line's end to another side (dg.endSides)
   const t = { ...dg, typed: true, noSwap: !!(memo && memo.noSwap) }, lay = u => { const [g, w] = held(() => { const g = dg.direction === 'down'
     ? transpose(layoutGraph({ ...u, turned: true, nodes: (dg.nodes || []).map(n => ({ ...n, w: n.h || dg.nodeH || 64, h: n.w || NW })) }, false))
-    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; }); said0.set(g, w); if (g.side) sided = true; return g; };
+    : layoutGraph(u, false); unhook(g, dg.mainSteps ? 12 : 18); return g; }); said0.set(g, w); if (g.side) sided = true; if (g.ends) moved = true; return g; };
   // a layout that took audit 38's ways (nesting the lines between one pair, a box grown for them, a route that meets its end's
   // stub from the side) and that check() still has more than crossings to say of: the view is laid out as before them too, and
   // the one with fewer such issues kept (then fewer in all), so none is drawn worse than it was
@@ -113,13 +114,27 @@ function layoutTyped(dg0, memo) {
       if (b[0]) { const v = { ...u, [FAR_78]: true }, [h2, ht2] = best(v), b2 = told(h2); if (fewer(b2, b, h2, h)) { h = h2; ht = ht2; b = b2; } }
       if (fewer(b, a, h, g)) { g = h; tried = ht; } } }
     return [g, tried]; };
-  let [g, tried] = pick(t);
-  // a view of which a layout tried kept a side swap (dg.sideSwap, layoutPass) is laid out without them too, through every try
-  // above (FAR's among them), and the swaps kept only where check() says no more of the view, crossings or other (audit 71: a
-  // do-while loop among 25 other cards, laid out down, kept a swap that its two lines judged better and the finished view drew
-  // one crossing more; audit 81: a boxed component view whose FAR try kept a swap drew a crossing that FAR without it had not),
-  // nor more lines through a box that holds neither of their ends or inside a cube box's faces (boxed, faced: as FAR's)
-  if (sided && t.sideSwap) { const a = told(g), [h, ht] = pick({ ...t, sideSwap: false }), b = told(h); if (a[0] > b[0] || a[1] > b[1] || boxed(g) > boxed(h) || faced(g) > faced(h)) { g = h; tried = ht; } }
+  const run = t => {
+    sided = false;
+    let [g, tried] = pick(t);
+    // a view of which a layout tried kept a side swap (dg.sideSwap, layoutPass) is laid out without them too, through every try
+    // above (FAR's among them), and the swaps kept only where check() says no more of the view, crossings or other (audit 71: a
+    // do-while loop among 25 other cards, laid out down, kept a swap that its two lines judged better and the finished view drew
+    // one crossing more; audit 81: a boxed component view whose FAR try kept a swap drew a crossing that FAR without it had not),
+    // nor more lines through a box that holds neither of their ends or inside a cube box's faces (boxed, faced: as FAR's)
+    if (sided && t.sideSwap) { const a = told(g), [h, ht] = pick({ ...t, sideSwap: false }), b = told(h); if (a[0] > b[0] || a[1] > b[1] || boxed(g) > boxed(h) || faced(g) > faced(h)) { g = h; tried = ht; } }
+    return [g, tried];
+  };
+  let [g, tried] = run(t);
+  // a view laid out with dg.endSides (layoutPass: a line that still crosses another has an end moved to another side) in which a
+  // layout moved one is laid out as before without them too, every try above taken again, and the move kept only where check()
+  // finds fewer crossings, or as many and fewer other problems (audit 81): judged at routing, a move can trade a crossing for a
+  // line along a box's border, or spare the second try (FAR) that drew the view better. Two lines on one track count first, as the
+  // layout score's hard faults: laid out down, example 10 traded a crossing and two labels on lines for one such (src/layout/score.js)
+  const ranked = h0 => { const h = seen(h0), is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], n = re => is.filter(s => re.test(s)).length;
+    return [n(/ share a line$/), n(/ cross$/), is.length]; };
+  const below = (a, b) => a[0] < b[0] || (a[0] === b[0] && (a[1] < b[1] || (a[1] === b[1] && a[2] < b[2])));
+  if (t.endSides && moved) { const [h, ht] = run({ ...t, endSides: false }); if (!below(ranked(g), ranked(h))) { g = h; tried = ht; } }
   (said0.get(g) || []).forEach(warn);
   delete g.far; // the layout's own note (layoutPass) that FAR may be tried: not part of the geometry, which is as before audit 78
   if (memo) Object.assign(memo, { key, g, dg, runs: (memo.runs || 0) + 1, rr: !!g.rr && !tried });
