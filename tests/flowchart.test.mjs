@@ -549,3 +549,43 @@ test('audit 78: a Mermaid TD loop back into a decision draws with no crossing, d
     const { model } = readMermaidFlowchart(t), v = model.views[0];
     for (const d of ['down', 'right']) { v.direction = d; assert.deepEqual(check(model, v.id).map(p => p.message), [], `${d}: ${t.replace(/\n/g, ' | ')}`); } }
 });
+
+test('audit 83: flowchart storyFlow and fcZoneOf scale near-linearly with non-empty view.nodes (timed)', () => {
+  const makeFc = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      if (withViewNode && i === 0) continue;
+      nodes.push(N(id, i === 0 || i === n - 1 ? 'Terminator' : 'Process', `N${i}`));
+    }
+    for (let i = 0; i < n - 1; i++) edges.push(F(`f${i}`, `p${i}`, `p${i + 1}`, `d${i}`));
+    const v = { id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [N('p0', 'Terminator', 'N0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const makeTerms = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `t${i}`;
+      nodeIds.push(id);
+      if (!(withViewNode && i === 0)) nodes.push(N(id, 'Terminator', `T${i}`));
+      if (i > 0) edges.push(F(`f${i}`, `t${i - 1}`, id, `d${i}`));
+    }
+    const v = { id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [N('t0', 'Terminator', 'T0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  for (const [name, mk, q] of [['chain', makeFc, 1000], ['terminators', makeTerms, 500]]) {
+    mapContext(mk(50, false)).storyFlow('v');
+    mapContext(mk(50, true)).storyFlow('v');
+    const [tq] = best(() => mapContext(mk(q, true)).storyFlow('v'), 3);
+    const [tf, s1] = best(() => mapContext(mk(4 * q, true)).storyFlow('v'), 2);
+    const [t0, s0] = best(() => mapContext(mk(4 * q, false)).storyFlow('v'), 2);
+    assert.deepEqual(s1.main.lineIds, s0.main.lineIds, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name} (1 view.nodes): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+    assert.ok(tf <= 3 * t0 + 10, `${name} (1 vs 0 view.nodes at ${4 * q}): ${tf.toFixed(1)}ms vs ${t0.toFixed(1)}ms`);
+  }
+});
