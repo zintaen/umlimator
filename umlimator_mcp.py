@@ -34,7 +34,7 @@ PAGE = (" It answers once a page has shown it, or says why none did (a hidden ta
         " with no page open, it gives the URL to open, and a page that opens later shows it.")
 TOOLS = [
     tool("list_views", "The model's views (id, title, parent view, number of cards) and stories (id, title, number of steps)."),
-    tool("describe_view", "A view in plain sentences: its cards and their kinds, its boxes, what each card's lines do; then each card's id.",
+    tool("describe_view", "A view in plain sentences: its cards and their kinds, its boxes, what each card's lines do; then each card's id (and drawn part, port or parameter ids).",
          {"view": VIEW}, "view"),
     tool("paths", "Every card and line on a path from one card to another on a view, following lines forward, as Refs that highlight "
          "takes ([] when no path joins them).", {"view": VIEW, "from": CARD, "to": CARD}, "view", "from", "to"),
@@ -101,7 +101,8 @@ EDITS = [
           "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view", "label"),
     tool("connect", "Draws a line from one element to another on a view, as the page's L does: on a typed view, of `type` (needed "
          "when the view draws more than one kind), by the type's own rules (a reply pairs with its call, a flow into a gateway); "
-         "on a map view, a line of `kind`. label: its text." + WRITES,
+         "on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property "
+         "is `<part>-><port>` (or the member id when only one part draws it); on a map view, a line of `kind`. label: its text." + WRITES,
          {"view": VIEW, "from": CARD, "to": CARD, "label": {"type": "string"}, "type": {"type": "string", "description": "a typed view's line type (uml.Association) or its name in the palette (Reply)"},
           "kind": {"type": "string", "description": "a map line's kind"}, "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view", "from", "to"),
     tool("rename", "Renames an element, as F2 does: on a typed view by the type's own rules (a message's text, a transition's trigger); "
@@ -767,7 +768,19 @@ def call(name, a):
                 "stories": [{"id": s.get("id"), "title": s.get("title"), "steps": len(s.get("steps") or [])} for s in m.get("stories") or [] if isinstance(s, dict)]}
     if name == "describe_view":
         v, label = view(m, a["view"]), {n["id"]: cli.label_of(n.get("label"), n["id"]) for n in every(m, "nodes")}  # 0 is a label (audit 34)
-        return node("describe", m, v["id"]) + "\nCard ids: " + ", ".join(f"{i} ({label.get(i, i)})" for i in v.get("nodeIds") or [])
+        cards = ", ".join(f"{i} ({label.get(i, i)})" for i in v.get("nodeIds") or [])
+        if m.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map"):
+            seen = set(v.get("nodeIds") or [])
+            res = script(
+                "const [m, vid] = a; const text = u.describe(m, vid); let extra = []; "
+                "try { const g = u.layout(m, vid); extra = (g.nodes || []).filter(n => n && typeof n.id === 'string' && (n.shape === 'port' || n.shape === 'part'))"
+                ".map(n => [n.id, n.label != null && n.label !== '' ? String(n.label) : n.id, n.shape === 'port' ? n.owner : null]); } catch {} "
+                "return { text, extra };",
+                m, v["id"],
+            )
+            extra = [f"{i} ({lbl + ' of ' + own if own else lbl})" for i, lbl, own in res["extra"] if i not in seen]
+            return res["text"] + "\nCard ids: " + cards + ("\nMember, port and parameter ids: " + ", ".join(extra) if extra else "")
+        return node("describe", m, v["id"]) + "\nCard ids: " + cards
     if name == "paths":
         v = view(m, a["view"])
         return node("paths", m, v["id"], on(v, a["from"]), on(v, a["to"]))

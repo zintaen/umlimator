@@ -423,6 +423,25 @@ with tempfile.TemporaryDirectory() as tmp:
                                                                               ("record", ["--story", "s", "--out", str(t / "x.png")]))]
         ok("stills, check, pdf and record · a file that is no umlimator page is said in one line", all(b.returncode == 1 and "is not a umlimator page" in b.stderr
            and "Traceback" not in b.stderr for b in bad), [b.stderr[-200:] for b in bad])
+        # audit 82 [29]: corrupt or non-object visual-data JSON in HTML pages exits 1 in one line without tracebacks
+        corrupt_dir = t / "corrupt82"; corrupt_dir.mkdir()
+        corrupt_pages = [ROOT / "engine" / "assets" / "template.html"]
+        for idx, body in enumerate(["{bad", "", "[]", "null", '"str"', '{"map":"str"}', '{"map":null}', '{"views":[{"id":"v"}],"map":"str"}',
+                                    "[" * 6000 + "]" * 6000, "1" * 5000]):
+            p = corrupt_dir / f"p{idx}.html"
+            p.write_text(f'<!doctype html><html><body><script id="visual-data" type="application/json">{body}</script></body></html>', encoding="utf-8")
+            corrupt_pages.append(p)
+        bad82 = [plain(c, str(p), *extra) for p in corrupt_pages for c, extra in (("stills", ["--out", str(t / "x")]), ("check", []), ("pdf", ["--out", str(t / "x.pdf")]),
+                                                                                  ("record", ["--story", "s", "--out", str(t / "x.png")]))]
+        ok("stills, check, pdf and record · corrupt or non-object visual-data HTML exits 1 with a one-line error and no traceback (audit 82)",
+           all(b.returncode == 1 and "is not a umlimator page" in b.stderr and "Traceback" not in b.stderr for b in bad82),
+           [(b.returncode, b.stderr[-200:]) for b in bad82 if b.returncode != 1 or "is not a umlimator page" not in b.stderr or "Traceback" in b.stderr][:6])
+        odd_page = corrupt_dir / "odd_shape.html"
+        odd_page.write_text('<!doctype html><html><body><script id="visual-data" type="application/json">{"views":[{"id":"v","nodeIds":"bad","containers":"bad","nodeOverrides":"bad"}],"nodes":"bad","edges":"bad","icons":"bad","authors":"bad"}</script></body></html>', encoding="utf-8")
+        u.packs().check("str"); u.packs().check([]); u.packs().check(None)
+        sk82 = u.still_keys(odd_page, [2.0, "light", False])
+        ok("packs().check and still_keys · non-object model or corrupt inner page fields raise no traceback (audit 82)",
+           list(sk82) == ["v"] and u.packs().cards("str") == [], sk82)
         b = plain("record", str(t / "names" / "page.html"), "--story", "s", "--out", str(t / "x.png"), "--size", "800")
         ok("record · --size 800 is a usage error, not a traceback", b.returncode == 2 and "WxH" in b.stderr and "Traceback" not in b.stderr, b.stderr[-300:])
         bad = [plain(*c, f"--scale={x}") for x in ("0", "-2", "nan", "inf", "-inf", "1e999") for c in (("stills", str(t / "names" / "page.html"), "--out", str(t / "x")),

@@ -87,10 +87,11 @@ function editorOn(m, vid, { sel = null } = {}) {
 }
 
 /* a picker the gesture left open: the one `choose` names (a label, or its place from 0), else refused with the choices */
-async function chosen(ed, choose, what) {
+async function chosen(ed, choose, what, limit = 8) {
   for (let k = 0; k < 4 && !ed.open.length; k++) await settle();
-  for (let k = 0; ed.open.length && k < 8; k++) {
-    const m = ed.open.at(-1), labels = m.labels, i = typeof choose === 'number' ? choose : labels.indexOf(String(choose ?? ''));
+  for (let k = 0; ed.open.length && k < limit; k++) {
+    const m = ed.open.at(-1), labels = m.labels;
+    const i = typeof choose === 'number' ? (Number.isInteger(choose) ? choose : -1) : labels.indexOf(String(choose ?? ''));
     if (choose == null || !(i >= 0 && i < labels.length)) throw new Refused(`${what} asks which: ${labels.map(text).join(', ')}; call it again with choose (a label, or its place from 0)`);
     m.items[i].click(); choose = undefined; await settle();
   }
@@ -112,9 +113,53 @@ function newId(m, base) {
 function renamed(m, commands, id, want) {
   if (want == null || want === id) return commands;
   if (typeof want !== 'string' || !want || want.includes('->')) throw new Refused(`id ${text(want)} is not an id: a word with no "->"`);
-  if (u.usedIds(m).has(want)) throw new Refused(`id ${text(want)} is used already`);
-  const swap = x => x === id ? want : Array.isArray(x) ? x.map(swap) : isObj(x) ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k === id ? want : k, swap(v)])) : x;
-  return swap(commands);
+  if (u.usedIds(m).has(want) || added(commands).some(e => e.id !== id && e.id === want)) throw new Refused(`id ${text(want)} is used already`);
+  const rep = x => (x === id ? want : x);
+  const swapEl = el => {
+    if (!isObj(el)) return el;
+    const y = { ...el };
+    if (y.id === id) y.id = want;
+    if (y.parent === id) y.parent = want;
+    if (y.from === id) y.from = want;
+    if (y.to === id) y.to = want;
+    if (Array.isArray(y.members)) y.members = y.members.map(swapEl);
+    return y;
+  };
+  return commands.map(c => {
+    if (!isObj(c)) return c;
+    const y = { ...c };
+    if (y.op === 'add') {
+      if (isObj(y.element)) y.element = swapEl(y.element);
+      if (y.owner === id) y.owner = want;
+      return y;
+    }
+    if (y.op === 'set') {
+      if (y.id === id) y.id = want;
+      if (Array.isArray(y.path) && y.path.length >= 2 && ['layout', 'present', 'nodeOverrides'].includes(y.path[0]) && y.path[1] === id) {
+        y.path = [y.path[0], want, ...y.path.slice(2)];
+      }
+      const key = Array.isArray(y.path) ? y.path.join('.') : String(y.path);
+      if (Array.isArray(y.value) && (y.view != null && ['nodeIds', 'edges', 'tour', 'stepIds'].includes(key) || y.view == null && key === 'props.covers')) {
+        y.value = y.value.map(rep);
+      }
+      return y;
+    }
+    if (y.op === 'reparent') {
+      if (y.id === id) y.id = want;
+      if (y.parent === id) y.parent = want;
+      return y;
+    }
+    if (y.op === 'move') {
+      if (y.id === id) y.id = want;
+      if (y.owner === id) y.owner = want;
+      return y;
+    }
+    if (y.op === 'hide' || y.op === 'delete') {
+      if (y.id === id) y.id = want;
+      return y;
+    }
+    return y;
+  });
 }
 
 const added = cs => cs.filter(c => isObj(c) && c.op === 'add' && isObj(c.element)).map(c => c.element);
@@ -165,23 +210,38 @@ const STEPS = {
   },
   async connect(m, a) {
     const v = viewOf(m, a.view), at = elements(m);
-    for (const k of ['from', 'to']) if (!at.has(a[k]) && !arr(v.containers).some(c => isObj(c) && c.id === a[k])) throw new Refused(`connect: ${text(a[k])} is not an element`);
     let out;
     if (typedView(m, v)) {
+      const sel = { type: 'node', id: a.from, view: v.id };
+      const ed = editorOn(m, v.id, { sel });
+      const end = k => {
+        const raw = a[k];
+        if (typeof raw === 'string' && Object.hasOwn(ed.geo.byId, raw)) return raw;
+        if (at.has(raw)) {
+          const ports = Object.keys(ed.geo.byId).filter(id => {
+            const g = ed.geo.byId[id], s = id.lastIndexOf('->');
+            return g && g.shape === 'port' && s >= 0 && id.slice(s + 2) === raw;
+          });
+          if (ports.length === 1) return ports[0];
+          if (ports.length > 1) throw new Refused(`connect: ${nameOf(m, raw) === raw ? text(raw) : `${nameOf(m, raw)} (${raw})`} is drawn on more than one part on view ${text(v.id)}; give one of: ${ports.join(', ')}`);
+        }
+        if (!at.has(raw) && !arr(v.containers).some(c => isObj(c) && c.id === raw)) throw new Refused(`connect: ${text(raw)} is not an element`);
+        // the page draws a line from a card to a card it draws on the view: a box (a package that holds cards) is neither end
+        throw new Refused(`connect: ${nameOf(m, raw) === raw ? text(raw) : `${nameOf(m, raw)} (${raw})`} is not drawn as a card on view ${text(v.id)}${arr(ed.geo.families).some(f => isObj(f) && f.id === raw) ? ' but as a box that holds cards' : ''}: the page draws a line between two of its cards`);
+      };
+      const from = end('from'), to = end('to');
       if (a.kind != null) throw new Refused(`connect: kind is a map line's; on view ${text(v.id)} (${v.diagram}) give type`);
       const T = u.diagramOf(v) || {}, ts = arr(T.lines).filter(t => isObj(t) && typeof t.type === 'string');
       if (a.type == null && ts.length > 1) throw new Refused(`connect: view ${text(v.id)} (${v.diagram}) draws ${ts.length} kinds of line; give type: ${kinds(ts)}`);
       const i = a.type == null ? 0 : entry(ts, a.type, `connect: view ${text(v.id)} (${v.diagram}) draws`);
       // L on the card `from`: the line is put after it (the slot after the element selected), as the page's L
-      const ed = editorOn(m, v.id, { sel: { type: 'node', id: a.from, view: v.id } });
-      // the page draws a line from a card to a card it draws on the view: a box (a package that holds cards) is neither end
-      for (const k of ['from', 'to']) if (!Object.hasOwn(ed.geo.byId, a[k]))
-        throw new Refused(`connect: ${nameOf(m, a[k]) === a[k] ? text(a[k]) : `${nameOf(m, a[k])} (${a[k]})`} is not drawn as a card on view ${text(v.id)}${arr(ed.geo.families).some(f => isObj(f) && f.id === a[k]) ? ' but as a box that holds cards' : ''}: the page draws a line between two of its cards`);
-      ed.I.connect(a.from, a.to);
-      if (ts.length > 1) await chosen(ed, i, 'connect');
+      sel.id = from;
+      ed.I.connect(from, to);
+      if (ts.length > 1) await chosen(ed, i, 'connect', 1);
       await chosen(ed, a.choose, 'connect');
       out = gave(ed, 'connect');
     } else {
+      for (const k of ['from', 'to']) if (!at.has(a[k]) && !arr(v.containers).some(c => isObj(c) && c.id === a[k])) throw new Refused(`connect: ${text(a[k])} is not an element`);
       if (a.type != null) throw new Refused(`connect: type is a typed view's; on map view ${text(v.id)} give kind`);
       for (const k of ['from', 'to']) if (!arr(v.nodeIds).includes(a[k])) throw new Refused(`connect: ${text(a[k])} is not a card on view ${text(v.id)}`);
       out = { commands: [{ op: 'add', element: { id: newId(m, 'line'), from: a.from, to: a.to, ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
@@ -285,28 +345,45 @@ const safe = (f, dflt) => { try { return f(); } catch { return dflt; } };
    or one key or item per line at its indent when it is long. */
 function parsed(src) { // the file's JSON with where each value is: { start, end, kind: 'o' | 'a' | 'v', keys (key -> its start) | items }
   let i = 0;
-  const ws = () => { while (i < src.length && ' \t\n\r﻿'.includes(src[i])) i++; };
-  const str = () => { const s = i; i++; while (src[i] !== '"') i += src[i] === '\\' ? 2 : 1; i++; return JSON.parse(src.slice(s, i)); };
+  const ws = () => { while (i < src.length && ' \t\n\r\ufeff'.includes(src[i])) i++; };
+  const str = () => {
+    if (src[i] !== '"') throw new SyntaxError('expected string');
+    const s = i++;
+    while (i < src.length && src[i] !== '"') i += src[i] === '\\' ? 2 : 1;
+    if (i >= src.length) throw new SyntaxError('unclosed string');
+    i++;
+    return JSON.parse(src.slice(s, i));
+  };
   const val = () => {
     ws(); const start = i, c = src[i];
     if (c === '{') { i++; const keys = []; ws();
-      if (src[i] !== '}') for (;;) { ws(); const at = i, k = str(); ws(); i++; keys.push({ k, at, n: val() }); ws(); if (src[i++] === '}') break; }
-      else i++;
+      if (i < src.length && src[i] === '}') i++;
+      else for (;;) { ws(); const at = i, k = str(); ws(); if (src[i] !== ':') throw new SyntaxError('expected :'); i++; keys.push({ k, at, n: val() }); ws(); if (src[i] === '}') { i++; break; } if (src[i] !== ',') throw new SyntaxError('expected , or }'); i++; }
       return { start, end: i, kind: 'o', keys }; }
     if (c === '[') { i++; const items = []; ws();
-      if (src[i] !== ']') for (;;) { const n = val(); items.push({ at: n.start, n }); ws(); if (src[i++] === ']') break; }
-      else i++;
+      if (i < src.length && src[i] === ']') i++;
+      else for (;;) { const n = val(); items.push({ at: n.start, n }); ws(); if (src[i] === ']') { i++; break; } if (src[i] !== ',') throw new SyntaxError('expected , or ]'); i++; }
       return { start, end: i, kind: 'a', items }; }
     if (c === '"') { str(); return { start, end: i, kind: 'v' }; }
     while (i < src.length && !',]} \t\n\r'.includes(src[i])) i++;
+    if (i === start) throw new SyntaxError('expected value');
     return { start, end: i, kind: 'v' };
   };
-  return val();
+  const r = val(); ws();
+  if (i !== src.length) throw new SyntaxError('trailing content');
+  return r;
 }
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 function written(src, before, after) {
-  let root; try { root = parsed(src); } catch { root = null; }
-  if (!root || !same(JSON.parse(src.slice(root.start, root.end)), before)) return JSON.stringify(after, null, 2) + '\n';
+  if (typeof src !== 'string') return JSON.stringify(after, null, 2) + '\n';
+  let root, parsedBefore;
+  try {
+    root = parsed(src);
+    parsedBefore = JSON.parse(src.slice(root.start, root.end));
+  } catch {
+    root = null;
+  }
+  if (!root || !same(parsedBefore, before)) return JSON.stringify(after, null, 2) + '\n';
   const lines = src.includes('\n'), unit = (src.match(/\n([ \t]+)\S/) || [, '  '])[1]; // the file's indent: its first indented line's
   const more = (a, b) => (src.match(a) || []).length > (src.match(b) || []).length; // the file's spacing inside braces, and inside brackets
   const st = { padO: more(/\{ "/g, /\{"/g), padA: more(/\[ [^\s\]]/g, /\[[^\s\]]/g), sep: lines || /, /.test(src) ? ', ' : ',', colon: lines || /": /.test(src) ? ': ' : ':' };

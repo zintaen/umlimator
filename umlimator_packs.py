@@ -176,12 +176,16 @@ def lists(x):
 
 def cards(m):
     """A model's cards and each view's own."""
+    if not isinstance(m, dict):
+        return []
     return [*lists(m.get("nodes")), *(n for v in lists(m.get("views")) if isinstance(v, dict) for n in lists(v.get("nodes")))]
 
 
 def check(model):
     """What only the cached pack knows, for `umlimator.py check` (§5.5): an id the pack lacks with the three nearest, an
     id an alias moved, and a model's iconPacks label other than the pin. Lines on stderr; nothing fails on them."""
+    if not isinstance(model, dict):
+        return
     rs = rows()
     asked = model.get("iconPacks")
     for p, label in (asked.items() if isinstance(asked, dict) else ()):
