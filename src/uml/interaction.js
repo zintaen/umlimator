@@ -42,18 +42,91 @@ const apart = (w, p, q) => { const cq = operandChain(w, q);
 
 /* Activations, derived by intervals (notes/spike-sequence.md §2.3): { head, call, to, a, b, depth }, a and b the rows of
    the call that opens it and the message that closes it */
+function iaMinPush(h, x) {
+  let i = h.length; h.push(x);
+  while (i > 0) { const p = (i - 1) >> 1; if (h[p] <= x) break; h[i] = h[p]; i = p; }
+  h[i] = x;
+}
+function iaMinPop(h) {
+  const last = h.pop();
+  if (!h.length) return;
+  let i = 0; const n = h.length;
+  while (true) {
+    const l = i * 2 + 1, r = l + 1; let s = i;
+    if (l < n && h[l] < last) s = l;
+    if (r < n && h[r] < (s === i ? last : h[l])) s = r;
+    if (s === i) break;
+    h[i] = h[s]; i = s;
+  }
+  h[i] = last;
+}
+function iaMaxPush(h, x) {
+  let i = h.length; h.push(x);
+  while (i > 0) { const p = (i - 1) >> 1; if (h[p].a >= x.a) break; h[i] = h[p]; i = p; }
+  h[i] = x;
+}
+function iaMaxPop(h) {
+  const top = h[0], last = h.pop();
+  if (h.length) {
+    let i = 0; const n = h.length;
+    while (true) {
+      const l = i * 2 + 1, r = l + 1; let s = i;
+      if (l < n && h[l].a > last.a) s = l;
+      if (r < n && h[r].a > (s === i ? last.a : h[l].a)) s = r;
+      if (s === i) break;
+      h[i] = h[s]; i = s;
+    }
+    h[i] = last;
+  }
+  return top;
+}
 function barsOf(w) {
   const ms = w.occ.filter(o => o.message), bars = [];
-  ms.forEach(c => { if (c.sort !== 'call') return; // 1: a call opens one on its receiver at its row; 4: nothing else opens one
-    let end = ms.filter(m => m.r > c.r && m.sort === 'reply' && m.replyTo === c.id).pop(); // 2: the last reply naming it, in any operand
+  // Pre-index replies, per-lifeline touching messages, and next sent row per caller in O(N) so each call resolves in O(log N)
+  const lastReply = new Map(), touch = new Map(), nextR = new Array(ms.length);
+  const putTouch = (id, m) => { let a = touch.get(id); if (!a) { a = []; touch.set(id, a); } a.push(m); };
+  for (let k = 0; k < ms.length; k++) {
+    const m = ms[k];
+    if (m.sort === 'reply' && m.replyTo != null) lastReply.set(m.replyTo, m);
+    putTouch(m.from, m);
+    if (m.to !== m.from) putTouch(m.to, m);
+  }
+  const nextFrom = new Map();
+  for (let k = ms.length - 1; k >= 0; k--) {
+    const m = ms[k];
+    nextR[k] = nextFrom.get(m.from);
+    nextFrom.set(m.from, m.r);
+  }
+  for (let k = 0; k < ms.length; k++) {
+    const c = ms[k];
+    if (c.sort !== 'call') continue; // 1: a call opens one on its receiver at its row; 4: nothing else opens one
+    let end = lastReply.get(c.id);
+    if (end && end.r <= c.r) end = undefined; // 2: the last reply naming it, in any operand
     if (!end && c.from !== c.to) { // 3: back when its caller next sends, after the receiver's own last message before that; a self-call at once
-      const next = ms.find(m => m.r > c.r && m.from === c.from), until = next ? next.r : Infinity;
-      end = ms.filter(m => m.r > c.r && m.r < until && (m.from === c.to || m.to === c.to)).pop(); }
-    end = end || c; bars.push({ head: c.to, call: c.id, to: end.id, a: c.r, b: end.r, self: c.from === c.to }); });
+      const until = nextR[k] ?? Infinity, T = touch.get(c.to);
+      if (T && T.length) {
+        let idx = -1;
+        if (T[T.length - 1].r < until) idx = T.length - 1;
+        else {
+          let lo = 0, hi = T.length - 1;
+          while (lo <= hi) { const mid = (lo + hi) >> 1; if (T[mid].r < until) { idx = mid; lo = mid + 1; } else hi = mid - 1; }
+        }
+        if (idx >= 0 && T[idx].r > c.r) end = T[idx];
+      }
+    }
+    end = end || c; bars.push({ head: c.to, call: c.id, to: end.id, a: c.r, b: end.r, self: c.from === c.to });
+  }
   /* 5: one level deeper for each bar of its lifeline it starts inside (for bars that nest, the ones that contain it). A bar
      that opens on the row another closes on (rule 3 closes one on an incoming call) only touches it, unless it is a
      self-call: that one is sent from inside the bar and comes back into it */
-  bars.forEach(x => { x.depth = 1 + bars.filter(o => o !== x && o.head === x.head && o.a < x.a && (x.a < o.b || (x.a === o.b && x.self))).length; });
+  const open = new Map();
+  for (const x of bars) {
+    let h = open.get(x.head);
+    if (!h) { h = []; open.set(x.head, h); }
+    while (h.length && (h[0] < x.a || (!x.self && h[0] === x.a))) iaMinPop(h);
+    x.depth = 1 + h.length;
+    iaMinPush(h, x.b);
+  }
   return bars;
 }
 
@@ -79,8 +152,26 @@ function messageNumbers(model, view) {
 }
 function ianumber(model, view) {
   const w = interactionWalk(model, view), bars = barsOf(w), num = new Map(), count = new Map();
+  // Sweep active bars per lifeline using a max-heap by start row (a) with lazy deletion of ended bars (b < m.r)
+  const open = new Map();
+  let bi = 0;
   w.occ.forEach(m => { if (!m.message) return;
-    const act = bars.filter(x => x.head === m.from && x.call !== m.id && x.a <= m.r && m.r <= x.b).reduce((a, x) => (!a || x.a > a.a ? x : a), null);
+    while (bi < bars.length && bars[bi].a <= m.r) {
+      const b = bars[bi++];
+      let h = open.get(b.head); if (!h) { h = []; open.set(b.head, h); }
+      iaMaxPush(h, b);
+    }
+    const h = open.get(m.from);
+    let act = null;
+    if (h) {
+      let skipped;
+      while (h.length) {
+        if (h[0].b < m.r) { iaMaxPop(h); continue; }
+        if (h[0].call === m.id) { (skipped ||= []).push(iaMaxPop(h)); continue; }
+        act = h[0]; break;
+      }
+      if (skipped) for (const b of skipped) iaMaxPush(h, b);
+    }
     const k = act ? act.call : null, n = (count.get(k) || 0) + 1; count.set(k, n);
     num.set(m.id, act ? `${num.get(act.call)}.${n}` : `${n}`); });
   return num;
@@ -92,9 +183,13 @@ function ianumber(model, view) {
    count. Its id, or null */
 function replyCallFor(model, view, from, to, at) {
   const w = interactionWalk(model, view), ms = w.occ.filter(o => o.message), idx = at && at.index != null ? at.index : Infinity, where = at ? at.parent ?? null : null;
+  const repliesByCall = new Map();
+  for (const r of ms) if (r.sort === 'reply' && r.replyTo != null) {
+    let a = repliesByCall.get(r.replyTo); if (!a) { a = []; repliesByCall.set(r.replyTo, a); } a.push(r);
+  }
   for (let k = ms.length - 1; k >= 0; k--) { const c = ms[k];
     if (c.i < idx && c.sort === 'call' && c.from === to && c.to === from && !apart(w, c.parent, where)
-      && !ms.some(r => r.r > c.r && r.sort === 'reply' && r.replyTo === c.id && !(r.i < idx ? apart(w, r.parent, where) : apart(w, where, r.parent)))) return c.id; }
+      && !(repliesByCall.get(c.id) || []).some(r => r.r > c.r && !(r.i < idx ? apart(w, r.parent, where) : apart(w, where, r.parent)))) return c.id; }
   return null;
 }
 
@@ -122,9 +217,10 @@ function interactionProblems(model, view) {
       if (m.replyTo == null) say('reply-call', m, '.props', [m.id], `${nm(m)} names no call in replyTo`, 'warning');
       else if (!c || c.r > m.r || c.sort !== 'call') say('reply-call', m, '.props.replyTo', [m.id, c && c.id], `${nm(m)} answers ${jsonText(m.replyTo)}, which is not an earlier call of this view`);
       else if (m.from !== c.to || m.to !== c.from) say('reply-call', m, '', [m.id, c.id], `${nm(m)} runs from ${m.from} to ${m.to}, not back along ${nm(c)} (${c.from} to ${c.to})`);
-      if (c && c.sort === 'call' && c.r < m.r) { const was = replies.get(c.id) || [], e = was.find(o => !apart(w, o.parent, m.parent));
+      if (c && c.sort === 'call' && c.r < m.r) {
+        const was = replies.get(c.id), e = was && was.find(o => !apart(w, o.parent, m.parent));
         if (e) say('reply-once', m, '.props.replyTo', [c.id, e.id, m.id], `${nm(e)} and ${nm(m)} both answer ${nm(c)}, and do not lie in different operands of one alt, nor the first in a break the second follows`);
-        replies.set(c.id, [...was, m]); } }
+        if (was) was.push(m); else replies.set(c.id, [m]); } }
     // a lifeline does not create or delete itself: the connect hook refuses one, so validate reports one (audit 12)
     // one alt's operands exclude each other, as for reply-once, and a break what follows it; but the head is drawn at the first create, so nothing reaches
     // the lifeline before that, in any operand (audit 10)

@@ -759,3 +759,84 @@ test('hiding a lifeline takes a reply the view holds with its call, as a delete 
   assert.deepEqual(h.views[0].edges, apply(m, [{ op: 'delete', id: 'b' }]).views[0].edges);
   assert.deepEqual(validate(h).filter(p => p.level === 'error'), []);
 });
+
+test('audit 82 [10]: sequence validate(), layout(), and describe() handle deeply nested fragments, multi-operand par, and removed messages cleanly', () => {
+  // 400 nested opt fragments + 1 async message in the deepest operand
+  const D = 400;
+  const nestedFrags = Array.from({ length: D }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+  const nestedM = seq([M('m0', 'A', 'B', 'async', { parent: `o${D - 1}` })], nestedFrags);
+  assert.deepEqual(validate(nestedM), []);
+  const ng = layout(nestedM, 'v');
+  assert.equal(ng.ta.frames.length, D);
+  assert.match(describeView(nestedM, 'v'), /1\. A sends to B: m0\./);
+
+  // 200-operand par fragment with removed and live messages
+  const ops = Array.from({ length: 200 }, (_, i) => `p${i}`);
+  const parEdges = ops.map((op, i) => ({ ...M(`e${i}`, 'A', 'B', 'async', { parent: op }), ...(i === 0 ? { change: 'removed' } : {}) }));
+  const parM = seq(parEdges, [FR('par1', 'par', null, ...ops)]);
+  assert.deepEqual(validate(parM), []);
+  const pg = layout(parM, 'v');
+  assert.equal(pg.byId.p0.aria, 'Operand p0 of par, 0 occurrences');
+  assert.equal(pg.byId.p1.aria, 'Operand p1 of par, 1 occurrence');
+});
+
+test('audit 82 [9]: sequence layout() grows <= 9x (<= 16x) for 4x plain call message count (timed)', () => {
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', 'call')),
+    }],
+  });
+  const [bq, bf, ratio, , g] = interleavedBest(() => mk(2500), () => mk(10000), m => layout(m, 'v'));
+  assert.deepEqual([g.edges.length, g.ta.bars.length, g.problems], [10000, 10000, []]);
+  assert.ok(bf < 60 || (ratio <= 9 && ratio <= 16), `sequence calls layout: 2500=${bq.toFixed(1)}ms 10000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+});
+
+test('audit 82 [10]: sequence validate() and layout() grow <= 9x (<= 16x) for 4x combined fragment count (timed)', () => {
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mk = (n, sort = 'async') => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', sort, { parent: `o${i}` })),
+      fragments: Array.from({ length: n }, (_, i) => FR(`f${i}`, 'opt', null, `o${i}`)),
+    }],
+  });
+  for (const sort of ['async', 'call']) {
+    const [vq, vf, vRatio, , vOut] = interleavedBest(() => mk(2500, sort), () => mk(10000, sort), m => validate(m));
+    assert.deepEqual(vOut, []);
+    assert.ok(vf < 60 || (vRatio <= 9 && vRatio <= 16), `validate (${sort}): 2500=${vq.toFixed(1)}ms 10000=${vf.toFixed(1)}ms (${vRatio.toFixed(2)}x)`);
+
+    const [lq, lf, lRatio, , g] = interleavedBest(() => mk(2500, sort), () => mk(10000, sort), m => layout(m, 'v'));
+    assert.deepEqual([g.edges.length, g.ta.frames.length, g.problems], [10000, 10000, []]);
+    assert.ok(lf < 60 || (lRatio <= 9 && lRatio <= 16), `layout (${sort}): 2500=${lq.toFixed(1)}ms 10000=${lf.toFixed(1)}ms (${lRatio.toFixed(2)}x)`);
+  }
+});

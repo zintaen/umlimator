@@ -191,3 +191,120 @@ test('a malformed view reads without throwing: unknown entries, a message with n
   assert.ok(Array.isArray(on(interactionProblems, m)));
   assert.equal(on(replyCallFor, m, 'B', 'A', { index: 9, parent: 'o1' }), null);
 });
+
+test('audit 82 [9]: activationBars, messageNumbers, replyCallFor, and communication describe() edge cases match expected semantics', () => {
+  // overlapping non-nested bars [0,2] and [1,3]: message at row 2 belongs to inner-started bar c2 (a=1), at row 3 to c2 (a=1)
+  const overlap = seq([
+    M('c1', 'A', 'B', 'call'),
+    M('c2', 'C', 'B', 'call'),
+    M('m2', 'B', 'D', 'async'),
+    M('r1', 'B', 'A', 'reply', { replyTo: 'c1' }),
+    M('m4', 'B', 'D', 'async'),
+    M('r2', 'B', 'C', 'reply', { replyTo: 'c2' }),
+  ]);
+  assert.deepEqual(bars(overlap), [['B', 'c1', 'r1', 1], ['B', 'c2', 'r2', 2]]);
+  const ovNums = on(messageNumbers, overlap);
+  assert.deepEqual(['c1', 'c2', 'm2', 'r1', 'm4', 'r2'].map(id => ovNums.get(id)), ['1', '2', '2.1', '2.2', '2.3', '2.4']);
+
+  // rule 3 touch vs self-call boundary + duplicate message ids sharing id/call
+  const dup = seq([
+    M('x', 'A', 'B', 'call'),
+    M('x', 'B', 'C', 'async'),
+    M('y', 'A', 'D', 'async'),
+    M('r', 'B', 'A', 'reply', { replyTo: 'x' }),
+  ]);
+  assert.deepEqual(bars(dup), [['B', 'x', 'r', 1]]);
+  // second message named 'x' does not match bar with call === 'x', so it gets top-level '2' and overwrites num['x']
+  assert.equal(on(messageNumbers, dup).get('r'), '2.1');
+
+  // removed (IA_GONE) messages stay numbered as before while live messages renumber without them
+  const gone = seq([
+    M('c1', 'A', 'B', 'call'),
+    { ...M('m1', 'B', 'C', 'async'), change: 'removed' },
+    M('m2', 'B', 'C', 'async'),
+    M('r1', 'B', 'A', 'reply', { replyTo: 'c1' }),
+  ]);
+  const gNums = on(messageNumbers, gone);
+  assert.deepEqual(['c1', 'm1', 'm2', 'r1'].map(id => gNums.get(id)), ['1', '1.1', '1.1', '1.2']);
+
+  // replyCallFor skips answered calls and matches latest unanswered call across alt operands
+  const rSeq = seq([
+    M('c0', 'A', 'B', 'call'),
+    M('c1', 'A', 'B', 'call'),
+    M('r1', 'B', 'A', 'reply', { replyTo: 'c1', parent: 'o1' }),
+  ], [ALT('alt-1', 'o1', 'o2')]);
+  assert.equal(on(replyCallFor, rSeq, 'B', 'A', { index: 3, parent: 'o1' }), 'c0');
+  assert.equal(on(replyCallFor, rSeq, 'B', 'A', { index: 3, parent: 'o2' }), 'c1');
+});
+
+test('audit 82 [9]: activationBars, messageNumbers, replyCallFor, and communication describe() grow <= 9x (<= 16x) for 4x message count (timed)', async () => {
+  await import('../src/map/typed.js');
+  await import('../src/uml/communication.js');
+  const { describe } = await import('../src/map/insight.js');
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mkCalls = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['a', 'b'], edges: Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', 'call')) }],
+  });
+  const mkPairs = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: Array.from({ length: n }, (_, i) => (i % 2 === 0
+        ? M(`c${i}`, 'a', 'b', 'call')
+        : M(`r${i}`, 'b', 'a', 'reply', { replyTo: `c${i - 1}` }))),
+    }],
+  });
+  const mkReplyQ = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: [
+        M('c_open', 'a', 'b', 'call'),
+        ...Array.from({ length: n }, (_, i) => (i % 2 === 0
+          ? M(`c${i}`, 'a', 'b', 'call')
+          : M(`r${i}`, 'b', 'a', 'reply', { replyTo: `c${i - 1}` }))),
+      ],
+    }],
+  });
+  const mkComm = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'k1', from: 'a', to: 'b', type: 'uml.Connector' },
+      ...Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', 'call')),
+    ],
+    views: [{ id: 'v', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['k1', ...Array.from({ length: n }, (_, i) => `m${i}`)] }],
+  });
+
+  for (const [name, mk, fn, checkOut] of [
+    ['activationBars calls', mkCalls, m => activationBars(m, m.views[0]), (out, n) => assert.equal(out.length, n)],
+    ['activationBars pairs', mkPairs, m => activationBars(m, m.views[0]), (out, n) => assert.equal(out.length, n / 2)],
+    ['messageNumbers calls', mkCalls, m => messageNumbers(m, m.views[0]), (out, n) => assert.equal(out.size, n)],
+    ['replyCallFor pairs', mkReplyQ, m => replyCallFor(m, m.views[0], 'b', 'a'), out => assert.equal(out, 'c_open')],
+    ['communication describe', mkComm, m => describe(m, 'v'), (out, n) => assert.ok(out.includes(`${n} messages.`))],
+  ]) {
+    const [bq, bf, ratio, , outF] = interleavedBest(() => mk(2500), () => mk(10000), fn);
+    checkOut(outF, 10000);
+    assert.ok(bf < 60 || (ratio <= 9 && ratio <= 16), `${name}: 2500=${bq.toFixed(1)}ms 10000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  }
+});

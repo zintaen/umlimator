@@ -57,9 +57,12 @@ function sqIndex(model, view) {
     for (let p = parent; p != null && opOf.has(p);) { const f = opOf.get(p); if (seen.has(f.id)) break; seen.add(f.id); out.push({ f, op: p }); p = f.parent; }
     return out; };
   const occ = w.occ.map(o => ({ ...o, chain: chain(o.parent) }));
-  const block = new Map(); // fragment id → the occurrences it holds, in time order
-  occ.forEach(o => o.chain.forEach(({ f }) => { if (!block.has(f.id)) block.set(f.id, []); block.get(f.id).push(o); }));
-  return { w, occ, frags, F, opOf, chain, block, byId: new Map(occ.map(o => [o.id, o])) };
+  const block = new Map(), blockOp = new Map(); // fragment id → the occurrences it holds, in time order, and their operand ids
+  occ.forEach(o => o.chain.forEach(({ f, op }) => {
+    if (!block.has(f.id)) { block.set(f.id, []); blockOp.set(f.id, []); }
+    block.get(f.id).push(o); blockOp.get(f.id).push(op);
+  }));
+  return { w, occ, frags, F, opOf, chain, block, blockOp, byId: new Map(occ.map(o => [o.id, o])) };
 }
 
 /* ---- layout: the view as layoutTimeAxis's input (notes/stage-3.md §3.2), measured with textW in the host's measure ---- */
@@ -77,9 +80,10 @@ function sqInput(model, view, X = sqIndex(model, view)) {
   // row too (audit 16); its deletes, each in its own operand of an alt (delete-once): the stem ends at the last,
   // unless a message reaches the lifeline after it (in another operand), and every other is a cross on the stem (audit 10)
   const born = new Map(), again = new Map(), dels = new Map(), last = new Map();
+  const pushMap = (map, k, v) => { let a = map.get(k); if (!a) { a = []; map.set(k, a); } a.push(v); };
   X.occ.forEach(o => { if (!o.message) return; [o.from, o.to].forEach(id => last.set(id, Math.max(last.get(id) ?? -1, o.i)));
-    if (o.sort === 'create') { if (!born.has(o.to)) born.set(o.to, o.i); else again.set(o.to, [...(again.get(o.to) || []), o.i]); } if (o.sort === 'delete') dels.set(o.to, [...(dels.get(o.to) || []), o.i]); });
-  const ends = new Map([...dels].map(([id, d]) => [id, Math.max(...d)]).filter(([id, d]) => last.get(id) === d));
+    if (o.sort === 'create') { if (!born.has(o.to)) born.set(o.to, o.i); else pushMap(again, o.to, o.i); } if (o.sort === 'delete') pushMap(dels, o.to, o.i); });
+  const ends = new Map([...dels].map(([id, d]) => [id, d.reduce((a, b) => Math.max(a, b), -Infinity)]).filter(([id, d]) => last.get(id) === d));
   const depth = f => X.chain(f.parent).length;
   const groups = X.frags.map((f, k) => [f, depth(f), k]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(([f]) => ({ id: f.id, parent: f.parent ?? null, tag: tagSize(sqOperator(f)),
     parts: SQ_ARR(f.members).filter(o => SQ_OBJ(o) && typeof o.id === 'string').map(o => ({ id: o.id, guard: guardSize(o.label) })) }));
@@ -97,17 +101,22 @@ function sqRun(model, view) {
   // as the communication view since audit 48)
   const drawn = sqDrawn(H), msgs = X.occ.filter(m => m.message && drawn(m)), M = new Map(msgs.map(m => [m.i, m])), U = new Map(X.occ.filter(u => !u.message).map(u => [u.id, u]));
   const live = msgs.filter(m => !IA_GONE(m.el)), nth = new Map(live.map((m, k) => [m, k + 1])); // by row: two messages of one id (the core reports it) each its own
-  const inWhat = parent => { const c = X.chain(parent)[0]; if (!c) return ''; const op = SQ_ARR(c.f.members).find(m => SQ_OBJ(m) && m.id === c.op) || {};
-    return `, in ${sqOperator(c.f) || 'fragment'}${SQ_HAS(op.label) ? ', ' + op.label : ''}`; };
-  const direct = id => X.occ.filter(m => m.parent === id && drawn(m) && !IA_GONE(m.el)).length; // what the operand draws (audit 41), the live ones (audit 51)
+  const opEl = new Map();
+  X.frags.forEach(f => SQ_ARR(f.members).forEach(m => { if (SQ_OBJ(m) && typeof m.id === 'string' && !opEl.has(m.id)) opEl.set(m.id, m); }));
+  const inWhat = parent => { const f = parent != null ? X.opOf.get(parent) : null; if (!f) return ''; const op = opEl.get(parent) || {};
+    return `, in ${sqOperator(f) || 'fragment'}${SQ_HAS(op.label) ? ', ' + op.label : ''}`; };
+  const directCount = new Map(); // what each operand draws (audit 41), the live ones (audit 51)
+  X.occ.forEach(m => { if (m.parent != null && drawn(m) && !IA_GONE(m.el)) directCount.set(m.parent, (directCount.get(m.parent) || 0) + 1); });
+  const allIds = heads.map(n => n.id);
   const nodes = [
     ...o.heads.map((h, j) => { const n = H.get(h.id), st = sqStereo(n);
       return { ...h, shape: 'lifeline', type: 'uml.Lifeline', label: sqHeadText(n), stereotypes: st, k: 'file', stem: o.stems[j], aria: `Lifeline ${sqHeadText(n)}${st.length ? ` (${st.join(', ')})` : ''}` }; }),
     ...o.frames.flatMap(fr => { const f = X.F.get(fr.id), op = sqOperator(f), ms = SQ_ARR(f.members).filter(SQ_OBJ);
+      const mById = new Map(); ms.forEach(x => { if (!mById.has(x.id)) mById.set(x.id, x); });
       return [{ id: fr.id, shape: 'frame', type: 'uml.CombinedFragment', label: op, k: 'file', holder: true, x: fr.x, y: fr.y, w: fr.w, h: fr.h, aria: `Combined fragment ${op}, ${ms.length} ${ms.length === 1 ? 'operand' : 'operands'}` },
-        ...fr.parts.map(p => { const m = ms.find(x => x.id === p.id) || {}, k = direct(p.id);
+        ...fr.parts.map(p => { const m = mById.get(p.id) || {}, k = directCount.get(p.id) || 0;
           return { ...p, shape: 'operand', type: 'uml.InteractionOperand', label: m.label, k: 'file', holder: true, aria: `Operand ${SQ_HAS(m.label) ? m.label + ' ' : ''}of ${op}, ${k} ${k === 1 ? 'occurrence' : 'occurrences'}` }; })]; }),
-    ...o.spans.map(s => { const u = U.get(s.id), cs = SQ_ARR(sqProps(u.el).covers).filter(id => H.has(id)), all = heads.map(n => n.id), ids = cs.length ? all.filter(id => cs.includes(id)) : all;
+    ...o.spans.map(s => { const u = U.get(s.id), cs = SQ_ARR(sqProps(u.el).covers).filter(id => H.has(id)), cset = cs.length ? new Set(cs) : null, ids = cset ? allIds.filter(id => cset.has(id)) : allIds;
       return { ...s, shape: 'use', type: 'uml.InteractionUse', label: sqName(u.el), k: 'file', holder: true,
         aria: `Interaction use ${sqName(u.el)}${ids.length ? `, over ${sqName(H.get(ids[0]))}${ids.length > 1 ? ' to ' + sqName(H.get(ids[ids.length - 1])) : ''}` : ''}` }; }),
   ];
@@ -161,16 +170,28 @@ function sqProblems(model, view) {
   const out = [], V = sqView(model, view); if (!SQ_OBJ(model) || !V) return out;
   const vi = SQ_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = sqIndex(model, V), ids = sqHeads(model, V).map(n => n.id), col = new Map(ids.map((id, j) => [id, j])); // the lifelines drawn, left to right: a nodeIds entry that is no element is none (audit 43)
   const say = (rule, path, who, msg, level = 'error') => out.push({ level, rule, path, ids: who.filter(x => x != null), message: `${rule}: ${msg}` });
-  const fPath = f => `${at}.fragments[${SQ_ARR(V.fragments).indexOf(f)}]`;
+  const fIdx = new Map(); SQ_ARR(V.fragments).forEach((f, i) => { if (!fIdx.has(f)) fIdx.set(f, i); });
+  const fPath = f => `${at}.fragments[${fIdx.get(f) ?? -1}]`;
   // parent-operand: an occurrence's or a fragment's parent; a fragment inside itself
   X.occ.forEach(o => { if (o.parent != null && !X.opOf.has(o.parent)) say('parent-operand', o.path + '.parent', [o.id], `${o.id}'s parent ${jsonText(o.parent)} is not an operand of view ${V.id}`); });
+  const safe = new Set();
   X.frags.forEach(f => { if (f.parent == null) return;
     if (!X.opOf.has(f.parent)) return say('parent-operand', fPath(f) + '.parent', [f.id], `fragment ${f.id}'s parent ${jsonText(f.parent)} is not an operand of view ${V.id}`);
-    const seen = new Set(); for (let p = f.parent; p != null && X.opOf.has(p);) { const g = X.opOf.get(p); if (g === f) { say('parent-operand', fPath(f) + '.parent', [f.id, f.parent], `fragment ${f.id} lies inside itself (its parent ${f.parent})`); break; } if (seen.has(g)) break; seen.add(g); p = g.parent; } });
+    const seen = new Set();
+    for (let p = f.parent; p != null && X.opOf.has(p);) {
+      const g = X.opOf.get(p);
+      if (g === f) { say('parent-operand', fPath(f) + '.parent', [f.id, f.parent], `fragment ${f.id} lies inside itself (its parent ${f.parent})`); return; }
+      if (safe.has(g)) break;
+      if (seen.has(g)) return;
+      seen.add(g); p = g.parent;
+    }
+    seen.forEach(x => safe.add(x));
+  });
   // contiguous: each fragment's occurrences one run, operand by operand
-  X.frags.forEach(f => { const os = X.block.get(f.id) || [], ops = SQ_ARR(f.members).map(m => SQ_OBJ(m) && m.id);
-    const k = o => ops.indexOf(o.chain.find(c => c.f === f).op);
-    const split = os.some((o, j) => j && o.r !== os[j - 1].r + 1), back = os.some((o, j) => j && k(o) < k(os[j - 1]));
+  X.frags.forEach(f => { const os = X.block.get(f.id) || [], bos = X.blockOp.get(f.id) || [];
+    const opIdx = new Map(); SQ_ARR(f.members).forEach((m, idx) => { const id = SQ_OBJ(m) && m.id; if (!opIdx.has(id)) opIdx.set(id, idx); });
+    const k = j => opIdx.get(bos[j]) ?? -1;
+    const split = os.some((o, j) => j && o.r !== os[j - 1].r + 1), back = os.some((o, j) => j && k(j) < k(j - 1));
     if (split || back) say('contiguous', fPath(f), [f.id, ...os.map(o => o.id)], `fragment ${f.id}'s occurrences (${os.map(o => o.id).join(', ')}) are ${split ? 'not one run in edges' : 'not in the order of its operands'}`); });
   // message-ends
   X.occ.filter(o => o.message).forEach(o => { const off = [o.from, o.to].filter(id => !col.has(id));
@@ -183,7 +204,9 @@ function sqProblems(model, view) {
     if (off.length) say('covers', o.path + '.props.covers', [o.id, ...off], `${o.id} covers ${off.join(', ')}, not ${off.length > 1 ? 'lifelines' : 'a lifeline'} of view ${V.id}`);
     else if (js[js.length - 1] - js[0] + 1 !== new Set(js).size) say('covers', o.path + '.props.covers', [o.id, ...cs], `${o.id} covers ${cs.join(', ')}, which are not next to each other in nodeIds`); });
   // operator, empty
-  const holds = id => X.occ.some(o => o.chain.some(c => c.op === id));
+  const held = new Set();
+  X.occ.forEach(o => o.chain.forEach(c => held.add(c.op)));
+  const holds = id => held.has(id);
   X.frags.forEach(f => { const op = sqProps(f).operator, ms = SQ_ARR(f.members).filter(SQ_OBJ);
     // an operator that is not text is said so, with what is drawn, as labelProblem says a label (audit 46)
     if (op != null && typeof op !== 'string' && typeof op !== 'number') say('operator', fPath(f) + '.props.operator', [f.id], `fragment ${f.id} has operator ${jsonText(op)}, which is not text: drawn as ${jsonText(sqOperator(f))}`, 'warning');
@@ -209,12 +232,14 @@ function sqDescribe(model, viewId) {
   const count = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
   const out = [`${labelOr(V.title, V.id)}: a sequence diagram of ${count(heads.length, 'lifeline')}, ${count(ms.length, 'message')}${uses ? `, ${count(uses, 'interaction use')}` : ''} and ${count(X.frags.length, 'combined fragment')}.`];
   if (heads.length) out.push(`Lifelines, left to right: ${heads.map(h => sqHeadText(h) + (sqStereo(h).length ? ` (${sqStereo(h).join(', ')})` : '')).join('; ')}.`);
+  const opEl = new Map();
+  X.frags.forEach(f => SQ_ARR(f.members).forEach(m => { if (SQ_OBJ(m) && typeof m.id === 'string' && !opEl.has(m.id)) opEl.set(m.id, m); }));
   let open = [];
   // a fragment's or an operand's header written once something drawn under it is reached: one holding only a message the
   // view does not draw is not said to hold it (audit 41)
   X.occ.forEach(o => { if (!drawn(o)) return; const c = o.chain.slice().reverse(); let k = 0; while (k < open.length && k < c.length && open[k].op === c[k].op) k++;
     open = open.slice(0, k);
-    for (; k < c.length; k++) { const { f, op } = c[k], m = SQ_ARR(f.members).find(x => SQ_OBJ(x) && x.id === op) || {};
+    for (; k < c.length; k++) { const { f, op } = c[k], m = opEl.get(op) || {};
       out.push(`${'  '.repeat(k)}${sqOperator(f) || 'fragment'}${SQ_HAS(m.label) ? ` [${m.label}]` : ''}:`); open.push(c[k]); }
     const pad = '  '.repeat(c.length), t = sqMsgText(o.el) ? `: ${sqMsgText(o.el)}` : '';
     if (!o.message) { const cs = SQ_ARR(sqProps(o.el).covers).filter(id => H.has(id)); out.push(`${pad}ref ${jsonText(sqName(o.el))}${cs.length ? ` over ${cs.map(nm).join(', ')}` : ''}.`); return; }
