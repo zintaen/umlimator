@@ -295,6 +295,18 @@ try {
       f.remove();
     }
   }
+  { const M = { nodes: [{ id: 'a', label: 'A', author: 'constructor' }, { id: 'b', label: 'B', author: 'toString' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    const [h, sr, q] = make({ details: true }, M);
+    const titleA = (q('.node[data-id="a"] .ntag title') || {}).textContent || '';
+    const ariaA = q('.node[data-id="a"]')?.getAttribute('aria-label') || '';
+    h.select({ type: 'node', id: 'a' });
+    const panelA = (q('.panel .author') || {}).textContent || '';
+    h.select({ type: 'node', id: 'b' });
+    const panelB = (q('.panel .author') || {}).textContent || '';
+    check('author named constructor or toString without an authors map does not read Object.prototype in SVG or details panel',
+      titleA === '@constructor' && !/by Object/.test(ariaA) && panelA === 'COconstructor @constructor' && panelB === 'TOtoString @toString',
+      [titleA, ariaA, panelA, panelB]);
+    h.destroy(); }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }
