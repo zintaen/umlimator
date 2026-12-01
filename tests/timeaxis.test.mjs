@@ -345,3 +345,27 @@ test('audit 82 [9, 10]: layoutTimeAxis scales <= 9x (<= 16x) for 4x size across 
     assert.ok(bf < 60 || (ratio <= 9 && ratio <= 16), `${name}: 2500=${bq.toFixed(1)}ms 10000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
   }
 });
+
+test('audit 83 [10]: layoutTimeAxis scales <= 8x for 4x nested fragment depth (250 -> 1000) (timed)', () => {
+  const mk = n => ({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: `o${i}` })),
+    groups: Array.from({ length: n }, (_, i) => ({
+      id: `f${i}`,
+      parent: i ? `o${i - 1}` : null,
+      tag: { w: 30, h: 17 },
+      parts: [{ id: `o${i}`, guard: { w: 0, h: 0 } }],
+    })),
+    bars: [],
+  });
+  const q = mk(250), f = mk(1000);
+  layoutTimeAxis(q); layoutTimeAxis(f);
+  let bq = Infinity, bf = Infinity, outF;
+  for (let i = 0; i < 3; i++) {
+    let t = performance.now(); outF = layoutTimeAxis(f); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); layoutTimeAxis(q); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  assert.deepEqual([outF.frames.length, outF.lines.length, outF.problems.length], [1000, 1000, 0]);
+  assert.ok(ratio <= 8, `nested layoutTimeAxis: 250=${bq.toFixed(2)}ms 1000=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+});

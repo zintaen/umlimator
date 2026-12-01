@@ -803,3 +803,33 @@ test('activity describe() scales linearly for 4x size (timed)', () => {
   assert.ok(s.includes('10,000 nodes') || s.includes('10000 nodes'));
   assert.ok(ratio <= 8, `expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('audit 83 [9]: acUntangleLanes keeps partition "null" separate from unpartitioned nodes (null), right and down', () => {
+  const mk = (partId, extra = {}) => ({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: partId, type: 'uml.ActivityPartition', label: 'NamedPart' },
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: partId },
+      { id: 'a2', type: 'uml.Action', label: 'A2', parent: partId },
+      { id: 'b1', type: 'uml.Action', label: 'B1' },
+      { id: 'b2', type: 'uml.Action', label: 'B2' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.ControlFlow', from: 'a1', to: 'b2' },
+      { id: 'e2', type: 'uml.ControlFlow', from: 'b1', to: 'a2' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: [partId, 'a1', 'a2', 'b1', 'b2'], edges: ['e1', 'e2'], ...extra }],
+  });
+  for (const partId of ['null', 'undefined']) {
+    for (const extra of [{ direction: 'right' }, { direction: 'down' }, { direction: 'right', arrange: 'flow' }, { direction: 'down', arrange: 'flow' }]) {
+      const m = mk(partId, extra);
+      assert.deepEqual(errors(m), [], `${partId} ${JSON.stringify(extra)}`);
+      const g = layout(m, 'v');
+      const band = g.bands.find(b => b.id === partId);
+      assert.ok(band, `band for ${partId}`);
+      for (const id of ['a1', 'a2']) assert.ok(within(g.byId[id], band), `${partId} ${JSON.stringify(extra)}: ${id} inside band`);
+      for (const id of ['b1', 'b2']) assert.ok(!meets(g.byId[id], band), `${partId} ${JSON.stringify(extra)}: ${id} outside band`);
+    }
+  }
+});
