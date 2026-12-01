@@ -1095,3 +1095,35 @@ test('audit 82 [25]: writeMermaidClass warns on empty, whitespace, padded, or no
     assert.match(out, /\bclass B\b/);
   }
 });
+
+test('audit 83 [24]: readMermaidClass sanitizes -> in view %% id: hint and writeMermaidClass refuses ids holding ->', () => {
+  for (const [hint, want] of [['v->1', 'v-1'], ['a->>b', 'a-b'], ['->', '-']]) {
+    const r = read(`%% id: ${hint}\nclassDiagram\n  class A`);
+    assert.equal(r.model.views[0].id, want);
+    assert.equal(r.model.root, want);
+    assert.deepEqual(r.report, [{ line: 2, status: 'approximated', message: `%% id: ${hint}: an id holds no "->", so the view is ${want}` }]);
+  }
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A', props: { stereotypes: ['a->b'] }, members: [{ id: 'A.x->y', type: 'uml.Property', label: 'x' }] },
+      { id: 'B->C', type: 'uml.Class', label: 'BC' },
+    ],
+    edges: [{ id: 'e->1', type: 'uml.Dependency', from: 'A', to: 'A' }],
+    views: [{ id: 'v->1', diagram: 'uml.class', nodeIds: ['A', 'B->C'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /`B->C`/);
+  assert.doesNotMatch(out, /%% id: A\.x->y/);
+  assert.doesNotMatch(out, /%% id: e->1/);
+  assert.match(out, /<<a->b>>/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: B->C \(uml\.Class\)/);
+  assert.match(out, /%% not written: A\.x->y \(uml\.Property\)/);
+  assert.match(out, /%% not written: e->1 \(uml\.Dependency\)/);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.deepEqual(back.model.nodes[0].props.stereotypes, ['a->b']);
+});

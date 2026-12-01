@@ -446,7 +446,7 @@ function writeMermaidState(model, viewId) {
   // reader's trim keeps, and the space after "direction", which Mermaid's lexer takes anywhere in a line
   const ent = c => `#${c.codePointAt(0)};`;
   const enc = s => String(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
-  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id); // a hint keeps it
+  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
@@ -508,12 +508,24 @@ function writeMermaidState(model, viewId) {
 
   // the transitions; each initial pseudostate and final state that can be its scope's [*]
   const edgeById = new Map(), trans = [], links = new Map(), inView = new Set(arr(view.nodeIds));
-  for (const x of arr(m.edges)) if (isObj(x) && !edgeById.has(x.id)) edgeById.set(x.id, x);
+  for (const x of arr(m.edges)) if (isObj(x) && str(x.id) && !edgeById.has(x.id)) edgeById.set(x.id, x);
   // the lines the view draws (stLines): those it lists, a model one by id and one of its own as itself, each id once; with
   // no list, the model's (audit 22: a list was not read, so a line it hid was written and one of its own was lost)
-  const listed = new Map();
-  if (Array.isArray(view.edges)) for (const e of view.edges) { const x = typeof e === 'string' ? edgeById.get(e) : e; if (isObj(x) && !listed.has(x.id)) listed.set(x.id, x); }
-  for (const x of (Array.isArray(view.edges) ? listed : edgeById).values()) {
+  const hasList = Array.isArray(view.edges), seenObjs = new Set(), seenIds = new Set();
+  const rawEdges = hasList ? view.edges.map(e => (typeof e === 'string' ? edgeById.get(e) : e)) : arr(m.edges);
+  for (const x of rawEdges) {
+    if (!isObj(x)) continue;
+    if (hasList) {
+      if (seenObjs.has(x)) continue;
+      seenObjs.add(x);
+    }
+    if (str(x.id)) {
+      if (seenIds.has(x.id)) {
+        if (inView.has(x.from) || inView.has(x.to)) skip(x);
+        continue;
+      }
+      seenIds.add(x.id);
+    }
     if (x.type === 'uml.CommentLink' && shown.has(x.from) && shown.has(x.to)) { if (!links.has(x.from)) links.set(x.from, []); links.get(x.from).push(x); continue; }
     if (!(inView.has(x.from) || inView.has(x.to))) continue; // a line between two skipped nodes is still the view's, and reported
     if (x.type === 'uml.Transition' && isNode.has(x.from) && isNode.has(x.to) && okId(x.id)) trans.push(x); else skip(x);

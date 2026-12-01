@@ -299,7 +299,7 @@ function szRead(workspace, report, recs, rels, views) {
     const held = heldBy.get(v), drawn = rec => !!rec && shown.has(rec.node.id) && rec.node.id !== v.subject && !held.has(rec.node.id);
     if (r && drawn(recById.get(r.edge.from)) && drawn(recById.get(r.edge.to))) { say(q, 'approximated', `view ${id}: step ${n} is an implied relationship: the relationship it is implied by, ${r.edge.id}, is the step`); return r; }
     const to = bySid.get(szKey(szOwn(x, 'destinationId')));
-    if (kept.has(k) || (drawn(from) && drawn(to) && szDeploy(from) === szDeploy(to))) {
+    if (drawn(from) && drawn(to) && szDeploy(from) === szDeploy(to)) {
       if (!kept.has(k)) {
         const description = text(x, 'description', q), technology = text(x, 'technology', q);
         const edge = { id: szFree(used, next, `${from.node.id}-${to.node.id}`), type: 'c4.Relationship', from: from.node.id, to: to.node.id, ...(description ? { label: description } : {}), ...(technology ? { props: { technology } } : {}) };

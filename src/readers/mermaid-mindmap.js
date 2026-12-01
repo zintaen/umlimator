@@ -281,7 +281,8 @@ function writeMermaidMindmap(model, viewId) {
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
   const hintable = s => str(s) && s !== '' && s.trim() === s && !/[\r\n]/.test(s);
-  if (view.id != null && view.id !== MMR_VIEW) { if (hintable(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
+  const okId = s => hintable(s) && !s.includes('->');
+  if (view.id != null && view.id !== MMR_VIEW) { if (okId(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
   out.push('mindmap');
 
   // the shown topics, their children in nodeIds order; the first with no shown parent is the root
@@ -291,7 +292,7 @@ function writeMermaidMindmap(model, viewId) {
   for (const id of arr(view.nodeIds)) {
     const n = byId.get(id);
     if (!n || shown.has(id)) continue;
-    if (n.type !== 'mindmap.Topic' || !hintable(n.id)) { notWritten.push(`${flat(n.id)} (${flat(n.type)})`); continue; }
+    if (n.type !== 'mindmap.Topic' || !okId(n.id)) { notWritten.push(`${flat(n.id)} (${flat(n.type)})`); continue; }
     shown.set(id, n);
   }
   // each one hangs from its nearest shown ancestor, as the view draws it (mmIndex.up); each hidden one walked once

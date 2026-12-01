@@ -424,3 +424,120 @@ test('audit 57: an owner listed in a view with what it holds is left out and sai
     "view flow: Payments, a software system, is listed with what it holds, and only the view's subject is drawn as a boundary: not shown"]);
   assert.deepEqual(validate(model).filter(p => p.rule === 'c4-level'), []);
 });
+
+test('audit 83 [21]: implied dynamic step checks per-view visibility across multiple dynamic views without view-order dependence', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const norm = r => ({
+    edges: r.model.edges,
+    views: r.model.views.map(v => [v.id, v.nodeIds, v.edges]),
+    steps: r.report.filter(x => x.path.includes('.relationships[')).map(x => [x.status, x.message]),
+  });
+
+  // 1) Explicit linkedRelationshipId exists: dyn1 draws [SysA, SysB] so keeps implied edge;
+  //    dyn2 draws [SysA, SysC] (omitting SysB) so dyn2 must report skipped and use explicit c1-sysb regardless of view order
+  const makeTwo = swap => ({
+    name: 'wsB',
+    model: {
+      softwareSystems: [
+        {
+          id: '1', name: 'SysA',
+          containers: [
+            { id: '2', name: 'C1', relationships: [{ id: '10', sourceId: '2', destinationId: '3', description: 'explicit' }] },
+          ],
+          relationships: [{ id: '11', sourceId: '1', destinationId: '3', linkedRelationshipId: '10', description: 'implied' }],
+        },
+        { id: '3', name: 'SysB' },
+        { id: '5', name: 'SysC' },
+      ],
+    },
+    views: {
+      dynamicViews: swap
+        ? [
+          { key: 'dyn2', elements: [{ id: '1' }, { id: '5' }], relationships: [{ id: '11', order: '1' }] },
+          { key: 'dyn1', elements: [{ id: '1' }, { id: '3' }], relationships: [{ id: '11', order: '1' }] },
+        ]
+        : [
+          { key: 'dyn1', elements: [{ id: '1' }, { id: '3' }], relationships: [{ id: '11', order: '1' }] },
+          { key: 'dyn2', elements: [{ id: '1' }, { id: '5' }], relationships: [{ id: '11', order: '1' }] },
+        ],
+    },
+  });
+  const ab = read(makeTwo(false)), ba = read(makeTwo(true));
+  const vOf = (r, id) => r.model.views.find(v => v.id === id);
+  assert.deepEqual(vOf(ab, 'dyn1').edges, ['sysa-sysb']);
+  assert.deepEqual(vOf(ab, 'dyn2').edges, ['c1-sysb']);
+  assert.deepEqual(vOf(ba, 'dyn2').edges, ['c1-sysb']);
+  assert.deepEqual(ab.model.edges, ba.model.edges);
+  assert.deepEqual(norm(ab).steps, [
+    ['approximated', 'view dyn1: step 1 is an implied relationship: it is kept as the model\'s relationship sysa-sysb, SysA → SysB'],
+    ['skipped', 'view dyn2: step 1 is an implied relationship: neither it nor the relationship it is implied by, c1-sysb, is between two elements the view draws, so the step is not drawn'],
+  ]);
+  assert.deepEqual(ab.report.find(x => x.path === 'views.dynamicViews[1].relationships[0]').status, 'skipped');
+  assert.deepEqual(ba.report.find(x => x.path === 'views.dynamicViews[0].relationships[0]').status, 'skipped');
+
+  // 2) Unread linkedRelationshipId: dyn2 (omitting SysB) must not keep sysa-sysb or report approximated
+  const makeUnread = swap => ({
+    name: 'wsU',
+    model: {
+      softwareSystems: [
+        { id: '1', name: 'SysA', relationships: [{ id: '11', sourceId: '1', destinationId: '3', linkedRelationshipId: '999', description: 'implied' }] },
+        { id: '3', name: 'SysB' },
+        { id: '5', name: 'SysC' },
+      ],
+    },
+    views: {
+      dynamicViews: swap
+        ? [
+          { key: 'dyn2', elements: [{ id: '1' }, { id: '5' }], relationships: [{ id: '11', order: '1' }] },
+          { key: 'dyn1', elements: [{ id: '1' }, { id: '3' }], relationships: [{ id: '11', order: '1' }] },
+        ]
+        : [
+          { key: 'dyn1', elements: [{ id: '1' }, { id: '3' }], relationships: [{ id: '11', order: '1' }] },
+          { key: 'dyn2', elements: [{ id: '1' }, { id: '5' }], relationships: [{ id: '11', order: '1' }] },
+        ],
+    },
+  });
+  const u1 = read(makeUnread(false)), u2 = read(makeUnread(true));
+  assert.deepEqual(vOf(u1, 'dyn1').edges, ['sysa-sysb']);
+  assert.deepEqual(vOf(u1, 'dyn2').edges, []);
+  assert.deepEqual(vOf(u2, 'dyn2').edges, []);
+  assert.equal(u1.report.find(x => x.path === 'views.dynamicViews[1].relationships[0]').status, 'skipped');
+  assert.deepEqual(check(u1.model, 'c4'), []);
+
+  // 3) Subject boundary: dyn2 scoped to SysA (elementId: '1') does not draw SysA as an endpoint
+  const subWs = makeTwo(false);
+  subWs.views.dynamicViews[1] = { key: 'dyn2', elementId: '1', elements: [{ id: '3' }], relationships: [{ id: '11', order: '1' }] };
+  const sRes = read(subWs);
+  assert.deepEqual(vOf(sRes, 'dyn2').edges, ['c1-sysb']);
+  assert.equal(sRes.report.find(x => x.path === 'views.dynamicViews[1].relationships[0]').status, 'skipped');
+
+  // 4) Both dynamic views draw [SysA, SysB]: kept deduplicates the model edge cleanly
+  const bothDraw = makeTwo(false);
+  bothDraw.views.dynamicViews[1] = { key: 'dyn2', elements: [{ id: '1' }, { id: '3' }], relationships: [{ id: '11', order: '1' }] };
+  const bRes = read(bothDraw);
+  assert.equal(bRes.model.edges.filter(e => e.id === 'sysa-sysb').length, 1);
+  assert.deepEqual(vOf(bRes, 'dyn1').edges, ['sysa-sysb']);
+  assert.deepEqual(vOf(bRes, 'dyn2').edges, ['sysa-sysb']);
+  assert.deepEqual(check(bRes.model, 'c4'), []);
+
+  // 5) Single-view documented behavior (milestone-2.md §8.3): still records linked explicit edge and reports skipped
+  const single = read({
+    name: 'wsA',
+    model: {
+      softwareSystems: [
+        {
+          id: '1', name: 'SysA',
+          containers: [{ id: '2', name: 'C1', relationships: [{ id: '11', sourceId: '2', destinationId: '3', linkedRelationshipId: '10', description: 'implied' }] }],
+          relationships: [{ id: '10', sourceId: '1', destinationId: '3', description: 'explicit' }],
+        },
+        { id: '3', name: 'SysB' },
+        { id: '5', name: 'SysC' },
+      ],
+    },
+    views: { dynamicViews: [{ key: 'dyn1', elements: [{ id: '1' }, { id: '5' }], relationships: [{ id: '11', order: '1' }] }] },
+  });
+  assert.deepEqual(single.model.views[0].edges, ['sysa-sysb']);
+  assert.equal(single.report.find(x => x.path === 'views.dynamicViews[0].relationships[0]').status, 'skipped');
+  assert.ok(validate(single.model).some(p => p.rule === 'c4-steps'));
+  assert.deepEqual(check(single.model, 'c4'), []);
+});
