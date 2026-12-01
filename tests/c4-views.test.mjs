@@ -659,3 +659,61 @@ test('audit 46: validate() asks the deployment description\'s drawn hook only of
     assert.ok(!svgOf(layout(m, 'd0')).includes('track.example/p.gif"/>'), 'the hostile text stays text');
   } finally { field.drawn = real; }
 });
+
+test('audit 82: c4.deployment validate() scales near-linearly for 4x size (<= 16x), across unshown and shown-box relationships (timed)', () => {
+  const mkUnshown = n => {
+    const nodes = Array.from({ length: n + 2 }, (_, i) => ({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i }));
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'c' + n, to: 'c' + (n + 1), label: 'uses' }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: nodes.slice(0, n).map(e => e.id) }] };
+  };
+  const mkBoxLine = n => {
+    const nodes = [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys' },
+      { id: 'con', type: 'c4.Container', label: 'App', parent: 'sys', props: { description: 'd', technology: 't' } },
+      { id: 'box', type: 'c4.DeploymentNode', label: 'Box' },
+      { id: 'ci', type: 'c4.ContainerInstance', parent: 'box', props: { container: 'con' } },
+    ];
+    for (let i = 0; i < n; i++) nodes.push({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i });
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'box', to: 'c' + i }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: ['box', 'ci', ...Array.from({ length: n }, (_, i) => 'c' + i)] }] };
+  };
+  const mkDeepChain = n => {
+    const nodes = Array.from({ length: n }, (_, i) => ({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i }));
+    for (let k = 0; k < 50; k++) nodes.push({ id: 'u' + k, type: 'c4.DeploymentNode', label: 'U' + k, ...(k ? { parent: 'u' + (k - 1) } : {}) });
+    nodes.push({ id: 'uEnd', type: 'c4.DeploymentNode', label: 'UEnd', parent: 'u49' });
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'u49', to: 'uEnd', label: 'uses' }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: Array.from({ length: n }, (_, i) => 'c' + i) }] };
+  };
+  const best = (m, k) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = validate(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  validate(mkUnshown(300)); validate(mkBoxLine(300)); validate(mkDeepChain(300));
+  for (const [name, mk, q, wantBox] of [['unshown', mkUnshown, 2000, 0], ['boxLine', mkBoxLine, 2000, 8000], ['deepChain', mkDeepChain, 2000, 0]]) {
+    const [tq] = best(mk(q), 3), [tf, out] = best(mk(4 * q), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(out.filter(p => p.rule === 'c4-box-line').length, wantBox, name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: depPic().ids behaves as an array while c4-box-line, c4-label, c4-note-box, and inline view.edges keep exact paths and messages', async () => {
+  const { depPic } = await import('../src/c4/views.js');
+  const m = { schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys' },
+      { id: 'con', type: 'c4.Container', label: 'App', parent: 'sys', props: { description: 'd', technology: 't' } },
+      { id: 'box', type: 'c4.DeploymentNode', label: 'Box' },
+      { id: 'ci', type: 'c4.ContainerInstance', parent: 'box', props: { container: 'con' } },
+      { id: 'leaf', type: 'c4.DeploymentNode', label: 'Leaf' },
+      { id: 'note', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [Rel('r0', 'ci', 'leaf'), Rel('r1', 'box', 'leaf')],
+    views: [{ id: 'v', diagram: 'c4.deployment', title: 'Dep', nodeIds: ['box', 'ci', 'leaf', 'note'],
+      edges: ['r0', 'r1', Rel('inl', 'box', 'leaf'), Rel('inl2', 'ci', 'leaf'), { id: 'nl', type: 'uml.CommentLink', from: 'note', to: 'box' }] }] };
+  const dp = depPic(m, m.views[0]);
+  assert.ok(Array.isArray(dp.ids));
+  assert.equal(dp.ids.includes('box'), true);
+  assert.equal(dp.ids.includes('box', 1), false);
+  assert.equal(dp.ids.includes('leaf', 1), true);
+  assert.deepEqual(Object.keys(dp.ids), ['0', '1', '2', '3']);
+  assert.equal(JSON.stringify(dp.ids), '["box","ci","leaf","note"]');
+  const probs = ours(m).map(p => `${p.rule}:${p.path}`);
+  assert.deepEqual(probs.sort(), ['c4-box-line:edges[1]', 'c4-box-line:views[0].edges[2]', 'c4-label:edges[0].label', 'c4-label:views[0].edges[3].label', 'c4-note-box:views[0].edges[4]']);
+});

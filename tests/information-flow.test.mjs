@@ -508,3 +508,48 @@ test('audit 57: a model flow the view\'s edges list gains is counted once on the
       for (const id of items) { assert.equal(name(d, id), name(b, id), `${f}: ${id}`); assert.equal(said(d, id), said(b, id), `${f}: ${id}, describe()`);
         assert.deepEqual(T.rows(d, d.views[0], id), T.rows(b, b.views[0], id), `${f}: ${id}, the PDF row`); } } }
 });
+
+test('audit 82: information flow describe() and validate() scale near-linearly for 4x size (<= 16x) (timed)', () => {
+  const mkItems = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(N('i' + i, 'InformationItem', 'Item' + i));
+    nodes.push(N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2'));
+    for (let i = 0; i < n; i++) edges.push(F('f' + i, 'c1', 'c2', ['i' + i]));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'uml.information-flow', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkOneFlow = n => {
+    const nodes = [N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2')], conveyed = [];
+    for (let i = 0; i < n; i++) { nodes.push(N('i' + i, 'InformationItem', 'Item' + i)); conveyed.push('i' + i); }
+    return { schemaVersion: 2, nodes, edges: [F('f0', 'c1', 'c2', conveyed)], views: [{ id: 'v0', diagram: 'uml.information-flow', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  describe(mkItems(100), 'v0'); validate(mkOneFlow(100)); describe(mkOneFlow(100), 'v0');
+  {
+    const q = mkItems(2500), f = mkItems(10000);
+    const [tq] = best(() => describe(q, 'v0'), 3), [tf, s] = best(() => describe(f, 'v0'), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(s.split('\n').length, 1 + 10002 + 10000);
+    assert.ok(ratio <= 8, `items describe: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+  {
+    const q = mkOneFlow(2500), f = mkOneFlow(10000);
+    const [dq] = best(() => describe(q, 'v0'), 3), [df, s] = best(() => describe(f, 'v0'), 2), dr = df / Math.max(dq, 1);
+    assert.equal(s.split('\n').length, 1 + 10002 + 1);
+    assert.ok(dr <= 8, `conveyed describe: expected <= 8x for 4x size, got ${dr.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+    const [vq] = best(() => validate(q), 3), [vf, probs] = best(() => validate(f), 2), vr = vf / Math.max(vq, 1);
+    assert.deepEqual(probs, []);
+    assert.ok(vr <= 8, `conveyed validate: expected <= 8x for 4x size, got ${vr.toFixed(2)}x (${vq.toFixed(1)}ms -> ${vf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: information flow describe(), layout(), and rows() handle duplicate conveyed entries, inline flows, and diff models identically', () => {
+  const m = { schemaVersion: 2, nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B'), N('i0', 'InformationItem', 'Order')],
+    edges: [F('f1', 'a', 'b', ['i0', 'i0'])], views: [{ id: 'v', diagram: 'uml.information-flow', title: 'Dup', nodeIds: ['a', 'b', 'i0'] }] };
+  assert.equal(layout(m, 'v').byId.i0.aria, 'Information item Order, conveyed by 1 flow');
+  assert.match(describe(m, 'v'), /Information item Order, conveyed by 1 flow\./);
+  assert.deepEqual(T.rows(m, m.views[0], 'i0'), ['A → B']);
+  assert.deepEqual(validate(m).map(p => p.rule), ['conveyed-once']);
+  const inl = { schemaVersion: 2, nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B'), N('i0', 'InformationItem', 'Order')],
+    edges: [], views: [{ id: 'v', diagram: 'uml.information-flow', title: 'Inl', nodeIds: ['a', 'b', 'i0'], edges: [F('f1', 'a', 'b', ['i0'])] }] };
+  assert.match(describe(inl, 'v'), /Information item Order, conveyed by 1 flow\./);
+  assert.deepEqual(T.rows(inl, inl.views[0], 'i0'), ['A → B']);
+});

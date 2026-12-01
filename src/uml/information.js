@@ -61,13 +61,26 @@ function ifIndex(model) {
   const ids = new Set(), E = typedLines(model, v => v.diagram === 'uml.information-flow').map(([e]) => e).filter(e => IF_OBJ(e) && typeof e.id === 'string' && !ids.has(e.id) && ids.add(e.id));
   const conveyed = e => IF_ARR(IF_OBJ(e.props) ? e.props.conveyed : null);
   const nm = id => (at.has(id) ? ifName(at.get(id)) : String(id)); // a conveyed id that is gone: said as itself (conveyed-kind)
-  return { at, M, E, conveyed, nm, flowsOf: id => E.filter(e => e.type === 'uml.InformationFlow' && conveyed(e).includes(id)) };
+  const byItem = new Map();
+  for (const e of E) {
+    if (e.type !== 'uml.InformationFlow') continue;
+    const seen = new Set();
+    for (const cid of conveyed(e)) {
+      if (seen.has(cid)) continue;
+      seen.add(cid);
+      let list = byItem.get(cid);
+      if (!list) byItem.set(cid, list = []);
+      list.push(e);
+    }
+  }
+  const Mby = new Map(M.map(e => [e.id, e])), Mlines = M.filter(e => IF_LINES.includes(e.type));
+  return { at, M, E, Mby, Mlines, conveyed, nm, flowsOf: id => byItem.get(id) || [] };
 }
 // what a flow says: its name, then what it conveys by name ("place: Order, Card details"); the PDF's line text (S17)
 const ifSays = (I, e) => `${IF_HAS(e.label) ? e.label + ': ' : ''}${I.conveyed(e).map(I.nm).join(', ')}`;
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two elements it shows
 function ifLines(I, view, shown) {
-  const by = new Map(I.M.map(e => [e.id, e])), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? by.get(x) : x)))] : I.M.filter(e => IF_LINES.includes(e.type));
+  const list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? I.Mby.get(x) : x)))] : I.Mlines;
   return list.filter(e => IF_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to));
 }
 const ifShown = (I, view) => [...new Set(IF_ARR(view && view.nodeIds))].filter(id => I.at.has(id));
@@ -130,11 +143,11 @@ function ifProblems(model) {
   const q = id => JSON.stringify(I.nm(id)), kind = id => { if (!I.at.has(id)) return 'nothing'; const t = I.at.get(id).type; // "an actor", "a data type", "a use case" (audit 24); no type "an element", as named (audit 29)
     return (typeof t === 'string' && t !== '' && !t.includes('.') && !Object.hasOwn(IF_WORD, t) ? t : ifKindName(t)).toLowerCase(); };
   const a = w => (/^(?!us|uni)[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
-  typedLines(model, v => v.diagram === 'uml.information-flow').forEach(([e, path]) => { if (!IF_OBJ(e) || e.type !== 'uml.InformationFlow') return; const c = I.conveyed(e);
+  typedLines(model, v => v.diagram === 'uml.information-flow').forEach(([e, path]) => { if (!IF_OBJ(e) || e.type !== 'uml.InformationFlow') return; const c = I.conveyed(e), seen = new Set();
     if (!c.length) say('conveyed-some', path, [e.id], `${e.id} conveys nothing: a flow conveys one element at least`);
-    c.forEach((id, j) => { if (c.indexOf(id) < j) say('conveyed-once', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], `${e.id} conveys ${q(id)} twice: a flow conveys each element once`);
-      else if (!I.at.has(id) || !IF_CONVEY.includes(I.at.get(id).type))
-      say('conveyed-kind', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], I.at.has(id) ? `${e.id} conveys ${q(id)}, ${a(kind(id))}: it conveys information items, classes, interfaces, components and signals` : `${e.id} conveys ${jsonText(id)}, which the model does not hold`); });
+    c.forEach((id, j) => { if (seen.has(id)) say('conveyed-once', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], `${e.id} conveys ${q(id)} twice: a flow conveys each element once`);
+      else { seen.add(id); if (!I.at.has(id) || !IF_CONVEY.includes(I.at.get(id).type))
+      say('conveyed-kind', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], I.at.has(id) ? `${e.id} conveys ${q(id)}, ${a(kind(id))}: it conveys information items, classes, interfaces, components and signals` : `${e.id} conveys ${jsonText(id)}, which the model does not hold`); } });
     if (!IF_ENDS.includes((I.at.get(e.from) || {}).type) || !IF_ENDS.includes((I.at.get(e.to) || {}).type))
       say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): a flow joins two classes, interfaces, components or actors`); });
   // a comment link with no comment at either end, a warning, of the lines an information flow view draws (connect refuses one,

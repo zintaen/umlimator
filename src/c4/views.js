@@ -195,10 +195,12 @@ SHAPE['c4-node'] = { frame: f => { const line = (t, dy, wt, px, fill) => brLines
 const DEP_LOOK = { boxTypes: ['c4.DeploymentNode'], qualify: false, shape: () => 'c4-node', word: () => 'Deployment node' };
 function depPic(model, view) {
   const ghost = c4Ghost(view), pic = ownersOn(model, view, { ...DEP_LOOK, ghost }), I = c4Index(model); // a removed card opens no box (c4Pic's, audit 54)
+  const idSet = new Set(pic.ids), ids = [...pic.ids];
+  Object.defineProperty(ids, 'includes', { value(x, from) { return arguments.length > 1 && from !== 0 ? Array.prototype.includes.call(this, x, from) : idSet.has(x); } });
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id), held = pic.counted(b.id).map(id => pic.at.get(id)), k = new Map(); // live ones only (audit 55)
     held.forEach(y => { const w = (C4_WORD[y.type] || 'element').toLowerCase(); k.set(w, (k.get(w) || 0) + 1); });
     return { ...b, title: `${vName(x)} ${depTag(x)}`, name: vName(x), kw: depTag(x), head: V_HEAD + (brLines(vName(x)).length - 1) * V_LH, aria: `Deployment node ${vName(x)}${V_HAS(V_P(x).technology) ? ', ' + V_P(x).technology : ''}${k.size ? `, a box holding ${[...k].map(([w, c]) => vPlural(c, w)).join(', ')}` : ''}` }; });
-  return { ...pic, I, boxes, ghost, nameOf: x => vName(x.type === 'c4.ContainerInstance' && depOf(I, x) || x) }; // an instance named as drawn: its container's name
+  return { ...pic, ids, idSet, I, boxes, ghost, nameOf: x => vName(x.type === 'c4.ContainerInstance' && depOf(I, x) || x) }; // an instance named as drawn: its container's name
 }
 // the key: a deployment node, each instance's look (as its container's), the relationship and the implied line
 function depLegend(nodes, edges, boxes) {
@@ -229,20 +231,28 @@ function depProblems(model, view) {
   const views = V_ARR(model && model.views), vi = views.indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'view', dp = depPic(model, view), I = dp.I;
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` }), q = id => JSON.stringify(I.at.has(id) ? dp.nameOf(I.at.get(id)) : String(id)); // an instance as drawn
   const kind = id => c4Word(I.at.get(id)).toLowerCase(), a = c4A, subj = I.at.get(view.subject); // a kind from another family in words (audit 24)
+  const ch = new Map(), chain = id => ch.get(id) || ch.set(id, I.chain(id)).get(id);
   if (view.subject != null && (!subj || subj.type !== 'c4.SoftwareSystem')) say('error', 'c4-subject', `${at}.subject`, [view.subject], `its subject ${q(view.subject)} ${subj ? 'is ' + a(kind(view.subject)) : 'names no element'}: a deployment view is of a software system or of all`);
   V_ARR(view.nodeIds).forEach((id, k) => { const x = I.at.get(id); if (!x || x.type === 'uml.Comment') return;
     if (x.type !== 'c4.DeploymentNode' && x.type !== 'c4.ContainerInstance') return say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id], `${q(id)}, ${a(kind(id))}, is not drawn in a deployment view`);
     const c = x.type === 'c4.ContainerInstance' && depOf(I, x);
-    if (c && subj && subj.type === 'c4.SoftwareSystem' && !I.chain(c.id).includes(subj.id))
+    if (c && subj && subj.type === 'c4.SoftwareSystem' && !chain(c.id).includes(subj.id))
       say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id, c.id], `${q(id)}, an instance of ${q(c.id)}, is not drawn in a deployment view of ${q(subj.id)}: ${q(c.id)} is not one of its containers`); });
+  const idxMap = list => { const m = new Map(); list.forEach((x, i) => { if (!m.has(x)) m.set(x, i); }); return m; };
+  const mAt = idxMap(V_ARR(model.edges)), vEdges = V_ARR(view.edges);
+  let vAt = null;
+  const edgePath = e => mAt.has(e) ? `edges[${mAt.get(e)}]` : `${at}.edges[${(vAt ||= idxMap(vEdges)).get(e) ?? -1}]`;
   c4Lines(model, view, dp).own.forEach(e => { if (e.type !== 'c4.Relationship' || V_HAS(e.label)) return;
-    const i = V_ARR(model.edges).indexOf(e); say('warning', 'c4-label', `${i >= 0 ? `edges[${i}]` : `${at}.edges[${V_ARR(view.edges).indexOf(e)}]`}.label`, [e.id, e.from, e.to], `${e.id}, from ${q(e.from)} to ${q(e.to)}, has no description`); });
+    say('warning', 'c4-label', `${edgePath(e)}.label`, [e.id, e.from, e.to], `${e.id}, from ${q(e.from)} to ${q(e.to)}, has no description`); });
   // a relationship whose end is, or lies in, a node drawn as a box: a line ends on an element, so it is not drawn (§5.2 lifts onto
   // a node holding nothing shown only)
-  const near = id => { for (const x of [id, ...I.chain(id)]) if (dp.ids.includes(x)) return x; return null; };
-  [...I.rels, ...V_ARR(view.edges).filter(e => V_OBJ(e) && e.type === 'c4.Relationship' && !I.rels.includes(e))].forEach(r => { const a = near(r.from), b = near(r.to); if (a == null || b == null || a === b || I.chain(a).includes(b) || I.chain(b).includes(a)) return;
+  const shown = dp.idSet, relSet = new Set(I.rels), nearMemo = new Map();
+  const near = id => { if (nearMemo.has(id)) return nearMemo.get(id); let hit = null;
+    if (shown.has(id)) hit = id; else for (const x of chain(id)) if (shown.has(x)) { hit = x; break; }
+    nearMemo.set(id, hit); return hit; };
+  [...I.rels, ...vEdges.filter(e => V_OBJ(e) && e.type === 'c4.Relationship' && !relSet.has(e))].forEach(r => { const a = near(r.from), b = near(r.to); if (a == null || b == null || a === b || chain(a).includes(b) || chain(b).includes(a)) return;
     const box = [a, b].filter(x => dp.open.has(x)); if (!box.length) return;
-    const i = V_ARR(model.edges).indexOf(r); say('warning', 'c4-box-line', i >= 0 ? `edges[${i}]` : `${at}.edges[${V_ARR(view.edges).indexOf(r)}]`, [r.id, ...box], `${r.id}, from ${q(r.from)} to ${q(r.to)}, is not drawn: the view draws ${box.map(q).join(' and ')} as a box, which no line ends on`); });
+    say('warning', 'c4-box-line', edgePath(r), [r.id, ...box], `${r.id}, from ${q(r.from)} to ${q(r.to)}, is not drawn: the view draws ${box.map(q).join(' and ')} as a box, which no line ends on`); });
   c4NoteBox(model, view, dp, say, q);
   if (!V_HAS(view.title)) say('warning', 'c4-title', `${at}.title`, [], `view ${jsonText(view.id)} has no title`);
   return out;
