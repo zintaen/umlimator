@@ -151,7 +151,7 @@ function flowProblems(model, view, ends) {
 const flowText = (name, guard) => transitionText({ trigger: name, guard });
 const printFlow = (name, guard) => printTransition({ trigger: name, guard });
 function parseFlow(text) {
-  const r = trScan(text, 'a flow is name [guard]');
+  const r = trScan(text, 'a flow is name [guard]', false);
   return r.error ? r : r.slash >= 0 ? { error: 'a flow is name [guard]: it has an effect; a name holding / is written in the properties panel' } : { name: r.trigger, guard: r.guard };
 }
 

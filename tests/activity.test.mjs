@@ -765,3 +765,41 @@ test('audit 78: two checks in a row whose "no" lines go back past each other dra
   const ov = { schemaVersion: 2, nodes: nodes.map(n => (n.type === 'uml.Action' ? { ...n, type: 'uml.InteractionUse' } : n)), edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds: nodes.map(n => n.id) }] };
   for (const direction of ['right', 'down']) assert.deepEqual(check({ ...ov, views: [{ ...ov.views[0], direction }] }, 'v').map(p => p.message), [], `overview ${direction}`);
 });
+
+test('partitioned uml.activity lays out planar swimlane trees and workflows with zero crossings in default and flow arrange, right and down, respecting pins', () => {
+  const tree = arrange => ({ schemaVersion: 2,
+    nodes: [N('p1', 'ActivityPartition', 'P1'), N('p2', 'ActivityPartition', 'P2'), N('a0', 'Action', 'A0', { parent: 'p2' }),
+      N('a1', 'Action', 'A1', { parent: 'p2' }), N('a2', 'Action', 'A2', { parent: 'p2' }), N('a3', 'Action', 'A3', { parent: 'p2' }), N('a4', 'Action', 'A4', { parent: 'p1' })],
+    edges: [F('e0', 'a0', 'a1'), F('e1', 'a0', 'a2'), F('e2', 'a1', 'a3'), F('e3', 'a2', 'a4')],
+    views: [{ id: 'v', label: 'Tree', diagram: 'uml.activity', ...(arrange ? { arrange } : {}), nodeIds: ['p1', 'p2', 'a0', 'a1', 'a2', 'a3', 'a4'] }] });
+  const wf = (arrange, direction) => ({ schemaVersion: 2,
+    nodes: [N('p1', 'ActivityPartition', 'Customer'), N('p2', 'ActivityPartition', 'Warehouse'), N('p3', 'ActivityPartition', 'Shipping'),
+      N('i', 'InitialNode', '', { parent: 'p1' }), N('a1', 'Action', 'Place order', { parent: 'p1' }), N('d', 'DecisionNode', '', { parent: 'p2' }),
+      N('a2', 'Action', 'Pack items', { parent: 'p2' }), N('a3', 'Action', 'Backorder', { parent: 'p2' }), N('a4', 'Action', 'Ship order', { parent: 'p3' }),
+      N('a5', 'Action', 'Confirm', { parent: 'p1' }), N('fn', 'ActivityFinalNode', '', { parent: 'p1' })],
+    edges: [F('e1', 'i', 'a1'), F('e2', 'a1', 'd'), F('e3', 'd', 'a2', { label: '[in stock]' }), F('e4', 'd', 'a3', { label: '[out]' }),
+      F('e5', 'a2', 'a4'), F('e6', 'a3', 'a5'), F('e7', 'a4', 'a5'), F('e8', 'a5', 'fn')],
+    views: [{ id: 'v', label: 'Workflow', diagram: 'uml.activity', direction, ...(arrange ? { arrange } : {}), nodeIds: ['p1', 'p2', 'p3', 'i', 'a1', 'd', 'a2', 'a3', 'a4', 'a5', 'fn'] }] });
+  for (const arrange of [undefined, 'flow']) for (const direction of ['right', 'down']) {
+    const t = tree(arrange); t.views[0].direction = direction;
+    assert.deepEqual(check(t, 'v', { throughBoxes: true }).map(p => p.message), [], `tree arrange=${arrange} ${direction}`);
+    assert.deepEqual(check(wf(arrange, direction), 'v', { throughBoxes: true }).map(p => p.message), [], `wf arrange=${arrange} ${direction}`);
+  }
+  const cleanPin = tree(); cleanPin.views[0].direction = 'right'; cleanPin.views[0].layout = { a2: [1, 1], a1: [1, 2] };
+  assert.deepEqual(check(cleanPin, 'v', { throughBoxes: true }).map(p => p.message), []);
+  const keptPin = tree(); keptPin.views[0].direction = 'right'; keptPin.views[0].layout = { a1: [1, 1], a2: [1, 2] };
+  const g = layout(keptPin, 'v');
+  assert.ok(g.byId.a1.y < g.byId.a2.y, 'explicit pin order is respected');
+});
+
+test('activity describe() scales linearly for 4x size (timed)', () => {
+  const mk = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { nodes.push(N('a' + i, 'Action', 'S' + i)); nodeIds.push('a' + i); if (i) edges.push(F('e' + i, 'a' + (i - 1), 'a' + i)); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds }] }; };
+  const best = (m, k) => { let b = Infinity, s = ''; for (let i = 0; i < k; i++) { const t = performance.now(); s = describe(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, s]; };
+  describe(mk(100), 'v');
+  const [tq] = best(mk(2500), 2), [tf, s] = best(mk(10000), 2);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(s.includes('10,000 nodes') || s.includes('10000 nodes'));
+  assert.ok(ratio <= 8, `expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});

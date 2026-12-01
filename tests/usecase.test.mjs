@@ -610,3 +610,30 @@ test('audit 79: two level actors, one reaching an including use case, do not cro
     assert.deepEqual(check(m, 'v').map(p => p.message), [], `${k}, ${direction}`);
     assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${k}, ${direction}: the same picture twice`); }
 });
+
+test('use case default and flow views lay out planar 3-actor trees without crossings, right and down', () => {
+  const primaryTree = { schemaVersion: 2,
+    nodes: [{ id: 'sub', label: 'System', type: 'uml.Subject' }, { id: 'ac0', label: 'A0', type: 'uml.Actor' },
+      { id: 'ac1', label: 'A1', type: 'uml.Actor' }, { id: 'ac2', label: 'A2', type: 'uml.Actor' },
+      { id: 'u0', label: 'U0', type: 'uml.UseCase', parent: 'sub' }, { id: 'u1', label: 'U1', type: 'uml.UseCase', parent: 'sub' }, { id: 'u2', label: 'U2', type: 'uml.UseCase', parent: 'sub' }],
+    edges: [{ id: 'e0', from: 'u0', to: 'u2', type: 'uml.Include' }, { id: 'e1', from: 'u0', to: 'u1', type: 'uml.Include' },
+      { id: 'a0', from: 'ac0', to: 'u2', type: 'uml.Association' }, { id: 'a1', from: 'ac1', to: 'u2', type: 'uml.Association' }, { id: 'a2', from: 'ac2', to: 'u1', type: 'uml.Association' }],
+    views: [{ id: 'v', label: 'Primary Tree', diagram: 'uml.use-case', nodeIds: ['sub', 'ac0', 'ac1', 'ac2', 'u0', 'u1', 'u2'] }] };
+  for (const dir of [undefined, 'right', 'down']) {
+    const m = structuredClone(primaryTree); if (dir) m.views[0].direction = dir;
+    assert.deepEqual(check(m, 'v').map(i => i.message), [], `primaryTree ${dir ?? 'default'}`);
+  }
+  const secTree = { schemaVersion: 2,
+    nodes: [{ id: 'sub', label: 'System', type: 'uml.Subject' }, { id: 'ac1', label: 'Buyer', type: 'uml.Actor' },
+      { id: 'ac2', label: 'Auditor', type: 'uml.Actor' }, { id: 'ac3', label: 'Gateway', type: 'uml.Actor' },
+      { id: 'u1', label: 'Pay', type: 'uml.UseCase', parent: 'sub' }, { id: 'u2', label: 'Verify Card', type: 'uml.UseCase', parent: 'sub' },
+      { id: 'u3', label: 'Log Audit', type: 'uml.UseCase', parent: 'sub', members: [{ id: 'ep1', label: 'after pay', type: 'uml.ExtensionPoint' }] }],
+    edges: [{ id: 'e1', from: 'ac1', to: 'u1', type: 'uml.Association' }, { id: 'e2', from: 'u1', to: 'u2', type: 'uml.Include' },
+      { id: 'e3', from: 'u1', to: 'u3', type: 'uml.Extend', props: { extensionPoints: ['ep1'] } },
+      { id: 'e4', from: 'ac2', to: 'u3', type: 'uml.Association' }, { id: 'e5', from: 'u2', to: 'ac3', type: 'uml.Association' }],
+    views: [{ id: 'v', label: 'Secondary Tree', diagram: 'uml.use-case', nodeIds: ['sub', 'ac1', 'ac2', 'ac3', 'u1', 'u2', 'u3'] }] };
+  for (const dir of ['right', 'down']) for (const arrange of [undefined, 'flow']) {
+    const m = structuredClone(secTree); m.views[0].direction = dir; if (arrange) m.views[0].arrange = arrange;
+    assert.deepEqual(check(m, 'v').map(i => i.message), [], `secTree ${arrange ?? 'default'} ${dir}`);
+  }
+});

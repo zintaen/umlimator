@@ -476,3 +476,58 @@ test('audit 78: a parameter with no line on the frame\'s top sits right of the S
     top.forEach(x => { assert.ok(x.x > tagEnd(F), `${k}: ${x.id} at ${x.x}, the tag ends at ${tagEnd(F)}`); assert.ok(x.x + x.w <= F.x + F.w, `${k}: ${x.id} past the frame`); });
     assert.deepEqual(check(m, 'v'), [], k); }
 });
+
+test('internal binding connectors stay inside the SysML parametric frame in right and down', () => {
+  const m = { schemaVersion: 2, root: 'v',
+    nodes: [
+      { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+        { id: 'sub.v0', type: 'sysml.ValueProperty', label: 'v0', props: { valueType: 'Real' } },
+        { id: 'sub.v1', type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'Real' } },
+        { id: 'sub.c0', type: 'sysml.ConstraintProperty', label: 'c0', props: { valueType: 'Eq0' } },
+        { id: 'sub.c1', type: 'sysml.ConstraintProperty', label: 'c1', props: { valueType: 'Eq1' } },
+      ] },
+      { id: 'eq0', type: 'sysml.ConstraintBlock', label: 'Eq0', props: { constraint: 'y = x' }, members: [
+        { id: 'eq0.x', type: 'sysml.ConstraintParameter', label: 'x', props: { valueType: 'Real' } },
+        { id: 'eq0.y', type: 'sysml.ConstraintParameter', label: 'y', props: { valueType: 'Real' } },
+      ] },
+      { id: 'eq1', type: 'sysml.ConstraintBlock', label: 'Eq1', props: { constraint: 'z = w' }, members: [
+        { id: 'eq1.w', type: 'sysml.ConstraintParameter', label: 'w', props: { valueType: 'Real' } },
+        { id: 'eq1.z', type: 'sysml.ConstraintParameter', label: 'z', props: { valueType: 'Real' } },
+      ] },
+    ],
+    edges: [
+      { id: 'b0', type: 'sysml.BindingConnector', from: 'sub.v1', to: 'eq1.w', props: { ends: { to: { part: 'sub.c1' } } } },
+      { id: 'b1', type: 'sysml.BindingConnector', from: 'eq1.w', to: 'eq0.x', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b2', type: 'sysml.BindingConnector', from: 'eq1.z', to: 'eq0.y', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b3', type: 'sysml.BindingConnector', from: 'sub.v0', to: 'eq1.z', props: { ends: { to: { part: 'sub.c1' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'sysml.parametric', subject: 'sub', nodeIds: ['sub'] }] };
+  for (const dir of ['down', 'right']) {
+    const c = structuredClone(m); c.views[0].direction = dir;
+    const g = layout(c, 'v'), f = g.families.find(x => x.shape === 'sysml-frame');
+    const bad = g.edges.filter(e => e.pts.some(p => p[0] < f.x - 0.5 || p[0] > f.x + f.w + 0.5 || p[1] < f.y - 0.5 || p[1] > f.y + f.h + 0.5));
+    assert.deepEqual(bad.map(e => [e.id, e.pts]), [], `${dir}: frame=[${f.x},${f.y},${f.w},${f.h}]`);
+  }
+});
+
+test('portless value property wired to two parameters on one constraint property routes with zero crossings, right and down', () => {
+  for (const vid of ['sub.v1', 'sub.a1']) for (const dir of ['right', 'down']) {
+    const m = { schemaVersion: 2, root: 'v',
+      nodes: [
+        { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+          { id: vid, type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'Real' } },
+          { id: 'sub.eq', type: 'sysml.ConstraintProperty', label: 'eq', props: { valueType: 'Eq' } },
+        ] },
+        { id: 'eq', type: 'sysml.ConstraintBlock', label: 'Eq', members: [
+          { id: 'eq.x', type: 'sysml.ConstraintParameter', label: 'x', props: { valueType: 'Real' } },
+          { id: 'eq.y', type: 'sysml.ConstraintParameter', label: 'y', props: { valueType: 'Real' } },
+        ] },
+      ],
+      edges: [
+        { id: 'b1', type: 'sysml.BindingConnector', from: vid, to: 'eq.y', props: { ends: { to: { part: 'sub.eq' } } } },
+        { id: 'b2', type: 'sysml.BindingConnector', from: vid, to: 'eq.x', props: { ends: { to: { part: 'sub.eq' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'sysml.parametric', title: 'Par', direction: dir, subject: 'sub', nodeIds: ['sub', vid, 'sub.eq'] }] };
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], `${vid} ${dir}`);
+  }
+});

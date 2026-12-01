@@ -120,11 +120,29 @@ const AC_GLYPHS = ['initial', 'final', 'flow-final', 'bar'], acById = x => !AC_H
 const acCalled = x => (x ? (AC_HAS(x.label) ? String(x.label) : acById(x) ? acName(x) : acLook(x)[1].toLowerCase()) : '?');
 const acViewName = (model, id) => { const v = AC_ARR(model && model.views).find(w => AC_OBJ(w) && w.id === id); return v ? String(labelOr(v.title, v.id)) : null; }; // a view titled "" by its id (audit 33)
 
+// incident flow & line maps cached on I for I.lines so acNodeName, actGeo, and actDescribe stay linear
+const acByNode = (I, lines) => {
+  if (lines === I.lines && I._byNode) return I._byNode;
+  const outAll = new Map(), inCount = new Map(), outCount = new Map(), outFlow = new Map(), inFlow = new Map(), outLive = new Map(), inLive = new Map();
+  const bump = (m, k) => m.set(k, (m.get(k) || 0) + 1), push = (m, k, e) => { let a = m.get(k); if (!a) m.set(k, a = []); a.push(e); };
+  for (const e of lines) {
+    push(outAll, e.from, e); bump(outCount, e.from); bump(inCount, e.to);
+    if (AC_FLOWS.includes(e.type)) {
+      bump(outFlow, e.from); bump(inFlow, e.to);
+      if (!I.gone || liveLine(e, I.gone)) { bump(outLive, e.from); bump(inLive, e.to); }
+    }
+  }
+  const res = { outAll, inCount, outCount, outFlow, inFlow, outLive, inLive };
+  if (lines === I.lines) I._byNode = res;
+  return res;
+};
+
 // accessible names (§14): "Action Take the next order from the queue, in Order worker"; "Decision All books in stock?, 2 exits"
 function acNodeName(model, I, x, lines) {
   // the flows the model after draws, on the diff page (audit 56); a node itself removed counts all it had, the model before's
-  const all = !I.gone || I.gone(x.id), flow = e => AC_FLOWS.includes(e.type) && (all || liveLine(e, I.gone));
-  const [, word] = acLook(x), st = acStereo(x), lane = I.laneOf(x.id), outs = lines.filter(e => e.from === x.id && flow(e)).length, ins = lines.filter(e => e.to === x.id && flow(e)).length;
+  const all = !I.gone || I.gone(x.id), by = acByNode(I, lines);
+  const [, word] = acLook(x), st = acStereo(x), lane = I.laneOf(x.id);
+  const outs = (all ? by.outFlow : by.outLive).get(x.id) || 0, ins = (all ? by.inFlow : by.inLive).get(x.id) || 0;
   if (x.type === 'uml.Comment') return 'Comment: ' + acName(x);
   if (x.type === 'uml.ActivityPartition') return `Partition ${acName(x)}${st.length ? ` (${st.join(', ')})` : ''}, ${acPlural(I.under(x.id), 'node')}`;
   const named = !AC_GLYPHS.includes(acLook(x)[0]) && AC_HAS(x.label) ? ' ' + String(x.label).trim() : acById(x) ? ' ' + acName(x) : '';
@@ -172,15 +190,113 @@ function actKeeps(model, view, id, geo, by) {
     + (l == null ? 'the Owner field puts it in a partition' : 'the Owner field moves it to another partition');
 }
 
+/* Unpinned nodes within the same (col, lane) cell: keep each cell's assigned row slots and reorder unpinned contiguous
+   runs between pins when doing so strictly reduces edge crossings (or vertical edge span at equal crossings) */
+function acUntangleLanes(P, I, view) {
+  const L = AC_OBJ(view && view.layout) ? view.layout : {}, pinned = id => Array.isArray(L[id]);
+  const drawnSet = new Set(I.drawn), cells = new Map();
+  for (const id of I.drawn) {
+    const p = P[id], lane = I.laneOf(id), key = p[0] + '\u0000' + lane;
+    let g = cells.get(key); if (!g) cells.set(key, g = { col: p[0], ids: [] }); g.ids.push(id);
+  }
+  const runs = [];
+  for (const g of cells.values()) {
+    if (g.ids.length < 2) continue;
+    g.ids.sort((a, b) => P[a][1] - P[b][1]);
+    const slots = g.ids.map(id => P[id][1]);
+    for (let i = 0; i < g.ids.length;) {
+      if (pinned(g.ids[i])) { i++; continue; }
+      let j = i; while (j < g.ids.length && !pinned(g.ids[j])) j++;
+      if (j - i > 1) runs.push({ col: g.col, ids: g.ids, slots, i, j });
+      i = j;
+    }
+  }
+  if (!runs.length) return;
+  const edges = [];
+  for (const e of I.lines) if (e.from !== e.to && drawnSet.has(e.from) && drawnSet.has(e.to)) edges.push([e.from, e.to]);
+  if (edges.length < 2) return;
+  const adj = new Map(); for (const id of I.drawn) adj.set(id, []);
+  for (const [u, v] of edges) { adj.get(u).push(v); adj.get(v).push(u); }
+  const cross = (a, b, c, d) => {
+    if (a === c || a === d || b === c || b === d) return 0;
+    const p1 = P[a], p2 = P[b], p3 = P[c], p4 = P[d];
+    if (Math.max(p1[0], p2[0]) <= Math.min(p3[0], p4[0]) || Math.max(p3[0], p4[0]) <= Math.min(p1[0], p2[0])) return 0;
+    if (Math.max(p1[1], p2[1]) <= Math.min(p3[1], p4[1]) || Math.max(p3[1], p4[1]) <= Math.min(p1[1], p2[1])) return 0;
+    const s1 = (p2[0] - p1[0]) * (p3[1] - p1[1]) - (p2[1] - p1[1]) * (p3[0] - p1[0]);
+    const s2 = (p2[0] - p1[0]) * (p4[1] - p1[1]) - (p2[1] - p1[1]) * (p4[0] - p1[0]);
+    const s3 = (p4[0] - p3[0]) * (p1[1] - p3[1]) - (p4[1] - p3[1]) * (p1[0] - p3[0]);
+    const s4 = (p4[0] - p3[0]) * (p2[1] - p3[1]) - (p4[1] - p3[1]) * (p2[0] - p3[0]);
+    return s1 * s2 < 0 && s3 * s4 < 0 ? 1 : 0;
+  };
+  const score = () => {
+    let x = 0, thru = 0, span = 0;
+    for (let i = 0; i < edges.length; i++) {
+      const [u, v] = edges[i], pu = P[u], pv = P[v];
+      span += Math.abs(pu[1] - pv[1]);
+      if (pu[1] === pv[1] && Math.abs(pu[0] - pv[0]) > 1) {
+        const lo = Math.min(pu[0], pv[0]), hi = Math.max(pu[0], pv[0]);
+        for (const id of I.drawn) if (id !== u && id !== v && P[id][1] === pu[1] && P[id][0] > lo && P[id][0] < hi) thru++;
+      }
+      for (let j = i + 1; j < edges.length; j++) x += cross(u, v, edges[j][0], edges[j][1]);
+    }
+    return [x, thru, span];
+  };
+  const better = (a, b) => a[0] !== b[0] ? a[0] < b[0] : a[1] !== b[1] ? a[1] < b[1] : a[2] < b[2];
+  const snap = () => Object.fromEntries(runs.flatMap(r => r.ids.slice(r.i, r.j).map(id => [id, P[id][1]])));
+  const applySnap = s => { for (const [id, y] of Object.entries(s)) P[id][1] = y; };
+  const orig = snap(), origScore = score(); let best = orig, bestScore = origScore;
+  const slopeKey = (id, col, midY, side) => {
+    const ks = [];
+    for (const nb of adj.get(id)) {
+      const dx = P[nb][0] - col;
+      if (side ? dx * side <= 0 : dx === 0) continue;
+      ks.push((P[nb][1] - midY) / Math.max(1, Math.abs(dx)));
+    }
+    if (!ks.length && side) return slopeKey(id, col, midY, 0);
+    if (!ks.length) return P[id][1];
+    ks.sort((a, b) => a - b);
+    return ks.length % 2 ? ks[(ks.length - 1) >> 1] : (ks[ks.length / 2 - 1] + ks[ks.length / 2]) / 2;
+  };
+  const sweepList = [...runs].sort((a, b) => a.col - b.col);
+  for (let pass = 0; pass < 8; pass++) {
+    const dir = pass % 2 ? -1 : 1, list = pass % 2 ? [...sweepList].reverse() : sweepList;
+    let moved = false;
+    for (const r of list) {
+      const sub = r.ids.slice(r.i, r.j), midY = (r.slots[r.i] + r.slots[r.j - 1]) / 2;
+      const keyed = sub.map((id, k) => ({ id, k, key: slopeKey(id, r.col, midY, dir) }))
+        .sort((a, b) => a.key - b.key || a.k - b.k);
+      for (let k = 0; k < keyed.length; k++) if (keyed[k].id !== r.ids[r.i + k]) { moved = true; r.ids[r.i + k] = keyed[k].id; P[keyed[k].id][1] = r.slots[r.i + k]; }
+    }
+    const sc = score(); if (better(sc, bestScore)) { best = snap(); bestScore = sc; }
+    if (!moved) break;
+  }
+  applySnap(best);
+  if (I.drawn.length <= 25 && edges.length <= 60) {
+    for (let it = 0; it < 4; it++) {
+      let swapped = false;
+      for (const r of sweepList) for (let a = r.i; a < r.j; a++) for (let b = a + 1; b < r.j; b++) {
+        const u = r.ids[a], v = r.ids[b], yu = P[u][1], yv = P[v][1];
+        P[u][1] = yv; P[v][1] = yu; r.ids[a] = v; r.ids[b] = u;
+        const sc = score();
+        if (better(sc, bestScore)) { bestScore = sc; best = snap(); swapped = true; }
+        else { P[u][1] = yu; P[v][1] = yv; r.ids[a] = u; r.ids[b] = v; }
+      }
+      if (!swapped) break;
+    }
+  }
+  if (better(bestScore, origScore)) applySnap(best); else applySnap(orig);
+}
+
 /* ---- the view laid out: { model, view, pos, memo } (§9.1, §5) ---- */
 function actGeo({ model, view, pos, memo }) {
   const I = actIndex(model, view), down = view.direction === 'down';
   const at = id => (Object.hasOwn(pos || {}, id) && Array.isArray(pos[id]) ? pos[id] : [0, 0]);
   const P = I.lanes.length ? laneRows(Object.fromEntries(I.drawn.map(id => [id, at(id)])), I.laneOf, I.lanes) : null; // each lane a run of rows
-  const bar = id => acLook(I.N.get(id))[0] === 'bar', side = (id, w) => I.lines.filter(e => e[w] === id).length;
+  if (P) acUntangleLanes(P, I, view);
+  const by = acByNode(I, I.lines), bar = id => acLook(I.N.get(id))[0] === 'bar';
   const nodes = I.drawn.map(id => { const x = I.N.get(id), [shape] = acLook(x), [col, row] = P ? P[id] : at(id), st = acStereo(x);
     const d = { id, label: ['initial', 'final', 'flow-final', 'bar'].includes(shape) ? '' : shape === 'diamond' ? acStLabel(x) : acName(x), type: x.type, kind: 'file', shape, aria: acNodeName(model, I, x, I.lines), col, row, saysOpens: x.type === 'uml.CallBehaviorAction',
-      stereotypes: x.type === 'uml.DataStoreNode' ? ['datastore', ...st] : st, ...(shape === 'bar' ? { busy: Math.max(side(id, 'from'), side(id, 'to')), down } : {}) };
+      stereotypes: x.type === 'uml.DataStoreNode' ? ['datastore', ...st] : st, ...(shape === 'bar' ? { busy: Math.max(by.outCount.get(id) || 0, by.inCount.get(id) || 0), down } : {}) };
     return { ...d, ...SHAPE[shape].size(d) }; });
   // a bar's lines enter on the side facing the flow's start and leave on the other (§4.1): left and right in the layout's
   // own axes, which a view laid out down turns to top and bottom
@@ -270,14 +386,15 @@ function actProblems(model, view) {
    then the nodes no flow reaches ---- */
 function actDescribe(model, viewId) {
   const v = AC_ARR(model && model.views).find(x => AC_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const I = actIndex(model, v), flows = I.lines.filter(e => AC_FLOWS.includes(e.type)), seen = new Set(), walk = [];
-  const visit = s => { const q = [s]; while (q.length) { const id = q.shift(); if (seen.has(id)) continue; seen.add(id); walk.push(id); flows.filter(e => e.from === id).forEach(e => q.push(e.to)); } };
+  const I = actIndex(model, v), flows = I.lines.filter(e => AC_FLOWS.includes(e.type)), by = acByNode(I, I.lines), seen = new Set(), walk = [];
+  const flowOut = new Map(); for (const e of flows) { let a = flowOut.get(e.from); if (!a) flowOut.set(e.from, a = []); a.push(e); }
+  const visit = s => { const q = [s]; for (let k = 0; k < q.length; k++) { const id = q[k]; if (seen.has(id)) continue; seen.add(id); walk.push(id); const es = flowOut.get(id); if (es) for (const e of es) q.push(e.to); } };
   I.drawn.filter(id => I.N.get(id).type === 'uml.InitialNode').forEach(visit); I.drawn.forEach(visit);
   // a listed line of another kind: counted apart and said by its kind, never as a flow ("then"), as BPMN says one (audit 28)
   const other = I.lines.filter(acOther).length;
   const out = [`${labelOr(v.title, v.id)}: an activity diagram of ${acPlural(I.drawn.length, 'node')}, ${acPlural(flows.length, 'flow')}${other ? ', ' : ' and '}${acPlural(I.parts.length, 'partition')}${other ? ` and ${acPlural(other, 'other line')}` : ''}.`];
   I.parts.forEach(p => out.push(acNodeName(model, I, I.N.get(p), I.lines) + '.'));
-  walk.forEach(id => { const x = I.N.get(id), said = I.lines.filter(e => e.from === id).map(e => { const g = AC_PART(acProps(e).guard), nm = AC_PART(e.label);
+  walk.forEach(id => { const x = I.N.get(id), said = (by.outAll.get(id) || []).map(e => { const g = AC_PART(acProps(e).guard), nm = AC_PART(e.label);
     return e.type === 'uml.CommentLink' ? `about ${acCalled(I.N.get(e.to))}` : acOther(e) ? `${acOtherWord(e).toLowerCase()} to ${acCalled(I.N.get(e.to))}${nm ? ` (${nm})` : ''}` : `then ${acCalled(I.N.get(e.to))}${flowStereo(e).length ? ' ' + flowStereo(e).join(' ') : ''}${nm ? ` (${nm})` : ''}${g ? ` [${g}]` : ''}${e.type === 'uml.ObjectFlow' ? ', an object flow' : ''}`; });
     out.push(acNodeName(model, I, x, I.lines) + (said.length ? '; ' + said.join('; ') : '') + '.'); });
   return out.join('\n');

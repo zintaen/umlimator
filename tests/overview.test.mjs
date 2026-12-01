@@ -444,3 +444,29 @@ test('an arranged overview draws its loop-back flow round the main flow: no more
     const ranked = check(at(), id).map(p => p.message), arranged = check(at('flow'), id).map(p => p.message);
     assert.ok(arranged.length <= ranked.length, `${f} ${id} ${dir}: arranged ${JSON.stringify(arranged)}, ranked ${JSON.stringify(ranked)}`); }
 });
+
+test('overview describe() scales linearly for 4x chain and fan-out graphs (timed)', () => {
+  const mkChain = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, type: 'uml.InteractionUse', label: 'S' + i }); nodeIds.push('n' + i);
+      if (i) edges.push({ id: 'e' + i, type: 'uml.ControlFlow', from: 'n' + (i - 1), to: 'n' + i }); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds }] }; };
+  const mkStar = n => { const nodes = [{ id: 'root', type: 'uml.InitialNode' }], edges = [], nodeIds = ['root'];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, type: 'uml.InteractionUse', label: 'S' + i }); nodeIds.push('n' + i);
+      edges.push({ id: 'e' + i, type: 'uml.ControlFlow', from: 'root', to: 'n' + i }); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds }] }; };
+  const best = (m, k) => { let b = Infinity, s = ''; for (let i = 0; i < k; i++) { const t = performance.now(); s = describe(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, s]; };
+  describe(mkChain(100), 'v'); describe(mkStar(100), 'v');
+  for (const [name, mk] of [['chain', mkChain], ['star', mkStar]]) {
+    const [tq] = best(mk(2500), 2), [tf, s] = best(mk(10000), 2);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(s.includes('flows.'), name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('overview flow rename rejects trailing text after guard without mentioning / effect', () => {
+  const e = EX.edges.find(x => x.type === 'uml.ControlFlow');
+  const r = ovRename(EX, VIEW(EX), e.id, 'go [g] extra');
+  assert.match(r.error, /nothing may follow the guard$/);
+  assert.doesNotMatch(r.error, /where only \/ effect may follow/);
+});

@@ -256,10 +256,12 @@ function placePorts(sides, turned, plain) {
 const FOLLOWED = Symbol('followed'), PORTS_PLAIN = Symbol('portsPlain');
 function spreadPorts({ n, side, ends }, turned, placed, plain) {
   const v = side === 'L' || side === 'R', a0 = v ? n.y : n.x, len = v ? n.h : n.w, far = x => v ? x.other.y + x.other.h / 2 : x.other.x + x.other.w / 2;
+  const remotePt = x => { if (!x.other || x.other === n) return null; const q = x.e.s === n ? x.e.p2 : x.e.p1; return q && (x.from ? x.e.toPort != null : x.e.fromPort != null) ? (v ? q[1] : q[0]) : null; };
   const per = (x, r) => Array.isArray(r) ? r[x.from ? 0 : 1] : r, least = x => { const m = per(x, x.e.portMin); return Number.isFinite(m) ? m : 0; };
   const at = x => { const p = x.other && x.other !== n && placed.get(x.e)?.[x.from ? 'to' : 'from']; return p && p.v === v ? p.c : null; };
-  const rk = r => Number.isFinite(r) ? r : 1e9, own = x => rk(per(x, x.e.portRank)), farRank = x => rk(Array.isArray(x.e.portRank) ? x.e.portRank[x.from ? 1 : 0] : null);
-  const follow = (a, b) => { const p = at(a), q = at(b); return (p != null && q != null ? p - q : 0) || own(a) - own(b) || farRank(a) - farRank(b); };
+  const rk = r => Number.isFinite(r) ? r : 1e9, own = x => rk(per(x, x.e.portRank)), farRank = x => rk(Array.isArray(x.e.portRank) ? x.e.portRank[x.from ? 1 : 0] : (x.port == null ? x.e.portRank : null));
+  const follow = (a, b) => { const p = at(a), q = at(b), rp = remotePt(a), rq = remotePt(b);
+    return (p != null && q != null ? p - q : 0) || own(a) - own(b) || farRank(a) - farRank(b) || (a.other === b.other && rp != null && rq != null ? rp - rq : 0); };
   const groups = [];
   ends.forEach(x => { const g = x.port != null && groups.find(o => o.port === x.port); if (g) g.ends.push(x); else groups.push({ port: x.port, ends: [x] }); });
   // three or more named lines inward from one port (a composite's delegations) sit 28 px apart, so each one's label keeps clear of
@@ -268,7 +270,7 @@ function spreadPorts({ n, side, ends }, turned, placed, plain) {
   // of a port's inward lines, two whose far ends are level (a part behind a part): the one farther off goes round the nearer one's part, so it
   // takes the outer place, the first on the low side of the lines' middle, the last on the high side
   const deep = x => v ? Math.abs(x.other.x + x.other.w / 2 - n.x) : Math.abs(x.other.y + x.other.h / 2 - n.y);
-  const order = fw => { const t = fw ? follow : () => 0, byFar = (a, b) => far(a) - far(b) || t(a, b);
+  const order = fw => { const t = fw ? follow : () => 0, byFar = (a, b) => (at(a) != null && at(b) != null && (a.e.inner || b.e.inner) ? at(a) - at(b) : 0) || far(a) - far(b) || t(a, b);
     const named = f => { const mid = f.reduce((a, x) => a + far(x), 0) / f.length;
       return f.sort((a, b) => far(a) - far(b) || (far(a) <= mid ? deep(b) - deep(a) : deep(a) - deep(b)) || t(a, b)); };
     return [...groups].sort((a, b) => a.at - b.at || (fw ? follow : (x, y) => own(x) - own(y))(a.ends[0], b.ends[0]))

@@ -1175,3 +1175,23 @@ test('audit 81: a loop back into the first state past its side exit, and every 4
     for (const d of [undefined, 'right', 'down']) { const c = check(machine(es, d), 'v'); if (c.length) bad.push(`${d}: ${es.map(e => e.join('>')).join(' ')}: ${c[0].message}`); } }
   assert.deepEqual(bad, []);
 });
+
+test('Mermaid stateDiagram-v2 composite substates lay out in <= 16x time for 4x size, TB and LR (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const { readMermaidState } = await import('../src/readers/mermaid-state.js');
+  const mk = (n, dir) => {
+    const lines = ['stateDiagram-v2', ...(dir === 'LR' ? ['  direction LR'] : [])];
+    for (let i = 0; i < n; i++) lines.push(`  state S${i} {`, `    s${i}a --> s${i}b`, '  }');
+    const r = readMermaidState(lines.join('\n'));
+    return { model: r.model, vid: r.model.views[0].id };
+  };
+  const best = (n, dir, k) => { let b = Infinity, g; for (let i = 0; i < k; i++) { const { model, vid } = mk(n, dir), t = performance.now(); g = layout(model, vid); b = Math.min(b, performance.now() - t); } return [b, g]; };
+  for (const [dir, q] of [['TB', 150], ['LR', 100]]) {
+    const w = mk(10, dir); layout(w.model, w.vid);
+    const [tq] = best(q, dir, 3), [tf, g] = best(4 * q, dir, 2);
+    const ratio = tf / Math.max(tq, 1);
+    console.log(`# state-${dir} ${q}=${tq.toFixed(1)}ms ${4 * q}=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(g.edges.every(e => Array.isArray(e.pts) && e.pts.length >= 2), `${dir}: every edge routed`);
+    assert.ok(ratio <= 16, `${dir}: expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});

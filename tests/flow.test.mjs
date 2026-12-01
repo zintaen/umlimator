@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { textW } from '../src/core/text.js';
 import { SHAPE, drawnPts } from '../src/draw/shapes.js';
-import { FLOW_CONTROL, FLOW_RULES, flowProblems, flowText, flowWrap, parseFlow, printFlow } from '../src/uml/flow.js';
+import { FLOW_CONTROL, FLOW_RULES, flowProblems, flowRename, flowText, flowWrap, parseFlow, printFlow } from '../src/uml/flow.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 const LONG = 'Take the next order from the queue and check every book against the warehouse stock before it is packed for the carrier';
@@ -157,4 +157,15 @@ test('a flow\'s label (§7.2, §7.3): "name [guard]", an effect refused, a name 
   assert.match(parseFlow('ship / email').error, /^a flow is name \[guard\]: it has an effect/);
   for (const t of ['ship /', '/', '[g] /']) assert.match(parseFlow(t).error, /^a flow is name \[guard\]: it has an effect/, t);
   assert.match(parseFlow('ship [paid').error, /^a flow is name \[guard\]: /);
+});
+
+test('parseFlow and flowRename reject trailing text after guard with nothing-may-follow wording', () => {
+  const e = { id: 'f1', label: 'go' };
+  for (const s of ['go [g] extra', '[paid] suffix']) {
+    const p = parseFlow(s), r = flowRename(e, s);
+    assert.match(p.error, /nothing may follow the guard$/, s);
+    assert.doesNotMatch(p.error, /where only \/ effect may follow/, s);
+    assert.equal(r.error, p.error, s);
+  }
+  assert.match(parseFlow('go [g] / eff').error, /^a flow is name \[guard\]: it has an effect/);
 });

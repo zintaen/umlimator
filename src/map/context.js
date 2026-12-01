@@ -402,7 +402,10 @@ function mapContext(model, opts = {}) {
     let Z = zonesOf(vid, ids.filter(i => lined0.has(i)), o.bare); const isEdge = x => Z[x] === 'first' || Z[x] === 'last';
     if (!ids.some(i => lined0.has(i) && !Z[i] && !dep0.includes(i))) Z = O();
     const depOnly = new Set([...dep0.filter(i => !isEdge(i)), ...ids.filter(i => Z[i] === 'under')]); // placed under their box's flow (section 5.2)
-    const home = byId(ids.map(i => [i, (boxes.filter(b => b.id !== i && (b.nodeIds || []).includes(i)).pop() || {}).id ?? null])); // the box a card is drawn in
+    const home = O(), homeKids = new Map();
+    ids.forEach(i => { home[i] = null; });
+    boxes.forEach(b => (b.nodeIds || []).forEach(i => { if (b.id !== i && isId.has(i)) home[i] = b.id; }));
+    ids.forEach(i => { const h = home[i]; let a = homeKids.get(h); if (!a) homeKids.set(h, a = []); a.push(i); });
     const boxUp = x => byBox[x] && byBox[byBox[x].parent] ? byBox[x].parent : null, up = x => isId.has(x) ? home[x] : boxUp(x); // the box a box, or a card or box, sits in
     const kids = new Map(), tin = new Map(), tout = new Map(), dep = new Map([[null, 0]]), path = new Map(), st = [[null, 0]]; let t = 0;
     boxes.forEach(b => { const p = boxUp(b.id); kids.has(p) || kids.set(p, []); kids.get(p).push(b.id); });
@@ -410,13 +413,33 @@ function mapContext(model, opts = {}) {
     // holds y's), and the boxes inner first (tout's order), the order they are laid out in
     while (st.length) { const f = st[st.length - 1], c = (kids.get(f[0]) || [])[f[1]++];
       if (c === undefined) tout.set(st.pop()[0], t++); else if (!tin.has(c)) { tin.set(c, t++); dep.set(c, st.length); st.push([c, 0]); } }
+    const noCycle = boxes.every(b => tin.has(b.id) && tout.has(b.id));
+    const fastTree = noCycle && !boxes.some(b => isId.has(b.id));
     // x and its boxes from the top, once (a step per box at most, so a cycle, validate's error, ends); what in group g holds x
     const anc = x => { if (!path.has(x)) { const a = []; for (let k = 0, y = x; y != null && k <= boxes.length; k++, y = k > 1 ? boxUp(y) : up(y)) a.push(y); path.set(x, a.reverse()); } return path.get(x); };
     const itemIn = (x, g) => { const v = anc(x)[dep.get(g)]; return v != null && (v === x ? up(v) : boxUp(v)) === g ? v : undefined; };
     // a box read as a box past the card it starts from: a box may share a card's id (validate's error), and holds(x, 'a') read
     // the box 'a' as the card again, for ever; nor is a card in a box of its own id (audit 25)
     const inBox = (x, y) => x === y || tin.get(x) < tin.get(y) && tout.get(y) < tout.get(x), holds = (x, y) => x === y || (isId.has(y) ? home[y] != null && inBox(x, home[y]) : inBox(x, y));
-    const first = x => { const k = lp.edges.findIndex(e => holds(x, e.from) || holds(x, e.to)); return k < 0 ? Infinity : k; };
+    const firstMap = new Map(), linedSet = new Set();
+    for (let k = 0; k < lp.edges.length; k++) {
+      const e = lp.edges[k];
+      if (!firstMap.has(e.from)) firstMap.set(e.from, k);
+      if (!firstMap.has(e.to)) firstMap.set(e.to, k);
+      if (e.from !== e.to) { linedSet.add(e.from); linedSet.add(e.to); }
+    }
+    const firstBox = new Map(), linedBox = new Set();
+    if (fastTree) tout.forEach((_, g) => {
+      if (g == null) return;
+      let f = firstMap.get(g) ?? Infinity, ln = linedSet.has(g);
+      for (const i of homeKids.get(g) || []) { const fi = firstMap.get(i); if (fi != null && fi < f) f = fi; if (!ln && linedSet.has(i)) ln = true; }
+      for (const c of kids.get(g) || []) { const fc = firstBox.get(c); if (fc != null && fc < f) f = fc; if (!ln && linedBox.has(c)) ln = true; }
+      firstBox.set(g, f); if (ln) linedBox.add(g);
+    });
+    const first = x => {
+      if (fastTree) return tin.has(x) ? firstBox.get(x) : (firstMap.get(x) ?? Infinity);
+      const k = lp.edges.findIndex(e => holds(x, e.from) || holds(x, e.to)); return k < 0 ? Infinity : k;
+    };
     // an arranged map view's main flow (section 6.2, "With boxes"); a card's or a box's first main card, and its place on the flow
     const MF = (T ? !flips(vid, T.flip) && typedMain(vid) : mainOf(vid)) || null, firstMain = x => MF ? MF.cards.find(c => isId.has(c) && holds(x, c)) : undefined, mainAt = x => { const c = firstMain(x); return c == null ? -1 : MF.cards.indexOf(c); };
     // each card's side of the main row, over the whole view, so a branch keeps one side across the boxes it passes (sidesOf,
@@ -432,7 +455,8 @@ function mapContext(model, opts = {}) {
         off.forEach(i => { side[i] = cardPart[i] <= (S.branch[i] ? S.branch[i].run : runAt(i)) ? -1 : 1; }); return side; }
       return sidesOf(ids.filter(i => !depOnly.has(i)), flowL, onMain, rk, first, T ? typedGuard : e => wireKind(e, opts.kinds || v.kindsFromLabels) === 'guard', o.spans ? O() : null); })() : null;
     const sideOf = x => isId.has(x) ? cardSide[x] : cardSide[ids.filter(i => holds(x, i) && cardSide[i] != null).sort((a, b) => first(a) - first(b))[0]];
-    const sink = x => ids.includes(x) && isState(x) && !fwd.some(e => e.from === x); // state that leads nowhere goes last
+    const hasFwdOut = new Set(fwd.map(e => e.from));
+    const sink = x => isId.has(x) && isState(x) && !hasFwdOut.has(x); // state that leads nowhere goes last
     // a main flow that leaves a box for one item beside it (a card, or a box that holds no other main card) and comes back
     // (f12's signup-boxed): the box's later run on the box's main row past columns left free for the item, and the item under
     // the box in those columns (over it, when its branch is above), so the box stays one rectangle and its runs one row.
@@ -444,20 +468,53 @@ function mapContext(model, opts = {}) {
         if (es.size !== 1 || E === undefined || E === X || EX.has(E) || GAP.has(E) || !MF.cards.every((c, k) => !isId.has(c) || !holds(E, c) || k > a && k < z)) continue;
         EX.set(E, X); (GAP.get(X) || GAP.set(X, []).get(X)).push({ E, a, z }); } });
     if (GAP.size && !T) EXITS[vid] = new Set([...GAP.values()].flat().flatMap(({ a, z }) => [MF.cards[a] + '>' + MF.cards[a + 1], MF.cards[z - 1] + '>' + MF.cards[z]])); else delete EXITS[vid];
-    const lined = x => lp.edges.some(e => e.from !== e.to && (holds(x, e.from) || holds(x, e.to)));
+    const lined = x => fastTree ? (tin.has(x) ? linedBox.has(x) : linedSet.has(x)) : lp.edges.some(e => e.from !== e.to && (holds(x, e.from) || holds(x, e.to)));
+    const grpIn = new Map(), grpCross = new Map();
+    if (fastTree) {
+      const addE = (m, k, e) => { let a = m.get(k); if (!a) m.set(k, a = []); a.push(e); };
+      const vd = x => isId.has(x) ? dep.get(home[x]) + 1 : dep.has(x) ? dep.get(x) : 1;
+      const par = x => isId.has(x) ? home[x] : boxUp(x);
+      fwd.forEach(e => {
+        const u = e.from, v = e.to;
+        if (u !== v) {
+          let x = u, dx = vd(u), y = v, dy = vd(v);
+          while (dx > dy) { x = par(x); dx--; }
+          while (dy > dx) { y = par(y); dy--; }
+          while (par(x) !== par(y)) { x = par(x); y = par(y); }
+          if (x !== y && par(x) !== undefined) addE(grpIn, par(x), e);
+        }
+        let bu = isId.has(u) ? home[u] : (tin.has(u) ? u : null), bv = isId.has(v) ? home[v] : (tin.has(v) ? v : null);
+        let du = bu != null ? dep.get(bu) : 0, dv = bv != null ? dep.get(bv) : 0;
+        while (bu !== bv) {
+          const cu = bu, cv = bv, cd = du, c2 = dv;
+          if (cd >= c2 && cu != null) { addE(grpCross, cu, e); bu = boxUp(cu); du--; }
+          if (c2 >= cd && cv != null) { addE(grpCross, cv, e); bv = boxUp(cv); dv--; }
+        }
+      });
+    }
     let was = O(), now = O(); // each box as the pass before laid it out, and as this one does
     const block = (g, P, order) => { // a group's cards at [col, row] from its top left, and its size in slots; P: where the pass before put each card
-      const all = [...ids.filter(i => home[i] === g), ...(kids.get(g) || [])];
+      const all = [...(homeKids.get(g) || []), ...(kids.get(g) || [])];
       // cards with no line go in rows of their own under the group's columns, as under a plain view (#46): at the bottom of
       // their box, or under the view; they stacked in the first column with the sources
-      const loose = all.some(lined) ? all.filter(x => ids.includes(x) && !lined(x)) : [], items = all.filter(x => !loose.includes(x)), size = O(), out = O();
+      const loose = all.some(lined) ? all.filter(x => isId.has(x) && !lined(x)) : [], looseSet = new Set(loose), items = all.filter(x => !looseSet.has(x)), size = O(), out = O();
       items.forEach(x => { size[x] = isId.has(x) ? { w: 1, h: 1, pos: { [x]: [0, 0] } } : now[x]; out[x] = []; });
-      fwd.forEach(e => { const a = itemIn(e.from, g), b = itemIn(e.to, g); if (a !== undefined && b !== undefined && a !== b && !out[a].includes(b)) out[a].push(b); });
-      const st = O(), dag = [], into = new Set(Object.values(out).flat()); // lines that close a loop do not order the blocks
+      const inEdges = fastTree ? (grpIn.get(g) || []) : fwd;
+      inEdges.forEach(e => { const a = itemIn(e.from, g), b = itemIn(e.to, g); if (a !== undefined && b !== undefined && a !== b && !out[a].includes(b)) out[a].push(b); });
+      const st = O(), dag = [], into = new Set(); // lines that close a loop do not order the blocks
+      for (const x of items) for (const b of out[x]) into.add(b);
       const dfs = u => { st[u] = 1; out[u].forEach(w => { if (st[w] === 1) return; dag.push([u, w]); if (!st[w]) dfs(w); }); st[u] = 2; };
       [...items.filter(x => !into.has(x)), ...items].forEach(x => { if (!st[x]) dfs(x); });
       const rank = byId(items.map(x => [x, 0]));
-      for (let it = 0; it < items.length; it++) dag.forEach(([a, b]) => { if (!isEdge(a) && !isEdge(b) && rank[b] < rank[a] + 1) rank[b] = rank[a] + 1; });
+      const dagRank = () => {
+        if (!dag.length) return;
+        const adj = O(), deg = O(); items.forEach(x => { adj[x] = []; deg[x] = 0; });
+        dag.forEach(([a, b]) => { if (!isEdge(a) && !isEdge(b)) { adj[a].push(b); deg[b]++; } });
+        const q = []; items.forEach(x => { if (!deg[x]) q.push(x); });
+        for (let h = 0; h < q.length; h++) { const a = q[h], ra = rank[a] + 1;
+          adj[a].forEach(b => { if (rank[b] < ra) rank[b] = ra; if (!--deg[b]) q.push(b); }); }
+      };
+      dagRank();
       zoneRanks(items.filter(x => !isEdge(x) && !depOnly.has(x)), items.filter(isEdge), rank, Z, dag);
       const gapAt = []; // [first column, width] of each gap the main flow leaves in this box for an item beside it
       if (GAP.has(g)) { let moved = false;
@@ -465,7 +522,7 @@ function mapContext(model, opts = {}) {
           if (y === undefined || depOnly.has(y) || before.includes(y) || before.some(x => x === undefined)) return; // a store under the box's flow takes no column
           const R0 = Math.max(...before.map(x => rank[x])), w = isId.has(E) ? 1 : (now[E] || was[E] || { w: 1 }).w;
           if (rank[y] < R0 + 1 + w) { rank[y] = R0 + 1 + w; moved = true; } gapAt.push([R0 + 1, w, E]); });
-        if (moved) { for (let it = 0; it < items.length; it++) dag.forEach(([a, b]) => { if (!isEdge(a) && !isEdge(b) && rank[b] < rank[a] + 1) rank[b] = rank[a] + 1; });
+        if (moved) { dagRank();
           const top = Math.max(-1, ...items.filter(x => !isEdge(x) && !depOnly.has(x)).map(x => rank[x])), z = Math.min(...items.filter(x => Z[x] === 'last').map(x => rank[x])); items.forEach(x => { if (Z[x] === 'last') rank[x] += top + 1 - z; }); } }
       const under = items.filter(x => EX.has(x) && items.includes(EX.get(x)) && size[EX.get(x)].gap && size[EX.get(x)].gap[x] != null); // E: under its box, in the box's column
       if (under.length) { under.forEach(x => { rank[x] = rank[EX.get(x)]; }); const used = [...new Set(items.filter(x => !depOnly.has(x) && rank[x] != null).map(x => rank[x]))].sort((p, q) => p - q), to = new Map(used.map((r, k) => [r, k]));
@@ -483,14 +540,14 @@ function mapContext(model, opts = {}) {
       const gapCol = new Set(gapAt.flatMap(([k, w]) => Array.from({ length: w }, (_, i) => k + i))); if (gapAt.length || under.length) for (let k = 0; k < cols.length; k++) cols[k] ||= [];
       // Array.from, not map: a rank no item holds (a store's, which sits in the band under) leaves a hole in cols, which map keeps
       const main = Array.from(cols, l => (l || []).filter(x => !sink(x)).sort((a, b) => first(a) - first(b)));
-      const inside = (x, id) => ids.includes(x) ? 0 : (size[x].pos[id] || [0, null])[1]; // the row of a box's card that a line meets
-      const dagged = new Set(dag.map(([a, b]) => a + '\u0000' + b)), lines = fwd.map(e => { const a = itemIn(e.from, g), b = itemIn(e.to, g);
+      const inside = (x, id) => isId.has(x) ? 0 : (size[x].pos[id] || [0, null])[1]; // the row of a box's card that a line meets
+      const dagged = new Set(dag.map(([a, b]) => a + '\u0000' + b)), lines = inEdges.map(e => { const a = itemIn(e.from, g), b = itemIn(e.to, g);
         return a !== undefined && b !== undefined && a !== b ? { e, link: [a, b, inside(a, e.from), inside(b, e.to)] } : null; }).filter(Boolean);
       // the box's lines to cards outside it (#86): each far end at its row from the box's top, where the pass before put both.
       // ponytail: three passes, so a far end that moves in the last one is followed where it was, and a far end in the card's
       // own column, or a line to a box, places nothing; passes until nothing moves, if a map needs them
       const far = [], fixed = Object.create(null), top = P && g != null && was[g] ? Object.keys(was[g].pos).map(c => P[c] && P[c][1] - was[g].pos[c][1]).find(r => r != null) : null;
-      if (top != null) fwd.forEach(e => { const fin = holds(g, e.from); if (fin === holds(g, e.to)) return;
+      if (top != null) (fastTree ? (grpCross.get(g) || []) : fwd).forEach(e => { const fin = holds(g, e.from); if (fin === holds(g, e.to)) return;
         const [mine, other] = fin ? [e.from, e.to] : [e.to, e.from], x = itemIn(mine, g), p = P[mine], q = P[other]; if (x === undefined || !p || !q || p[0] === q[0]) return;
         const id = '\u0002' + far.length, left = (q[0] < p[0]) !== inFlip(g); fixed[id] = q[1] - top; // in a box a snake draws mirrored, the other way
         far.push({ e, id, left, link: left ? [id, x, 0, inside(x, mine)] : [x, id, inside(x, mine), 0] }); });

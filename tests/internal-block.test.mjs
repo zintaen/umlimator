@@ -560,3 +560,67 @@ test('audit 78: a port with no line on the frame\'s top sits right of the SysML 
       seen += topClear78(layout(apply(m0, c), v0.id), 'ec-bare', `ec-ports-only ${dir}: ${p.id}`); } }
   assert.ok(seen >= 2 * 2 * 6 + 4, String(seen));
 });
+
+test('internal connectors stay inside the SysML internal-block frame including stress edge-cases', () => {
+  const m = { schemaVersion: 2, root: 'v',
+    nodes: [
+      { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+        { id: 'sub.v0', type: 'sysml.PartProperty', label: 'v0', props: { valueType: 'V0' } },
+        { id: 'sub.v1', type: 'sysml.PartProperty', label: 'v1', props: { valueType: 'V1' } },
+        { id: 'sub.c0', type: 'sysml.PartProperty', label: 'c0', props: { valueType: 'Eq0' } },
+        { id: 'sub.c1', type: 'sysml.PartProperty', label: 'c1', props: { valueType: 'Eq1' } },
+      ] },
+      { id: 'v0', type: 'sysml.Block', label: 'V0', members: [{ id: 'v0.p', type: 'sysml.Port', label: 'p' }] },
+      { id: 'v1', type: 'sysml.Block', label: 'V1', members: [{ id: 'v1.p', type: 'sysml.Port', label: 'p' }] },
+      { id: 'eq0', type: 'sysml.Block', label: 'Eq0', members: [
+        { id: 'eq0.x', type: 'sysml.Port', label: 'x' },
+        { id: 'eq0.y', type: 'sysml.Port', label: 'y' },
+      ] },
+      { id: 'eq1', type: 'sysml.Block', label: 'Eq1', members: [
+        { id: 'eq1.w', type: 'sysml.Port', label: 'w' },
+        { id: 'eq1.z', type: 'sysml.Port', label: 'z' },
+      ] },
+    ],
+    edges: [
+      { id: 'b0', type: 'sysml.Connector', from: 'v1.p', to: 'eq1.w', props: { ends: { from: { part: 'sub.v1' }, to: { part: 'sub.c1' } } } },
+      { id: 'b1', type: 'sysml.Connector', from: 'eq1.w', to: 'eq0.x', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b2', type: 'sysml.Connector', from: 'eq1.z', to: 'eq0.y', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b3', type: 'sysml.Connector', from: 'v0.p', to: 'eq1.z', props: { ends: { from: { part: 'sub.v0' }, to: { part: 'sub.c1' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'sysml.internal-block', title: 'IBD', subject: 'sub', nodeIds: ['sub'] }] };
+  for (const dir of ['down', 'right']) {
+    const c = structuredClone(m); c.views[0].direction = dir;
+    const g = layout(c, 'v'), f = g.families.find(x => x.shape === 'sysml-frame');
+    const bad = g.edges.filter(e => e.pts.some(p => p[0] < f.x - 0.5 || p[0] > f.x + f.w + 0.5 || p[1] < f.y - 0.5 || p[1] > f.y + f.h + 0.5));
+    assert.deepEqual(bad.map(e => [e.id, e.pts]), [], `${dir}: frame=[${f.x},${f.y},${f.w},${f.h}]`);
+  }
+  const S = JSON.parse(readFileSync(new URL('internal-block-stress.json', import.meta.url)));
+  for (const dir of ['down', 'right']) {
+    const s = structuredClone(S), v = s.views.find(x => x.id === 'edge-cases'); v.direction = dir;
+    const g = layout(s, 'edge-cases'), f = g.families.find(x => x.id === v.subject);
+    const bad = g.edges.filter(e => e.pts.some(p => p[0] < f.x - 0.5 || p[0] > f.x + f.w + 0.5 || p[1] < f.y - 0.5 || p[1] > f.y + f.h + 0.5));
+    assert.deepEqual(bad.map(e => [e.id, e.pts]), [], `stress edge-cases ${dir}`);
+  }
+});
+
+test('portless value property wired to two ports on one part routes with zero crossings, right and down', () => {
+  for (const dir of ['right', 'down']) {
+    const m = { schemaVersion: 2, root: 'v',
+      nodes: [
+        { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+          { id: 'sub.v1', type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'V1' } },
+          { id: 'sub.b', type: 'sysml.PartProperty', label: 'b', props: { valueType: 'B' } },
+        ] },
+        { id: 'b', type: 'sysml.Block', label: 'B', members: [
+          { id: 'b.x', type: 'sysml.Port', label: 'x' },
+          { id: 'b.y', type: 'sysml.Port', label: 'y' },
+        ] },
+      ],
+      edges: [
+        { id: 'c1', type: 'sysml.Connector', from: 'sub.v1', to: 'b.y', props: { ends: { to: { part: 'sub.b' } } } },
+        { id: 'c2', type: 'sysml.Connector', from: 'sub.v1', to: 'b.x', props: { ends: { to: { part: 'sub.b' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'sysml.internal-block', title: 'IBD', direction: dir, subject: 'sub', nodeIds: ['sub', 'sub.v1', 'sub.b'] }] };
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], dir);
+  }
+});

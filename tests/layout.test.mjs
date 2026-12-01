@@ -831,3 +831,17 @@ test('audit cf1: a long author tag is cut to the card in near linear time, to th
   assert.equal(tagOf('abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ').text, '@abcdefgh…');
   assert.equal(tagOf('abcdefghi').text, '@abcdefghi'); assert.equal(tagOf('abcdefghij').text, '@abcdefgh…');
 });
+
+test('flat container map lays out in <= 16x time for 4x size (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const mk = n => { const nodes = [], edges = [], containers = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { const a = 'a' + i, b = 'b' + i; nodes.push({ id: a, label: 'A' + i }, { id: b, label: 'B' + i });
+      edges.push({ id: 'e' + i, from: a, to: b }); containers.push({ id: 'c' + i, label: 'C' + i, nodeIds: [a, b] }); nodeIds.push(a, b); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', nodeIds, containers }] }; };
+  const best = (n, k) => { let b = Infinity, g; for (let i = 0; i < k; i++) { const m = mk(n), t = performance.now(); g = layout(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, g]; };
+  layout(mk(20), 'v');
+  const [tq] = best(100, 3), [tf, g] = best(400, 2);
+  console.log(`# map containers 100=${tq.toFixed(1)}ms 400=${tf.toFixed(1)}ms (${(tf / Math.max(tq, 1)).toFixed(2)}x)`);
+  assert.equal(g.nodes.length, 800);
+  assert.ok(tf / Math.max(tq, 1) <= 16, `expected <= 16x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});

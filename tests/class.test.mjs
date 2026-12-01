@@ -810,3 +810,18 @@ test('audit 77: a class view of many random associations lays out near quadratic
     assert.equal(g.nodes.length, 4 * q); assert.ok(g.edges.every(e => Array.isArray(e.pts) && e.pts.length >= 2 && e.pts.flat().every(Number.isFinite)), 'every line is drawn');
   }
 });
+
+test('uml.class package containers lay out in <= 16x time for 4x size (timed)', () => {
+  const mk = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { const p = 'p' + i, a = 'a' + i, b = 'b' + i;
+      nodes.push({ id: p, type: 'uml.Package', label: 'P' + i }, { id: a, type: 'uml.Class', label: 'A' + i, parent: p }, { id: b, type: 'uml.Class', label: 'B' + i, parent: p });
+      edges.push({ id: 'e' + i, type: 'uml.Association', from: a, to: b }); nodeIds.push(p, a, b); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', nodeIds }] }; };
+  const best = (n, k) => { let b = Infinity, g; for (let i = 0; i < k; i++) { const m = mk(n), t = performance.now(); g = layout(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, g]; };
+  layout(mk(20), 'v');
+  const [tq] = best(100, 3), [tf, g] = best(400, 2);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class packages 100=${tq.toFixed(1)}ms 400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(g.nodes.length, 800);
+  assert.ok(ratio <= 16, `expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});

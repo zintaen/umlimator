@@ -281,7 +281,7 @@ function csGeo({ model, view, pos: pins, memo, head }) {
   // (the box grows for them, layered.js headPorts); its fit, the text it grows to hold, UML's title as before (audit 76: laid out
   // down, a frame parameter on the top border sat under the longer header, and its line ran through it)
   const csTitle = x => [...csStereo(x).map(t => `«${t}»`), csName(x)].join(' '), dressed = typeof head === 'string' && sBox;
-  const containers = [...(sBox ? [P.S] : []), ...P.collabs.map(c => c.x)].map(x => ({ id: x.id, label: csName(x), title: x === P.S && dressed ? head : csTitle(x), ...(x === P.S && dressed ? { fit: csTitle(x) } : {}),
+  const containers = [...(sBox ? [P.S] : []), ...P.collabs.map(c => c.x)].map(x => ({ id: x.id, label: csName(x), title: x === P.S && dressed ? head : csTitle(x), ...(x === P.S && dressed ? { fit: csTitle(x), enclose: true } : {}),
     ...(brLines(csName(x)).length > 1 ? { head: (brLines(csName(x)).length - 1) * 16 } : {}),
     nodeIds: x === P.S ? blocks[0][0] : P.collabs.find(c => c.x === x).roles.map(m => m.id), shape: shape[x.type] || 'subject', aria: csNodeName(P, x.id),
     ...(x === P.S && portsWithLines ? { pad: 48 + (inLbl && inLbl + 24) } : {}), ...(x.type === 'uml.Collaboration' ? { round: true } : {}),
