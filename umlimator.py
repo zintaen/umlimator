@@ -1854,11 +1854,12 @@ def stills(page, out, views, scale=2.0, theme="light", reader=False, again=False
                 headless(b, f"--window-size={info['w']},{info['h']}", f"--screenshot={p.resolve()}", pic.as_uri())
                 if not p.is_file() or p.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
                     raise ChromeError("Chrome wrote no PNG")
+                hashes = {"svg": sha(s), "png": sha(p)}
         except (ChromeError, OSError) as e:  # OSError: a file this view's pictures cannot be written to
             failed[v] = str(e)
             continue
         make_folder(rec.parent)  # .stills: a link is refused, as out itself, never written through (audit cf1)
-        write(rec, json.dumps({"key": keys.get(v), **{k: sha(f) for k, f in files.items()}}))
+        write(rec, json.dumps({"key": keys.get(v), **hashes}))
         done.append({"view": v, "w": info["w"], "h": info["h"], "png": str(files["png"])})
     (out / ".stills.json").unlink(missing_ok=True)  # the one shared record before 0.14.0
     return done, failed, skipped
