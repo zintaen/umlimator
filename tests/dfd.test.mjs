@@ -576,3 +576,128 @@ test('a DFD reading order is the same in every host locale; no source reads the 
     if (/\.localeCompare\(|\.toLocale(?:Lower|Upper)Case\(\)|\.toLocale(?:Date|Time)?String\(\s*\)|new Intl\.\w+\(\s*(?:undefined|\)|\{|\[\])/.test(l)) bare.push(`${f}:${i + 1}`); });
   assert.deepEqual(bare, []);
 });
+
+test('audit 82: dfd describe() scales near-linearly for 4x size (<= 16x), on chained flows and edge-less views (timed)', () => {
+  const mkChain = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(P('p' + i, 'P' + i, String(i + 1)));
+    for (let i = 0; i < n - 1; i++) edges.push(F('f' + i, 'p' + i, 'p' + (i + 1), 'd' + i));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'dfd', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkEdgeless = n => {
+    const nodes = [];
+    for (let i = 0; i < n; i++) nodes.push(P('p' + i, 'P' + i, String(i + 1)));
+    return { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v0', diagram: 'dfd', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const best = (m, k) => { let b = Infinity, s = ''; for (let i = 0; i < k; i++) { const t = performance.now(); s = describe(m, 'v0'); b = Math.min(b, performance.now() - t); } return [b, s]; };
+  describe(mkChain(100), 'v0'); describe(mkEdgeless(100), 'v0');
+  for (const [name, mk, q, lines] of [['chain', mkChain, 1000, n => 2 * n], ['edgeless', mkEdgeless, 4000, n => n + 1]]) {
+    const [tq] = best(mk(q), 3), [tf, s] = best(mk(4 * q), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(s.split('\n').length, lines(4 * q), name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: dfd validate() scales near-linearly for 4x size (<= 16x), across flows, duplicate numbers, balancing, and multi-level models (timed)', () => {
+  const mkChain = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(P('p' + i, 'P' + i, String(i + 1)));
+    for (let i = 0; i < n - 1; i++) edges.push(F('f' + i, 'p' + i, 'p' + (i + 1), 'd' + i));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'dfd', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkWorst = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(P('p' + i, 'P' + i, String(i + 1)));
+    for (let i = 0; i < n; i++) edges.push(F('f' + i, 'p0', 'p1', 'd' + i));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'dfd', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkSameNum = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(P('p' + i, 'P' + i, '1'));
+    for (let i = 0; i < n - 1; i++) edges.push(F('f' + i, 'p' + i, 'p' + (i + 1), 'd' + i));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'dfd', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkBalance = n => {
+    const nodes = [P('p0', 'P0', '1', { opensView: 'lv' }), P('c0', 'C0', '1.1'), X('sink', 'Sink')], edges = [F('out', 'p0', 'sink', 'done'), F('lout', 'c0', 'sink', 'done')];
+    const topIds = ['p0', 'sink'], lvIds = ['c0', 'sink'];
+    for (let i = 0; i < n; i++) {
+      nodes.push(X('e' + i, 'E' + i)); topIds.push('e' + i); lvIds.push('e' + i);
+      edges.push(F('fi' + i, 'e' + i, 'p0', 'in' + i), F('li' + i, 'e' + i, 'c0', 'in' + i));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'top', diagram: 'dfd', title: 'Top', nodeIds: topIds }, { id: 'lv', diagram: 'dfd', title: 'Lv', parent: 'top', nodeIds: lvIds }] };
+  };
+  const mkLevels = n => {
+    const nodes = [X('ext', 'Ext')], edges = [], topIds = ['ext'], views = [{ id: 'top', diagram: 'dfd', title: 'Top', nodeIds: topIds }];
+    for (let i = 0; i < n; i++) {
+      const pid = 'p' + i, cid = 'c' + i, vid = 'lv' + i;
+      nodes.push(P(pid, 'P' + i, String(i + 1), { opensView: vid }), P(cid, 'C' + i, `${i + 1}.1`));
+      edges.push(F('fi' + i, 'ext', pid, 'in' + i), F('fo' + i, pid, 'ext', 'out' + i), F('lfi' + i, 'ext', cid, 'in' + i), F('lfo' + i, cid, 'ext', 'out' + i));
+      topIds.push(pid); views.push({ id: vid, diagram: 'dfd', title: 'Lv' + i, parent: 'top', nodeIds: ['ext', cid] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const mkFixedLevels = n => {
+    const K = 10, nodes = [X('ext', 'Ext')], edges = [], topIds = ['ext'], views = [{ id: 'top', diagram: 'dfd', title: 'Top', nodeIds: topIds }];
+    for (let k = 0; k < K; k++) {
+      const pid = 'p' + k, vid = 'lv' + k, lvIds = ['ext'];
+      nodes.push(P(pid, 'P' + k, String(k + 1), { opensView: vid }));
+      topIds.push(pid); views.push({ id: vid, diagram: 'dfd', title: 'Lv' + k, parent: 'top', nodeIds: lvIds });
+    }
+    for (let i = 0; i < n; i++) {
+      const k = i % K, pid = 'p' + k, cid = 'c' + i, vid = 'lv' + k;
+      nodes.push(P(cid, 'C' + i, `${k + 1}.${Math.floor(i / K) + 1}`));
+      views[1 + k].nodeIds.push(cid);
+      edges.push(F('fi' + i, 'ext', pid, 'in' + i), F('fo' + i, pid, 'ext', 'out' + i), F('lfi' + i, 'ext', cid, 'in' + i), F('lfo' + i, cid, 'ext', 'out' + i));
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const best = (m, k, run) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = run(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  validate(mkChain(200)); validate(mkBalance(200)); validate(mkFixedLevels(200)); T.validate(mkLevels(100));
+  for (const [name, mk, q, checkOut, run = validate] of [
+    ['chain', mkChain, 2000, o => o.length === 2],
+    ['worst', mkWorst, 2000, o => o.length === 8000],
+    ['sameNum', mkSameNum, 4000, o => o.some(p => p.rule === 'dfd-numbers')],
+    ['balance', mkBalance, 2000, o => o.length === 0],
+    ['fixedLevels', mkFixedLevels, 1000, o => o.length === 0],
+    ['levels', mkLevels, 500, o => o.length === 0, m => T.validate(m)],
+  ]) {
+    const [tq] = best(mk(q), 3, run), [tf, out] = best(mk(4 * q), 2, run), ratio = tf / Math.max(tq, 1);
+    assert.ok(checkOut(out), `${name}: unexpected validate output (${out.length})`);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: dfd describe(), layout(), and validate() preserve exact output with duplicate nodeIds, diff models, and multi-level balancing', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const dup = { schemaVersion: 2, nodes: [X('c', 'Customer'), P('p', 'Take order', '1')], edges: [F('f1', 'c', 'p', 'order')],
+    views: [{ id: 'v', diagram: 'dfd', title: 'Dup', nodeIds: ['c', 'p', 'c', 'p'] }] };
+  assert.equal(describe(dup, 'v'), 'Dup: a data flow diagram of 2 elements and 1 line.\nProcess 1 Take order, 1 flow in, 0 out.\nExternal entity Customer, 0 flows in, 1 out.\nData flow order from Customer to 1 Take order.');
+  assert.deepEqual(layout(dup, 'v').nodes.map(n => n.id), ['c', 'p']);
+  const m1 = { schemaVersion: 2, nodes: [X('c', 'Customer'), P('p', 'Take order', '1'), P('p2', 'Ship', '2')],
+    edges: [F('f1', 'c', 'p', 'order'), F('f2', 'p', 'p2', 'packed')],
+    views: [{ id: 'v', diagram: 'dfd', title: 'Diff', nodeIds: ['c', 'p', 'p2'] }] };
+  const m2 = apply(m1, [{ op: 'hide', id: 'p2', view: 'v' }]);
+  const d = diff(m1, m2).model;
+  assert.equal(layout(d, 'v').byId.p.aria, 'Process 1 Take order, 1 flow in, 0 out');
+  assert.equal(layout(d, 'v').byId.p2.aria, 'Process 2 Ship, 1 flow in, 0 out');
+  assert.equal(describe(d, 'v'), describe(m2, 'v'));
+  // FIFO matching in dfd-balance when duplicate keys exist
+  const bal = { schemaVersion: 2,
+    nodes: [P('p0', 'Parent', '1', { opensView: 'lv' }), P('c1', 'Child', '1.1'), X('e', 'Ext')],
+    edges: [F('o1', 'e', 'p0', 'msg'), F('o2', 'e', 'p0', 'msg'), F('i1', 'e', 'c1', 'msg'), F('i2', 'e', 'c1', 'extra')],
+    views: [{ id: 'top', diagram: 'dfd', title: 'Top', nodeIds: ['p0', 'e'] }, { id: 'lv', diagram: 'dfd', title: 'Lv', parent: 'top', nodeIds: ['c1', 'e'] }] };
+  const bMsg = T.validate(bal).filter(p => p.rule === 'dfd-balance');
+  assert.equal(bMsg.length, 1);
+  assert.deepEqual(bMsg[0].ids, ['p0', 'o2', 'i2']);
+  // Edge order preserved even when view.nodeIds reverses bucket endpoint order under defByRep
+  const rev = { schemaVersion: 2,
+    nodes: [X('ext', 'Ext'), P('p1', 'First', '1'), P('p2', 'Second', '2')],
+    edges: [F('fa', 'ext', 'p1', 'alpha'), F('fb', 'ext', 'p2', 'beta'), F('fc', 'ext', 'p1', 'gamma')],
+    views: [{ id: 'v', diagram: 'dfd', title: 'Order', nodeIds: ['p2', 'p1', 'ext', 'p2'] }] };
+  const descLines = describe(rev, 'v').split('\n').slice(4);
+  assert.deepEqual(descLines, [
+    'Data flow alpha from Ext to 1 First.',
+    'Data flow beta from Ext to 2 Second.',
+    'Data flow gamma from Ext to 1 First.',
+  ]);
+});

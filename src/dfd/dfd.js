@@ -93,40 +93,117 @@ for (const skin of ['yourdon', 'gane-sarson']) for (const [kind, make] of [['pro
 
 /* ---- the model read: its elements, the lines a view draws, its levels ---- */
 function dfdIndex(model) {
-  const at = new Map(), path = new Map(), views = new Map();
-  DFD_ARR(model && model.nodes).forEach((x, i) => { if (DFD_OBJ(x) && typeof x.id === 'string' && !at.has(x.id)) { at.set(x.id, x); path.set(x.id, `nodes[${i}]`); } });
+  const at = new Map(), path = new Map(), views = new Map(), E = new Map(), nodeSet = new Set(), openSet = new Set(), byOpen = new Map(), shownCache = new Map();
+  DFD_ARR(model && model.nodes).forEach((x, i) => {
+    if (!DFD_OBJ(x)) return;
+    nodeSet.add(x.id);
+    if (x.type === 'dfd.Process') openSet.add(x.opensView);
+    if (typeof x.id === 'string' && !at.has(x.id)) {
+      at.set(x.id, x); path.set(x.id, `nodes[${i}]`);
+      if (x.type === 'dfd.Process' && !byOpen.has(x.opensView)) byOpen.set(x.opensView, x);
+    }
+  });
+  DFD_ARR(model && model.edges).forEach(e => { if (DFD_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
+  const defLines = [...E.values()].filter(e => DFD_LINES.includes(e.type));
+  const defDeg = new Map(), defByRep = new Map();
+  for (const e of defLines) {
+    if (!nodeSet.has(e.from) || !nodeSet.has(e.to)) continue;
+    defDeg.set(e.from, (defDeg.get(e.from) || 0) + 1);
+    if (e.to !== e.from) defDeg.set(e.to, (defDeg.get(e.to) || 0) + 1);
+  }
+  defLines.forEach((e, idx) => {
+    if (!nodeSet.has(e.from) || !nodeSet.has(e.to)) return;
+    const rep = (defDeg.get(e.from) || 0) <= (defDeg.get(e.to) || 0) ? e.from : e.to;
+    let bucket = defByRep.get(rep);
+    if (!bucket) defByRep.set(rep, bucket = []);
+    bucket.push([idx, e]);
+  });
   DFD_ARR(model && model.views).forEach(v => { if (DFD_OBJ(v) && typeof v.id === 'string' && !views.has(v.id)) views.set(v.id, v); });
-  // the flows: the data flows, and a line of no family a dfd view lists, which it draws as a data flow (dfdFlow, audit 29)
-  const asFlow = new Set(); views.forEach(v => { if (v.diagram === 'dfd' && Array.isArray(v.edges)) dfdLines(model, v).forEach(e => { if (dfdFlow(e)) asFlow.add(e); }); });
-  const flows = typedLines(model, v => v.diagram === 'dfd').filter(([e]) => DFD_OBJ(e) && (e.type === 'dfd.DataFlow' || asFlow.has(e)));
+  const shownOf = v => { if (!DFD_OBJ(v)) return new Set(); let s = shownCache.get(v); if (!s) shownCache.set(v, s = new Set(DFD_ARR(v.nodeIds))); return s; };
   const ty = id => (at.get(id) || {}).type, proc = id => ty(id) === 'dfd.Process';
   const name = id => { const x = at.get(id); if (!x) return String(id); const k = dfdNum(x); return (k ? k + ' ' : '') + elName(x); };
   const q = id => `${(DFD_WORD[ty(id)] || 'element').toLowerCase()} "${name(id)}"`;
+  const parentOf = vid => byOpen.get(vid) || null; // the process a view is the level of
   // a level: the view a process opens, its parent view, and its own processes, those it shows and its parent view does not
-  const level = p => { const v = views.get((at.get(p) || {}).opensView), pv = v && views.get(v.parent), up = new Set(DFD_ARR(pv && pv.nodeIds));
-    return v ? { v, pv, up, kids: DFD_ARR(v.nodeIds).filter(id => proc(id) && id !== p && !up.has(id)) } : null; };
-  const parentOf = vid => [...at.values()].find(x => x.type === 'dfd.Process' && x.opensView === vid) || null; // the process a view is the level of
-  return { at, path, views, flows, ty, proc, name, q, level, parentOf };
+  const levelCache = new Map();
+  const level = p => {
+    if (levelCache.has(p)) return levelCache.get(p);
+    const v = views.get((at.get(p) || {}).opensView), pv = v && views.get(v.parent), up = shownOf(pv);
+    let kids = null;
+    const L = v ? { v, pv, up, shown: shownOf(v), get kids() { return (kids ||= DFD_ARR(v.nodeIds).filter(id => proc(id) && id !== p && !up.has(id))); } } : null;
+    levelCache.set(p, L);
+    return L;
+  };
+  const I = { at, path, views, E, defLines, defByRep, nodeSet, openSet, shownOf, ty, proc, name, q, level, parentOf };
+  // the flows: the data flows, and a line of no family a dfd view lists, which it draws as a data flow (dfdFlow, audit 29)
+  const asFlow = new Set(); views.forEach(v => { if (v.diagram === 'dfd' && Array.isArray(v.edges)) dfdLines(model, v, I).forEach(e => { if (dfdFlow(e)) asFlow.add(e); }); });
+  I.flows = typedLines(model, v => v.diagram === 'dfd').filter(([e]) => DFD_OBJ(e) && (e.type === 'dfd.DataFlow' || asFlow.has(e)));
+  return I;
 }
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two nodes it shows; on a
 // level (a view a process opens) with no list, not those with both ends on its parent view: they are the parent level's,
 // and reach the level only through its own processes (Yourdon and DeMarco's levelling)
-function dfdLines(model, view) {
+function dfdLines(model, view, I) {
+  const listed = Array.isArray(view.edges);
+  if (I) {
+    const shown = I.shownOf(view);
+    const lv = !listed && view.parent !== view.id && I.openSet.has(view.id);
+    const pv = lv && view.parent != null ? (typeof view.parent === 'string' ? I.views.get(view.parent) : DFD_ARR(model.views).find(v => DFD_OBJ(v) && v.id === view.parent)) : null;
+    const up = lv && pv ? I.shownOf(pv) : null;
+    if (listed) {
+      const seen = new Set(), out = [];
+      for (const x of view.edges) {
+        const e = typeof x === 'string' ? I.E.get(x) : x;
+        if (!DFD_OBJ(e) || seen.has(e) || typeof e.id !== 'string') continue;
+        seen.add(e);
+        if (shown.has(e.from) && shown.has(e.to) && I.nodeSet.has(e.from) && I.nodeSet.has(e.to)) out.push(e);
+      }
+      return out;
+    }
+    if (shown.size >= I.defLines.length) {
+      return I.defLines.filter(e => shown.has(e.from) && shown.has(e.to) && I.nodeSet.has(e.from) && I.nodeSet.has(e.to) && !(up && up.has(e.from) && up.has(e.to)));
+    }
+    const hits = [];
+    for (const id of shown) {
+      const bucket = I.defByRep.get(id);
+      if (!bucket) continue;
+      for (let j = 0; j < bucket.length; j++) {
+        const pair = bucket[j], e = pair[1];
+        if (shown.has(e.from) && shown.has(e.to) && !(up && up.has(e.from) && up.has(e.to))) hits.push(pair);
+      }
+    }
+    if (hits.length > 1) {
+      let ordered = true;
+      for (let j = 1; j < hits.length; j++) if (hits[j][0] < hits[j - 1][0]) { ordered = false; break; }
+      if (!ordered) hits.sort((a, b) => a[0] - b[0]);
+    }
+    return hits.map(h => h[1]);
+  }
   const E = new Map(); DFD_ARR(model.edges).forEach(e => { if (DFD_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
-  const shown = new Set(DFD_ARR(view.nodeIds)), listed = Array.isArray(view.edges), list = listed ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => DFD_LINES.includes(e.type));
+  const shown = new Set(DFD_ARR(view.nodeIds)), list = listed ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => DFD_LINES.includes(e.type));
   const lv = !listed && view.parent !== view.id && DFD_ARR(model.nodes).some(x => DFD_OBJ(x) && x.type === 'dfd.Process' && x.opensView === view.id);
   const up = new Set(lv ? DFD_ARR((DFD_ARR(model.views).find(v => DFD_OBJ(v) && v.id === view.parent) || {}).nodeIds) : []);
   // and only between nodes the model holds: a view's id that is no node draws nothing, so describe() reads nothing (audit 25)
   const at = new Set(DFD_ARR(model.nodes).filter(DFD_OBJ).map(x => x.id));
   return list.filter(e => DFD_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to) && at.has(e.from) && at.has(e.to) && !(up.has(e.from) && up.has(e.to)));
 }
+const dfdShown = (I, v) => [...new Set(DFD_ARR(v.nodeIds))].filter(id => I.at.has(id));
+function dfdFlowCounts(I, lines, view) {
+  const gone = goneIn(view, k => I.at.get(k)), allIn = new Map(), allOut = new Map(), liveIn = new Map(), liveOut = new Map();
+  const bump = (m, id) => m.set(id, (m.get(id) || 0) + 1);
+  for (const e of lines) {
+    if (!dfdFlow(e) || e.from === e.to) continue;
+    bump(allOut, e.from); bump(allIn, e.to);
+    if (liveLine(e, gone)) { bump(liveOut, e.from); bump(liveIn, e.to); }
+  }
+  return id => gone(id) ? [allIn.get(id) || 0, allOut.get(id) || 0] : [liveIn.get(id) || 0, liveOut.get(id) || 0];
+}
 // accessible names (A1): "Process 1 Take order, opens level 1 Take order, 2 flows in, 2 out"; a flow: "Data flow basket from Customer to 1 Take order"
 // view: the flows counted as the model after counts them on the diff page, not one diff() drew back removed nor one to or from
 // a card it drew back removed; a card itself removed counts what it had, the model before's (audit 56)
-function dfdNodeName(I, id, lines, view) {
+function dfdNodeName(I, id, countsOrLines, view) {
   const x = I.at.get(id); if (x.type === 'uml.Comment') return 'Comment: ' + elName(x);
-  const gone = goneIn(view, k => I.at.get(k)); if (!gone(id)) lines = lines.filter(e => liveLine(e, gone));
-  const ins = lines.filter(e => dfdFlow(e) && e.to === id && e.from !== id).length, outs = lines.filter(e => dfdFlow(e) && e.from === id && e.to !== id).length;
+  const counts = typeof countsOrLines === 'function' ? countsOrLines : dfdFlowCounts(I, countsOrLines, view), [ins, outs] = counts(id);
   const v = x.type === 'dfd.Process' && I.views.get(x.opensView);
   return `${dfdWord(x.type)} ${I.name(id)}${v ? `, opens level ${labelOr(v.title, v.id)}` : ''}, ${dfdPlural(ins, 'flow')} in, ${outs} out`;
 }
@@ -172,10 +249,10 @@ const dfdLegend = (I, ids, lines, skin) => [
 const dfdKeyword = t => (typeof t === 'string' && /^(?!dfd\.)[^.]+\.\w/.test(t) ? t.split('.').pop().replace(/^./, c => c.toLowerCase()) : 'element');
 const DFD_END = { __proto__: null, 'dfd.DataFlow': { from: 'none', to: 'arrow' }, 'uml.CommentLink': { from: 'none', to: 'none', dashed: true } };
 function dfdGeo({ model, view, pos, memo }) {
-  const I = dfdIndex(model), ids = DFD_ARR(view.nodeIds).filter((id, k, a) => I.at.has(id) && a.indexOf(id) === k), lines = dfdLines(model, view), skin = dfdSkin(view), P = id => (pos && Object.hasOwn(pos, id) ? pos[id] : [0, 0]);
+  const I = dfdIndex(model), ids = dfdShown(I, view), lines = dfdLines(model, view, I), counts = dfdFlowCounts(I, lines, view), skin = dfdSkin(view), P = id => (pos && Object.hasOwn(pos, id) ? pos[id] : [0, 0]);
   const nodes = ids.map(id => { const x = I.at.get(id), k = DFD_KIND[x.type];
     const d = { id, label: elName(x), type: x.type || 'dfd.Process', kind: 'file', ...(k ? { shape: `dfd-${k}-${skin}`, number: dfdNum(x) } : x.type === 'uml.Comment' ? { shape: 'note' } : { shape: 'classifier', stereotypes: [dfdKeyword(x.type)], compartments: [] }),
-      aria: dfdNodeName(I, id, lines, view), saysOpens: !!(x.type === 'dfd.Process' && I.views.get(x.opensView)), col: P(id)[0], row: P(id)[1] };
+      aria: dfdNodeName(I, id, counts, view), saysOpens: !!(x.type === 'dfd.Process' && I.views.get(x.opensView)), col: P(id)[0], row: P(id)[1] };
     return { ...d, ...SHAPE[d.shape].size(d) }; });
   const edges = lines.map(e => ({ id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, ...(DFD_HAS(e.label) ? { label: String(e.label), cut: 280 } : {}),
     end: dfdOther(e) ? { from: 'none', to: 'none' } : DFD_END[e.type] || DFD_END['dfd.DataFlow'], aria: dfdLineName(I, e), ...(DFD_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }));
@@ -195,31 +272,45 @@ const DFD_RULES = {
 };
 function dfdProblems(model) {
   const I = dfdIndex(model), out = [], say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const procs = [...I.at.values()].filter(x => x.type === 'dfd.Process');
-  I.flows.forEach(([e, path]) => { if (!I.at.has(e.from) || !I.at.has(e.to)) return;
+  const procs = [...I.at.values()].filter(x => x.type === 'dfd.Process'), hasIn = new Set(), hasOut = new Set();
+  I.flows.forEach(([e, path]) => {
+    if (e.from !== e.to) { hasOut.add(e.from); hasIn.add(e.to); }
+    if (!I.at.has(e.from) || !I.at.has(e.to)) return;
     if (!I.proc(e.from) && !I.proc(e.to)) say('warning', 'dfd-flow-process', path, [e.id, e.from, e.to], `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}: a flow has a process at one end at least`);
     else if (!DFD_HAS(e.label)) say('warning', 'dfd-flow-label', path, [e.id], `${e.id}, from ${I.q(e.from)} to ${I.q(e.to)}, has no label: a flow is named by the data it carries`); });
-  procs.forEach(p => { const has = w => I.flows.some(([e]) => e[w] === p.id && e[w === 'from' ? 'to' : 'from'] !== p.id), miss = ['in', 'out'].filter((k, i) => !has(i ? 'from' : 'to'));
+  procs.forEach(p => { const miss = [!hasIn.has(p.id) && 'in', !hasOut.has(p.id) && 'out'].filter(Boolean);
     if (miss.length) say('warning', 'dfd-process-io', I.path.get(p.id), [p.id], `${I.q(p.id)} has no flow ${miss.join(' and no flow ')}`); });
   // numbers: none used twice among processes, nor among stores; a level's processes under their parent's
-  for (const t of ['dfd.Process', 'dfd.DataStore']) { const by = new Map(); [...I.at.values()].filter(x => x.type === t && dfdNum(x)).forEach(x => by.set(dfdNum(x), [...(by.get(dfdNum(x)) || []), x.id]));
+  for (const t of ['dfd.Process', 'dfd.DataStore']) { const by = new Map();
+    I.at.forEach(x => { if (x.type === t) { const n = dfdNum(x); if (n) { let g = by.get(n); if (!g) by.set(n, g = []); g.push(x.id); } } });
     by.forEach((list, k) => { if (list.length > 1) say('warning', 'dfd-numbers', I.path.get(list[1]), list, `${list.length} ${t === 'dfd.Process' ? 'processes' : 'stores'} are numbered ${k}: ${list.map(id => JSON.stringify(elName(I.at.get(id)))).join(', ')}`); }); }
   procs.forEach(p => { const L = I.level(p.id), n = dfdNum(p); if (!L || L.v.diagram !== 'dfd' || !n || I.parentOf(L.v.id) !== p) return;
-    L.kids.filter(id => !new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.\\d+$`).test(dfdNum(I.at.get(id)))).forEach(id =>
+    const re = new RegExp(`^${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.\\d+$`);
+    L.kids.filter(id => !re.test(dfdNum(I.at.get(id)))).forEach(id =>
       say('warning', 'dfd-numbers', I.path.get(id), [id, p.id], `${I.q(id)}, on the level of ${I.q(p.id)}, is numbered ${dfdNum(I.at.get(id)) || 'nothing'}: its number is ${n}.1, ${n}.2, …`)); });
   // a level: a dfd view whose parent shows the process; then balanced (§6.4), each pair by label, far end and direction
+  const drawnCache = new Map(), drawn = v => { let d = drawnCache.get(v); if (!d) drawnCache.set(v, d = dfdLines(model, v, I).filter(dfdFlow)); return d; };
+  const key = (e, mine) => { const o = e.from === mine ? e.to : e.from; return [e.from === mine ? 'out' : 'in', o, String(e.label ?? '').trim()]; };
+  const outerMap = new Map(), outerOf = (pv, pid) => { let byP = outerMap.get(pv);
+    if (!byP) { byP = new Map(); outerMap.set(pv, byP);
+      for (const e of drawn(pv)) { if (e.from === e.to) continue;
+        for (const end of [e.from, e.to]) { let list = byP.get(end); if (!list) byP.set(end, list = []); list.push([e, key(e, end)]); } } }
+    return byP.get(pid) || []; };
   procs.filter(p => p.opensView != null).forEach(p => { const L = I.level(p.id), path = I.path.get(p.id);
     const first = L && I.parentOf(L.v.id), bad = !L ? `opens "${p.opensView}", which is no view` : L.v.diagram !== 'dfd' ? `opens "${L.v.id}", a ${L.v.diagram || 'map'} view, not a level`
       : L.v === L.pv ? `opens "${L.v.id}", whose parent view is itself` : !L.up.has(p.id) ? `opens "${L.v.id}", whose parent view ${L.pv ? `"${L.pv.id}" does not show it` : `is ${L.v.parent == null ? 'not given' : `"${L.v.parent}", which is no view`}`}`
-        : first !== p ? `opens "${L.v.id}", which ${I.q(first.id)} opens already: a level is one process's` : DFD_ARR(L.v.nodeIds).includes(p.id) ? `opens "${L.v.id}", which shows the process itself: its level shows its parts` : '';
+        : first !== p ? `opens "${L.v.id}", which ${I.q(first.id)} opens already: a level is one process's` : L.shown.has(p.id) ? `opens "${L.v.id}", which shows the process itself: its level shows its parts` : '';
     if (bad) return say('warning', 'dfd-level', path, [p.id, ...(first && first !== p ? [first.id] : [])], `${I.q(p.id)} ${bad}`);
     // the flows each view draws: the process's on its parent view; on the level, those across the edge of its own processes,
     // but to a store the parent view does not show (a local store)
-    const kids = new Set(L.kids), key = (e, mine) => { const o = e.from === mine ? e.to : e.from; return [e.from === mine ? 'out' : 'in', o, String(e.label ?? '').trim()]; };
-    const drawn = v => dfdLines(model, v).filter(dfdFlow);
-    const outer = drawn(L.pv).filter(e => (e.from === p.id) !== (e.to === p.id)).map(e => [e, key(e, p.id)]);
+    const kids = new Set(L.kids);
+    const outer = outerOf(L.pv, p.id);
     const inner = drawn(L.v).filter(e => { const o = kids.has(e.from) ? e.to : e.from; return kids.has(e.from) !== kids.has(e.to) && o !== p.id && (L.up.has(o) || I.ty(o) !== 'dfd.DataStore'); }).map(e => [e, key(e, kids.has(e.from) ? e.from : e.to)]);
-    const left = [...inner], miss = outer.filter(([, k]) => { const i = left.findIndex(([, j]) => j.join('\u0001') === k.join('\u0001')); if (i < 0) return true; left.splice(i, 1); return false; });
+    const buckets = new Map(), head = new Map(), used = new Uint8Array(inner.length);
+    inner.forEach(([, k], idx) => { const ks = k.join('\u0001'); let q = buckets.get(ks); if (!q) buckets.set(ks, q = []); q.push(idx); });
+    const miss = outer.filter(([, k]) => { const ks = k.join('\u0001'), q = buckets.get(ks), h = head.get(ks) || 0;
+      if (q && h < q.length) { used[q[h]] = 1; head.set(ks, h + 1); return false; } return true; });
+    const left = inner.filter((_, idx) => !used[idx]);
     if (!miss.length && !left.length) return;
     const said = ([e, [dir, o, l]]) => `"${l}" ${dir === 'in' ? 'in from' : 'out to'} ${I.q(o)} (${e.id})`, lv = `level "${labelOr(L.v.title, L.v.id)}"`;
     // a warning, not an error (the maintainer's decision of 16 Nov 2026): a level out of balance is a modelling issue, and
@@ -235,9 +326,9 @@ function dfdProblems(model) {
 /* ---- describe(): the view in sentences, each element by its accessible name in reading order, then each line ---- */
 function dfdDescribe(model, viewId) {
   const v = DFD_ARR(model && model.views).find(x => DFD_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const I = dfdIndex(model), ids = DFD_ARR(v.nodeIds).filter((id, k, a) => I.at.has(id) && a.indexOf(id) === k), lines = dfdLines(model, v), by = new Map(lines.map(e => [e.id, e])), up = I.parentOf(v.id);
+  const I = dfdIndex(model), ids = dfdShown(I, v), lines = dfdLines(model, v, I), counts = dfdFlowCounts(I, lines, v), by = new Map(lines.map(e => [e.id, e])), up = I.parentOf(v.id);
   return [`${labelOr(v.title, v.id)}: a data flow diagram${up ? `, the level of ${I.q(up.id)},` : ''} of ${dfdPlural(ids.length, 'element')} and ${dfdPlural(lines.length, 'line')}.`,
-    ...dfdOrder(I, ids, lines).map(id => (by.has(id) ? dfdLineName(I, by.get(id)) : dfdNodeName(I, id, lines, v)) + '.')].join('\n');
+    ...dfdOrder(I, ids, lines).map(id => (by.has(id) ? dfdLineName(I, by.get(id)) : dfdNodeName(I, id, counts, v)) + '.')].join('\n');
 }
 
 /* ---- editing (§6.1, §7.3) ---- */
