@@ -529,3 +529,13 @@ test('audit 64: module-api.md\'s section after 0.45.0 names round 63\'s changes 
     ['the PDF Members rows (audit 64)', /PDF's Members column prints an operation as its box draws it/], ['the BPMN said-once line (audit 64)', /moves to the next element read with that attribute/]])
     assert.match(after, re, what);
 });
+
+// audit 82 finding 35: Accessibility section in docs/module-api.md must reflect keyboard-reachable chips when listening for click
+test('audit 82: module-api.md Accessibility section does not claim chips are pointer-only', () => {
+  const doc = readFileSync(new URL('../docs/module-api.md', import.meta.url), 'utf8');
+  const from = doc.indexOf('\n## Accessibility (added after step 6)'), end = doc.indexOf('\n## State', from);
+  assert.ok(from > 0 && end > from, 'Accessibility section present');
+  const sec = doc.slice(from, end);
+  assert.doesNotMatch(sec, /and so are chips/);
+  assert.match(sec, /chips/);
+});

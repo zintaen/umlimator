@@ -206,6 +206,19 @@ test('the host pages fetch only models and traces the site serves', () => {
   assert.deepEqual(bad, []);
 });
 
+// audit 82 finding 36: fallback <img> stills in examples/*.html must also exist in the repository checkout for local HTTP serving
+test('audit 82: every local image referenced by an example HTML page exists in examples/', () => {
+  const missing = [];
+  for (const f of readdirSync(new URL('examples/', root)).filter(f => f.endsWith('.html') && !f.startsWith('.'))) {
+    const s = read(`examples/${f}`);
+    for (const [, p] of s.matchAll(/<img\b[^>]*\bsrc=['"]([^'"]+)['"]/g)) {
+      if (/^[a-z]+:/i.test(p) || p.startsWith('/')) continue;
+      if (!existsSync(new URL(`examples/${p}`, root))) missing.push(`${f}: ${p}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 // the models that left the gallery on 19 Nov 2026 (the maintainer's decision) were deleted in step 4 of the one-model
 // plan; the gallery, the docs and the README link none of them, nor the old test model, which left examples/ for
 // tests/fixtures/ (20 Nov 2026)

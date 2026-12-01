@@ -471,6 +471,20 @@ try {
     check('the details panel\'s Open button says the count the opened view\'s pill says (audit 39: 3 nodes against 9; the card\'s stack count: tests/aids.test.mjs)',
       parseInt(pill) > S.views[0].nodeIds.length && button === pill + ' · Enter', { button, pill });
     pg.destroy(); pg = null; }
+  { /* ---------- audit 82 findings 0 & 30: options.docs rejects tab/newline/control-obfuscated script/data/vbscript URLs ---------- */
+    for (const bad of ['java\tscript:void(0)', 'java\nscript:void(0)', 'java\rscript:void(0)', '\x01javascript:void(0)', 'data\t:text/html,hi', 'vb\tscript:void(0)']) {
+      box.innerHTML = ''; pg = mountPage(box, M, { instant: true, docs: bad });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator'));
+      check(`audit 82: options.docs rejects ${JSON.stringify(bad)}`, !$('m-docs'), $('m-docs') && $('m-docs').getAttribute('href'));
+      pg.destroy(); pg = null;
+    }
+    for (const [given, want] of [['../types/uml-class.html', '../types/uml-class.html'], ['  https://example.com/docs  ', 'https://example.com/docs']]) {
+      box.innerHTML = ''; pg = mountPage(box, M, { instant: true, docs: given });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator'));
+      check(`audit 82: options.docs keeps ${given.trim()}`, $('m-docs')?.getAttribute('href') === want, $('m-docs')?.getAttribute('href'));
+      pg.destroy(); pg = null;
+    }
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

@@ -113,13 +113,15 @@ export function render(container, model, options = {}) {
   const copyRef = r => r && { ...r, ...(Array.isArray(r.ids) ? { ids: [...r.ids] } : {}) }; // a host gets copies: the map's Refs stay its own
   const picked = () => sel ? [...more, sel].map(copyRef) : []; // every selected thing, the latest last (more: the others' refs)
   const say = t => { const l = root.querySelector('.um-live'); if (l) l.textContent = t; };
-  const nodeG = id => [...svg.querySelectorAll('.node')].find(x => x.dataset.id === id), ringOf = id => [...svg.querySelectorAll('.node-key')].find(x => x.dataset.node === id); // no CSS.escape: jsdom has none
+  const nodeG = (id, s = svg) => [...s.querySelectorAll('.node')].find(x => x.dataset.id === id),
+    famG = (id, s = svg) => [...s.querySelectorAll('.family')].find(x => x.dataset.family === id),
+    ringOf = id => [...svg.querySelectorAll('.node-key')].find(x => x.dataset.node === id); // no CSS.escape: jsdom has none
   const nameOf = id => ctx.nodeIn(id, cur).label || ((geo.families || []).find(f => f.id === id) || {}).label || id;
   let said = '[]'; // the selection last reported: a select event means it changed, or a click asked again (again)
   const emitSel = (again = false) => {
     const now = JSON.stringify(picked()); if (now === said && !again) return; said = now;
     say(!sel ? 'Nothing selected' : (sel.type === 'node' ? (geo.byId[sel.id] || (geo.families || []).find(f => f.id === sel.id) || {}).aria || nameOf(sel.id) : sel.type === 'edge' ? (e => e ? e.aria || `Line from ${nameOf(e.from)} to ${nameOf(e.to)}` : 'Line')(geo.edges[edgeIndex(sel)])
-      : `Box ${[...svg.querySelectorAll(`.family[data-family="${CSS.escape(sel.id)}"] .family-title`)].map(t => t.textContent).join(' ') || sel.id}`) + (more.length ? `, ${more.length + 1} ${picked().every(r => r.type === 'node') ? 'cards ' : ''}selected` : ', selected'));
+      : `Box ${[...svg.querySelectorAll('.family')].filter(x => x.dataset.family === sel.id).flatMap(f => [...f.querySelectorAll('.family-title')]).map(t => t.textContent).join(' ') || sel.id}`) + (more.length ? `, ${more.length + 1} ${picked().every(r => r.type === 'node') ? 'cards ' : ''}selected` : ', selected'));
     emit('select', { target: copyRef(sel), targets: picked() });
   };
   const edgeRef = e => ({ type: 'edge', ids: edgeRefIds(e), view: cur });
@@ -166,8 +168,16 @@ export function render(container, model, options = {}) {
   }
   // at fit the cards keep off the pieces over the map (#99): the views list's button, the hint line, and the legend, which
   // the map leaves room for above it or to its right, whichever leaves the map larger
-  const lg = q('.m-legend'), fitIn = () => { const I = { t: q('.um-navbtn') ? 54 : 16, r: 16, b: tell ? 40 : 16, l: 16 + (tx ? tx.width() : 0) }; // a typed view's panels, left
-    return lg && !lg.hidden ? [{ ...I, b: 48 + lg.offsetHeight }, { ...I, l: 24 + lg.offsetWidth }] : I; };
+  const lg = q('.m-legend'), fitIn = () => {
+    let t = q('.um-navbtn') ? 54 : 16, l = 16;
+    const edEl = q('.um-editor');
+    if (edEl) {
+      const S = stage.getBoundingClientRect(), E = edEl.getBoundingClientRect();
+      if (E.width && E.height && E.width > S.width * 0.6) t = Math.max(t, Math.ceil(E.bottom - S.top + 8));
+      else l += E.width ? Math.ceil(E.right - S.left + 8) : (tx ? tx.width() : 0);
+    }
+    const I = { t, r: 16, b: tell ? 40 : 16, l }; // a typed view's panels, left or docked across top
+    return lg && !lg.hidden && lg.offsetHeight ? [{ ...I, b: 48 + lg.offsetHeight }, { ...I, l: Math.max(I.l, 24 + lg.offsetWidth) }] : I; };
 
   /* at fit, the zoom controls and the minimap keep off the cards (#50): when a card would sit under one of them, the fit
      also tries room for them at the bottom and at the right, and keeps whichever leaves the map larger */
@@ -274,7 +284,7 @@ export function render(container, model, options = {}) {
       svg.querySelectorAll('.node').forEach(g => { g.classList.toggle('sel', ns.includes(g.dataset.id)); g.classList.toggle('nb', g.dataset.id === e.from || g.dataset.id === e.to); }); // a card selected before the line stays selected
       stage.classList.add('focusing');
     } else if (sel.type === 'container') {
-      const f = svg.querySelector(`.family[data-family="${CSS.escape(sel.id)}"]`); if (f) f.classList.add('sel');
+      const f = famG(sel.id); if (f) f.classList.add('sel');
     }
     li.forEach(i => svg.querySelectorAll(`.edge-g[data-i="${i}"], .e-lab[data-i="${i}"]`).forEach(g => g.classList.add('hot'))); // the lines selected
   }
@@ -424,7 +434,7 @@ export function render(container, model, options = {}) {
       const n0 = f ? geo.nodes.filter(inside).sort((a, b) => a.x - b.x || a.y - b.y)[0] : null; focusMap(n0 ? nodeRef(n0.id) : sel); } // keys go on inside, or on the card
     return true;
   }
-  function flash(nid) { const g = svg.querySelector(`.node[data-id="${CSS.escape(nid)}"]`); if (!g) return; g.classList.add('flash'); later(() => g.classList.remove('flash'), 1400); }
+  function flash(nid) { const g = nodeG(nid); if (!g) return; g.classList.add('flash'); later(() => g.classList.remove('flash'), 1400); }
   function setFlow(on, save = true) { // save: the page keeps it as the reader's choice
     stage.classList.toggle('flowing', on);
     const b = q('[data-z="flow"]'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
@@ -644,7 +654,7 @@ export function render(container, model, options = {}) {
     drag.ghost.setAttribute('transform', `translate(${dx} ${dy})`);
     const n = geo.byId[drag.id], into = boxAt(n.x + n.w / 2 + dx, n.y + n.h / 2 + dy);
     svg.querySelectorAll('.family.um-target').forEach(f => f.classList.remove('um-target'));
-    if (into) { const f = svg.querySelector(`.family[data-family="${CSS.escape(into.id)}"]`); if (f) f.classList.add('um-target'); }
+    if (into) { const f = famG(into.id); if (f) f.classList.add('um-target'); }
   });
   const endGesture = e => {
     if (conn || drag) touch(); // the gesture ends
@@ -827,7 +837,8 @@ export function render(container, model, options = {}) {
     const T = 600, moves = [], key = e => edgeRefIds(e).join(' ') || e.from + '>' + e.to, all = (s, q) => [...s.querySelectorAll(q)];
     const was = new Map(oldGeo.nodes.map(n => [n.id, n])), now = new Set(geo.nodes.map(n => n.id));
     const lines = new Map(oldGeo.edges.map((e, i) => [key(e), [e, i]])), kept = new Set(geo.edges.map(key));
-    geo.nodes.forEach(n => { const g = svg.querySelector(`.node[data-id="${CSS.escape(n.id)}"]`), o = was.get(n.id); if (!g) return;
+    const nodesNow = new Map([...svg.querySelectorAll('.node')].map(g => [g.dataset.id, g]));
+    geo.nodes.forEach(n => { const g = nodesNow.get(n.id), o = was.get(n.id); if (!g) return;
       if (!o) moves.push([g, 'opacity', '0', 0]);
       else if (o.x !== n.x || o.y !== n.y) moves.push([g, 'transform', `translate(${o.x - n.x}px, ${o.y - n.y}px)`, 0]); });
     geo.edges.forEach((e, i) => { const o = lines.get(key(e)); if (o && canon(o[0].pts) === canon(e.pts)) return;
@@ -837,7 +848,7 @@ export function render(container, model, options = {}) {
     const leave = x => { const c = x.cloneNode(true);
       [c, ...c.querySelectorAll('*')].forEach(y => { ['tabindex', 'role', 'data-id', 'data-i', 'data-from', 'data-to', 'data-o', 'data-t', 'data-chip', 'data-badge', 'data-edges'].forEach(a => y.removeAttribute(a)); y.classList.remove('node', 'edge-g', 'e-lab', 'sel', 'hot', 'hov', 'key-on'); }); // a port's data-edges named lines the new picture may lack
       gone.appendChild(c); };
-    oldGeo.nodes.forEach(n => { if (!now.has(n.id)) all(oldSvg, `.node[data-id="${CSS.escape(n.id)}"]`).forEach(leave); });
+    all(oldSvg, '.node').forEach(g => { if (was.has(g.dataset.id) && !now.has(g.dataset.id)) leave(g); });
     lines.forEach(([, i], k) => { if (!kept.has(k)) all(oldSvg, `.edge-g[data-i="${i}"], .e-lab[data-i="${i}"]`).forEach(leave); });
     if (!moves.length && !gone.childNodes.length) return;
     svg.appendChild(gone);

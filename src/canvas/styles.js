@@ -14,7 +14,7 @@ const STYLES = `
   body.noscroll { overflow: hidden; }
   .cam-hint { position: absolute; left: 10px; bottom: 8px; font: 500 11px var(--um-mono); color: var(--um-dim); pointer-events: none; opacity: 0; transition: opacity .2s; }
   .canvas:hover .cam-hint { opacity: 1; }
-  .ctl { position: absolute; right: 10px; bottom: 10px; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 11px; background: var(--um-chrome); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); backdrop-filter: blur(10px); z-index: 4; }
+  .ctl { position: absolute; right: 10px; bottom: 10px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px; padding: 3px; border-radius: 11px; max-width: calc(100% - 20px); box-sizing: border-box; background: var(--um-chrome); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); backdrop-filter: blur(10px); z-index: 4; }
   .ctl button { min-width: 30px; height: 28px; border: 0; background: none; color: var(--um-text); font: 600 13px var(--um-mono); border-radius: 8px; cursor: pointer; padding: 0 7px; }
   .ctl button:hover:not(:disabled) { background: var(--um-panel-2); color: var(--um-cyan); }
   .ctl button:disabled { opacity: .35; cursor: default; }
@@ -166,17 +166,17 @@ const STYLES = `
   :host svg .n-sub, :host svg .verb-tx { font-family: var(--um-sans); }
   :host svg .n-label { font-weight: 650; letter-spacing: 0; }
   .stage.paused svg, .stage.paused svg * { animation-play-state: paused !important; }
-  :host { font: 15px/1.6 var(--um-sans); color: var(--um-text); -webkit-font-smoothing: antialiased; }
-  .stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; outline: none; background: var(--um-stage-bg); }
+  :host { container-type: inline-size; font: 15px/1.6 var(--um-sans); color: var(--um-text); -webkit-font-smoothing: antialiased; }
+  .stage { container-type: inline-size; position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: grab; outline: none; background: var(--um-stage-bg); }
   .stage svg.map-svg { position: absolute; inset: 0; display: block; transition: opacity .13s ease; }
   .stage.fading svg.map-svg { opacity: 0; }
   /* controls + minimap, bottom right */
-  .mctl { position: absolute; right: 16px; bottom: 40px; z-index: 3; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .mctl { position: absolute; right: 16px; bottom: 40px; z-index: 4; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; max-width: calc(100% - 32px); }
   .minimap { width: 200px; height: 112px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); overflow: hidden; cursor: crosshair; padding: 6px; transition: opacity .2s; }
   .minimap.all { opacity: .6; } .minimap:hover { opacity: 1; }
   .minimap svg { width: 100%; height: 100%; display: block; }
   .minimap .vp { fill: color-mix(in srgb, var(--um-accent) 10%, transparent); stroke: var(--um-accent); }
-  .mctl .ctl { position: static; border-radius: 12px; padding: 4px; background: var(--um-panel); border-color: var(--um-border-2); }
+  .mctl .ctl { position: static; border-radius: 12px; padding: 4px; background: var(--um-panel); border-color: var(--um-border-2); max-width: 100%; }
   .mctl .ctl button.on { color: var(--um-accent); background: color-mix(in srgb, var(--um-accent) 14%, transparent); }
   .mctl .ctl button:hover:not(:disabled) { color: var(--um-accent); }
   .empty-view { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); text-align: center; width: min(380px, 86%); z-index: 2; }
@@ -205,7 +205,7 @@ const STYLES = `
   svg .um-link { fill: none; stroke: var(--um-accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
   /* a typed view's editing (1.7): the panels over the map's left side, the relationship picker, a line's other end */
   svg .node.um-target .n-mask { stroke: var(--um-accent); stroke-width: 2.5; stroke-dasharray: 6 4; }
-  .um-editor { position: absolute; left: 8px; top: 8px; bottom: 8px; width: 236px; overflow: auto; z-index: 5; box-sizing: border-box; padding: 2px 10px 10px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); font: 12px/1.45 var(--um-sans); color: var(--um-text); }
+  .um-editor { position: absolute; left: 8px; top: 8px; bottom: auto; max-height: calc(100% - 16px); width: 236px; overflow: auto; z-index: 5; box-sizing: border-box; padding: 2px 10px 10px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); font: 12px/1.45 var(--um-sans); color: var(--um-text); }
   .um-editor h3 { margin: 10px 0 4px; font: 700 10px var(--um-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--um-muted); }
   .um-editor ul { list-style: none; margin: 0; padding: 0; } .um-editor li, .um-editor .um-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 3px 0; }
   .um-editor li > :first-child { flex: 1; min-width: 0; text-align: left; } .um-editor small { color: var(--um-muted); }
@@ -217,7 +217,13 @@ const STYLES = `
   .um-editor .um-err { border-color: color-mix(in srgb, var(--um-rose) 60%, var(--um-border-2)); } .um-editor .um-warn { border-color: color-mix(in srgb, var(--um-amber) 60%, var(--um-border-2)); }
   .um-editor .um-note, .um-editor dd { margin: 2px 0; color: var(--um-muted); } .um-editor dl { margin: 4px 0; } .um-editor dt { font-weight: 600; }
   .um-pick { position: absolute; z-index: 6; display: grid; gap: 2px; padding: 4px; border-radius: 8px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); font: 12px var(--um-sans); }
-  @media (max-width: 820px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; } }
+  @media (max-width: 820px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; max-width: calc(100% - 24px); } }
+  @container (max-width: 460px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; max-width: calc(100% - 24px); } }
+  @container (max-width: 420px) { .ctl { gap: 1px; padding: 3px; } .ctl button { min-width: 26px; padding: 0 5px; font-size: 12px; } .ctl .pct { min-width: 44px; } .ctl [data-z="speed"] { min-width: 36px; } .ctl .sep { margin: 0 1px; } .ctl .depth { padding: 0 5px; font-size: 9.5px; letter-spacing: .08em; } }
+  @container (max-width: 330px) { .ctl .sep { display: none; } .um-story { bottom: 90px; } }
+  @container (max-width: 660px) { .um-editor { left: 8px; right: 8px; top: 8px; bottom: auto; width: auto; max-height: min(38%, calc(100% - 104px)); padding: 2px 10px 8px; } .um-editor h3 { margin: 7px 0 3px; } .um-stage .m-legend, .um-stage .hint:not(.msg) { display: none; } }
+  @container (min-width: 661px) and (max-width: 960px) { .m-legend { max-width: calc(100% - 390px); grid-template-columns: repeat(2, minmax(0, auto)); } .m-legend .lgi { min-width: 0; white-space: normal; } }
+  @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 208px)); } } }
   /* marks (#63): a ring around a card, a glow under a line, tabs and labels over the map; a layer that dims (um-lit)
      sets how lit each thing is, in place of the selection's dimming */
   svg .um-ring { fill: none; stroke-width: 2.5; opacity: .9; } svg .um-glow { fill: none; stroke-width: calc(8px + 1.8px * (var(--um-ew, 1) - 1)); stroke-linecap: round; stroke-linejoin: round; opacity: .4; }
@@ -366,7 +372,7 @@ const STYLES = `
   .um-frame { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / 0 minmax(0, 1fr); transition: grid-template-columns .22s ease; }
   .um-frame.tree-open { grid-template-columns: min(var(--browser-width, 224px), 38%) minmax(0, 1fr); }
   .um-main { grid-area: 1 / 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .um-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+  .um-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; container-type: inline-size; }
   .um-frame > .outline { grid-area: 1 / 1; }
   .um-navbtn { grid-area: 1 / 2; align-self: start; justify-self: start; margin: 14px 16px; z-index: 4; }
   .um-stage:has(.um-story) > .m-legend { display: none; }

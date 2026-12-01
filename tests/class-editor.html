@@ -48,6 +48,29 @@ try {
   const li = ed.querySelector('#log li');
   check('examples/edit.html: a typed label is logged as text, its markup neither parsed nor run', !!li && li.textContent.includes(JSON.stringify(label).slice(1, -1))
     && !li.querySelector('img, v2') && ew.pwned === undefined, [li && li.innerHTML, ew.pwned]);
+  // audit 82 findings 31 & 32: phone & narrow layouts on both host pages (keep .ctl inside .stage and .um-editor clear of .ctl)
+  const settle = () => new Promise(r => setTimeout(r, 80));
+  const ctlFit = (doc) => {
+    const sr = doc.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const btns = [...sr.querySelectorAll('.ctl button')].filter(b => b.offsetWidth > 0 && b.offsetHeight > 0);
+    const outBtns = btns.filter(b => { const r = b.getBoundingClientRect(); return r.left < sR.left - 1 || r.right > sR.right + 1 || r.top < sR.top - 1 || r.bottom > sR.bottom + 1; }).map(b => b.dataset.z);
+    const edBox = sr.querySelector('.um-editor'), cBox = sr.querySelector('.ctl');
+    const overlap = (a, b) => a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const eR = edBox?.getBoundingClientRect(), cR = cBox?.getBoundingClientRect(), mR = sr.querySelector('.minimap')?.getBoundingClientRect();
+    const hitBad = btns.filter(b => { const r = b.getBoundingClientRect(), h = sr.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !h || !cBox.contains(h); }).map(b => b.dataset.z);
+    return { mapW: Math.round(doc.getElementById('map').getBoundingClientRect().width), mapH: Math.round(doc.getElementById('map').getBoundingClientRect().height),
+      outBtns, edCtlOverlap: overlap(eR, cR), edMiniOverlap: overlap(eR, mR), hitBad };
+  };
+  for (const [vw, vh] of [[375, 812], [360, 640]]) {
+    g.style.width = vw + 'px'; g.style.height = vh + 'px'; await settle();
+    const r = ctlFit(ed);
+    check(`audit 82: editing host page at ${vw}x${vh} keeps full map width and all controls inside stage`, r.mapW >= vw - 2 && r.mapH >= 300 && !r.outBtns.length, r);
+  }
+  for (const [vw, vh] of [[375, 812], [360, 640], [900, 800], [1100, 800]]) {
+    f.style.width = vw + 'px'; f.style.height = vh + 'px'; await settle();
+    const r = ctlFit(d);
+    check(`audit 82: class-editor host page at ${vw}x${vh} keeps controls inside stage and .um-editor clear of controls`, !r.outBtns.length && !r.edCtlOverlap && !r.edMiniOverlap && !r.hitBad.length, r);
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

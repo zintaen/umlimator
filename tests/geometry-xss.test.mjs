@@ -179,3 +179,164 @@ test('audit 80: validate() says nothing of a w or h over CARD_MAX that only a hu
   assert.deepEqual(said(mk({ w: big, h: big }, {}, [{ id: 'p', title: 'Plain', nodeIds: ['a', 'b'] }])), ['nodes[1].w', 'nodes[1].h']);
   assert.deepEqual(said(mk({}, {}, [{ id: 'p', title: 'Plain', nodeIds: ['a', 'b'], nodeOverrides: { a: { w: big, h: big } } }])), ['views[1].nodeOverrides.a.w', 'views[1].nodeOverrides.a.h']);
 });
+
+// minimal DOM shim for Node tests driving render() and mountPage() without globalThis.CSS (jsdom < 30 / test DOMs)
+function withDomShim(fn) {
+  const saved = Object.fromEntries(['CSS', 'CSSStyleSheet', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'location', 'history', 'localStorage', 'matchMedia', 'innerWidth', 'addEventListener', 'removeEventListener']
+    .map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const listeners = (m => ({
+    addEventListener(t, cb, o) { const c = typeof o === 'boolean' ? o : !!(o && o.capture); (m[t] ||= []).push({ cb, c }); },
+    removeEventListener(t, cb, o) { const c = typeof o === 'boolean' ? o : !!(o && o.capture); m[t] = (m[t] || []).filter(x => x.cb !== cb || x.c !== c); },
+    dispatchEvent(e) { e.target ||= this; e.composedPath ||= () => [this]; for (const x of [...(m[e.type] || [])]) x.cb.call(this, e); return !e.defaultPrevented; },
+  }));
+  const doc = { body: null, documentElement: null, title: '', activeElement: null, defaultView: globalThis,
+    createElement: t => new Elem(t), createElementNS: (ns, t) => new Elem(t, ns),
+    getElementById: id => doc.body.querySelector('#' + id), ...listeners({}) };
+  const VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'i', 'use']);
+  const parseHTML = h => {
+    const root = new Elem('div'), st = [root];
+    const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    for (const m of String(h).matchAll(/<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>/g)) {
+      if (m[0].startsWith('</')) { if (st.length > 1) st.pop(); continue; }
+      const el = new Elem(m[1]);
+      for (const a of m[2].matchAll(/([A-Za-z0-9:-]+)\s*=\s*"([^"]*)"/g)) el.setAttribute(a[1], unesc(a[2]));
+      st[st.length - 1].appendChild(el);
+      if (!m[3] && !VOID.has(m[1].toLowerCase())) st.push(el);
+    }
+    return root.children;
+  };
+  class ClassList { constructor() { this.s = new Set(); } add(...xs) { xs.forEach(x => this.s.add(x)); } remove(...xs) { xs.forEach(x => this.s.delete(x)); }
+    toggle(x, f) { const on = f !== undefined ? !!f : !this.s.has(x); on ? this.s.add(x) : this.s.delete(x); return on; } contains(x) { return this.s.has(x); } }
+  class Elem {
+    constructor(t, ns = null) {
+      this.tagName = String(t).toUpperCase(); this.namespaceURI = ns; this.ownerDocument = doc; this.attrs = new Map();
+      this.children = []; this.parentNode = null; this.classList = new ClassList(); this.dataset = {}; this.shadowRoot = null;
+      this._text = ''; this._html = ''; this.clientWidth = 800; this.clientHeight = 600; this.offsetLeft = 0; this.offsetWidth = 100; this.offsetHeight = 30;
+      this.style = { cssText: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '' };
+      Object.assign(this, listeners({}));
+    }
+    getContext() { return null; }
+    attachShadow() { const s = new Elem('#shadow'); s.host = this; s.activeElement = null; return (this.shadowRoot = s); }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.classList.s = new Set(String(v).split(/\s+/).filter(Boolean));
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    get attributes() { return [...this.attrs.entries()].map(([name, value]) => ({ name, value })); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') || ''; }
+    set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+    set innerHTML(h) { this._html = String(h); this.children = []; parseHTML(h).forEach(c => this.appendChild(c)); }
+    get innerHTML() { return this._html; }
+    get firstChild() { return this.children[0] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    get childNodes() { return this.children; }
+    append(...xs) { xs.forEach(x => this.appendChild(x)); }
+    appendChild(c) { if (c && typeof c !== 'string') { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); } return c; }
+    insertBefore(c, ref) { if (!ref) return this.appendChild(c); const i = this.children.indexOf(ref); c.parentNode = this; this.children.splice(i < 0 ? 0 : i, 0, c); return c; }
+    insertAdjacentHTML(pos, h) {
+      const kids = parseHTML(h);
+      if (pos === 'afterbegin') { kids.forEach(c => { c.parentNode = this; }); this.children.unshift(...kids); }
+      else if (pos === 'beforeend') kids.forEach(c => this.appendChild(c));
+      else if (pos === 'afterend' && this.parentNode) { const i = this.parentNode.children.indexOf(this); kids.forEach(c => { c.parentNode = this.parentNode; }); this.parentNode.children.splice(i + 1, 0, ...kids); }
+    }
+    remove() { if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
+    replaceChildren(...xs) { this.children = []; xs.forEach(x => this.appendChild(x)); }
+    after() {}
+    closest(sel) { for (let p = this; p; p = p.parentNode) if (p.matches && p.matches(sel)) return p; return null; }
+    contains(el) { return el === this || this.children.some(c => c.contains?.(el)); }
+    getRootNode() { let p = this; while (p.parentNode) p = p.parentNode; return p; }
+    cloneNode(deep) { const c = new Elem(this.tagName, this.namespaceURI); for (const [k, v] of this.attrs) c.setAttribute(k, v); if (deep) this.children.forEach(k => c.appendChild(k.cloneNode(true))); return c; }
+    focus() { const r = this.getRootNode(); r.activeElement = this; }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 }; }
+    getBBox() { return { x: 0, y: 0, width: 100, height: 40 }; }
+    matches(sel) {
+      return sel.split(',').some(p => {
+        p = p.trim(); if (!p || p.includes('CSS.escape')) return false;
+        const cls = [...p.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+        const attrs = [...p.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+        const tag = p.match(/^[A-Za-z][A-Za-z0-9-]*/)?.[0], id = p.match(/#([A-Za-z0-9_-]+)/)?.[1];
+        return (!tag || this.tagName === tag.toUpperCase()) && (!id || this.id === id)
+          && cls.every(c => this.classList.contains(c)) && attrs.every(([, k, v]) => v !== undefined ? this.getAttribute(k) === v : this.attrs.has(k));
+      });
+    }
+    querySelectorAll(sel) {
+      const part = sel.split(',').map(p => p.trim()).join(','), out = [];
+      const walk = n => { for (const c of n.children) { if (c.matches(part)) out.push(c); walk(c); } };
+      walk(this); return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  doc.body = new Elem('body'); doc.documentElement = new Elem('html');
+  Object.assign(globalThis, {
+    CSS: undefined, CSSStyleSheet: class { replaceSync() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    document: doc, window: globalThis, HTMLElement: Elem, getComputedStyle: () => ({ backgroundColor: '#fff', fontFamily: 'sans-serif', getPropertyValue: () => '' }),
+    location: { href: 'http://localhost/', search: '', hash: '', pathname: '/' }, history: { replaceState() {}, pushState() {} },
+    localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1440,
+    addEventListener() {}, removeEventListener() {},
+  });
+  return Promise.resolve(fn(doc)).finally(() => {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  });
+}
+
+// audit 82 finding 1: render() must not call global CSS.escape() (absent in jsdom / test DOMs)
+test('audit 82: render() select(container), update() ease, setView() flash and drag highlight work without CSS.escape', async () => {
+  const { render } = await import('../lib/umlimator-all.js');
+  await withDomShim(async (doc) => {
+    const boxId = 'box"1[a]', nodeId = 'n"a\\b';
+    const m1 = { schemaVersion: 2, nodes: [{ id: nodeId, label: 'A', opensView: 'child' }, { id: 'c', label: 'C' }],
+      views: [{ id: 'v', nodeIds: [nodeId], containers: [{ id: boxId, label: 'Box', nodeIds: [nodeId] }] }, { id: 'child', parent: 'v', nodeIds: ['c'] }] };
+    const m2 = { schemaVersion: 2, nodes: [{ id: nodeId, label: 'A', opensView: 'child' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+      views: [{ id: 'v', nodeIds: [nodeId, 'b'], containers: [{ id: boxId, label: 'Box', nodeIds: [nodeId] }] }, { id: 'child', parent: 'v', nodeIds: ['c'] }] };
+    const m3 = { schemaVersion: 2, nodes: [{ id: 'b', label: 'B' }], views: [{ id: 'v', nodeIds: ['b'] }] };
+    const host = doc.createElement('div'); doc.body.appendChild(host);
+    const h = render(host, m1, { view: 'v', editable: true });
+    const sr = host.firstElementChild.shadowRoot, stage = sr.querySelector('.stage');
+    h.select({ type: 'container', id: boxId, view: 'v' });
+    assert.deepEqual(h.selection, { type: 'container', id: boxId, view: 'v' });
+    assert.ok(sr.querySelector('.family').classList.contains('sel'));
+    // easeIn() adds and removes nodes across SVG swaps
+    globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    assert.doesNotThrow(() => h.update(m2));
+    assert.doesNotThrow(() => h.update(m3));
+    // setView() into child and back out triggers flash(back.id)
+    globalThis.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
+    h.update(m1);
+    assert.equal(await h.setView('child'), true);
+    assert.equal(await h.setView('v'), true);
+    assert.ok(sr.querySelector('.node').classList.contains('flash'));
+    // pointermove drag over container highlights .um-target without CSS.escape
+    const node = sr.querySelector('.node'), fam = sr.querySelector('.family');
+    stage.dispatchEvent({ type: 'pointerdown', button: 0, altKey: false, pointerId: 1, clientX: 400, clientY: 300, target: node, preventDefault() {} });
+    stage.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 412, clientY: 300, target: stage });
+    assert.ok(fam.classList.contains('um-target'));
+    h.destroy();
+  });
+});
+
+// audit 82 findings 0 & 30: mountPage() options.docs rejects script/data URIs obfuscated with tabs, newlines or C0 controls
+test('audit 82: mountPage() options.docs drops obfuscated javascript:, data: and vbscript: URLs and keeps safe ones', async () => {
+  const { mountPage } = await import('../lib/umlimator-all.js');
+  const model = { schemaVersion: 2, nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] };
+  await withDomShim((doc) => {
+    for (const bad of ['javascript:alert(1)', 'java\tscript:alert(1)', 'java\nscript:alert(1)', 'java\rscript:alert(1)',
+      '\x01javascript:alert(1)', '\vjavascript:alert(1)', 'data\t:text/html,<script>', 'vb\tscript:void(0)', 'java\x01script:alert(1)', 'x:alert(1)', ' \t\n ']) {
+      const el = doc.createElement('div'); doc.body.appendChild(el);
+      const mp = mountPage(el, model, { instant: true, docs: bad });
+      assert.equal(el.querySelector('#m-docs'), null, `must drop ${JSON.stringify(bad)}`);
+      mp.destroy(); el.remove();
+    }
+    for (const [given, want] of [['../types/uml-class.html', '../types/uml-class.html'], ['  https://example.com/docs  ', 'https://example.com/docs'], ['mailto:docs@example.com', 'mailto:docs@example.com']]) {
+      const el = doc.createElement('div'); doc.body.appendChild(el);
+      const mp = mountPage(el, model, { instant: true, docs: given });
+      assert.equal(el.querySelector('#m-docs')?.getAttribute('href'), want, `must keep ${given}`);
+      mp.destroy(); el.remove();
+    }
+  });
+});

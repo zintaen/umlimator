@@ -16,6 +16,7 @@
   kbd { font: 600 11px var(--um-mono); border: 1px solid var(--um-border-2); border-radius: 4px; padding: 0 4px; }
   ol { margin: 0; padding-left: 18px; font: 12px/1.45 var(--um-mono); } li { margin-bottom: 6px; word-break: break-word; }
   label { display: block; margin: 8px 0; font-size: 12.5px; }
+  @media (max-width: 760px) { body { grid-template-columns: minmax(0, 1fr); grid-template-rows: 60dvh auto; height: auto; } aside { border-left: 0; border-top: 1px solid var(--um-border); } }
 </style>
 <main><div id="map"></div></main>
 <aside>

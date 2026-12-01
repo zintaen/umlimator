@@ -208,8 +208,8 @@ events beyond verb chips (step 4); editing (step 5); SVG export without Chrome (
   sub-line, the rest of a cut text, "edited", "opens the inner view". `aria-pressed` says whether it is selected.
 - Keyboard: Tab reaches each card, then (since 0.7.0) each line; arrow keys on a focused card move to the nearest card
   that way (on the empty canvas they still pan); Enter selects, and Enter on a selected card opens its inner view (or,
-  with none, sends `select` again, as a click does); Escape clears, then goes up a level. A card's or box's tabs take focus
-  when the host listens for `click`, and Enter on one is a click on it.
+  with none, sends `select` again, as a click does); Escape clears, then goes up a level. A card's tabs and chips, and a box's
+  tabs, take focus when the host listens for `click`, and Enter on one is a click on it.
 - A polite live region announces each selection ("Billing, selected", "3 cards selected", "Line from A to B") and
   each view shown.
 - Exported files (`toSVG`, `toPNG`, stills) are pictures: `role="img"` named after the view, nothing focusable.
@@ -221,7 +221,7 @@ events beyond verb chips (step 4); editing (step 5); SVG export without Chrome (
 - Focus can come back: the map's element delegates focus (`attachShadow({ delegatesFocus: true })`), and focus that
   reaches the canvas from outside, not by a press, goes on to the selected card; `handle.focus(ref?)` puts it on a card
   (default: the selected one, else the map).
-- Not covered: containers themselves are reachable by pointer only (their tabs are not, with a `click` listener), and so are chips.
+- Not covered: containers themselves are reachable by pointer only (their tabs, and a card's tabs and chips, take focus when the host listens for `click`).
 
 ## State
 
@@ -5912,7 +5912,7 @@ Size: `lib/umlimator.js`, what a map host loads, is 354.3 kB (354,322 B) with `g
 
 ## After 0.46.1: changes not yet released
 
-These changes come after 0.46.1 and are in no release yet; the release that ships them gives this section its number. They are the fixes of audits 80 and 81, each code fix with a test that fails without it; audit 80's close 0.46.1's Known gaps (its 8 low findings).
+These changes come after 0.46.1 and are in no release yet; the release that ships them gives this section its number. They are the fixes of audits 80 to 82, each code fix with a test that fails without it; audit 80's close 0.46.1's Known gaps (its 8 low findings).
 
 What changes for callers:
 
@@ -5929,3 +5929,8 @@ What changes for callers:
 - **An object view's ring of instances, or two links between one pair, no longer crosses itself (audit 81).** Laid out right (the default), the back link of a ring of instances ran along the row over the ring's other links and crossed one, and the second of two links between an order and a customer left the order's bottom into the customer's top across the first. A line that still crosses another now has each end tried on each other side of its instance, and the move is kept only where `check()` finds fewer crossings or problems. Of 300 trees of 4 to 8 instances with one more link, 19 crossed laid out right and none now.
 - **A state machine's loop back into its first state no longer crosses that state's other exit (audit 81).** Laid out down, a cycle through the start state (Idle, Running, Paused, back to Idle) with one more exit (Idle to Failed) drew the return under Idle, round the exit's label, across the exit. The state machine takes the same end move as the object view; every 4-state machine of 4 labelled transitions whose states the initial state reaches now draws clean each way (6 of 333 views crossed), and of the 1,008 views with 5 transitions 128 problems remain where there were 186.
 - **A flowchart decision with many labelled exits lays out faster (audit 81).** The side swap of audit 78 spent up to eight routings a line (1,600 for 200 exits), and a swap it kept had the view laid out once more without it; it now routes at most 96 a layout and none in a view of over 120 lines, which takes 200 exits from about 13 times a quarter's time to about 6 (macOS). Every example and test model draws as before.
+- **Canvas selection, easing, flash, and drop highlights work when `CSS.escape` is missing (audit 82).** `render()` escapes `[data-id=...]` and `[data-family=...]` selectors via a fallback when the global `CSS.escape` helper is absent (for example in stripped or custom DOM test environments), instead of throwing a `ReferenceError`.
+- **Installed-page `options.docs` links reject control-character obfuscated script schemes (audit 82).** `mountPage()` in `src/page/page.js` strips ASCII tabs, newlines, and control characters before validating `options.docs` URLs with the same scheme check used for card links, blocking payloads such as `"java\tscript:..."`.
+- **Narrow maps, padded embeds, and the editor example no longer clip controls or overlap `.um-editor` (audit 82).** `.ctl` wraps and compacts below 460 px while keeping the speed control visible, `.um-editor` docks across the top below 660 px without blocking `.ctl` or breaking `fitIn()`, and `examples/edit.html` stacks below 760 px.
+- **Help and menu popovers stay scrollable inside short or phone viewports (audit 82).** `.hpop` (`#m-helpbox`) and `.menu-pop` in `engine/assets/template.html` bound `max-height` to the viewport and enable `overflow: auto`, keeping all shortcut rows reachable on `1280x800`, `1366x768`, and phone screens.
+- **Accessibility docs and the element example match the shipped chip behavior and atlas still path (audit 82).** `docs/module-api.md` notes that chips (like tabs) take focus and activate with Enter when the host listens for `click`, and `examples/stills/umlimator-atlas/overview.png` matches the path referenced by `examples/element.html`.

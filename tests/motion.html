@@ -249,6 +249,49 @@ try {
   check("→ while a step's tour rides skips to the next step at once: the dot goes and the step is said to screen readers", riding && sp.step === 1 && !sr.querySelector('.um-trip circle') && live().startsWith('Step 2 of 2: after'), [riding, sp.step, live()]);
   sp.stop();
   }
+  // audit 82 finding 32: with motion on (so the flow button ≋ is also shown), padded embeds and editable maps on phone widths keep every .ctl button inside stage
+  const themeHref = new URL('../lib/umlimator-theme.css', location.href).href;
+  const allHref = new URL('../lib/umlimator-all.js', location.href).href;
+  const miniModel = JSON.stringify({
+    nodes: [{ id: 'a', label: 'API', opensView: 'sub' }, { id: 'b', label: 'DB' }, { id: 'c', label: 'Worker' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [{ id: 'top', nodeIds: ['a', 'b'] }, { id: 'sub', parent: 'top', nodeIds: ['c'] }]
+  });
+  for (const [vw, vh] of [[375, 812], [360, 640]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><main style="padding:24px 16px"><div id="m" style="height:360px;border:1px solid #999"></div></main>`
+      + `<script type="module">import { render } from '${allHref}'; window.__h = render(document.getElementById('m'), ${miniModel}, { view: 'sub' });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 200 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.ctl'); i++) await wait(20);
+    await wait(50);
+    const srM = f.contentDocument.querySelector('.umlimator').shadowRoot, st = srM.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const outBtns = [...srM.querySelectorAll('.ctl button')].filter(b => b.offsetWidth > 0).filter(b => { const r = b.getBoundingClientRect(); return r.left < sR.left - 1 || r.right > sR.right + 1; }).map(b => b.dataset.z);
+    check(`audit 82: motion-on padded map at ${vw}x${vh} keeps every .ctl button (including up and flow) inside stage`, !outBtns.length, { vw, stageW: Math.round(sR.width), outBtns });
+    f.remove();
+  }
+  const clsModel = JSON.stringify({
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order' }, { id: 'c2', type: 'uml.Class', label: 'Item' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'c2'] }]
+  });
+  for (const [vw, vh] of [[375, 487], [360, 384]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="m" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${allHref}'; window.__h = render(document.getElementById('m'), ${clsModel}, { editable: true });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 200 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.um-editor'); i++) await wait(20);
+    await wait(50);
+    const srM = f.contentDocument.querySelector('.umlimator').shadowRoot, st = srM.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const btns = [...srM.querySelectorAll('.ctl button')].filter(b => b.offsetWidth > 0);
+    const outBtns = btns.filter(b => { const r = b.getBoundingClientRect(); return r.left < sR.left - 1 || r.right > sR.right + 1; }).map(b => b.dataset.z);
+    const edR = srM.querySelector('.um-editor').getBoundingClientRect(), ctlR = srM.querySelector('.ctl').getBoundingClientRect();
+    const overlap = edR.left < ctlR.right && ctlR.left < edR.right && edR.top < ctlR.bottom && ctlR.top < edR.bottom;
+    check(`audit 82: motion-on editable class map at ${vw}x${vh} keeps every .ctl button inside stage and clear of .um-editor`, !outBtns.length && !overlap, { vw, outBtns, overlap });
+    f.remove();
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 removeEventListener('error', onError);
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);

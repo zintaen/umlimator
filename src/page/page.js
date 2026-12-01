@@ -86,8 +86,10 @@ export function mountPage(container, model, options = {}) {
   const ac = new AbortController(), signal = ac.signal; // the page's listeners on the document and window: destroy() takes them away
 
   // options.docs: the docs page this page belongs to (umlimator.py render --docs), a "Back to Docs" link at the header's end; none
-  // in a frame (a docs page that frames it is that page already) or when the href is a script's (javascript:, data:)
-  const docs = typeof options.docs === 'string' && options.docs.trim() && !/^\s*(javascript|data|vbscript):/i.test(options.docs) && !framed() ? options.docs.trim() : null;
+  // in a frame (a docs page that frames it is that page already) or when the href is a script's (javascript:, data:, vbscript:),
+  // cleaned as a browser reads a URL first (tabs/newlines dropped, leading/trailing controls and spaces trimmed)
+  const cleanDocs = typeof options.docs === 'string' ? options.docs.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, '') : '';
+  const docs = cleanDocs && !/[\0-\x1f\x7f]/.test(cleanDocs) && (/^(https?|mailto|file):/i.test(cleanDocs) || !/^[a-z][a-z0-9+.-]*:/i.test(cleanDocs)) && !framed() ? cleanDocs : null;
   const app = container; app.className = 'mapapp';
   // the Stories menu's stories: those that name no audience first, then each audience's in a group of its own, under its name
   // (in the order the model first names it): the stories told to one reader together
