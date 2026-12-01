@@ -661,3 +661,105 @@ test('audit 81: a pin one row lower moves no other lifeline but may cross lines 
   assert.deepEqual(at(layout(low, 'v')), { ...a0, l1: [2, 1] }, 'no other lifeline moves');
   assert.equal(crossings(low), 2, 'the crossings the pin makes stay');
 });
+
+test('audit 83 [11]: commDescribe preserves exact link list order, self-links, and nested message number ordering', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+      { id: 'c', type: 'uml.Lifeline', label: 'C' },
+      { id: 'd', type: 'uml.Lifeline', label: 'D' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b', 'c', 'd'],
+      edges: [
+        { id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' },
+        { id: 'c2', type: 'uml.Connector', from: 'a', to: 'a' },
+        { id: 'c3', type: 'uml.Connector', from: 'c', to: 'a' },
+        { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'start', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'ping', props: { sort: 'call' } },
+        { id: 'm3', type: 'uml.Message', from: 'a', to: 'a', label: 'work', props: { sort: 'async' } },
+        { id: 'm4', type: 'uml.Message', from: 'a', to: 'c', label: 'end', props: { sort: 'async' } },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(m), []);
+  const lines = describe(m, 'v').split('\n');
+  assert.deepEqual(lines.slice(1, 5), [
+    'Lifeline A; linked to B, itself, C.',
+    'Lifeline B; linked to A.',
+    'Lifeline C; linked to A.',
+    'Lifeline D; linked to nothing.',
+  ]);
+  assert.deepEqual(lines.slice(5), [
+    '1: A to B, start, call.',
+    '1.1: B to A, ping, call.',
+    '1.1.1: A to A, work, async.',
+    '1.1.2: A to C, end, async.',
+  ]);
+});
+
+test('audit 83 [11]: commDescribe scales <= 9x for 4x lifelines and connectors (1500 -> 6000) (timed)', () => {
+  const makeComm = (n, sort) => {
+    const nodes = [{ id: 'l0', type: 'uml.Lifeline', label: 'L0' }];
+    const edges = [];
+    for (let i = 1; i <= n; i++) {
+      nodes.push({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i });
+      edges.push({ id: 'c' + i, type: 'uml.Connector', from: 'l' + (i - 1), to: 'l' + i });
+      edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort } });
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.communication', nodeIds: nodes.map(x => x.id), edges }] };
+  };
+  const interleavedMed = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    const tq = [], tf = [];
+    let outF;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); outF = fn(f); tf.push(performance.now() - t);
+      t = performance.now(); fn(q); tq.push(performance.now() - t);
+    }
+    const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+    const mq = med(tq), mf = med(tf);
+    return [mq, mf, mf / Math.max(mq, 0.5), outF];
+  };
+  const [aq, af, aRatio, aOut] = interleavedMed(() => makeComm(1500, 'async'), () => makeComm(6000, 'async'), m => describe(m, 'v'));
+  assert.equal(aOut.split('\n').length, 1 + 6001 + 6000);
+  assert.ok(aRatio <= 9, `comm async describe: 1500=${aq.toFixed(2)}ms 6000=${af.toFixed(2)}ms (${aRatio.toFixed(2)}x)`);
+
+  const makeCallBlocks = n => {
+    const nodes = [{ id: 'l0', type: 'uml.Lifeline', label: 'L0' }];
+    const edges = [];
+    for (let i = 1; i <= n; i++) {
+      nodes.push({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i });
+      edges.push({ id: 'c' + i, type: 'uml.Connector', from: 'l' + (i - 1), to: 'l' + i });
+    }
+    for (let i = 1; i <= n; ) {
+      const blk = Math.min(20, Math.floor((n - i + 1) / 2));
+      if (blk === 0) {
+        edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort: 'async' } });
+        i++;
+        continue;
+      }
+      const st = [];
+      for (let k = 0; k < blk; k++, i++) {
+        const id = 'm' + i;
+        st.push([i, id]);
+        edges.push({ id, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort: 'call' } });
+      }
+      for (let k = blk - 1; k >= 0; k--, i++) {
+        const [hop, cid] = st[k];
+        edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + hop, to: 'l' + (hop - 1), label: 'ok', props: { sort: 'reply', replyTo: cid } });
+      }
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.communication', nodeIds: nodes.map(x => x.id), edges }] };
+  };
+  const [cq, cf, cRatio, cOut] = interleavedMed(() => makeCallBlocks(1500), () => makeCallBlocks(6000), m => describe(m, 'v'));
+  assert.equal(cOut.split('\n').length, 1 + 6001 + 6000);
+  assert.ok(cRatio <= 9, `comm call/reply describe: 1500=${cq.toFixed(2)}ms 6000=${cf.toFixed(2)}ms (${cRatio.toFixed(2)}x)`);
+});

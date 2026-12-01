@@ -67,6 +67,19 @@ function layoutTimeAxis(input = {}) {
     }
     vis.forEach(x => safe.add(x));
   });
+  const cyclicIds = new Set(), cycState = new Map();
+  for (const g0 of groups) {
+    if (cycState.has(g0.id)) continue;
+    const path = [];
+    let id = g0.id;
+    while (id != null && upOf.has(id) && !cycState.has(id)) {
+      cycState.set(id, 1); path.push(id);
+      const p = upOf.get(id);
+      id = p != null && opOf.has(p) ? opOf.get(p).g.id : null;
+    }
+    const hit = id != null && (cycState.get(id) === 1 || cyclicIds.has(id));
+    for (const x of path) { cycState.set(x, 2); if (hit) cyclicIds.add(x); }
+  }
   const chainOf = (parent, who) => { const out = [], seen = new Set();
     for (let p = parent; p != null;) { const o = opOf.get(p);
       if (!o) { say('error', `${who}: its parent ${p} is not an operand: drawn outside it`, [who]); break; }
@@ -85,7 +98,7 @@ function layoutTimeAxis(input = {}) {
   });
 
   // ---- down the page: rows, frames, slots
-  const R = [], frames = [], slots = [], open = [], placed = new Set(), seenFrame = new Set();
+  const R = [], frames = [], slots = [], open = [], openIdx = new Map(), placed = new Set(), seenFrame = new Set();
   let maxHh = 0;
   for (let j = 0; j < hh.length; j++) if (born[j] == null && hh[j] > maxHh) maxHh = hh[j];
   let y = TA.top + maxHh + TA.head, ri = 0, topN = 0;
@@ -106,9 +119,9 @@ function layoutTimeAxis(input = {}) {
     const fr = { id: g.id, g, top: y, lo: Infinity, hi: -Infinity, up: L0 ? L0.fr : null, kids: [], dividers: [], parts: [{ id: g.parts[0].id, top: y, gy: y + (tag.h - g0.h) / 2, gw: g0.w, first: true }] };
     if (fr.up) fr.up.kids.push(fr);
     frames.push(fr); y += head;
-    const L = { g, k: 0, fr, n: 0 }; open.push(L); startPart(L); advance(L, k);
+    const L = { g, k: 0, fr, n: 0 }; openIdx.set(g, open.length); open.push(L); startPart(L); advance(L, k);
   }
-  function closeTop() { const L = open[open.length - 1]; advance(L, L.g.parts.length - 1); endPart(L); y += TA.close; L.fr.bottom = y; open.pop(); }
+  function closeTop() { const L = open[open.length - 1]; advance(L, L.g.parts.length - 1); endPart(L); y += TA.close; L.fr.bottom = y; openIdx.delete(L.g); open.pop(); }
   function orphans(parent) { // the fragments of this operand (or of the top) with nothing in them: at its end, each with a warning
     (orphansByParent.get(parent) || []).filter(g => !placed.has(g.id)).forEach(g => {
       say('warning', `fragment ${g.id} holds no occurrence: it has no place in time, so it is drawn at the end of ${parent == null ? 'the interaction' : 'operand ' + parent}`, [g.id]);
@@ -118,11 +131,31 @@ function layoutTimeAxis(input = {}) {
 
   slot(null);
   for (; ri < rows.length;) {
-    const r = rows[ri], C = chainOf(r.parent, r.id).filter(o => taArr(o.g.parts).length);
-    let m = 0; while (m < open.length && m < C.length && open[m].g === C[m].g && open[m].k === C[m].k) m++;
-    if (m < open.length && m < C.length && open[m].g === C[m].g && C[m].k > open[m].k) { while (open.length > m + 1) closeTop(); advance(open[m], C[m].k); m++; }
-    else while (open.length > m) closeTop();
-    for (; m < C.length; m++) openFrag(C[m].g, C[m].k);
+    const r = rows[ri];
+    if (r.parent != null && opOf.has(r.parent) && !cyclicIds.has(opOf.get(r.parent).g.id)) {
+      const add = [];
+      let cur = opOf.get(r.parent), m = 0, adv = -1;
+      while (cur) {
+        const od = openIdx.get(cur.g);
+        if (od !== undefined) {
+          if (open[od].k === cur.k) m = od + 1;
+          else { m = od; adv = cur.k; add.push(cur); }
+          break;
+        }
+        add.push(cur);
+        const p = upOf.get(cur.g.id);
+        cur = p != null ? opOf.get(p) : null;
+      }
+      if (adv > open[m]?.k) { while (open.length > m + 1) closeTop(); advance(open[m], adv); add.pop(); }
+      else while (open.length > m) closeTop();
+      for (let i = add.length - 1; i >= 0; i--) openFrag(add[i].g, add[i].k);
+    } else {
+      const C = chainOf(r.parent, r.id).filter(o => taArr(o.g.parts).length);
+      let m = 0; while (m < open.length && m < C.length && open[m].g === C[m].g && open[m].k === C[m].k) m++;
+      if (m < open.length && m < C.length && open[m].g === C[m].g && C[m].k > open[m].k) { while (open.length > m + 1) closeTop(); advance(open[m], C[m].k); m++; }
+      else while (open.length > m) closeTop();
+      for (; m < C.length; m++) openFrag(C[m].g, C[m].k);
+    }
     const L = open[open.length - 1] || null, ia = col.get(r.a), self = r.kind === 'self' || (r.kind === 'line' && r.a === r.b), ib = self ? ia : col.get(r.b);
     if (ia == null || ib == null || !['line', 'self', 'span'].includes(r.kind)) {
       say('error', ia == null || ib == null ? `${r.id}: ${ia == null ? r.a : r.b} is not a lifeline here: not drawn` : `${r.id}: kind "${r.kind}" is not line, self or span: not drawn`, [r.id]);
@@ -132,7 +165,7 @@ function layoutTimeAxis(input = {}) {
     if (it.kind === 'span') { it.y = y; it.yb = y + h; y += h; }
     else if (it.kind === 'self') { it.y = y + TA.above; it.yb = it.y + Math.max(TA.drop, h); y = it.yb + TA.after; }
     else { const nb = made(ib, ri) ? hh[ib] / 2 : 0; it.y = Math.max(y + h + TA.above, y + nb); it.yb = it.y; y = Math.max(it.y + TA.after, it.y + nb); }
-    open.forEach(O => { O.fr.lo = Math.min(O.fr.lo, it.a); O.fr.hi = Math.max(O.fr.hi, it.b); });
+    if (L) { L.fr.lo = Math.min(L.fr.lo, it.a); L.fr.hi = Math.max(L.fr.hi, it.b); }
     it.up = L ? L.fr : null; if (it.up && it.kind === 'span') it.up.kids.push(it);
     R.push(it); ri++;
   }
@@ -175,6 +208,7 @@ function layoutTimeAxis(input = {}) {
     need(b.hi, b.hi + 1, b.R + TA.room + solidL[b.hi + 1]);
     if (b.lo !== b.hi) need(b.lo, b.hi + 1, b.need - b.L + TA.room + solidL[b.hi + 1]);
   };
+  for (let i = frames.length - 1; i >= 0; i--) { const fr = frames[i]; if (fr.up && fr.lo <= fr.hi) { fr.up.lo = Math.min(fr.up.lo, fr.lo); fr.up.hi = Math.max(fr.up.hi, fr.hi); } }
   frames.forEach(fr => { if (!(fr.lo <= fr.hi)) [fr.lo, fr.hi] = fr.up ? [fr.up.lo, fr.up.hi] : [0, heads.length - 1]; }); // nothing in it: its parent's lifelines
   spans.forEach(edgeOf); frames.slice().reverse().forEach(edgeOf);
   let left0 = heads.length ? Math.max(cw[0] / 2, solidL[0]) : 0;

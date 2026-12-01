@@ -27,9 +27,7 @@ The Atlas's story of a pull request, as `umlimator.py record` writes it (CI reco
 
 ## Diagrams
 
-A diagram type draws a typed model (`"schemaVersion": 2`, [`docs/diagrams/model.md`](../docs/diagrams/model.md)) in its
-own notation. CI renders and checks each as it does the maps, validates it against the JSON Schema, and runs the diff
-Action on it in a pull request; the site shows its stills and its PDF.
+Each of the 28 diagram types — UML's 14 and its information flow diagram, SysML's four, ER, flowchart, data flow, C4, BPMN, mindmap, and AWS, GCP and Azure architecture — draws a typed model (`"schemaVersion": 2`, [`docs/diagrams/model.md`](../docs/diagrams/model.md)) in its own notation. Every type is shipped and has a live example below (and a comprehensive model in [`types/`](types/)). CI renders and checks each as it does the maps, validates it against the JSON Schema, and runs the diff Action on it in a pull request; the site shows its stills and its PDF.
 
 | Model | Diagram | What it shows |
 |---|---|---|
@@ -196,7 +194,3 @@ The module embedded in a page, as an app would use it. Serve the repository over
 | An AI assistant reading a map and driving its page (an MCP server: `umlimator.py mcp`) | any model: `python3 umlimator.py mcp examples/umlimator-atlas.json` |
 
 Not shown: `repair: false`, a switch for debugging the router; cards that show their sub-line and their chips (`subAndChips`), skill-map kinds and kinds read from labels (`kindsFromLabels`), a process in steps (`render: "process"`, `stepIds`) and the view list's order (`browserOrder`); swimlanes (`lanes`), cards only one view has (a view's `nodes`), two lines for A to B and B to A (`keepPairs`), a view's loop back (`loop: true`), budgets (`latency`, `cost`, `critical()`, `whatIf()`), rules on the map (`rules`, `rules()`) and Structurizr groups as boxes. [The model guide](../docs/maps/model.md) describes each.
-
-## Diagram types to come
-
-Umlimator is growing from maps to 28 diagram types: UML's 14 and its information flow diagram, SysML's four, ER, flowchart, data flow, C4, BPMN, mindmap, and AWS, GCP and Azure architecture. One target model per type is in [`docs/diagrams/examples/`](../docs/diagrams/examples/). Each moves here, into the gallery and CI, when its stage ships: the class diagram's is `sales-classes.json`, the object diagram's `order-objects.json`, the package diagram's `bookshop-packages.json`, the sequence and communication diagrams' `checkout-sequence.json` and `checkout-communication.json`, and the use case, activity, state machine and interaction overview diagrams' `shopping-use-cases.json`, `fulfil-activity.json`, `order-states.json` and `buy-book-overview.json`; SysML's four are the `ebike-*.json` files, the bookshop's delivery cargo e-bike. [`docs/diagrams/README.md`](../docs/diagrams/README.md) says where that work stands.

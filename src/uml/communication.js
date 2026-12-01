@@ -54,8 +54,74 @@ const cmRowW = t => Math.ceil(Math.min(CM_ROW.max, widest(brLines(t), l => textW
 const cmRowH = t => CM_ROW.h + (brLines(t).length - 1) * CM_ROW.lh;
 const cmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 // numbers in their order: 1 < 1.1 < 1.1.2 < 1.2 < 2
-const cmByNumber = (a, b) => { const p = String(a).split('.').map(Number), q = String(b).split('.').map(Number);
+const cmByNumberFallback = (a, b) => { const p = String(a).split('.').map(Number), q = String(b).split('.').map(Number);
   for (let i = 0; i < Math.max(p.length, q.length); i++) { const d = (p[i] ?? -1) - (q[i] ?? -1); if (d) return d; } return 0; };
+function cmByNumber(a, b) {
+  const sa = String(a), sb = String(b), la = sa.length, lb = sb.length;
+  let ia = 0, ib = 0;
+  while (ia < la || ib < lb) {
+    if (ia >= la) return -1;
+    if (ib >= lb) return 1;
+    let va = 0, vb = 0;
+    const sa0 = ia, sb0 = ib;
+    while (ia < la) { const c = sa.charCodeAt(ia); if (c === 46) break; if (c < 48 || c > 57) return cmByNumberFallback(sa, sb); va = va * 10 + (c - 48); ia++; }
+    while (ib < lb) { const c = sb.charCodeAt(ib); if (c === 46) break; if (c < 48 || c > 57) return cmByNumberFallback(sa, sb); vb = vb * 10 + (c - 48); ib++; }
+    if (ia === sa0 || ib === sb0 || (ia < la && ia + 1 === la) || (ib < lb && ib + 1 === lb) || ia - sa0 > 15 || ib - sb0 > 15) return cmByNumberFallback(sa, sb);
+    if (va !== vb) return va - vb;
+    if (ia < la) ia++;
+    if (ib < lb) ib++;
+  }
+  return 0;
+}
+function cmSortByNum(items, numOf) {
+  if (items.length < 2) return items.slice();
+  const entries = [];
+  for (let i = 0; i < items.length; i++) {
+    const s = numOf(items[i]);
+    if (typeof s !== 'string' || !s.length) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+    entries.push({ item: items[i], s, pos: 0 });
+  }
+  const out = [], stack = [entries];
+  while (stack.length) {
+    const grp = stack.pop();
+    if (grp.length === 1) { out.push(grp[0].item); continue; }
+    const done = [], rest = [];
+    let single = true, firstVal = -1;
+    for (let i = 0; i < grp.length; i++) {
+      const e = grp[i], s = e.s, n = s.length;
+      let p = e.pos;
+      if (p >= n) { done.push(e); continue; }
+      const start = p;
+      let v = 0;
+      while (p < n) {
+        const c = s.charCodeAt(p);
+        if (c === 46) break;
+        if (c < 48 || c > 57) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+        v = v * 10 + (c - 48);
+        p++;
+      }
+      if (p === start || (p < n && p + 1 === n) || p - start > 15) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+      e.pos = p < n ? p + 1 : n;
+      e.val = v;
+      if (rest.length === 0) firstVal = v;
+      else if (v !== firstVal) single = false;
+      rest.push(e);
+    }
+    for (let i = 0; i < done.length; i++) out.push(done[i].item);
+    if (!rest.length) continue;
+    if (single) { stack.push(rest); continue; }
+    const buckets = new Map();
+    for (let i = 0; i < rest.length; i++) {
+      const e = rest[i];
+      let b = buckets.get(e.val);
+      if (!b) buckets.set(e.val, b = []);
+      b.push(e);
+    }
+    const keys = [...buckets.keys()].sort((a, b) => a - b);
+    for (let i = keys.length - 1; i >= 0; i--) stack.push(buckets.get(keys[i]));
+  }
+  return out;
+}
 
 /* ---- a message row: its number and text, and an arrow toward the receiver (filled for a call or a delete, open for async
    and create, dashed and open for a reply). n.dir: right, left, down or up ---- */
@@ -291,7 +357,7 @@ function cmFinish(g, I, stacks, nums, view) {
   // The nodes are drawn in it too, so a screen reader that reads the picture in document order reads it so. geo.order, the
   // key rings' order and so Tab's, has the connectors between the lifelines and the rows: a connector is selected by its ring
   order.sort((a, b) => byId[a].x - byId[b].x || byId[a].y - byId[b].y);
-  order.push(...I.messages.filter(m => byId[m.id]).map(m => m.id).sort((a, b) => cmByNumber(nums.get(a), nums.get(b))));
+  order.push(...cmSortByNum(I.messages.filter(m => byId[m.id]), m => nums.get(m.id)).map(m => m.id));
   const heads = order.slice(0, I.ids.length), mid = n => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
   // the slots (src/typed/edit.js): one after each lifeline, its index in nodeIds (N adds there), and one after each row,
   // named by `after` (L from a message adds after it; a row dropped on a row takes its place)
@@ -318,9 +384,15 @@ function commProblems(model, view) {
 function commDescribe(model, viewId) {
   const v = CM_ARR(model && model.views).find(x => CM_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
   const I = commIndex(model, v), nums = messageNumbers(model, v), nm = id => cmNameOf(I.N.get(id) || { id });
-  const drawn = I.messages.filter(m => I.carrierOf(m.from, m.to)).sort((a, b) => cmByNumber(nums.get(a.id), nums.get(b.id)));
+  const drawn = cmSortByNum(I.messages.filter(m => I.carrierOf(m.from, m.to)), m => nums.get(m.id));
   const out = [`${labelOr(v.title, v.id)}: a communication diagram of ${cmPlural(I.ids.length, 'lifeline')}, ${cmPlural(I.connectors.length, 'connector')} and ${cmPlural(drawn.length, 'message')}.`];
-  I.ids.forEach(id => { const n = I.N.get(id), st = cmStereoOf(n), links = [...new Set(I.connectors.filter(c => c.from === id || c.to === id).map(c => (c.from === c.to ? 'itself' : nm(c.from === id ? c.to : c.from))))];
+  const linked = new Map();
+  const addLink = (id, label) => { let s = linked.get(id); if (!s) linked.set(id, s = new Set()); s.add(label); };
+  for (const c of I.connectors) {
+    if (c.from === c.to) addLink(c.from, 'itself');
+    else { addLink(c.from, nm(c.to)); addLink(c.to, nm(c.from)); }
+  }
+  I.ids.forEach(id => { const n = I.N.get(id), st = cmStereoOf(n), links = linked.has(id) ? [...linked.get(id)] : [];
     out.push(`Lifeline ${cmHeadText(n)}${st.length ? ` (${st.join(', ')})` : ''}${links.length ? '; linked to ' + links.join(', ') : '; linked to nothing'}.`); });
   drawn.forEach(m => { const s = cmSortOf(m), r = cmPropsOf(m).replyTo;
     out.push(`${nums.get(m.id)}: ${nm(m.from)} to ${nm(m.to)}${cmMsgSay(m) ? ', ' + cmMsgSay(m) : ''}, ${s}${s === 'reply' && nums.has(r) ? ' to ' + nums.get(r) : ''}.`); });

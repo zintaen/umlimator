@@ -840,3 +840,67 @@ test('audit 82 [10]: sequence validate() and layout() grow <= 9x (<= 16x) for 4x
     assert.ok(lf < 60 || (lRatio <= 9 && lRatio <= 16), `layout (${sort}): 2500=${lq.toFixed(1)}ms 10000=${lf.toFixed(1)}ms (${lRatio.toFixed(2)}x)`);
   }
 });
+
+test('audit 83 [10]: deeply nested fragments (1000 deep) validate, describe, and lay out cleanly', () => {
+  const N = 1000;
+  const nodes = Array.from({ length: 10 }, (_, i) => ({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i }));
+  const fragments = Array.from({ length: N }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+  const edges = Array.from({ length: N }, (_, i) => M(`m${i}`, `l${i % 9}`, `l${(i + 1) % 10}`, 'call', { parent: `o${i}` }));
+  const m = { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: nodes.map(x => x.id), fragments, edges }] };
+  assert.deepEqual(validate(m), []);
+  const g = layout(m, 'v');
+  assert.deepEqual([g.ta.frames.length, g.edges.length, g.problems.length], [N, N, 0]);
+  const lines = describeView(m, 'v').split('\n');
+  assert.equal(lines.length, 2 + 2 * N);
+  assert.ok(lines.at(-1).startsWith('  '.repeat(N) + `${N}. `), 'deepest message indented to depth N');
+
+  // invalid edge cases on nested fragments: split, wrong operand order, empty nested, and lasso cycle
+  const bad = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o1' }), M('e2', 'A', 'B', 'async'), M('e3', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('f0', 'alt', null, 'o0', 'o0b'), FR('f1', 'opt', 'o0b', 'o1'), FR('f2', 'opt', 'o0b', 'o2')]
+  );
+  assert.deepEqual(rules(bad, 'error'), [['contiguous', ['f0', 'e1', 'e3']]]);
+  assert.deepEqual(rules(bad, 'warning').map(r => r[0]), ['empty']);
+
+  const back = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o1' }), M('e2', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('f0', 'alt', null, 'o0', 'o0b'), FR('f1', 'opt', 'o0b', 'o1')]
+  );
+  assert.deepEqual(rules(back, 'error'), [['contiguous', ['f0', 'e1', 'e2']]]);
+
+  const lasso = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('g0', 'opt', 'o1', 'o0'), FR('g1', 'opt', 'o2', 'o1'), FR('g2', 'opt', 'o1', 'o2')]
+  );
+  assert.deepEqual(rules(lasso, 'error'), [['parent-operand', ['g1', 'o2']], ['parent-operand', ['g2', 'o1']]]);
+});
+
+test('audit 83 [10]: sequence validate(), describe(), and layout() scale <= 9x for 4x nested fragment depth (250 -> 1000) (timed)', () => {
+  const makeNested = n => {
+    const nodes = Array.from({ length: 10 }, (_, i) => ({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i }));
+    const fragments = Array.from({ length: n }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+    const edges = Array.from({ length: n }, (_, i) => M(`m${i}`, `l${i % 9}`, `l${(i + 1) % 10}`, 'call', { parent: `o${i}` }));
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: nodes.map(x => x.id), fragments, edges }] };
+  };
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < 3; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5), outF];
+  };
+  const [vq, vf, vRatio, vOut] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => validate(m));
+  assert.deepEqual(vOut, []);
+  assert.ok(vRatio <= 9, `nested validate: 250=${vq.toFixed(2)}ms 1000=${vf.toFixed(2)}ms (${vRatio.toFixed(2)}x)`);
+
+  const [dq, df, dRatio, dOut] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => describeView(m, 'v'));
+  assert.equal(dOut.split('\n').length, 2002);
+  assert.ok(dRatio <= 9, `nested describe: 250=${dq.toFixed(2)}ms 1000=${df.toFixed(2)}ms (${dRatio.toFixed(2)}x)`);
+
+  const [lq, lf, lRatio, g] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => layout(m, 'v'));
+  assert.deepEqual([g.edges.length, g.ta.frames.length, g.problems], [1000, 1000, []]);
+  assert.ok(lRatio <= 9, `nested layout: 250=${lq.toFixed(2)}ms 1000=${lf.toFixed(2)}ms (${lRatio.toFixed(2)}x)`);
+});

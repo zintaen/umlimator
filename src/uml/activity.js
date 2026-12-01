@@ -193,10 +193,10 @@ function actKeeps(model, view, id, geo, by) {
 /* Unpinned nodes within the same (col, lane) cell: keep each cell's assigned row slots and reorder unpinned contiguous
    runs between pins when doing so strictly reduces edge crossings (or vertical edge span at equal crossings) */
 function acUntangleLanes(P, I, view) {
-  const L = AC_OBJ(view && view.layout) ? view.layout : {}, pinned = id => Array.isArray(L[id]);
+  const L = AC_OBJ(view && view.layout) ? view.layout : {}, pinned = id => Object.hasOwn(L, id) && Array.isArray(L[id]);
   const drawnSet = new Set(I.drawn), cells = new Map();
   for (const id of I.drawn) {
-    const p = P[id], lane = I.laneOf(id), key = p[0] + '\u0000' + lane;
+    const p = P[id], lane = I.laneOf(id), key = lane == null ? p[0] + '\u0000' : p[0] + '\u0001' + lane;
     let g = cells.get(key); if (!g) cells.set(key, g = { col: p[0], ids: [] }); g.ids.push(id);
   }
   const runs = [];
