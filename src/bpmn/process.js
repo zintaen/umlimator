@@ -28,6 +28,60 @@ import { bpmnGroupFrame, bpmnLabelSvg, bpmnLabels, bpmnName } from './notation.j
 
 const BZ_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), BZ_ARR = x => (Array.isArray(x) ? x : []);
 const BZ_HAS = x => x != null && String(x).trim() !== '', BZ_OWN = (o, k) => (BZ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const BZ_EMPTY = Object.freeze([]), BZ_EMPTY_SET = new Set();
+// memoize read-only PDF index/pic helpers per model or (model, view), handling both untouched models and withOwnNodes shallow clones
+function bzModelMemo(make) {
+  const byModel = new WeakMap(), byViews = new WeakMap();
+  const tailSig = (ns, nn, maxOwn) => {
+    const start = Math.max(0, nn - maxOwn), len = nn - start, out = [];
+    const step = len <= 16 ? 1 : Math.ceil(len / 16);
+    for (let i = start; i < nn; i += step) out.push([i, ns[i]]);
+    if (len > 0 && out[out.length - 1][0] !== nn - 1) out.push([nn - 1, ns[nn - 1]]);
+    return out;
+  };
+  return model => {
+    const ns = BZ_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = BZ_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = BZ_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    if (BZ_OBJ(model)) {
+      const c = byModel.get(model);
+      if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast) return c.val;
+    }
+    if (vs) {
+      const c = byViews.get(vs);
+      if (c && c.ownCount > 0 && c.edges === es && c.nn === nn && c.en === en && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast
+        && (c.ownCount === 1 || (ns && c.tail.every(([i, x]) => ns[i] === x)))) return c.val;
+    }
+    let ownCount = 0, maxOwn = 0;
+    if (vs) for (const v of vs) if (BZ_OBJ(v) && Array.isArray(v.nodes) && v.nodes.length > 0) { ownCount++; maxOwn += v.nodes.length; }
+    const entry = { nodes: ns, edges: es, views: vs, nn, en, n0, nMid, nLast, ownCount, tail: ownCount > 1 && ns ? tailSig(ns, nn, maxOwn) : BZ_EMPTY, val: make(model) };
+    if (BZ_OBJ(model)) byModel.set(model, entry);
+    if (ownCount > 0 && vs) byViews.set(vs, entry);
+    return entry.val;
+  };
+}
+function bzViewMemo(make) {
+  const byView = new WeakMap(), byModel = bzModelMemo(m => make(m, null));
+  return (model, view) => {
+    if (!BZ_OBJ(view)) return byModel(model);
+    const ns = BZ_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = BZ_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = BZ_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    const vn = Array.isArray(view.nodes) ? view.nodes : null, vnl = vn ? vn.length : 0;
+    const ve = Array.isArray(view.edges) ? view.edges : null, vel = ve ? ve.length : 0;
+    const vi = Array.isArray(view.nodeIds) ? view.nodeIds : null, vil = vi ? vi.length : 0;
+    const vp = view.present, vd = view.diffMarks;
+    const c = byView.get(view);
+    if (c && c.en === en && c.vn === vn && c.vnl === vnl && c.ve === ve && c.vel === vel && c.vi === vi && c.vil === vil && c.vp === vp && c.vd === vd
+      && (vnl > 0 ? (c.model === model || (c.views === vs && c.edges === es && c.nn === nn && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast))
+        : (c.model === model && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast && c.vnl === 0))) return c.val;
+    const entry = { model, nodes: ns, edges: es, views: vs, nn, en, n0, nMid, nLast, vn, vnl, ve, vel, vi, vil, vp, vd, val: make(model, view) };
+    byView.set(view, entry);
+    return entry.val;
+  };
+}
 const BZ = { gap: 48, rgap: 64, cut: 200, ring: 16, grow: 24 };
 const BZ_POOL = 'bpmn.Participant', BZ_LANE = 'bpmn.Lane', BZ_SUB = 'bpmn.SubProcess', BZ_BE = 'bpmn.BoundaryEvent', BZ_GROUP = 'bpmn.Group', BZ_NOTE = 'bpmn.TextAnnotation';
 const BZ_SEQ = 'bpmn.SequenceFlow', BZ_MSG = 'bpmn.MessageFlow', BZ_ASSOC = 'bpmn.Association', BZ_DATA_ASSOC = 'bpmn.DataAssociation', BZ_LINES = [BZ_SEQ, BZ_MSG, BZ_ASSOC, BZ_DATA_ASSOC];
@@ -113,7 +167,7 @@ function bzIndex(model, view) {
   const isDefault = e => BZ_OBJ(e) && e.type === BZ_SEQ && typeof e.id === 'string' && BZ_DEFAULTS.includes(ty(e.from)) && bzProps(el(e.from)).default === e.id;
   // each pool's lanes in the model's order, gathered once (a scan of every lane per flow node was n times the lanes)
   let byPool = null; const lanesOf = p => { if (!byPool) { byPool = new Map(); L.forEach((v, id) => { if (!byPool.has(v.pool)) byPool.set(v.pool, []); byPool.get(v.pool).push(id); }); }
-    return (byPool.get(p) || []).slice(); };
+    return byPool.get(p) || BZ_EMPTY; };
   return { N, L, E, path, el, ty, up, chain, poolOf, laneIn, level, looped, called, isDefault, lanesOf };
 }
 
@@ -121,9 +175,12 @@ function bzIndex(model, view) {
    the items laid out, the lines and their ends, each item's lane ---- */
 function bzPic(model, view) {
   const I = bzIndex(model, view), ids = [...new Set(BZ_ARR(view && view.nodeIds).filter(id => I.N.has(id)))], shown = new Set(ids);
-  const pools = ids.filter(id => I.ty(id) === BZ_POOL), groups = ids.filter(id => I.ty(id) === BZ_GROUP);
+  const pools = ids.filter(id => I.ty(id) === BZ_POOL), poolSet = new Set(pools), groups = ids.filter(id => I.ty(id) === BZ_GROUP);
   const lanes = pools.flatMap((p, k) => [{ id: p, order: k }, ...I.lanesOf(p).map((id, j) => ({ id, parent: I.up(id), order: j }))]), band = new Set(lanes.map(l => l.id));
-  const be = new Map(); ids.forEach(id => { const h = bzProps(I.N.get(id)).attachedTo; if (I.ty(id) === BZ_BE && shown.has(h) && BZ_ACT.includes(I.ty(h))) be.set(id, h); });
+  const be = new Map(), beByHost = new Map();
+  ids.forEach(id => { const h = bzProps(I.N.get(id)).attachedTo;
+    if (I.ty(id) === BZ_BE && shown.has(h) && BZ_ACT.includes(I.ty(h))) { be.set(id, h); let a = beByHost.get(h); if (!a) beByHost.set(h, a = []); a.push(id); } });
+  const beOf = h => beByHost.get(h) || BZ_EMPTY;
   // each owner looked at once: one already walked had its own owners walked with it (up its chain one at a time: chain()
   // built the whole of it first, n times the depth, audit bh1)
   const open = new Set(), went = new Set(); ids.forEach(id => { if (I.ty(id) !== BZ_POOL && I.ty(id) !== BZ_GROUP && !be.has(id)) for (let p = I.up(id), seen = new Set([id]); p != null && I.el(p) && !seen.has(p); p = I.up(p)) { seen.add(p); if (went.has(p)) break; went.add(p); if (shown.has(p) && I.ty(p) === BZ_SUB && !I.looped(p)) open.add(p); } });
@@ -136,18 +193,21 @@ function bzPic(model, view) {
   const both = id => shown.has(id) || (I.L.has(id) && shown.has(I.L.get(id).pool)), said = list.filter(e => BZ_OBJ(e) && BZ_LINES.includes(e.type) && both(e.from) && both(e.to));
   // a listed line of another kind between two things shown: drawn plain where its ends are laid, said as not drawn where not (audit 29)
   const foreign = list.filter(e => BZ_OBJ(e) && typeof e.id === 'string' && !BZ_LINES.includes(e.type) && both(e.from) && both(e.to));
-  const end = (id, msg) => (laid.has(id) ? { at: id } : be.has(id) ? { at: be.get(id), port: id } : msg && pools.includes(id) ? { pool: id } : null);
+  const end = (id, msg) => (laid.has(id) ? { at: id } : be.has(id) ? { at: be.get(id), port: id } : msg && poolSet.has(id) ? { pool: id } : null);
   // ponytail: a line between two pools, or from a boundary event to its own activity, is not drawn (a rework loop); drawing
   // either needs a route of the type's own
   const lines = list.filter(e => BZ_OBJ(e) && typeof e.id === 'string').map(e => ({ e, f: end(e.from, e.type === BZ_MSG), t: end(e.to, e.type === BZ_MSG) }))
     .filter(l => l.f && l.t && !(l.f.pool && l.t.pool) && !(l.f.at != null && l.f.at === l.t.at && (l.f.port || l.t.port)));
   const bandOf = id => { const l = I.laneIn(id); if (l != null && band.has(l)) return l; const p = I.poolOf(id); return p != null && band.has(p) ? p : null; };
   // decision 23: data and annotations in the lane of the first flow node they are associated with, else their pool's own run
-  const dataOf = ls => { const m = new Map();
-    items.forEach(id => { if (!BZ_DATA.includes(I.ty(id)) && I.ty(id) !== BZ_NOTE) return; const p = I.poolOf(id);
-      const by = ls.filter(l => l.e.type === BZ_ASSOC || l.e.type === BZ_DATA_ASSOC).map(l => (l.f.at === id && !l.f.port ? l.t : l.t.at === id && !l.t.port ? l.f : null))
-        .map(o => o && o.at).find(o => o != null && BZ_FLOW.includes(I.ty(o)) && bandOf(o) != null && ((p == null && I.ty(id) === BZ_NOTE) || I.poolOf(o) === p));
-      m.set(id, by != null ? { lane: bandOf(by), by } : { lane: p != null && band.has(p) ? p : null }); });
+  const dataOf = ls => { const m = new Map(), adj = new Map();
+    for (const l of ls) { if (l.e.type !== BZ_ASSOC && l.e.type !== BZ_DATA_ASSOC) continue;
+      if (l.f.at != null && !l.f.port) { let a = adj.get(l.f.at); if (!a) adj.set(l.f.at, a = []); a.push(l.t); }
+      if (l.t.at != null && !l.t.port) { let a = adj.get(l.t.at); if (!a) adj.set(l.t.at, a = []); a.push(l.f); } }
+    for (const id of items) { if (!BZ_DATA.includes(I.ty(id)) && I.ty(id) !== BZ_NOTE) continue; const p = I.poolOf(id);
+      let by; for (const o of adj.get(id) || BZ_EMPTY) { const oa = o && o.at;
+        if (oa != null && BZ_FLOW.includes(I.ty(oa)) && bandOf(oa) != null && ((p == null && I.ty(id) === BZ_NOTE) || I.poolOf(oa) === p)) { by = oa; break; } }
+      m.set(id, by != null ? { lane: bandOf(by), by } : { lane: p != null && band.has(p) ? p : null }); }
     return m; };
   const dataLane = dataOf(lines);
   const lo = new Map(), laneOf = id => (lo.has(id) ? lo.get(id) : lo.set(id, dataLane.has(id) ? dataLane.get(id).lane : bandOf(id)).get(id));
@@ -161,9 +221,19 @@ function bzPic(model, view) {
   const inLane = new Map(); [...items, ...open, ...loose].filter(i => !gone(i)).forEach(i => { const l = countLane(i); if (l != null) [l, ...I.chain(l)].forEach(p => inLane.set(p, (inLane.get(p) || 0) + 1)); });
   const held = new Map(); [...items, ...open].forEach(x => { const o = owner(x); held.has(o) ? held.get(o).push(x) : held.set(o, [x]); });
   const holds = o => held.get(o) || [];
+  let gm = null; const EMPTY_GRP = { ids: BZ_EMPTY, set: BZ_EMPTY_SET, live: 0 };
+  const groupOf = gid => { if (!gm) { gm = new Map();
+    for (const i of ids) { const refs = bzRefs(I.el(i)); if (!refs.length) continue; const seenG = refs.length > 1 ? new Set() : null;
+      for (const g of refs) { if (seenG) { if (seenG.has(g)) continue; seenG.add(g); }
+        let entry = gm.get(g); if (!entry) gm.set(g, entry = { ids: [], set: new Set(), live: 0 });
+        entry.ids.push(i); entry.set.add(i); if (!gone(i)) entry.live++; } } }
+    return gm.get(gid) || EMPTY_GRP; };
+  let pl = null; const poolLanes = pid => { if (!pl) { pl = new Map();
+    for (const l of laneOrder(lanes)) { const p = I.poolOf(l.id); if (l.id === p) continue; let a = pl.get(p); if (!a) pl.set(p, a = []); a.push(l); } }
+    return pl.get(pid) || BZ_EMPTY; };
   const boxes = ids.filter(id => open.has(id)).map(id => { const x = I.N.get(id), o = owner(id);
     return boxHead({ id, label: bzLabel(x), title: bzLabel(x), nodeIds: holds(id).filter(k => !open.has(k)), ...(o != null ? { parent: o } : {}), shape: 'bpmn-frame', aria: bpmnName(bzLook(x, true)) }); });
-  return { I, ids, shown, pools, groups, lanes, band, be, open, owner, items, lines, said, foreign, laneOf, dataLane, holds, boxes, inLane, gone };
+  return { I, ids, shown, pools, groups, lanes, band, be, beOf, open, owner, items, lines, said, foreign, laneOf, dataLane, holds, boxes, inLane, gone, groupOf, poolLanes };
 }
 
 // accessible names (§9.4): "Service task Take payment, in Sales"; "Timer boundary event No answer, on Take payment"; "Pool
@@ -174,7 +244,7 @@ function bzNodeName(P, id) {
   if (x.type === BZ_POOL) { const ls = I.lanesOf(id).filter(l => !isGone(I.el(l))).length, k = P.inLane.get(id) || 0;
     return `Pool ${bzLabel(x)}${ls ? ', ' + bzPlural(ls, 'lane') : ''}${!ls && !k ? ', a black box' : ', ' + bzPlural(k, 'element')}`; }
   if (I.L.has(id)) return `Lane ${bzLabel(x)} of ${bzLabel(I.el(I.L.get(id).pool))}, ${bzPlural(P.inLane.get(id) || 0, 'element')}`;
-  if (x.type === BZ_GROUP) return `Group ${bzLabel(x)}, round ${bzPlural(P.ids.filter(i => !P.gone(i) && bzRefs(I.el(i)).includes(id)).length, 'element')}`;
+  if (x.type === BZ_GROUP) return `Group ${bzLabel(x)}, round ${bzPlural(P.groupOf(id).live, 'element')}`;
   const name = bpmnName(bzLook(x, P.open.has(id))), lane = P.laneOf(id);
   if (P.be.has(id)) return `${name}, on ${I.called(P.be.get(id))}`;
   return name + (lane != null ? `, in ${bzLabel(I.el(lane))}` : '');
@@ -244,11 +314,13 @@ const BZ_MAINS = new WeakMap();
 function bzMain(model, view, P0) {
   let c = BZ_MAINS.get(view); if (c && c.model === model) return c.main;
   const P = P0 || bzPic(model, view), seq = P.lines.filter(l => l.e.type === BZ_SEQ && l.f.at != null && l.t.at != null && l.f.at !== l.t.at);
+  const seqOut = new Map();
+  for (const l of seq) { if (l.f.port) continue; let a = seqOut.get(l.f.at); if (!a) seqOut.set(l.f.at, a = []); a.push(l); }
   // an activity's step is its own flow out: a boundary event's (l.f.port) is an exception path, whatever the edge order (audit 66)
   const walk = start => { const ids = [], lines = new Set();
     for (let cur = start, seen = new Set(); cur != null && !seen.has(cur);) { seen.add(cur); ids.push(cur); if (P.I.ty(cur) === 'bpmn.EndEvent') break;
-      const d = BZ_DEFAULTS.includes(P.I.ty(cur)) ? bzProps(P.I.el(cur)).default : null;
-      const l = (d != null && seq.find(x => x.f.at === cur && !x.f.port && x.e.id === d && !seen.has(x.t.at))) || seq.find(x => x.f.at === cur && !x.f.port && !seen.has(x.t.at)); if (!l) break; lines.add(l.e.id); cur = l.t.at; }
+      const d = BZ_DEFAULTS.includes(P.I.ty(cur)) ? bzProps(P.I.el(cur)).default : null, outs = seqOut.get(cur) || BZ_EMPTY;
+      const l = (d != null && outs.find(x => x.e.id === d && !seen.has(x.t.at))) || outs.find(x => !seen.has(x.t.at)); if (!l) break; lines.add(l.e.id); cur = l.t.at; }
     return { ids, lines }; };
   // the start event whose path is longest (the first of equals): a collaboration's main process, not a customer's two steps
   const main = P.items.filter(id => P.I.ty(id) === 'bpmn.StartEvent').map(walk).reduce((a, b) => (b.ids.length > a.ids.length ? b : a), { ids: [], lines: new Set() });
@@ -272,16 +344,24 @@ function bzFlow(model, view, P) {
 function bzCells(P, pins, F) {
   const { open, lines } = P, pic = { open, holds: P.holds, owner: P.owner }, leaves = bzLeaves(open, P.holds);
   // ranked: the sequence flows (a boundary event's from its activity), then each message flow between laid-out items that closes no cycle
-  const links = lines.filter(l => l.e.type === BZ_SEQ && l.f.at != null && l.t.at != null).map(l => [l.f.at, l.t.at]);
-  const reach = (a, b) => { const seen = new Set([a]), q = [a]; while (q.length) { const u = q.pop(); if (u === b) return true; links.forEach(([s, t]) => { if (s === u && !seen.has(t)) { seen.add(t); q.push(t); } }); } return false; };
-  lines.forEach(l => { if (l.e.type === BZ_MSG && l.f.at != null && l.t.at != null && !reach(l.t.at, l.f.at)) links.push([l.f.at, l.t.at]); });
-  const placed = cpPlace(pic, links.map(([a, b]) => ({ f: { at: a }, t: { at: b }, e: (lines.find(l => l.f.at === a && l.t.at === b) || {}).e })), pins, F || undefined);
+  const links = [], adj = new Map(), firstEdge = new Map();
+  const addAdj = (a, b) => { let s = adj.get(a); if (!s) adj.set(a, s = new Set()); s.add(b); };
+  for (const l of lines) {
+    if (l.f.at == null || l.t.at == null) continue;
+    let toMap = firstEdge.get(l.f.at); if (!toMap) firstEdge.set(l.f.at, toMap = new Map());
+    if (!toMap.has(l.t.at)) toMap.set(l.t.at, l.e);
+    if (l.e.type === BZ_SEQ) { links.push([l.f.at, l.t.at]); addAdj(l.f.at, l.t.at); }
+  }
+  const reach = (a, b) => { const seen = new Set([a]), q = [a]; while (q.length) { const u = q.pop(); if (u === b) return true; for (const t of adj.get(u) || BZ_EMPTY_SET) if (!seen.has(t)) { seen.add(t); q.push(t); } } return false; };
+  for (const l of lines) { if (l.e.type === BZ_MSG && l.f.at != null && l.t.at != null && !reach(l.t.at, l.f.at)) { links.push([l.f.at, l.t.at]); addAdj(l.f.at, l.t.at); } }
+  const placed = cpPlace(pic, links.map(([a, b]) => ({ f: { at: a }, t: { at: b }, e: firstEdge.get(a)?.get(b) })), pins, F || undefined);
   // the lane pass (§8.1): each lane's top-level items in cpPlace's order, stacked in their columns from the lane's first row,
   // a block whole; data beside the flow node it is associated with; a pool's own items after its lanes; pools apart by an
   // empty row; what is in no pool after them all
   let at = placed, runs = null; const spans = Object.create(null);
   if (P.lanes.length) { at = Object.create(null); runs = Object.create(null); let base = 0;
-    const span = x => { const ps = leaves(x).map(id => placed[id]), c = ps.map(q => q[0]), r = ps.map(q => q[1]); return { c0: Math.min(...c), c1: Math.max(...c), r0: Math.min(...r), h: Math.max(...r) - Math.min(...r) + 1 }; };
+    const sp = new Map(), span = x => { let s = sp.get(x); if (!s) { const ps = leaves(x).map(id => placed[id]), c = ps.map(q => q[0]), r = ps.map(q => q[1]);
+      sp.set(x, s = { c0: Math.min(...c), c1: Math.max(...c), r0: Math.min(...r), h: Math.max(...r) - Math.min(...r) + 1 }); } return s; };
     const by = new Map(); P.holds(null).forEach(x => { const l = P.laneOf(x) ?? '\u0000none'; if (!by.has(l)) by.set(l, []); by.get(l).push(x); });
     const beside = x => (P.dataLane.get(x) || {}).by;
     const stack = (l, least) => { const next = {}, mine = by.get(l) || [];
@@ -310,13 +390,14 @@ function bzGeo({ model, view, pos: pins, memo }) {
     const k = (anchors.has(id) ? anchors.get(id).k : 0) + 1, len = 2 + 24 * (k - 1); // 24 px along the flow for each line more, so two keep apart (F2)
     anchors.set(id, { id, label: '', k, col, row, w: down ? 2 : len, h: down ? len : 2 }); l.anchor = { id, w, side: above ? 'top' : 'bottom', pool: me.pool, above }; });
   // each boundary event's side (§6.2): pinned, else facing its message flow's pool, else across the flow from its start
-  const side = new Map(), far = down ? 'R' : 'B', near = down ? 'L' : 'T';
+  const side = new Map(), far = down ? 'R' : 'B', near = down ? 'L' : 'T', beMsg = new Map();
+  if (be.size) for (const l of lines) if (l.e.type === BZ_MSG) { if (l.f.port && !beMsg.has(l.f.port)) beMsg.set(l.f.port, l); if (l.t.port && !beMsg.has(l.t.port)) beMsg.set(l.t.port, l); }
   be.forEach((h, b) => { const pin = BZ_PIN[BZ_OWN(BZ_OWN(present, b), 'side')]; if (pin) return side.set(b, pin);
-    const m = lines.find(l => l.e.type === BZ_MSG && (l.f.port === b || l.t.port === b)); side.set(b, m && toward(m.f.port === b ? m.f : m.t, m.f.port === b ? m.t : m.f) ? near : far); });
+    const m = beMsg.get(b); side.set(b, m && toward(m.f.port === b ? m.f : m.t, m.f.port === b ? m.t : m.f) ? near : far); });
   const grown = new Map(); be.forEach((h, b) => { if (!grown.has(h)) grown.set(h, new Set()); grown.get(h).add(side.get(b)); });
   // an activity is long enough on each side for its circles: 32 + 8 px each; one with no line takes 96, as the circles with lines are centred on the side and it goes beside them
   const lined = new Set(lines.flatMap(l => [l.f.port, l.t.port]).filter(Boolean));
-  const onSide = (h, s) => [...be].filter(([b, x]) => x === h && side.get(b) === s).map(([b]) => b);
+  const onSide = (h, s) => P.beOf(h).filter(b => side.get(b) === s);
   // and grown 16 px on each side that holds one; on the left or right 16 px more of its own, so its centred name keeps clear of the circles
   const nodes = [...items.map(id => { const x = I.N.get(id), look = bzLook(x, false), d = { id, ...look, kind: 'file', aria: bzNodeName(P, id), col: at[id][0], row: at[id][1] };
     let { w, h } = SHAPE[look.shape].size(d); const G = grown.get(id);
@@ -397,26 +478,30 @@ function bzFinish(P, g, { runs, anchors, grown, side, down }) {
     bands = L.bands.map(b => ({ ...back(b), head: back(b.head) }));
     // a pool's outer edges 24 px out, 12 px outside the router's line in the gap beside it, and its lanes' on them (§5.2a)
     // where the empty row between two pools is narrower, each takes half of it less 4 px
-    const ps = bands.filter(b => I.ty(b.id) === BZ_POOL).sort((a, b) => a[A] - b[A]), ends = ps.map(p => [p[A], p[A] + p[S]]);
+    const ps = bands.filter(b => I.ty(b.id) === BZ_POOL).sort((a, b) => a[A] - b[A]), ends = ps.map(p => [p[A], p[A] + p[S]]), poolBands = new Map();
+    for (const b of bands) { const pid = I.ty(b.id) === BZ_POOL ? b.id : I.poolOf(b.id); let a = poolBands.get(pid); if (!a) poolBands.set(pid, a = []); a.push(b); }
     ps.forEach((p, k) => { const [lo, hi] = ends[k], g0 = k ? Math.min(BZ.grow, (lo - ends[k - 1][1]) / 2 - 4) : BZ.grow, g1 = k < ps.length - 1 ? Math.min(BZ.grow, (ends[k + 1][0] - hi) / 2 - 4) : BZ.grow;
-      bands.filter(b => b === p || I.poolOf(b.id) === p.id).forEach(b => { const b0 = b[A], b1 = b[A] + b[S];
+      (poolBands.get(p.id) || BZ_EMPTY).forEach(b => { const b0 = b[A], b1 = b[A] + b[S];
         [b, b.head].forEach(r => { if (Math.abs(b0 - lo) < .5) { r[A] -= Math.max(0, g0); r[S] += Math.max(0, g0); } if (Math.abs(b1 - hi) < .5) r[S] += Math.max(0, g1); }); }); }); }
   const band = new Map(bands.map(b => [b.id, b]));
   // each activity grown for its boundary events drawn at its own size, a box's frame 16 px in on each side that holds one
   const shrink = n => { if (!grown.has(n.id)) return n; const c = { ...n }; grown.get(n.id).forEach(s => { if (s === 'R' || s === 'L') c.w -= BZ.ring; else c.h -= BZ.ring; if (s === 'L') c.x += BZ.ring; if (s === 'T') c.y += BZ.ring; }); return c; };
   const laid = g.nodes.filter(n => !anchors.has(n.id)).map(shrink), families = (g.families || []).map(shrink), byId = Object.assign(Object.create(null), Object.fromEntries(laid.map(n => [n.id, n])));
-  const host = id => byId[id] || families.find(f => f.id === id);
+  const famById = new Map(families.map(f => [f.id, f])), host = id => byId[id] || famById.get(id);
   // each boundary event a 32 px circle centred on its activity's border: 16 px in from its port's box (§6.2)
   const centre = new Map();
   g.edges.forEach(e => [[e.fromPort, e.fs, e.fpb], [e.toPort, e.ts, e.tpb]].forEach(([p, s, b]) => { if (p != null && b && !centre.has(p) && BZ_V[s]) centre.set(p, [b.x + b.w / 2 - BZ.ring * BZ_V[s][0], b.y + b.h / 2 - BZ.ring * BZ_V[s][1]]); }));
   // one with no line: on its side's free span. ponytail: the activity is sized for the circles, not for the ends of the lines that
   // name no port on that side, which the layout places; where they leave no room it is held at the span's end, marked over
-  const over = new Set();
+  const over = new Set(), edgeEnds = new Map();
+  if (P.be.size > centre.size) for (const e of g.edges) {
+    if (e.fromPort == null) { let a = edgeEnds.get(e.from); if (!a) edgeEnds.set(e.from, a = []); a.push([e.fs, e.pts[0]]); }
+    if (e.toPort == null) { let a = edgeEnds.get(e.to); if (!a) edgeEnds.set(e.to, a = []); a.push([e.ts, e.pts.at(-1)]); } }
   // one with no line: on its side's free span, 8 px clear of the others, in its order among its activity's
   P.be.forEach((h, b) => { if (centre.has(b) || !host(h)) return; const n = host(h), s = side.get(b), v = s === 'L' || s === 'R', a0 = (v ? n.y : n.x) + 32, a1 = (v ? n.y + n.h : n.x + n.w) - 32;
     // clear of the circles with lines (40 px centre to centre) and of the other lines' ends on that side (24 px)
-    const taken = [...[...centre].filter(([o]) => P.be.get(o) === h && side.get(o) === s).map(([, c]) => [c[v ? 1 : 0], 40]),
-      ...g.edges.flatMap(e => [[e.from, e.fs, e.fromPort, e.pts[0]], [e.to, e.ts, e.toPort, e.pts.at(-1)]]).filter(([id, es, p]) => id === h && es === s && p == null).map(x => [x[3][v ? 1 : 0], 24])];
+    const taken = [...P.beOf(h).filter(o => centre.has(o) && side.get(o) === s).map(o => [centre.get(o)[v ? 1 : 0], 40]),
+      ...(edgeEnds.get(h) || BZ_EMPTY).filter(([es]) => es === s).map(([, pt]) => [pt[v ? 1 : 0], 24])];
     let t = a0; while (t < a1 && taken.some(([c, k]) => Math.abs(c - t) < k)) t += 4;
     const edge = s === 'L' ? n.x : s === 'R' ? n.x + n.w : s === 'T' ? n.y : n.y + n.h; centre.set(b, v ? [edge, Math.min(t, a1)] : [Math.min(t, a1), edge]); if (t >= a1) over.add(b); });
   const circles = [...P.be.keys()].filter(b => centre.has(b)).map(b => { const x = I.N.get(b), [cx, cy] = centre.get(b), o = host(P.be.get(b));
@@ -457,11 +542,12 @@ function bzFinish(P, g, { runs, anchors, grown, side, down }) {
       else { const k = [Infinity, Infinity]; for (const z of P.holds(y)) { const q = keys.get(z); if (q[0] < k[0]) k[0] = q[0]; if (q[1] < k[1]) k[1] = q[1]; } keys.set(y, k); } }
     return keys.get(x); };
   const rankOf = (a, b) => { const u = p(a), v = p(b); return u[0] - v[0] || u[1] - v[1]; };
-  laneOrder(P.lanes).forEach(l => { order.push(l.id); P.holds(null).filter(x => P.laneOf(x) === l.id).sort(rankOf).forEach(put); });
-  P.holds(null).filter(x => P.laneOf(x) == null).sort(rankOf).forEach(put);
+  const byLane = new Map(); for (const x of P.holds(null)) { const l = P.laneOf(x) ?? null; let a = byLane.get(l); if (!a) byLane.set(l, a = []); a.push(x); }
+  laneOrder(P.lanes).forEach(l => { order.push(l.id); (byLane.get(l.id) || BZ_EMPTY).slice().sort(rankOf).forEach(put); });
+  (byLane.get(null) || BZ_EMPTY).slice().sort(rankOf).forEach(put);
   // the groups (§9.3), round their members drawn, under everything; one round nothing drawn is not drawn
-  const drawn = [...laid, ...circles], memberOf = (gid, n) => bzRefs(I.el(n.id)).includes(gid);
-  const groups = P.groups.map(gid => { const ms = [...drawn, ...families].filter(n => memberOf(gid, n)), f = bpmnGroupFrame(bzLabel(I.el(gid)), ms, drawn.filter(n => !memberOf(gid, n)));
+  const drawn = [...laid, ...circles];
+  const groups = P.groups.map(gid => { const ms = P.groupOf(gid).set, f = bpmnGroupFrame(bzLabel(I.el(gid)), [...drawn, ...families].filter(n => ms.has(n.id)), drawn.filter(n => !ms.has(n.id)));
     return f && (byId[gid] = { id: gid, label: bzLabel(I.el(gid)), type: BZ_GROUP, kind: 'file', k: 'file', shape: 'bpmn-group', holder: true, aside: true, col, row, ...f, aria: bzNodeName(P, gid) }); }).filter(Boolean);
   order.push(...groups.map(n => n.id), ...edges.map(e => e.id));
   // the names of events, gateways and data, outside their shapes (§9.2)
@@ -470,9 +556,10 @@ function bzFinish(P, g, { runs, anchors, grown, side, down }) {
     ...bands.flatMap(b => [{ x: b.x, y: b.y, w: b.w, h: 1 }, { x: b.x, y: b.y + b.h - 1, w: b.w, h: 1 }, { x: b.x, y: b.y, w: 1, h: b.h }, { x: b.x + b.w - 1, y: b.y, w: 1, h: b.h }])]); // off the pools' and lanes' borders too
   const all = [g.bounds, ...drawn, ...heads, ...groups, ...labels, ...bands].filter(Boolean), x0 = Math.min(...all.map(r => r.x)) - 16, y0 = Math.min(...all.map(r => r.y)) - 16;
   const bounds = { x: r2(x0), y: r2(y0), w: r2(Math.max(...all.map(r => r.x + r.w)) + 16 - x0), h: r2(Math.max(...all.map(r => r.y + r.h)) + 16 - y0) };
-  const nodes = [...groups, ...order.filter(id => byId[id] && !groups.includes(byId[id]) && !heads.includes(byId[id])).map(id => byId[id]), ...heads];
+  const groupSet = new Set(groups), headSet = new Set(heads), edgeIds = new Set(edges.map(e => e.id));
+  const nodes = [...groups, ...order.filter(id => byId[id] && !groupSet.has(byId[id]) && !headSet.has(byId[id])).map(id => byId[id]), ...heads];
   const mid = n => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
-  return { ...g, nodes, byId, edges, families, bounds, bands, labels, order: order.filter(id => byId[id] || families.some(f => f.id === id) || edges.some(e => e.id === id)),
+  return { ...g, nodes, byId, edges, families, bounds, bands, labels, order: order.filter(id => byId[id] || famById.has(id) || edgeIds.has(id)),
     // the slots (src/typed/edit.js): one per node, header and box, so the palette's add hears what is selected
     slots: [...drawn.map(n => ({ after: n.id, parent: P.laneOf(P.be.get(n.id) ?? n.id), ...mid(n) })), ...heads.map(h => ({ after: h.id, parent: h.id, ...mid(h) })), ...families.map(f => ({ after: f.id, parent: f.id, ...mid(f) }))],
     legend: bzLegend(new Set(edges.map(e => e.type)), edges.some(e => e.end && e.end.from === 'slash')),
@@ -519,8 +606,9 @@ function bzProblems(model, view) {
   const seqs = [...I.E.values()].filter(e => e.type === BZ_SEQ && !elsewhere(e)), seqIn = new Map(), seqOut = new Map();
   // each node's flows in and out, gathered once in the model's order: a lookup per node, never a scan of every flow (audit 34)
   seqs.forEach(e => { for (const [m, k] of [[seqOut, e.from], [seqIn, e.to]]) { const l = m.get(k); if (l) l.push(e); else m.set(k, [e]); } });
-  const outs = id => (seqOut.get(id) || []).slice(), ins = id => (seqIn.get(id) || []).slice();
+  const outs = id => seqOut.get(id) || BZ_EMPTY, ins = id => seqIn.get(id) || BZ_EMPTY;
   const msgDef = id => bzDef(I.el(id)) === 'message';
+  let viewById = null; const viewOf = vid => { if (!viewById) { viewById = new Map(); BZ_ARR(model.views).forEach(w => { if (BZ_OBJ(w) && !viewById.has(w.id)) viewById.set(w.id, w); }); } return viewById.get(vid); };
   I.E.forEach((e, id) => { if (!BZ_LINES.includes(e.type) || !(seen(e.from) || seen(e.to)) || elsewhere(e)) return; const ids = [id, e.from, e.to];
     if (e.type === BZ_SEQ) {
       if (!flow(e.from) || !flow(e.to)) say('error', 'sequence-ends', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}: a sequence flow joins activities, events and gateways`);
@@ -577,7 +665,7 @@ function bzProblems(model, view) {
     // a lone id, not a list, is read as nothing: said, never dropped without a word (audit 26)
     if (p.categoryValueRef != null && !Array.isArray(p.categoryValueRef)) say('warning', 'group-ref', id, [id], `${q(id)}'s categoryValueRef is ${jsonText(p.categoryValueRef)}, not a list of group ids: it is ignored`, '.props.categoryValueRef');
     if ((t === BZ_SUB || t === 'bpmn.CallActivity') && (x.opensView != null || (t === BZ_SUB && view && !shownHolds().has(id) && allHolds().has(id)))) {
-      const v = BZ_ARR(model.views).find(w => BZ_OBJ(w) && w.id === x.opensView);
+      const v = viewOf(x.opensView);
       if (!v || v.diagram !== 'bpmn' || (t === BZ_SUB && v.subject !== id)) say('warning', 'opens-view', id, [id], `${q(id)} ${x.opensView == null ? 'is collapsed and opens no view' : `opens ${jsonText(x.opensView)}, ${!v ? 'no view of the model' : v.diagram !== 'bpmn' ? 'not a BPMN view' : 'whose subject is not it'}`}`, '.opensView'); } });
   procs.forEach((list, k) => { if (!judged.has(k)) return; const f = list.find(seen); // said at the first node the view shows
     if (!list.some(id => ty(id) === 'bpmn.StartEvent')) say('warning', 'flow-start', k ?? f, [k, f].filter(x => x != null), `${k == null ? 'the process in no pool' : q(k)} has no start event`);
@@ -591,10 +679,15 @@ function bzProblems(model, view) {
    it, then the rest, then the groups ---- */
 function bzDescribe(model, viewId) {
   const v = BZ_ARR(model && model.views).find(x => BZ_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const P = bzPic(model, v), { I } = P, drawn = [...P.items, ...P.open, ...P.be.keys()].filter(id => P.ids.includes(id)), seen = new Set(), walk = [];
-  const drew = new Set(P.lines.map(l => l.e.id)), from = id => P.said.filter(e => e.from === id), flows = P.said.filter(e => e.type === BZ_SEQ || e.type === BZ_MSG).length;
-  const visit = s => { const q = [s]; while (q.length) { const id = q.shift(); if (seen.has(id)) continue; seen.add(id); walk.push(id);
-    [...P.be].filter(([, h]) => h === id).forEach(([b]) => q.push(b)); from(id).filter(e => e.type === BZ_SEQ).forEach(e => q.push(e.to)); } };
+  const P = bzPic(model, v), { I } = P, drawn = [...P.items, ...P.open, ...P.be.keys()].filter(id => P.shown.has(id)), seen = new Set(), walk = [];
+  const drew = new Set(P.lines.map(l => l.e.id)), fromMap = new Map();
+  let flows = 0;
+  for (const e of P.said) { if (e.type === BZ_SEQ || e.type === BZ_MSG) flows++; let a = fromMap.get(e.from); if (!a) fromMap.set(e.from, a = []); a.push(e); }
+  const from = id => fromMap.get(id) || BZ_EMPTY;
+  const visit = s => { if (seen.has(s)) return; const q = [s];
+    for (let k = 0; k < q.length; k++) { const id = q[k]; if (seen.has(id)) continue; seen.add(id); walk.push(id);
+      for (const b of P.beOf(id)) if (!seen.has(b)) q.push(b);
+      for (const e of from(id)) if (e.type === BZ_SEQ && !seen.has(e.to)) q.push(e.to); } };
   drawn.filter(id => I.ty(id) === 'bpmn.StartEvent').forEach(visit); drawn.forEach(visit);
   const doc = x => (BZ_HAS(bzProps(x).documentation) ? ` (${String(bzProps(x).documentation).trim()})` : '');
   // a listed line of another kind, none of BPMN's: counted and said by its accessible name (audit 27), as not drawn where the
@@ -607,7 +700,7 @@ function bzDescribe(model, viewId) {
   const say = id => { const said = from(id).map(e => `${word[e.type]} ${I.called(e.to)}${BZ_HAS(e.label) ? ` (${String(e.label).trim()})` : ''}${I.isDefault(e) ? ' by default' : ''}${doc(e)}${drew.has(e.id) ? '' : ', not drawn'}`);
     out.push(bzNodeName(P, id) + doc(I.el(id)) + (said.length ? '; ' + said.join('; ') : '') + '.'); };
   laneOrder(P.lanes).forEach(l => say(l.id)); walk.forEach(say); other.forEach(e => out.push(bzLineName(I, e) + (drew.has(e.id) ? '' : ', not drawn') + '.'));
-  P.groups.forEach(gid => { const ms = P.ids.filter(i => bzRefs(I.el(i)).includes(gid)).map(I.called); out.push(`Group ${bzLabel(I.el(gid))}${doc(I.el(gid))}${ms.length ? ': ' + ms.join(', ') : ', round nothing shown: not drawn'}.`); });
+  P.groups.forEach(gid => { const ms = P.groupOf(gid).ids.map(I.called); out.push(`Group ${bzLabel(I.el(gid))}${doc(I.el(gid))}${ms.length ? ': ' + ms.join(', ') : ', round nothing shown: not drawn'}.`); });
   return out.join('\n');
 }
 
@@ -820,6 +913,7 @@ function bzOwners(model, x) {
 const BZ_DOC = { key: 'documentation', label: 'Documentation', kind: 'text' }, BZ_GROUPS = { key: 'categoryValueRef', label: 'Groups', kind: 'list' };
 const BZ_DEFAULT = { key: 'default', label: 'Default flow', kind: 'text' }; // the id of one of its sequence flows out
 const BZ_EV = t => [BZ_DOC, { key: 'definition', label: 'Definition', kind: 'enum', options: BZ_DEFS[t] }, BZ_GROUPS];
+const bzPdfIdx = bzModelMemo(m => bzIndex(m)), bzPdfPic = bzViewMemo((m, v) => bzPic(m, v));
 const BZ_TYPE = registerDiagramType('bpmn', {
   untyped: 'Task', // an element of no type (or ""): a task, as named and warned (audit 30)
   title: 'BPMN diagram',
@@ -851,14 +945,14 @@ const BZ_TYPE = registerDiagramType('bpmn', {
   describe: bzDescribe,
   edits: { connect: bzConnect, moveTo: bzMoveTo, add: bzAdd, remove: bzRemove, key: bzKey, owner: bzOwner },
   // the PDF's tables: an element's kind; its lane or activity, and its documentation
-  word: (model, id) => { const x = bzIndex(model).el(id); return x && String(x.type).startsWith('bpmn.') ? bzWord(x) : null; },
-  rows: (model, view, id) => { const P = bzPic(model, view), x = P.I.el(id); if (!x) return null;
+  word: (model, id) => { const x = bzPdfIdx(model).el(id); return x && String(x.type).startsWith('bpmn.') ? bzWord(x) : null; },
+  rows: (model, view, id) => { const P = bzPdfPic(model, view), x = P.I.el(id); if (!x) return null;
     const r = [...(P.be.has(id) ? [`on ${P.I.called(P.be.get(id))}`] : P.laneOf(id) != null && P.laneOf(id) !== id ? [`in ${bzLabel(P.I.el(P.laneOf(id)))}`] : []), ...bzDocOf(x),
       // a pool's lanes in its row, each with its documentation (a lane has no row of its own)
-      ...(x.type === BZ_POOL ? laneOrder(P.lanes).filter(l => P.I.poolOf(l.id) === id && l.id !== id).map(l => [bzLabel(P.I.el(l.id)), ...bzDocOf(P.I.el(l.id))].join(' — ')) : [])];
+      ...(x.type === BZ_POOL ? P.poolLanes(id).map(l => [bzLabel(P.I.el(l.id)), ...bzDocOf(P.I.el(l.id))].join(' — ')) : [])];
     return r.length ? r : null; },
   // the PDF's lines table: a line's name, then its documentation; the view's own line too, which bzPic draws (audit 24)
-  text: (model, view, id) => { const e = bzIndex(model, view).E.get(id), d = e && bzProps(e).documentation;
+  text: (model, view, id) => { const e = (view ? bzPdfPic(model, view).I : bzPdfIdx(model)).E.get(id), d = e && bzProps(e).documentation;
     return BZ_HAS(d) ? [e.label, d].filter(BZ_HAS).map(t => String(t).trim()).join(' — ') : null; },
 });
 
