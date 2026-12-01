@@ -205,17 +205,37 @@ const ucLast = (model, view, x) => { if (!UC_OBJ(view) || view.arrange !== 'flow
 // places, so a pin, read in the host's ranking, is where it was drawn and moves no other node. pos is the host's ranking, kept
 // (a cache holds it): a new object is returned. near: two actors level with each other (the same mean row) in the order of
 // their use cases' mean column, the nearer first, not in the view's order (ucGeo's second try, audit 79)
-function ucActorsFirst(pos, view, pic, lines, model, near = false) {
+function ucActorsFirst(pos, view, pic, lines, model, mode = false) {
   const A = pic.holds(null).filter(id => pic.at.get(id).type === 'uml.Actor' && Object.hasOwn(pos, id) && !ucLast(model, view, pic.at.get(id))), rest = Object.keys(pos).filter(id => !A.includes(id) && pic.ids.includes(id) && !pic.open.has(id));
   if (!A.length || !rest.length) return pos;
   const L = UC_OBJ(view.layout) ? view.layout : {}, pinned = A.filter(id => Array.isArray(L[id])), c = Math.min(...rest.map(id => pos[id][0])) - 1;
   const mean = (id, k) => { const r = lines.filter(e => e.type === 'uml.Association' && (e.from === id || e.to === id)).map(e => (e.from === id ? e.to : e.from)).filter(x => Object.hasOwn(pos, x)).map(x => pos[x][k]); // a box takes no slot
     return r.length ? r.reduce((a, b) => a + b) / r.length : pos[id][k]; }, at = id => mean(id, 1);
   const up = new Map(lines.filter(e => e.type === 'uml.Generalization' && A.includes(e.from) && A.includes(e.to) && e.from !== e.to).map(e => [e.from, e.to]));
-  const order = [], put = (id, seen = new Set()) => { if (order.includes(id) || seen.has(id)) return; seen.add(id); if (up.has(id)) put(up.get(id), seen); order.push(id); };
-  A.filter(id => !pinned.includes(id)).sort((a, b) => at(a) - at(b) || (near ? mean(a, 0) - mean(b, 0) : 0)).forEach(id => put(id));
   const out = idTable(Object.fromEntries([...rest.map(id => [id, pos[id]]), ...pinned.map(id => [id, [c, pos[id][1]]])])); // out['__proto__'] = ... is an own key
-  order.filter(id => !pinned.includes(id)).reduce((r, id) => { let y = Math.max(r, at(id)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[id] = [c, y]; return y + 1; }, -Infinity);
+  if (mode === 'ranked') {
+    const taken = new Set(pinned.map(id => pos[id][1]));
+    const free = A.filter(id => !pinned.includes(id));
+    if (free.every(id => ![...taken].some(y => Math.abs(y - pos[id][1]) < 1)) && free.every((id, i) => !free.some((o, j) => j < i && Math.abs(pos[id][1] - pos[o][1]) < 1))) {
+      for (const id of free) out[id] = [c, pos[id][1]];
+      if ([...up].every(([ch, pa]) => !Object.hasOwn(out, ch) || !Object.hasOwn(out, pa) || out[ch][1] > out[pa][1])) return out;
+    }
+  }
+  const tie = (a, b) => mode === true ? mean(a, 0) - mean(b, 0) : mode === 'far' ? mean(b, 0) - mean(a, 0) : 0;
+  const order = [], put = (id, seen = new Set()) => { if (order.includes(id) || seen.has(id)) return; seen.add(id); if (up.has(id)) put(up.get(id), seen); order.push(id); };
+  A.filter(id => !pinned.includes(id)).sort((a, b) => at(a) - at(b) || tie(a, b)).forEach(id => put(id));
+  const free = order.filter(id => !pinned.includes(id));
+  if (mode === 'center' && free.length > 1) {
+    let cur = -Infinity;
+    for (let i = 0; i < free.length;) {
+      let j = i + 1; while (j < free.length && Math.abs(at(free[j]) - at(free[i])) < 0.01 && !up.has(free[j])) j++;
+      const m = at(free[i]), start = Math.max(cur, m - (j - i - 1) / 2);
+      for (let k = i; k < j; k++) { let y = Math.max(cur, start + (k - i)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[free[k]] = [c, y]; cur = y + 1; }
+      i = j;
+    }
+    return out;
+  }
+  free.reduce((r, id) => { let y = Math.max(r, at(id)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[id] = [c, y]; return y + 1; }, -Infinity);
   return out;
 }
 // an actor ucActorsFirst places keeps the actors' column (rank) whatever its pin says: the canvas's Alt + an arrow along the
@@ -230,15 +250,25 @@ function ucKeepsRank(model, view, id) {
 function ucGeo({ model, view, pos: ranked, memo }) {
   const pic = ucPic(model, view), lines = ucLines(model, view, pic), pos = ucActorsFirst(ranked || {}, view, pic, lines, model);
   let g = ucLay(model, view, pic, lines, pos, memo);
-  // a view of up to 30 cards that check() finds crossings in is laid out once more with two level actors in the order of their
-  // use cases' columns, the nearer first (ucActorsFirst's near), and that kept when check() finds fewer crossings and no more
-  // problems in all: of two actors level with each other, the first reaching a use case behind the one the second reaches,
-  // the first's line ran round that use case and across the second's (audit 79)
+  // a view of up to 30 cards that check() finds crossings in is laid out again across clean actor-ordering candidates
+  // ('near', 'ranked', 'center', 'far'), keeping the one with fewer crossings and no more problems (audit 79 / planar trees)
   const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
-  if (g.nodes.length <= 30) { const a = told(g); if (a[0]) { const pos2 = ucActorsFirst(ranked || {}, view, pic, lines, model, true);
-    if (Object.keys(pos2).some(id => !Object.hasOwn(pos, id) || pos2[id][0] !== pos[id][0] || pos2[id][1] !== pos[id][1])) {
-      const m = memo && (memo.ucNear ||= {}); if (m) { m.noSwap = memo.noSwap; if (memo.flow) m.flow = memo.flow; else delete m.flow; }
-      const h = ucLay(model, view, pic, lines, pos2, m), b = told(h); if (b[0] < a[0] && b[1] <= a[1]) g = h; } } }
+  if (g.nodes.length <= 30) {
+    let best = told(g);
+    if (best[0]) {
+      const seen = new Set([JSON.stringify(pos)]), cands = [true, 'ranked', 'center', 'far'];
+      for (let i = 0; i < cands.length && best[0]; i++) {
+        const pos2 = ucActorsFirst(ranked || {}, view, pic, lines, model, cands[i]);
+        const key = JSON.stringify(pos2);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const m = memo && (memo['uc_' + i] ||= {});
+        if (m) { m.noSwap = memo.noSwap; if (memo.flow) m.flow = memo.flow; else delete m.flow; }
+        const h = ucLay(model, view, pic, lines, pos2, m), b = told(h);
+        if (b[0] < best[0] && b[1] <= best[1]) { g = h; best = b; }
+      }
+    }
+  }
   return g;
 }
 function ucLay(model, view, pic, lines, pos, memo) {
@@ -385,6 +415,16 @@ function ucRemove(model, view, ids, fromModel) {
 }
 
 const UC_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
+const UC_NODES = new WeakMap();
+const ucRankFlip = (e, model, view) => {
+  if (e.type === 'uml.Generalization' || e.type === 'uml.Extend') return true;
+  if (e.type !== 'uml.Association' || !model) return false;
+  let c = UC_NODES.get(model);
+  if (!c || c.nodes !== model.nodes) { const map = new Map(); UC_ARR(model.nodes).forEach(n => { if (UC_OBJ(n) && typeof n.id === 'string' && !map.has(n.id)) map.set(n.id, n); }); c = { nodes: model.nodes, map }; UC_NODES.set(model, c); }
+  const find = id => c.map.get(id) || (UC_OBJ(view) ? UC_ARR(view.nodes).find(n => UC_OBJ(n) && n.id === id) : null);
+  const t = find(e.to), f = find(e.from);
+  return !!(t && t.type === 'uml.Actor' && (!f || f.type !== 'uml.Actor') && !ucLast(model, view, t));
+};
 const UC_TYPE = registerDiagramType('uml.use-case', {
   title: 'use case diagram',
   elements: [['Actor', 'Actor'], ['UseCase', 'Use case'], ['Subject', 'Subject'], ['Comment', 'Comment']].map(([t, label]) => ({ type: 'uml.' + t, label })),
@@ -395,7 +435,7 @@ const UC_TYPE = registerDiagramType('uml.use-case', {
     'uml.Include': [], 'uml.Generalization': [], 'uml.CommentLink': [],
   },
   refs: { 'uml.Extend': { 'props.extensionPoints': 'drop empties' } }, // a deleted extension point leaves every extend that names it; an extend left naming none goes too, on any path (audit 19)
-  rankFlip: e => e.type === 'uml.Generalization' || e.type === 'uml.Extend', // the parent and the base first
+  rankFlip: ucRankFlip, // the parent, base and primary actor first
   layout: Object.assign(ucGeo, { keepsRank: ucKeepsRank }), // keepsRank: the canvas's Alt + an arrow writes no rank an actor ignores
   zoneOf: ucZoneOf, // no flowRole: an arranged view's lines all rank, its main flow is none (rankFlip turns its generalizations and extends)
   boxes: (model, view) => ucPic(model, view).boxes,

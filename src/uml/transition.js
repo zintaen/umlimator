@@ -11,14 +11,14 @@
 const TR_MAX = 4096, TR_OPEN = { '[': ']', '(': ')' }, TR_CLOSE = { ']': '[', ')': '(' };
 const trPart = x => { const s = x == null ? '' : String(x).trim(); return s === '' ? undefined : s; };
 
-// the parts and where the effect's / is (-1 for none), so a caller can tell "a /" from "a / x"; form: what the error says the text should be
-function trScan(text, form = 'a transition is trigger [guard] / effect') {
+// the parts and where the effect's / is (-1 for none), so a caller can tell "a /" from "a / x"; form: what the error says the text should be; allowEffect: false for flows
+function trScan(text, form = 'a transition is trigger [guard] / effect', allowEffect = true) {
   const s = String(text ?? ''), fail = why => ({ error: `${form}: ${why}` });
   if (s.length > TR_MAX) return fail(`the text is over ${TR_MAX} characters`);
   const stack = []; let i = 0, guardAt = -1, guardEnd = -1, slash = -1;
   for (; i < s.length && slash < 0; i++) { const c = s[i];
-    if (guardEnd >= 0) { // after the guard: spaces, then the effect's /
-      if (c === '/') slash = i; else if (c === '[') return fail('it has a second guard'); else if (c.trim()) return fail(`"${c}" after the guard, where only / effect may follow`);
+    if (guardEnd >= 0) { // after the guard: spaces, then (for transitions) the effect's /
+      if (c === '/') slash = i; else if (c === '[') return fail('it has a second guard'); else if (c.trim()) return fail(allowEffect ? `"${c}" after the guard, where only / effect may follow` : `"${c}" after the guard: nothing may follow the guard`);
     } else if (TR_OPEN[c]) { if (!stack.length && c === '[' && guardAt < 0) guardAt = i; stack.push(c); }
     else if (TR_CLOSE[c]) { const o = stack.pop(); if (o !== TR_CLOSE[c]) return fail(`the ${c} at ${i + 1} ${o ? `meets an open ${o}` : 'closes nothing'}`); if (!stack.length && guardAt >= 0) guardEnd = i; }
     else if (c === '/' && !stack.length) slash = i;

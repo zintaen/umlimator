@@ -241,13 +241,16 @@ function ovProblems(model, view) {
    comments' links ---- */
 function ovDescribe(model, viewId) {
   const v = OV_ARR(model && model.views).find(x => OV_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const I = ovIndex(model, v), seen = new Set(), walk = [], out = I.flows.reduce((m, e) => m.set(e.from, [...(m.get(e.from) || []), e]), new Map());
-  const visit = (...q) => { for (const id of q) if (!seen.has(id)) { seen.add(id); walk.push(id); q.push(...(out.get(id) || []).map(e => e.to)); } };
+  const I = ovIndex(model, v), seen = new Set(), walk = [], out = new Map(), inCount = new Map();
+  for (const e of I.flows) {
+    let a = out.get(e.from); if (!a) out.set(e.from, a = []); a.push(e);
+    inCount.set(e.to, (inCount.get(e.to) || 0) + 1);
+  }
+  const visit = (...q) => { for (const id of q) if (!seen.has(id)) { seen.add(id); walk.push(id); const es = out.get(id); if (es) for (const e of es) q.push(e.to); } };
   visit(...I.ids.filter(id => I.el(id).type === 'uml.InitialNode')); I.ids.forEach(id => visit(id));
-  const count = id => I.flows.filter(e => e.to === id).length;
   const lines = [`${labelOr(v.title, v.id)}: an interaction overview diagram of ${ovPlural(I.ids.length, 'node')} and ${ovPlural(I.flows.length, 'flow')}.`];
-  walk.forEach(id => { const x = I.el(id), next = (out.get(id) || []).map(e => { const t = flowText(e.label, OV_PROPS(e).guard); return `${ovNm(I, e.to)}${flowStereo(e).length ? ' ' + flowStereo(e).join(' ') : ''}${!t ? '' : OV_HAS(e.label) ? ' by ' + t : ' ' + t}`; }); // its «stereotypes» too (audit 17)
-    lines.push(`${ovNodeName(model, I, x, count(id), (out.get(id) || []).length, x.type === 'uml.Interaction' ? ovInline(model, I, x, false) : null)}${next.length ? '; then ' + next.join(', ') : ''}.`); });
+  walk.forEach(id => { const x = I.el(id), es = out.get(id) || [], next = es.map(e => { const t = flowText(e.label, OV_PROPS(e).guard); return `${ovNm(I, e.to)}${flowStereo(e).length ? ' ' + flowStereo(e).join(' ') : ''}${!t ? '' : OV_HAS(e.label) ? ' by ' + t : ' ' + t}`; }); // its «stereotypes» too (audit 17)
+    lines.push(`${ovNodeName(model, I, x, inCount.get(id) || 0, es.length, x.type === 'uml.Interaction' ? ovInline(model, I, x, false) : null)}${next.length ? '; then ' + next.join(', ') : ''}.`); });
   I.lines.filter(e => e.type === 'uml.CommentLink').forEach(e => lines.push(ovFlowName(I, e) + '.'));
   return lines.join('\n');
 }
