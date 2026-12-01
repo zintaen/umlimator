@@ -52,7 +52,9 @@ function elements(m) {
     if (!isObj(x) || typeof x.id !== 'string' || at.has(x.id)) continue; at.set(x.id, { x, kind, owner });
     const ms = arr(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], 'member', x]); } };
   arr(m.nodes).forEach(n => put(n, 'node')); arr(m.edges).forEach(e => put(e, 'edge'));
-  arr(m.views).forEach(v => { if (isObj(v)) { [...arr(v.nodes), ...arr(v.fragments)].forEach(n => put(n, 'node')); arr(v.edges).forEach(e => put(e, 'edge')); } });
+  arr(m.views).forEach(v => { if (!isObj(v)) return; [...arr(v.nodes), ...arr(v.fragments)].forEach(n => put(n, 'node'));
+    arr(v.edges).forEach(e => put(e, 'edge'));
+    if (isObj(v.timeline)) [...arr(v.timeline.changes), ...arr(v.timeline.constraints)].forEach(t => put(t, 'time')); });
   return at;
 }
 
@@ -61,13 +63,25 @@ const viewOf = (m, id) => { const v = arr(m.views).find(x => isObj(x) && x.id ==
 const typedView = (m, v) => m.schemaVersion === 2 && v.diagram != null && v.diagram !== 'map'; // as the editor's on()
 const nameOf = (m, id) => { const e = elements(m).get(id); const l = e && e.x.label; return typeof l === 'string' && l ? l : String(id); };
 
+const hasId = (xs, id) => {
+  for (const s = [...arr(xs)]; s.length;) { const x = s.pop(); if (!isObj(x)) continue; if (x.id === id) return true; s.push(...arr(x.members)); }
+  return false;
+};
+const drawnGeo = (geo, id, fam = false) => isObj(geo) && typeof id === 'string' && id.includes('->')
+  && ((isObj(geo.byId) && Object.hasOwn(geo.byId, id))
+    || arr(geo.edges).some(e => isObj(e) && arr(e.ids).includes(id))
+    || (fam && arr(geo.families).some(f => isObj(f) && f.id === id)));
+
 /* the views that show an element: those that list it, then those that hold it as their own, then those that draw it */
 function viewsShowing(m, id) {
   const vs = arr(m.views).filter(isObj), lists = v => arr(v.nodeIds).includes(id) || arr(v.edges).some(e => e === id || (isObj(e) && e.id === id))
-    || [...arr(v.nodes), ...arr(v.fragments)].some(n => isObj(n) && n.id === id);
+    || hasId(v.nodes, id) || hasId(v.fragments, id)
+    || (isObj(v.timeline) && (hasId(v.timeline.changes, id) || hasId(v.timeline.constraints, id)));
   const at = elements(m), top = x => { let e = at.get(x); while (e && e.owner) e = at.get(e.owner.id); return e ? e.x.id : x; };
   const line = at.get(id) && at.get(id).kind === 'edge' ? at.get(id).x : null;
-  return [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && arr(v.nodeIds).includes(line.from) && arr(v.nodeIds).includes(line.to) && !Array.isArray(v.edges))))];
+  const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && arr(v.nodeIds).includes(top(line.from)) && arr(v.nodeIds).includes(top(line.to)) && !Array.isArray(v.edges))))];
+  if (shown.length || at.has(id) || typeof id !== 'string' || !id.includes('->')) return shown;
+  return vs.filter(v => typedView(m, v) && drawnGeo(safe(() => u.layout(m, v.id), null), id, true));
 }
 
 /* the page's editor on one view of the model: its gestures (I) and what they emitted and said */
@@ -111,15 +125,16 @@ function newId(m, base) {
 
 /* an id the step names for what it adds: the editor's own id, given another (one no element has yet) in all the commands */
 function renamed(m, commands, id, want) {
-  if (want == null || want === id) return commands;
+  if (want == null || id == null || want === id) return commands;
   if (typeof want !== 'string' || !want || want.includes('->')) throw new Refused(`id ${text(want)} is not an id: a word with no "->"`);
-  if (u.usedIds(m).has(want) || added(commands).some(e => e.id !== id && e.id === want)) throw new Refused(`id ${text(want)} is used already`);
+  if (u.usedIds(m).has(want) || added(m, commands).some(e => e.id !== id && e.id === want)) throw new Refused(`id ${text(want)} is used already`);
   const rep = x => (x === id ? want : x);
   const swapEl = el => {
     if (!isObj(el)) return el;
     const y = { ...el };
     if (y.id === id) y.id = want;
     if (y.parent === id) y.parent = want;
+    if (y.lifeline === id) y.lifeline = want;
     if (y.from === id) y.from = want;
     if (y.to === id) y.to = want;
     if (Array.isArray(y.members)) y.members = y.members.map(swapEl);
@@ -134,13 +149,17 @@ function renamed(m, commands, id, want) {
       return y;
     }
     if (y.op === 'set') {
-      if (y.id === id) y.id = want;
+      if (id != null && y.id === id) y.id = want;
       if (Array.isArray(y.path) && y.path.length >= 2 && ['layout', 'present', 'nodeOverrides'].includes(y.path[0]) && y.path[1] === id) {
         y.path = [y.path[0], want, ...y.path.slice(2)];
       }
       const key = Array.isArray(y.path) ? y.path.join('.') : String(y.path);
-      if (Array.isArray(y.value) && (y.view != null && ['nodeIds', 'edges', 'tour', 'stepIds'].includes(key) || y.view == null && key === 'props.covers')) {
-        y.value = y.value.map(rep);
+      if (Array.isArray(y.value)) {
+        if (y.view != null && ['nodeIds', 'edges', 'tour', 'stepIds'].includes(key) || y.view == null && key === 'props.covers') {
+          y.value = y.value.map(rep);
+        } else if (y.view != null && (key === 'timeline.changes' || key === 'timeline.constraints')) {
+          y.value = y.value.map(swapEl);
+        }
       }
       return y;
     }
@@ -162,7 +181,46 @@ function renamed(m, commands, id, want) {
   });
 }
 
-const added = cs => cs.filter(c => isObj(c) && c.op === 'add' && isObj(c.element)).map(c => c.element);
+function added(m, cs) {
+  const out = [], seen = new Map();
+  for (const c of cs) {
+    if (!isObj(c)) continue;
+    if (c.op === 'add' && isObj(c.element)) { out.push(c.element); continue; }
+    if (c.op === 'set' && c.view != null && Array.isArray(c.value)) {
+      const p = Array.isArray(c.path) ? c.path.join('.') : String(c.path);
+      if (p !== 'timeline.changes' && p !== 'timeline.constraints') continue;
+      const k = `${c.view}\u0000${p}`, tl = (arr(m.views).find(v => isObj(v) && v.id === c.view) || {}).timeline;
+      const prev = seen.has(k) ? seen.get(k) : new Set(arr(isObj(tl) ? tl[p.slice(9)] : null).filter(isObj).map(x => x.id));
+      const next = new Set();
+      for (const x of c.value) if (isObj(x) && typeof x.id === 'string') { next.add(x.id); if (!prev.has(x.id)) out.push(x); }
+      seen.set(k, next);
+    }
+  }
+  return out;
+}
+
+/* whether an added element e on a typed view already lives inside boxId (direct parent, member owner,
+   part valueType for ports, BPMN boundary attachment, timing change/constraint, or BPMN Lane / UML Region auto-placement) */
+function inTypedBox(m, e, boxId) {
+  if (!e) return false;
+  if (e.kind === 'time') return e.x.from === boxId || e.x.lifeline === boxId;
+  if (e.x.type === 'bpmn.BoundaryEvent' && isObj(e.x.props) && e.x.props.attachedTo === boxId) return true;
+  if (e.owner) {
+    if (e.owner.id === boxId) return true;
+    const box = elements(m).get(boxId), vt = box && isObj(box.x.props) && box.x.props.valueType;
+    if (vt && ['uml.Port', 'sysml.Port', 'sysml.ConstraintParameter'].includes(e.x.type) && (e.owner.id === vt || e.owner.label === vt)) return true;
+  }
+  const at = elements(m), seen = new Set();
+  let cur = e.x.parent ?? (e.owner && e.owner.id) ?? null;
+  while (cur != null && !seen.has(cur)) {
+    if (cur === boxId) return true;
+    seen.add(cur);
+    const p = at.get(cur);
+    if (!p || p.x.type !== 'bpmn.Lane' && p.x.type !== 'uml.Region') break;
+    cur = p.x.parent ?? (p.owner && p.owner.id) ?? null;
+  }
+  return false;
+}
 
 /* a map view's boxes: `containers`, each card in one; moving a card puts it in `box` (null: none) */
 function boxesWith(v, id, box) {
@@ -191,17 +249,17 @@ const STEPS = {
       if (a.kind != null) throw new Refused(`add_card: kind is a map card's; on view ${text(v.id)} (${v.diagram}) give type`);
       const T = u.diagramOf(v) || {}, ts = arr(T.elements).filter(t => isObj(t) && typeof t.type === 'string');
       const i = a.type == null ? 0 : entry(ts, a.type, `add_card: view ${text(v.id)} (${v.diagram}) adds`);
-      const ed = editorOn(m, v.id); ed.I.addNode(i); ed.type(a.label.trim()); await chosen(ed, a.choose, 'add_card');
+      const ed = editorOn(m, v.id, { sel: a.box != null ? { type: 'node', id: a.box, view: v.id } : null }); ed.I.addNode(i); ed.type(a.label.trim()); await chosen(ed, a.choose, 'add_card');
       out = gave(ed, 'add_card');
     } else {
       if (a.type != null) throw new Refused(`add_card: type is a typed view's; on map view ${text(v.id)} give kind`);
       const id = newId(m, a.kind || 'card');
       out = { commands: [{ op: 'add', element: { id, label: a.label.trim(), ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
     }
-    const id = added(out.commands).map(e => e.id).find(x => typeof x === 'string');
-    out.commands = renamed(m, out.commands, id, a.id); out.id = a.id ?? id;
-    const m1 = a.box != null && u.apply(m, out.commands), e1 = m1 && elements(m1).get(out.id);
-    const inBox = e1 && (typedView(m, v) ? (e1.x.parent ?? null) === a.box : arr(viewOf(m1, v.id).containers).some(c => isObj(c) && c.id === a.box && arr(c.nodeIds).includes(out.id)));
+    const id = added(m, out.commands).map(e => e.id).filter(x => typeof x === 'string').at(-1);
+    out.commands = renamed(m, out.commands, id, a.id); if (id != null) out.id = a.id ?? id;
+    const m1 = a.box != null && u.apply(m, out.commands), e1 = m1 && out.id != null && elements(m1).get(out.id);
+    const inBox = e1 && (typedView(m, v) ? inTypedBox(m1, e1, a.box) : arr(viewOf(m1, v.id).containers).some(c => isObj(c) && c.id === a.box && arr(c.nodeIds).includes(out.id)));
     if (a.box != null && !inBox) { // then into its box, as a second gesture on the model with the card in it (one the type put there already stays)
       const r = await STEPS.move_to_box(m1, { view: v.id, id: out.id, box: a.box, choose: a.choose });
       out.commands.push(...r.commands); out.said.push(...r.said.filter(x => !out.said.includes(x)));
@@ -246,10 +304,10 @@ const STEPS = {
       for (const k of ['from', 'to']) if (!arr(v.nodeIds).includes(a[k])) throw new Refused(`connect: ${text(a[k])} is not a card on view ${text(v.id)}`);
       out = { commands: [{ op: 'add', element: { id: newId(m, 'line'), from: a.from, to: a.to, ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
     }
-    const line = added(out.commands).find(e => e.from != null || e.to != null);
+    const line = added(m, out.commands).find(e => e.from != null || e.to != null);
     if (a.label != null) { if (!line) throw new Refused('connect: the change adds no line to label'); line.label = a.label; }
     const id = line && line.id;
-    out.commands = renamed(m, out.commands, id, a.id); out.id = a.id ?? id;
+    out.commands = renamed(m, out.commands, id, a.id); if (id != null) out.id = a.id ?? id;
     return out;
   },
   async rename(m, a) {
@@ -259,20 +317,24 @@ const STEPS = {
       if (!a.label.trim()) throw new Refused('rename: a name is not empty');
       return { commands: [{ op: 'set', view: v.id, path: 'containers', value: arr(v.containers).map(c => (isObj(c) && c.id === a.id ? { ...c, label: a.label.trim() } : c)) }], said: [] };
     }
-    if (!at.has(a.id)) throw new Refused(`rename: ${text(a.id)} is not an element`);
-    const ed = editorOn(m, v ? v.id : arr(m.views).find(isObj)?.id), ref = at.get(a.id).kind === 'edge' ? { type: 'edge', ids: [a.id] } : { type: 'node', id: a.id };
+    const e = at.get(a.id), ed = editorOn(m, v ? v.id : arr(m.views).find(isObj)?.id);
+    if (!e && !(v && typedView(m, v) && drawnGeo(ed.geo, a.id, true))) throw new Refused(`rename: ${text(a.id)} is not an element`);
+    const ref = e && e.kind === 'edge' ? { type: 'edge', ids: [a.id] } : { type: 'node', id: a.id };
     // F2's field: an empty name does nothing, but where the type's rename hook reads one (the timing ruler's unit)
     if (!a.label.trim() && !(v && typedView(m, v) && ed.I.empty && ed.I.empty(ref))) throw new Refused('rename: a name is not empty');
     if (v && typedView(m, v)) ed.I.label(ref, a.label.trim()); else ed.out.commands.push({ op: 'set', id: a.id, path: 'label', value: a.label.trim() });
     await chosen(ed, a.choose, 'rename');
-    return gave(ed, 'rename');
+    const out = gave(ed, 'rename');
+    if (!e && out.commands.some(c => isObj(c) && c.id === a.id)) throw new Refused(`rename: ${text(a.id)} cannot be renamed`);
+    return out;
   },
   async move_to_box(m, a) {
     const v = viewOf(m, a.view), at = elements(m);
     if (typedView(m, v)) {
       if (!at.has(a.id)) throw new Refused(`move_to_box: ${text(a.id)} is not an element`);
       if (a.box != null && !at.has(a.box)) throw new Refused(`move_to_box: ${text(a.box)} is not an element`);
-      if ((at.get(a.id).x.parent ?? null) === (a.box ?? null)) throw new Refused(`move_to_box: ${text(a.id)} is in ${a.box == null ? 'no box' : text(a.box)} already`);
+      const cur = at.get(a.id), curBox = cur.x.parent ?? (cur.owner && cur.owner.id) ?? null;
+      if (curBox === (a.box ?? null)) throw new Refused(`move_to_box: ${text(a.id)} is in ${a.box == null ? 'no box' : text(a.box)} already`);
       // the properties panel's Owner field: the type's rule on owners (TYPED.owns), then its owner hook, else reparent
       const ed = editorOn(m, v.id, { sel: { type: 'node', id: a.id, view: v.id } }); ed.I.owner(a.id, a.box ?? null);
       await chosen(ed, a.choose, 'move_to_box');
@@ -286,14 +348,18 @@ const STEPS = {
   async remove(m, a) {
     const ids = Array.isArray(a.ids) ? a.ids : [a.ids], at = elements(m);
     if (!ids.length) throw new Refused('remove: no ids');
-    for (const id of ids) if (!at.has(id)) throw new Refused(`remove: ${text(id)} is not an element`);
-    if (a.view == null && !a.from_model) throw new Refused('remove: give the view to take them out of, or from_model: true to delete them from the model');
     // Delete takes them out of the view, Shift + Delete out of the model: the type's remove hook first, as the page's
     const vid = a.view ?? viewsShowing(m, ids[0]).map(v => v.id)[0] ?? arr(m.views).find(isObj)?.id;
-    if (vid == null) return { commands: ids.map(id => ({ op: 'delete', id })), said: [] };
-    const ed = editorOn(m, viewOf(m, vid).id); ed.I.remove(!!a.from_model, ids);
+    const v = vid != null ? viewOf(m, vid) : null, ed = v ? editorOn(m, v.id) : null;
+    for (const id of ids) if (!at.has(id) && !(v && typedView(m, v) && drawnGeo(ed.geo, id, false))) throw new Refused(`remove: ${text(id)} is not an element`);
+    if (a.view == null && !a.from_model) throw new Refused('remove: give the view to take them out of, or from_model: true to delete them from the model');
+    if (!v) return { commands: ids.map(id => ({ op: 'delete', id })), said: [] };
+    ed.I.remove(!!a.from_model, ids);
     await chosen(ed, a.choose, 'remove');
-    return gave(ed, 'remove');
+    const out = gave(ed, 'remove');
+    const bad = out.commands.find(c => isObj(c) && (c.op === 'hide' || c.op === 'delete') && typeof c.id === 'string' && c.id.includes('->'));
+    if (bad) throw new Refused(`remove: ${text(bad.id)} cannot be removed directly`);
+    return out;
   },
   async set_field(m, a) {
     const path = a.path, value = Object.hasOwn(a, 'value') ? a.value : undefined;

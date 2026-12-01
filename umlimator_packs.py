@@ -86,7 +86,7 @@ def index(row, zs):
             if m:
                 i = m.group(1).replace(" ", "-")
                 if i in ids:
-                    dup.setdefault(i, []).append(name)
+                    dup.setdefault(i, []).append((z, name))
                 else:
                     ids[i] = (z, name)
     return ids, dup
@@ -298,7 +298,8 @@ def fetch(pack, accept=None):
             tmp.unlink(missing_ok=True)
     ids, dup = index(row, zips(pack, row))
     if dup:
-        differ = sorted(i for i, ns in dup.items() if any(sha(ids[i][0].read(ids[i][1])) != sha(ids[i][0].read(n)) for n in ns))
+        differ = sorted(i for i, h, ms in ((i, sha(ids[i][0].read(ids[i][1])), ms) for i, ms in dup.items())
+                        if any(h != sha(z.read(n)) for z, n in ms))
         print(f"{len(dup)} ids are filed more than once, the first in the zip used: {', '.join(sorted(dup))}"
               + (f"; these differ, an alias row picks one at the next pin: {', '.join(differ)}" if differ else ""))
     print(f"fetched the {row['vendor']} pack {row['label']}: {len(ids)} icons in {d}"
