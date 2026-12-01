@@ -71,6 +71,20 @@ try {
     const r = ctlFit(d);
     check(`audit 82: class-editor host page at ${vw}x${vh} keeps controls inside stage and .um-editor clear of controls`, !r.outBtns.length && !r.edCtlOverlap && !r.edMiniOverlap && !r.hitBad.length, r);
   }
+  for (const [vw, vh] of [[1024, 768], [1280, 800], [1440, 900]]) {
+    f.style.width = vw + 'px'; f.style.height = vh + 'px'; await settle();
+    const r = ctlFit(d);
+    const sr = d.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const edR = sr.querySelector('.um-editor')?.getBoundingClientRect(), cR = sr.querySelector('.ctl')?.getBoundingClientRect();
+    const lg = sr.querySelector('.m-legend'), lgOn = !!(lg && !lg.hidden && lg.offsetWidth > 0 && lg.offsetHeight > 0), lR = lgOn ? lg.getBoundingClientRect() : null;
+    const hit = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const lgEd = hit(lR, edR), lgCtl = hit(lR, cR);
+    const lgOut = !!(lR && (lR.left < sR.left - 1 || lR.right > sR.right + 1 || lR.top < sR.top - 1 || lR.bottom > sR.bottom + 1));
+    const wideMustShow = vw >= 1440 ? lgOn : true;
+    check(`audit 83 #30: class-editor desktop ${vw}x${vh} keeps .m-legend clear of .um-editor and .ctl`,
+      !r.outBtns.length && !r.edCtlOverlap && !r.edMiniOverlap && !r.hitBad.length && !lgEd && !lgCtl && !lgOut && wideMustShow,
+      { mapW: r.mapW, lgOn, lR, edR, cR, lgEd, lgCtl, lgOut, wideMustShow });
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

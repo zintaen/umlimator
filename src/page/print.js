@@ -29,7 +29,7 @@ function printDoc(X, model, Q) {
   const count = (k, w, ws = w + 's') => `${k} ${k === 1 ? w : ws}`, T = v => esc(labelOr(v.title, v.id)), full = c => Object.assign(c, { full: true });
   const cards = v => arrOf(v.nodeIds).filter(i => N[i]), boxes = v => handBoxes(v).filter(c => c && c.id); // as rules() reads a view
   // each view's tables, made once: the cover counts the lines they list (a typed view's are those its type draws, audit 15)
-  const made = new Map(shown.map(([v]) => [v, tablesOf(X.ctx(), v, geoCache[v.id].g)]));
+  const made = new Map(shown.map(([v]) => [v, tablesOf(X.ctx(), v, (geoCache[v.id] || {}).g || { nodes: [], edges: [] })]));
   document.title = String(labelOr(D.title, 'Map')); document.body.removeAttribute('class');
   document.body.innerHTML = `<style>@page { size: ${pw}mm ${ph}mm; margin: 11mm 13mm 9mm; background: var(--um-bg); }
     html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: var(--um-bg); } body { margin: 0; background-image: none; }
@@ -106,7 +106,7 @@ function printDoc(X, model, Q) {
     ...(rs.length ? ['<tr><td>Rules</td><td class="pg" data-pg="rules"></td></tr>'] : [])] }]);
 
   shown.forEach(([v, svg], vi) => {
-    const g = geoCache[v.id].g, [ids, es, held] = made.get(v).map(t => t.rows), tables = made.get(v).filter(x => x.rows.length);
+    const g = (geoCache[v.id] || {}).g || { nodes: [], edges: [] }, [ids, es, held] = made.get(v).map(t => t.rows), tables = made.get(v).filter(x => x.rows.length);
     const up = chain(v.id).slice(0, -1).map(id => `<span class="up">${T(V[id])} › </span>`).join('');
     const head = more => `<header>${more ? `<div class="h2">${up}${T(v)} <span class="up">(continued)</span></div>` : `<h2>${up}${T(v)}</h2>`}<span class="meta">${[count(ids.length, 'card'), count(es.length, 'line'), ...(held.length ? [count(held.length, 'box', 'boxes')] : [])].join(' · ')}</span></header>${!more && v.caption ? `<p class="cap">${esc(v.caption)}</p>` : ''}`;
     const body = sheet(head(false), vi);
@@ -150,13 +150,16 @@ function tablesOf({ D, N, nodeIn, viewEdges }, v, g) {
   const wk = new Map(g.edges.flatMap(d => edgeRefIds(d).map(id => [id, d.wk])));
   const at = idTable(Object.fromEntries(g.nodes.map(n => [n.id, n]))), framed = new Set([...arrOf(g.families), ...arrOf(g.bands)].map(f => f && f.id));
   // each listed element once; a typed view's only those its type draws, as a box, a frame or a band (a mindmap draws no class: audit 29)
+  const rawObj = arrOf(v.edges).filter(x => x && typeof x === 'object'), mine = new Set(rawObj);
   const cards = v => [...new Set(arrOf(v.nodeIds).filter(i => N[i] && (!typed || at[i] || framed.has(i))))], boxes = v => handBoxes(v).filter(c => c && c.id);
-  const ids = cards(v), es = viewEdges(v).filter(e => (typed ? wk.has(e._id) || at[e._id] : e.from !== e.to)), seq = v.render === 'sequence', stepped = es.some(e => e.step != null); // a typed view's: those its type draws, a self-line too (a communication message is drawn as a row); a map draws no self-loop
-  if (typed) { const have = new Set(es.map(e => e._id)); // and a line its type draws to an end's owner (a member's, a port's), between the owners
+  const ids = cards(v), es = viewEdges(v).filter(e => (typed ? wk.has(e._id) || at[e._id] : e.from !== e.to)), seq = v.render === 'sequence'; // a typed view's: those its type draws, a self-line too (a communication message is drawn as a row); a map draws no self-loop
+  if (typed) { const have = new Set(es.map(e => e._id)); // and a line its type draws to an end's owner (a member's, a port's), between the owners, including inline view.edges
     const M = new Map(arrOf(D.edges).filter(Boolean).map(x => [x._id, x]));
-    g.edges.forEach(d => edgeRefIds(d).forEach(id => { const e = M.get(id); if (e && !have.has(id)) { have.add(id); es.push({ ...e, from: d.from, to: d.to }); } }));
+    rawObj.forEach(x => { if (x._id != null) M.set(x._id, x); });
+    arrOf(g && g.edges).forEach(d => edgeRefIds(d).forEach(id => { const e = M.get(id); if (e && !have.has(id)) { have.add(id); const c = { ...e, from: d.from, to: d.to }; if (mine.has(e)) mine.add(c); es.push(c); } }));
     // a line its type implies (C4's, from relationships between what the view's elements hold): one row, as drawn
-    g.edges.forEach(d => { if (Array.isArray(d.implied) && !have.has(d._id)) { have.add(d._id); es.push({ _id: d._id, from: d.from, to: d.to, label: d.label, type: 'c4.Implied' + String(d.type).split('.').pop() }); } }); }
+    arrOf(g && g.edges).forEach(d => { if (Array.isArray(d.implied) && !have.has(d._id)) { have.add(d._id); es.push({ _id: d._id, from: d.from, to: d.to, label: d.label, type: 'c4.Implied' + String(d.type).split('.').pop() }); } }); }
+  const stepped = es.some(e => e.step != null);
   // an open package's qualified name, its title less its «stereotypes» (owners.js); not a frame's title ("ibd [Block] EBike")
   const boxName = f => { const t = f && typeof f.title === 'string' ? f.title.replace(/^(«[^»]*» )+/, '') : ''; return t.endsWith('::' + f?.label) ? t : undefined; };
   // a typed view's drawn name: sales::Order; one it draws with no name (an unnamed BPMN gateway or event), its kind as the Kind
@@ -175,7 +178,7 @@ function tablesOf({ D, N, nodeIn, viewEdges }, v, g) {
     { title: `Lines <span>${es.length}</span>`, cls: 'lines', head: `${seq || stepped ? '<th class="n">#</th>' : ''}<th>From → to</th><th>Label</th><th>${typed ? 'Kind' : 'Technology'}</th>`, rows: (stepped && !seq ? [...es].sort((a, b) => stepOrder(a.step, b.step)) : es).map((e, i) => { const w = wk.get(e._id) || 'calls', t = typed && T.text?.(D, v, e._id); // a type's text for the line (S17), else its label
       return `<tr>${seq ? `<td>${i + 1}</td>` : stepped ? `<td>${esc(e.step ?? '')}</td>` : ''}<td><i class="w" style="border-color:var(--um-w-${w})"></i>${name(v, e.from)} → ${name(v, e.to)}</td><td>${t || e.label ? esc(t || e.label) : typed ? '' : `<span class="up">${w}</span>`}</td><td>${esc(typed ? lineWordOf(T, e.type) : e.sublabel || '')}</td></tr>`; }) },
     { title: `Boxes <span>${held.length}</span>`, cls: 'boxes', head: '<th>Box</th><th>Holds</th>', rows: held.map(([c, ins]) => `<tr><td><b>${esc(c.label || c.id)}</b></td><td>${andList(ins.map(i => name(v, i)))}</td></tr>`) },
-  ], { lineIds: (mine => es.map(e => mine.has(e) ? v.id + '\0' + e._id : e._id))(new Set(arrOf(v.edges))) }); // the lines it lists, for the cover's count: a view's own line by its view too, as two lists name theirs alike (a->b#0)
+  ], { lineIds: es.map(e => mine.has(e) ? v.id + '\0' + e._id : e._id) }); // the lines it lists, for the cover's count: a view's own line by its view too, as two lists name theirs alike (a->b#0)
 }
 
 export { printDoc, tablesOf, wordOf };

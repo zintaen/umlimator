@@ -77,7 +77,7 @@ export type UmlClassMemberType = 'uml.Property' | 'uml.Operation' | 'uml.Enumera
 export type UmlClassLineType = 'uml.Association' | 'uml.Generalization' | 'uml.InterfaceRealization' | 'uml.Dependency' | 'uml.CommentLink';
 export type UmlVisibility = 'public' | 'private' | 'protected' | 'package';
 /** A classifier's or a package's props. Stereotypes are drawn «in guillemets»; any UML element or line may have them.
- *  associationClass (unreleased): on a uml.Class, the id of the uml.Association it is the association class of, drawn joined to
+ *  associationClass: on a uml.Class, the id of the uml.Association it is the association class of, drawn joined to
  *  the middle of the association's line by a dashed line. */
 export interface UmlClassifierProps { isAbstract?: boolean; stereotypes?: string[]; associationClass?: string; [key: string]: unknown }
 /** An attribute's props: its UML text `+ {static} /total: Money [1] = 0` as fields. Types and defaults are text. */
@@ -357,7 +357,7 @@ export type BpmnLineType = 'bpmn.SequenceFlow' | 'bpmn.MessageFlow' | 'bpmn.Asso
 /** A BPMN element's props. `definition` by kind: a start event `none`, `message` or `timer`; an end event `none`, `message`
  *  or `terminate`; an intermediate catch event `message` or `timer`; an intermediate throw event `none` or `message`; a
  *  boundary event `message` or `timer`. `attachedTo` and `categoryValueRef` are declared references (deleting the activity
- *  deletes its boundary events; a deleted group is dropped). `default` (unreleased): on an exclusive gateway or an activity,
+ *  deletes its boundary events; a deleted group is dropped). `default`: on an exclusive gateway or an activity,
  *  the id of its default flow, one of its sequence flows out with no condition, the one taken when no other condition holds;
  *  drawn with a slash near its source and followed by the main flow and storyFromFlow; a deleted flow is dropped. */
 export interface BpmnElementProps { documentation?: string; processRef?: string; taskType?: 'none' | 'user' | 'service';
@@ -862,4 +862,4 @@ export type Observed = { from: string; to: string; count?: number } | { parent: 
 export interface DriftResult { model: MapModel; counts: { carried: number; undrawn: number; idle: number; unknown: number; unmatched: string[] }; views: string[] }
 export function drift(model: MapModel, observed: Observed[] | { data: Observed[] }, options?: { match?: Record<string, string> }): DriftResult;
 /** The whole standalone viewer (top bar, views list, details panel, search, export) that umlimator.py writes. */
-export function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote' }): Handle;
+export function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote'; docs?: string }): Handle;

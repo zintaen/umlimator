@@ -394,6 +394,31 @@ try {
     check('…↑ the same', h7.view === 'overview', h7.view);
     h7.destroy();
   }
+  { const d = document.createElement('div'); d.style.cssText = 'width:800px;height:480px'; document.body.appendChild(d);
+    const M0 = { title: 'Empty views', nodes: [{ id: 'a', label: 'A', role: 'service', parent: null, line: 1 }], edges: [], views: [
+      { id: 'empty', title: 'Empty', parentId: null, nodeIds: [] },
+      { id: 'bad', title: 'Bad', parentId: 'empty', nodeIds: ['missing'] },
+      { id: 'sub', title: 'Sub', parentId: 'empty', nodeIds: ['a'] },
+    ] };
+    const h0 = render(d, M0, { instant: true });
+    let s0 = null, sBad = null, p0 = 'ERR', pBad = 'ERR', sSub = '', pSub = null, sBack = null, pBack = 'ERR', err = null;
+    try {
+      s0 = h0.toSVG();
+      sBad = h0.toSVG({ view: 'bad' });
+      p0 = await real(() => h0.toPNG());
+      pBad = await real(() => h0.toPNG({ view: 'bad' }));
+      h0.setView('sub'); await until(() => h0.view === 'sub');
+      sSub = h0.toSVG();
+      pSub = await real(() => h0.toPNG());
+      h0.setView('empty'); await until(() => h0.view === 'empty');
+      sBack = h0.toSVG();
+      pBack = await real(() => h0.toPNG());
+    } catch (e) { err = e && (e.message || String(e)); }
+    check('toSVG() and toPNG() on an empty or unknown-node current view return empty/null without throwing (audit 83 #0)',
+      !err && s0 === '' && sBad === '' && p0 === null && pBad === null && sSub.startsWith('<svg') && pSub && pSub.type === 'image/png' && sBack === '' && pBack === null,
+      { err, s0, sBad, p0, pBad, hasSub: sSub.startsWith('<svg'), pSubType: pSub && pSub.type, sBack, pBack });
+    h0.destroy(); d.remove();
+  }
   const own = () => performance.getEntriesByType('resource').filter(r => !/\/__(hold|release)$/.test(r.name)); // the test's own clock holds are not the map's
   check('makes no network requests', own().length === loaded, own().slice(loaded).map(r => r.name));
   const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(file);

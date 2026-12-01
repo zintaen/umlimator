@@ -220,9 +220,8 @@ const STYLES = `
   @media (max-width: 820px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; max-width: calc(100% - 24px); } }
   @container (max-width: 460px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; max-width: calc(100% - 24px); } }
   @container (max-width: 420px) { .ctl { gap: 1px; padding: 3px; } .ctl button { min-width: 26px; padding: 0 5px; font-size: 12px; } .ctl .pct { min-width: 44px; } .ctl [data-z="speed"] { min-width: 36px; } .ctl .sep { margin: 0 1px; } .ctl .depth { padding: 0 5px; font-size: 9.5px; letter-spacing: .08em; } }
-  @container (max-width: 330px) { .ctl .sep { display: none; } .um-story { bottom: 90px; } }
+  @container (max-width: 330px) { .ctl .sep { display: none; } }
   @container (max-width: 660px) { .um-editor { left: 8px; right: 8px; top: 8px; bottom: auto; width: auto; max-height: min(38%, calc(100% - 104px)); padding: 2px 10px 8px; } .um-editor h3 { margin: 7px 0 3px; } .um-stage .m-legend, .um-stage .hint:not(.msg) { display: none; } }
-  @container (min-width: 661px) and (max-width: 960px) { .m-legend { max-width: calc(100% - 390px); grid-template-columns: repeat(2, minmax(0, auto)); } .m-legend .lgi { min-width: 0; white-space: normal; } }
   @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 208px)); } } }
   /* marks (#63): a ring around a card, a glow under a line, tabs and labels over the map; a layer that dims (um-lit)
      sets how lit each thing is, in place of the selection's dimming */
@@ -233,14 +232,33 @@ const STYLES = `
   svg .um-trip { pointer-events: none; }
   @media (prefers-reduced-motion: reduce) { svg .um-pulse { animation: none; } }
   /* a story's caption bar (#69), bottom left, clear of the controls */
-  .um-story { position: absolute; left: 16px; bottom: 40px; z-index: 5; box-sizing: border-box; max-width: min(560px, calc(100% - 290px)); display: flex; align-items: flex-end; gap: 10px; padding: 9px 8px 9px 14px; border-radius: 12px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); color: var(--um-text); font: 13px/1.45 var(--um-sans); }
+  .um-story { position: absolute; left: 16px; bottom: 40px; z-index: 5; box-sizing: border-box; max-width: min(560px, calc(100% - 430px)); display: flex; align-items: flex-end; gap: 10px; padding: 9px 8px 9px 14px; border-radius: 12px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); color: var(--um-text); font: 13px/1.45 var(--um-sans); }
   .um-story .um-st { display: block; font: 600 11px var(--um-mono); color: var(--um-muted); margin-bottom: 2px; }
   .um-story p { margin: 0; } .um-story .um-sb { display: flex; gap: 2px; flex: none; } .um-story .um-cap { flex: 1 1 auto; min-width: 0; } .um-story [hidden] { display: none; }
   .um-story .um-scrub { display: block; width: 100%; margin: 6px 0 0; accent-color: var(--um-accent); cursor: pointer; }
   .um-story .um-ch { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; } .um-story .um-ch button { height: 24px; border: 1px solid var(--um-border-2); font: 12px var(--um-sans); }
   .um-story button { min-width: 30px; height: 28px; border: 0; border-radius: 8px; background: none; color: var(--um-text); font: 600 13px var(--um-mono); cursor: pointer; padding: 0 7px; }
   .um-story button:hover:not([aria-disabled="true"]) { background: var(--um-panel-2); color: var(--um-accent); } .um-story button[aria-disabled="true"] { opacity: .35; cursor: default; }
-  @media (max-width: 820px) { .um-story { left: 12px; right: 12px; bottom: 60px; max-width: none; } }
+  :host:has([data-z="add"]) .um-story { max-width: min(560px, calc(100% - 460px)); }
+  @media (min-width: 821px) {
+    @container (min-width: 461px) and (max-width: 760px) {
+      .um-story, :host:has([data-z="add"]) .um-story { bottom: 88px; max-width: min(560px, calc(100% - 32px)); }
+      :host:has(.minimap) .um-story, :host:has(.minimap):has([data-z="add"]) .um-story { max-width: min(560px, calc(100% - 248px)); }
+    }
+    @container (min-width: 661px) and (max-width: 960px) {
+      :host:has(.um-editor) .um-story, :host:has(.um-editor):has([data-z="add"]) .um-story { bottom: 88px; left: 256px; max-width: min(560px, calc(100% - 272px)); }
+      :host:has(.um-editor):has(.minimap) .um-story, :host:has(.um-editor):has(.minimap):has([data-z="add"]) .um-story { max-width: min(560px, calc(100% - 488px)); }
+    }
+    @container (min-width: 961px) {
+      :host:has(.um-editor) .um-story, :host:has(.um-editor):has([data-z="add"]) .um-story { left: 256px; max-width: min(560px, calc(100% - 716px)); }
+    }
+  }
+  @container (max-width: 460px) { .um-story, :host:has(.minimap) .um-story, :host:has([data-z="add"]) .um-story, :host:has(.um-editor) .um-story { left: 12px; right: 12px; bottom: 60px; max-width: none; } }
+  @container (max-width: 330px) { .um-story, :host:has(.minimap) .um-story, :host:has([data-z="add"]) .um-story, :host:has(.um-editor) .um-story { bottom: 90px; } }
+  @media (max-width: 820px) {
+    .um-story, :host:has(.minimap) .um-story, :host:has([data-z="add"]) .um-story, :host:has(.um-editor) .um-story { left: 12px; right: 12px; bottom: 60px; max-width: none; }
+    @container (max-width: 330px) { .um-story, :host:has(.minimap) .um-story, :host:has([data-z="add"]) .um-story, :host:has(.um-editor) .um-story { bottom: 90px; } }
+  }
   /* the standalone page's pieces (#99): the views list, the legend, the hint line and the details panel, in the page and,
      when a host asks, in render()'s shadow root, where these first rules give them what the page gives its whole page */
   :where(.outline, .m-legend, .hint, .panel, .lightbox, .um-navbtn), :where(.outline, .m-legend, .hint, .panel, .lightbox, .um-navbtn) * { box-sizing: border-box; }
@@ -265,11 +283,19 @@ const STYLES = `
   .mit.path { background: var(--um-panel-2); font-weight: 650; }
   .mit.on { background: var(--um-accent-f); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--um-accent) 40%, transparent); font-weight: 650; }
   /* legend: a box in the corner that folds away */
-  .m-legend { position: absolute; left: 16px; bottom: 40px; z-index: 3; background: var(--um-panel); border: 1px solid var(--um-border-2); border-radius: 12px; box-shadow: var(--um-shadow); padding: 8px 12px; font: 11.5px var(--um-sans); display: grid; grid-template-columns: repeat(2, auto); gap: 3px 16px; max-width: calc(100% - 290px); }
+  .m-legend { position: absolute; left: 16px; bottom: 40px; z-index: 3; box-sizing: border-box; background: var(--um-panel); border: 1px solid var(--um-border-2); border-radius: 12px; box-shadow: var(--um-shadow); padding: 8px 12px; font: 11.5px var(--um-sans); display: grid; grid-template-columns: repeat(2, minmax(0, auto)); gap: 3px 16px; max-width: calc(100% - 410px); max-height: calc(100% - 104px); overflow: auto; }
   .m-legend .t { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px; font: 700 10px var(--um-sans); letter-spacing: .1em; color: var(--um-muted); }
   .m-legend .t button { border: 0; background: none; color: var(--um-muted); cursor: pointer; font: 700 13px var(--um-sans); padding: 0 2px; line-height: 1; }
   .m-legend.folded .lgi { display: none; }
-  .lgi { display: flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .lgi { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: normal; }
+  .lgi > i, .lgi > svg { flex-shrink: 0; }
+  :host:has([data-z="add"]) .m-legend { max-width: calc(100% - 456px); }
+  @container (max-width: 820px) { .m-legend { grid-template-columns: minmax(0, auto); } }
+  @container (max-width: 660px) { .mstage > .m-legend { display: none; } }
+  @container (max-width: 560px) { .stage > .m-legend { display: none; } }
+  @container (max-width: 900px) { :host:has(.um-editor) .m-legend, :host:has(.um-editor):has([data-z="add"]) .m-legend { display: none; } }
+  @container (min-width: 901px) and (max-width: 1080px) { :host:has(.um-editor) .m-legend, :host:has(.um-editor):has([data-z="add"]) .m-legend { grid-template-columns: minmax(0, auto); } }
+  @container (min-width: 901px) { :host:has(.um-editor) .m-legend, :host:has(.um-editor):has([data-z="add"]) .m-legend { left: 256px; max-width: calc(100% - 712px); } }
   .lgi i { width: 14px; height: 10px; border: 1.5px solid var(--um-muted); border-radius: 3px; flex: none; }
   .lgi svg.lgs { width: 21px; height: 14px; flex: none; overflow: visible; } .lgs * { vector-effect: non-scaling-stroke; stroke-width: 1.3; } .lgs .n-det, .lgs .n-screen { stroke-width: 1; }
   .lgi i.p { border-radius: 999px; } .lgi i.d { border-style: dashed; } .lgi i.h { border-radius: 0; clip-path: polygon(3px 0, calc(100% - 3px) 0, 100% 50%, calc(100% - 3px) 100%, 3px 100%, 0 50%); border: 0; }
@@ -372,6 +398,7 @@ const STYLES = `
   .um-frame { position: absolute; inset: 0; display: grid; grid-template: minmax(0, 1fr) / 0 minmax(0, 1fr); transition: grid-template-columns .22s ease; }
   .um-frame.tree-open { grid-template-columns: min(var(--browser-width, 224px), 38%) minmax(0, 1fr); }
   .um-main { grid-area: 1 / 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .mstage { container-type: inline-size; }
   .um-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; container-type: inline-size; }
   .um-frame > .outline { grid-area: 1 / 1; }
   .um-navbtn { grid-area: 1 / 2; align-self: start; justify-self: start; margin: 14px 16px; z-index: 4; }

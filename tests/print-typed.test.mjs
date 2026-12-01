@@ -224,3 +224,58 @@ test('audit 30: in every type, an element or line of no type (or "", or of no no
   } finally { console.warn = warn; }
   assert.deepEqual(bad, []);
 });
+
+test('tablesOf includes inline view.edges whose endpoints are ports or members and keeps view-scoped lineIds (audit 83 #4)', () => {
+  const mkInline = (diagram, v1Edges, v2Edges) => diagram === 'uml.composite-structure' ? ({
+    schemaVersion: 2,
+    title: 'Inline composite edges',
+    nodes: [{
+      id: 'sys', type: 'uml.Component', label: 'System', line: 1,
+      members: [
+        { id: 'pSys', type: 'uml.Port', label: 'in' },
+        { id: 'partA', type: 'uml.Property', label: 'a' },
+        { id: 'partB', type: 'uml.Property', label: 'b' },
+      ],
+    }],
+    edges: [{ id: 'shared-edge', type: 'uml.Connector', from: 'partA', to: 'partB', label: 'shared' }],
+    views: [
+      { id: 'v1', title: 'V1', diagram, subject: 'sys', nodeIds: ['sys'], edges: v1Edges },
+      { id: 'v2', title: 'V2', diagram, subject: 'sys', nodeIds: ['sys'], edges: v2Edges },
+    ],
+  }) : ({
+    schemaVersion: 2,
+    title: 'Inline typed edges',
+    nodes: [
+      { id: 'c1', label: 'Orders', type: diagram === 'uml.class' ? 'uml.Class' : 'uml.Component', members: diagram === 'uml.class' ? [{ id: 'c1.a1', type: 'uml.Property', label: 'id' }] : [{ id: 'p1', type: 'uml.Port', label: 'out' }], line: 1 },
+      { id: 'c2', label: 'Billing', type: diagram === 'uml.class' ? 'uml.Class' : 'uml.Component', members: diagram === 'uml.class' ? [{ id: 'c2.a2', type: 'uml.Property', label: 'orderId' }] : [{ id: 'p2', type: 'uml.Port', label: 'in' }], line: 2 },
+    ],
+    edges: [{ id: 'shared-edge', type: 'uml.Dependency', from: 'c1', to: 'c2', label: 'shared' }],
+    views: [
+      { id: 'v1', title: 'V1', diagram, nodeIds: ['c1', 'c2'], edges: v1Edges },
+      ...(v2Edges ? [{ id: 'v2', title: 'V2', diagram, nodeIds: ['c1', 'c2'], edges: v2Edges }] : []),
+    ],
+  });
+  for (const diagram of ['uml.component', 'uml.composite-structure', 'uml.class']) {
+    const endA = diagram === 'uml.class' ? 'c1.a1' : diagram === 'uml.composite-structure' ? 'pSys' : 'p1';
+    const endB = diagram === 'uml.class' ? 'c2.a2' : diagram === 'uml.composite-structure' ? 'partA' : 'p2';
+    const endB2 = diagram === 'uml.composite-structure' ? 'partB' : endB;
+    const eType = diagram === 'uml.class' ? { type: 'uml.Association' } : { type: 'uml.Connector', props: { kind: 'assembly' } };
+    const M = mkInline(diagram, [
+      { id: 'inline-e', ...eType, from: endA, to: endB, label: 'inline-link' },
+      'shared-edge',
+    ], [
+      { id: 'inline-e', ...eType, from: endA, to: endB2, label: 'inline-link-2' },
+    ]);
+    const X = mapContext(M), v1 = X.views[0], v2 = X.views[1];
+    const g1 = X.buildGeo('v1'), g2 = X.buildGeo('v2');
+    const t1 = tablesOf(X, v1, g1), t2 = tablesOf(X, v2, g2);
+    const lines1 = t1[1].rows.map(r => r.replace(/<[^>]+>/g, ''));
+    assert.ok(lines1.some(r => r.includes('inline-link')), `${diagram}: inline edge to port/member must appear in Lines table: ${JSON.stringify(lines1)}`);
+    assert.ok(lines1.some(r => r.includes('shared')), `${diagram}: referenced D.edge must appear in Lines table: ${JSON.stringify(lines1)}`);
+    assert.equal(t1.lineIds.length, 2);
+    assert.ok(t1.lineIds.some(id => id.startsWith('v1\0')), `${diagram}: inline v.edge must be view-scoped with v1\\0`);
+    assert.ok(t1.lineIds.includes('shared-edge'), `${diagram}: D.edges string ref must stay unprefixed`);
+    assert.ok(t2.lineIds.some(id => id.startsWith('v2\0')), `${diagram}: v2 inline edge must be view-scoped with v2\\0`);
+    assert.notEqual(t1.lineIds.find(id => id.startsWith('v1\0')), t2.lineIds.find(id => id.startsWith('v2\0')));
+  }
+});

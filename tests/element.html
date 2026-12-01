@@ -174,6 +174,31 @@ try {
   const elRemote = named(sr(el));
   check('<umlimator-map>: no images attribute draws no address a model names; images="remote" does (audit bh1)', !elNone.length && elRemote.includes(leak('logo')), [elNone, elRemote]);
   el.remove();
+  { const fEl = document.createElement('umlimator-map');
+    fEl.style.width = '700px';
+    fEl.innerHTML = '<script type="application/json">' + JSON.stringify({
+      nodes: [{ id: 'n1', label: 'Alpha' }, { id: 'n2', label: 'Beta' }],
+      edges: [{ id: 'e1', from: 'n1', to: 'n2', label: 'links' }],
+      views: [{ id: 'v', nodeIds: ['n1', 'n2'] }],
+    }) + '<\/script><a href="#fallback">Fallback link</a>';
+    document.body.appendChild(fEl);
+    await until(() => fEl.map && sr(fEl));
+    const slot = fEl.shadowRoot.children[1];
+    fEl.focus();
+    const noneActive = document.activeElement === fEl && !!fEl.shadowRoot.activeElement && !!sr(fEl).activeElement;
+    sr(fEl).querySelector('[data-id="n1"]').dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })); await until(() => fEl.map.selection);
+    document.body.tabIndex = 0; document.body.focus(); document.body.removeAttribute('tabindex');
+    fEl.focus();
+    const cardActive = document.activeElement === fEl && !!sr(fEl).activeElement;
+    sr(fEl).querySelector('.edge-g[data-from="n1"][data-to="n2"]').dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })); await wait(30);
+    document.body.tabIndex = 0; document.body.focus(); document.body.removeAttribute('tabindex');
+    fEl.focus();
+    const edgeActive = document.activeElement === fEl && !!sr(fEl).activeElement;
+    check('<umlimator-map>.focus() delegates focus into the drawn map with slotted fallback hidden (audit 83 #32)',
+      fEl.shadowRoot.delegatesFocus === true && slot && slot.hidden === true && noneActive && cardActive && edgeActive,
+      { delegatesFocus: fEl.shadowRoot.delegatesFocus, slotHidden: slot && slot.hidden, noneActive, cardActive, edgeActive });
+    fEl.remove();
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

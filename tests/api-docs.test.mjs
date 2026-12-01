@@ -200,3 +200,18 @@ test('the history() section says what `limit` caps, and its example holds', asyn
   let undos = 0; while (h.canUndo) { h.undo(); undos++; }
   assert.equal(undos, said, `history(model, ${limit}) allows ${undos} undos, the page says ${said}`);
 });
+
+test('mountPage options.docs is declared in lib/umlimator.d.ts and documented in docs/api/render.md (audit 83 #34)', () => {
+  const dts = read('lib/umlimator.d.ts');
+  const md = read('docs/api/render.md');
+  const dtsLine = dts.split('\n').find(l => l.includes('function mountPage('));
+  assert.ok(dtsLine && /\bdocs\?\s*:\s*string\b/.test(dtsLine), `mountPage in lib/umlimator.d.ts must declare docs?: string: ${dtsLine}`);
+  const secStart = md.indexOf('## mountPage');
+  const sec = secStart >= 0 ? md.slice(secStart) : '';
+  assert.ok(/\bdocs\b/.test(sec) && /mountPage\([^)]*docs\?\s*:\s*string/.test(sec), 'docs/api/render.md mountPage section must document options.docs');
+});
+
+test('lib/umlimator.d.ts does not retain stale (unreleased) markers on shipped fields (audit 83 #37)', () => {
+  const dts = read('lib/umlimator.d.ts');
+  assert.ok(!/\(unreleased\)/.test(dts), 'shipped 0.46.1 fields associationClass and BpmnElementProps.default should not say (unreleased)');
+});

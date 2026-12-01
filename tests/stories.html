@@ -407,6 +407,49 @@ try {
   check('…the main flow\'s story offers its branches as chapters at the step they leave from', g2c.length === 2 && g2c.every(t => t.startsWith('⤷ Branch from Payments')), g2c);
   G2.w.pg.destroy(); G2.f.remove();
   }
+  { const ov = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const LONG_CAP = 'Step 1: ' + 'request validation flows through gateway, ledger, audit trail, and notification queue '.repeat(2);
+    const SM = {
+      title: 'Long caption story',
+      nodes: [{ id: 'a', label: 'A', role: 'service', line: 1 }, { id: 'b', label: 'B', role: 'service', line: 2 }],
+      edges: [{ id: 'e', from: 'a', to: 'b', label: 'calls' }],
+      views: [{ id: 'v0', title: 'Root', parent: null, nodeIds: ['a', 'b'] }, { id: 'v1', title: 'Child', parent: 'v0', nodeIds: ['a'] }, { id: 'v2', title: 'Sibling', parent: 'v0', nodeIds: ['b'] }, { id: 'v3', title: 'Other', parent: 'v0', nodeIds: ['a', 'b'] }],
+      stories: [{ id: 's', title: 'Long story', steps: [{ view: 'v1', caption: LONG_CAP, duration: 2000 }, { view: 'v0', caption: LONG_CAP, duration: 2000 }] }],
+    };
+    for (const vw of [600, 760]) {
+      const box = document.createElement('div'); box.style.cssText = `width:${vw}px;height:440px`; document.body.appendChild(box);
+      const h = render(box, SM, { view: 'v1', minimap: true, editable: true, instant: true });
+      h.play('s', { auto: false });
+      await until(() => { const sr = box.querySelector('.umlimator')?.shadowRoot; return sr && sr.querySelector('.um-story') && sr.querySelector('[data-z="up"]'); });
+      const sr = box.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage').getBoundingClientRect();
+      const sR = sr.querySelector('.um-story').getBoundingClientRect(), cR = sr.querySelector('.ctl').getBoundingClientRect(), mR = sr.querySelector('.minimap')?.getBoundingClientRect();
+      const up = sr.querySelector('[data-z="up"]'), uR = up.getBoundingClientRect(), hitUp = sr.elementFromPoint(uR.left + uR.width / 2, uR.top + uR.height / 2);
+      check(`audit 83 #31: embedded story at ${vw}px keeps .um-story clear of .ctl and .minimap with [data-z="up"] clickable`,
+        !ov(sR, cR) && !ov(sR, mR) && sR.left >= st.left - 1 && sR.right <= st.right + 1 && !!hitUp && up.contains(hitUp),
+        { vw, sR, cR, mR, hitTag: hitUp && hitUp.outerHTML?.slice(0, 60) });
+      h.destroy(); box.remove();
+    }
+    const tplCss = (await (await fetch('../engine/assets/template.html')).text()).match(/<style>([\s\S]*?)<\/style>/)[1];
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, libHref = new URL('../lib/umlimator.js', location.href).href;
+    for (const [vw, vh, outlineCss] of [[1280, 800, ':root{--browser-width:520px}'], [1024, 768, ':root{--browser-width:340px}'], [900, 700, '']]) {
+      const f = document.createElement('iframe'); f.style.cssText = `width:${vw}px;height:${vh}px;border:0`;
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><style>${tplCss}\n${outlineCss}</style><main id="app"></main>`
+        + `<script type="module">location.hash = '#story=s'; import { mountPage } from '${libHref}'; window.pg = mountPage(document.getElementById('app'), ${JSON.stringify(SM).replace(/</g, '\\u003c')}, { instant: true });`
+        + `const um = document.querySelector('.umlimator'); if (um) document.adoptedStyleSheets = [um.shadowRoot.adoptedStyleSheets[0]];<\/script>`;
+      document.body.appendChild(f);
+      await until(() => { const um = f.contentDocument?.querySelector('.umlimator'); return um && um.shadowRoot.querySelector('.um-story') && um.shadowRoot.querySelector('[data-z="up"]'); }, 6000);
+      const fd = f.contentDocument, wantTree = !!outlineCss;
+      if (wantTree !== fd.body.classList.contains('tree-open')) fd.getElementById('m-outline').click();
+      await wait(300);
+      const sr = fd.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage').getBoundingClientRect();
+      const sR = sr.querySelector('.um-story').getBoundingClientRect(), cR = sr.querySelector('.ctl').getBoundingClientRect(), mR = sr.querySelector('.minimap')?.getBoundingClientRect();
+      const up = sr.querySelector('[data-z="up"]'), uR = up.getBoundingClientRect(), hitUp = sr.elementFromPoint(uR.left + uR.width / 2, uR.top + uR.height / 2);
+      check(`audit 83 #31: standalone page ${vw}x${vh} keeps .um-story clear of .ctl and .minimap with [data-z="up"] clickable`,
+        !ov(sR, cR) && !ov(sR, mR) && sR.left >= st.left - 1 && sR.right <= st.right + 1 && !!hitUp && up.contains(hitUp),
+        { vw, stageW: Math.round(st.width), sR, cR, mR, hitTag: hitUp && hitUp.outerHTML?.slice(0, 60) });
+      f.remove();
+    }
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>
