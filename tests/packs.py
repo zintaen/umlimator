@@ -346,6 +346,29 @@ icons, opened, err = probe(d)
 ok("render#2 · a cached zip changed by one byte is not read: no icon of that pack on the page",
    not [k for k in icons if k.startswith("gcp/")] and "azure/Test-Service" in icons and "pack fetch gcp" in err, (sorted(icons), err))
 
+# audit 83 finding 25: multi-zip pack with duplicate icon ids across zips (different paths and same path, differing and identical bytes)
+for mname, z0m, z1m, want_differ in [
+    ("cross-zip-diff", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Category Icons/Compute/SVG/Compute.svg": svg("#ea4335")}, True),
+    ("cross-zip-same", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Category Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, False),
+    ("cross-zip-same-path-diff", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Unique Icons/Compute/SVG/Compute.svg": svg("#ea4335")}, True),
+]:
+    z0b, z1b = zipped(z0m), zipped(z1m)
+    (served / f"{mname}-0.zip").write_bytes(z0b)
+    (served / f"{mname}-1.zip").write_bytes(z1b)
+    md = setup(f"multi-{mname}",
+               gcp__label=f"m-{mname}",
+               gcp__zips=[{"url": f"{base}/{mname}-0.zip", "bytes": len(z0b), "sha256": sha(z0b)},
+                          {"url": f"{base}/{mname}-1.zip", "bytes": len(z1b), "sha256": sha(z1b)}])
+    mr = cli(md, "pack", "fetch", "gcp", "--accept-terms", f"gcp@m-{mname}")
+    m_model = {"schemaVersion": 2, "nodes": [{"id": "c", "type": "gcp.Product", "label": "Compute", "props": {"icon": "Compute"}}],
+               "edges": [], "views": [{"id": "v", "diagram": "gcp", "nodeIds": ["c"]}]}
+    m_icons, _, m_err = probe(md, m_model)
+    m_svg = base64.b64decode(m_icons.get("gcp/Compute", {}).get("src", ",").split(",", 1)[1]) if "gcp/Compute" in m_icons else b""
+    ok(f"dup#2 ({mname}) · multi-zip duplicate icon id compares each zip's own member, finishes cleanly, and uses the first zip's icon (audit 83)",
+       mr.returncode == 0 and "Traceback" not in mr.stderr and "1 ids are filed more than once, the first in the zip used: Compute" in mr.stdout
+       and (("these differ, an alias row picks one at the next pin: Compute" in mr.stdout) == want_differ)
+       and m_svg == svg("#4285f4") and "Traceback" not in m_err, (mr.returncode, mr.stdout, mr.stderr, m_svg))
+
 # ---------- AWS (4a.8): a synthetic pack laid out as AWS's zip is ----------
 AWT = f"Synthetic AWS terms ({MARK}). " + REAL["aws"]["legal"]
 files["aws.zip"] = zipped({"Architecture-Service-Icons_0/Arch_Test/64/Arch_Amazon-Test-Service_64.svg": svg("#ff9900"),

@@ -143,6 +143,33 @@ ok("audit 68 · a NaN, 1e400 or [Infinity] _meta protocolVersion gets -32022 wit
    and strict68(mcp.wire(bad68)) == mcp.failure(7, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range")
    and strict68(mcp.wire([bad68, meta68[3]])) == [mcp.failure(7, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range"), meta68[3]]
    and mcp.wire(meta68[3]) == json.dumps(meta68[3]).encode() + b"\n", (meta68,))
+# audit 83 finding 29: falsy non-object params and arguments ([], 0, false, "") must return -32602 Invalid params, not coerce to {}
+keep29 = mcp.MODEL
+d29 = Path(tempfile.mkdtemp())
+shutil.copy(ROOT / "tests" / "fixtures" / "mcp-class.json", d29 / "model.json")
+mcp.MODEL = d29 / "model.json"
+bad_p29 = [mcp.answer(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": m, "params": v}).encode())
+           for i, (m, v) in enumerate([("ping", []), ("ping", 0), ("ping", False), ("ping", ""), ("ping", [1]),
+                                       ("tools/list", []), ("tools/list", False)])]
+bad_a29 = [mcp.answer(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                                  "params": {"name": name, "arguments": v}}).encode())
+           for i, (name, v) in enumerate([("list_views", []), ("list_views", 0), ("list_views", False),
+                                          ("list_views", ""), ("list_views", [1]), ("describe_view", [])])]
+unk29 = mcp.answer(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": []}}).encode())
+ok29 = [mcp.answer(json.dumps(msg).encode()) for msg in (
+    {"jsonrpc": "2.0", "id": 10, "method": "ping"},
+    {"jsonrpc": "2.0", "id": 11, "method": "ping", "params": None},
+    {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "list_views"}},
+    {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "list_views", "arguments": None}},
+)]
+mcp.MODEL = keep29
+shutil.rmtree(d29, ignore_errors=True)
+ok("audit 83 [29] · falsy non-object params and arguments ([], 0, false, '') return -32602 Invalid params while omitted or null default to {}",
+   all(r.get("error") == {"code": -32602, "message": "Invalid params: params is an object"} for r in bad_p29)
+   and all(r.get("error") == {"code": -32602, "message": "Invalid params: arguments is an object"} for r in bad_a29)
+   and unk29.get("error") == {"code": -32602, "message": "Unknown tool: no_such_tool"}
+   and all("result" in r and "error" not in r for r in ok29),
+   (bad_p29, bad_a29, unk29, ok29))
 # audit 48: cards that no one view shows (a->b on v1, b->c on v2) are refused as that, not blamed on a line missing from the
 # first view, where c is not even drawn (the tour check fell back to a view when none showed them all)
 with tempfile.TemporaryDirectory() as d48:
@@ -1326,4 +1353,97 @@ ok("edit · describe_view lists SysML part, port and parameter ids and connect b
    and isinstance(ibd82_amb, str) and "ebike.frontLight->light.power" in ibd82_amb,
    [par82_desc, par82_geo, par82_mem, par82_amb, ibd82_desc, ibd82_geo, ibd82_mem, ibd82_amb])
 mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep82
+
+# ---- fix83-edit-cli (audit 83 findings 7, 8, 26, 27, 28): timing items, reused dynamic rels, sequence operands, -> geometry IDs, box owner/sel ----
+keep83 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+# [7, 8, 26] uml.timing changes/constraints, c4.dynamic reuse with custom id, uml.sequence operand remove without view on multi-view model
+edit_on("tm83.json", ROOT / "tests" / "fixtures" / "integration.json")
+tm83_add = ed("add_card", view="dock-latch", type="Change", label="Paused @ 50", id="w-paused")
+tm83_tc = ed("add_card", view="dock-latch", type="Time constraint", label="{at 50}", box="w-paused", id="tc-paused")
+tm83_dc_id = ed("connect", view="dock-latch", **{"from": "w-idle", "to": "w-done"}, type="Duration constraint", id="dc-total", label="{<= 900 ms}")
+tm83_ren_c = ed("rename", view="dock-latch", id="w-idle", label="Ready @ 5")
+tm83_ren_k = ed("rename", view="dock-latch", id="c-wait", label="{<= 800 ms}")
+tm83_sf = ed("set_field", view="dock-latch", id="w-idle", path="at", value=10)
+tm83_rm = ed("remove", view="dock-latch", ids=["w-paused"], from_model=True)
+tm83_after = next(v for v in model_now()["views"] if v["id"] == "dock-latch")["timeline"]
+edit_on("c4d83.json", ROOT / "tests" / "fixtures" / "bookshop-c4.json")
+c4m83 = model_now()
+dyn83 = next(v for v in c4m83["views"] if v["diagram"] == "c4.dynamic")
+dyn83["edges"] = [e for e in dyn83["edges"] if e != "c4-mail-shopper"]
+mcp.MODEL.write_text(json.dumps(c4m83), encoding="utf-8")
+c4_reuse = ed("connect", view=dyn83["id"], **{"from": "c4-mail", "to": "c4-shopper"}, type="c4.Relationship", id="custom-step-id")
+own_model("seq83.json",
+          [{"id": "a", "type": "uml.Lifeline", "label": "A"}, {"id": "b", "type": "uml.Lifeline", "label": "B"}],
+          [{"id": "m1", "type": "uml.Message", "from": "a", "to": "b", "label": "go"}],
+          {"id": "overview", "diagram": "map", "title": "Overview", "nodeIds": []})
+seq83_m = model_now()
+seq83_m["views"].append({"id": "seq", "diagram": "uml.sequence", "nodeIds": ["a", "b"], "edges": ["m1"],
+                         "fragments": [{"id": "f1", "props": {"operator": "opt"}, "members": [{"id": "op1", "label": "ok"}]}]})
+mcp.MODEL.write_text(json.dumps(seq83_m), encoding="utf-8")
+seq_rm = ed("remove", ids=["op1"], from_model=True)
+ok("edit · timing Change/Constraint add_card/connect/rename/remove/set_field, c4.dynamic reuse with id, and sequence operand remove without view (audit 83)",
+   isinstance(tm83_add, dict) and tm83_add.get("written") and tm83_add.get("added") == ["w-paused"]
+   and isinstance(tm83_tc, dict) and tm83_tc.get("written") and tm83_tc.get("added") == ["tc-paused"]
+   and isinstance(tm83_dc_id, dict) and tm83_dc_id.get("written") and tm83_dc_id.get("added") == ["dc-total"]
+   and isinstance(tm83_ren_c, dict) and tm83_ren_c.get("written")
+   and isinstance(tm83_ren_k, dict) and tm83_ren_k.get("written")
+   and isinstance(tm83_sf, dict) and tm83_sf.get("written")
+   and isinstance(tm83_rm, dict) and tm83_rm.get("written")
+   and any(c["id"] == "w-idle" and c["state"] == "Ready" and c["at"] == 10 for c in tm83_after["changes"])
+   and not any(c["id"] == "w-paused" for c in tm83_after["changes"])
+   and any(c["id"] == "dc-total" and c.get("label") == "{<= 900 ms}" for c in tm83_after["constraints"])
+   and any(c["id"] == "c-wait" and c.get("label") == "{<= 800 ms}" for c in tm83_after["constraints"])
+   and isinstance(c4_reuse, dict) and c4_reuse.get("written") and "c4-mail-shopper" in next(v for v in json.loads((ed_dir / "c4d83.json").read_text())["views"] if v["id"] == dyn83["id"])["edges"]
+   and isinstance(seq_rm, dict) and seq_rm.get("written") and model_now()["views"][1]["fragments"] == [],
+   [tm83_add, tm83_tc, tm83_dc_id, tm83_ren_c, tm83_ren_k, tm83_sf, tm83_rm, c4_reuse, seq_rm])
+
+# [27] -> geometry IDs in rename and remove
+edit_on("ibd83.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+ibd83_ren = ed("rename", view="inside-ebike", id="ebike.battery->battery.charge", label="dcOut")
+ibd83_rm = ed("remove", view="inside-ebike", ids=["ebike.battery->battery.charge"])
+own_model("req83.json",
+          [{"id": "r1", "type": "sysml.Requirement", "label": "R1"}, {"id": "r2", "type": "sysml.Requirement", "label": "R2", "parent": "r1"}],
+          [], {"id": "reqs", "diagram": "sysml.requirement", "title": "Init", "nodeIds": ["r1", "r2"]})
+req83_frame = ed("rename", view="reqs", id="reqs->frame", label="Bike Reqs")
+req83_cont = ed("remove", view="reqs", ids=["r1->r2"])
+own_model("tmr83.json",
+          [{"id": "l1", "type": "uml.Lifeline", "label": "L1", "props": {"states": ["Idle", "Busy"]}}],
+          [], {"id": "tm", "diagram": "uml.timing", "nodeIds": ["l1"], "timeline": {"unit": "ms", "changes": [{"id": "c1", "lifeline": "l1", "at": 0, "state": "Idle"}], "constraints": []}})
+tmr83_ruler = ed("rename", view="tm", id="->ruler", label="")
+ok("edit · rename and remove accept drawn -> geometry IDs on typed views (audit 83)",
+   isinstance(ibd83_ren, dict) and ibd83_ren.get("written")
+   and isinstance(ibd83_rm, dict) and ibd83_rm.get("written")
+   and isinstance(req83_frame, dict) and req83_frame.get("written")
+   and isinstance(req83_cont, dict) and req83_cont.get("written")
+   and isinstance(tmr83_ruler, dict) and tmr83_ruler.get("written")
+   and "unit" not in model_now()["views"][0]["timeline"],
+   [ibd83_ren, ibd83_rm, req83_frame, req83_cont, tmr83_ruler])
+
+# [28] add_card with box: member owner placement, selection-scoped elements, BPMN/State auto-placement
+edit_on("cs83.json", ROOT / "tests" / "fixtures" / "uml-composite-structure.json")
+cs83_part = ed("add_card", view="inside", type="Part", label="audit : AuditLog", box="order-service")
+edit_on("cp83.json", ROOT / "tests" / "fixtures" / "uml-component.json")
+cp83_port = ed("add_card", view="components", type="Port", label="metrics : Metrics", box="storefront")
+edit_on("bz83.json", ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json")
+bz83_lane = ed("add_card", view="order-to-shipment", type="Lane", label="Audit", box="bp-shopper")
+bz83_be = ed("add_card", view="order-to-shipment", type="Boundary", label="2h", box="place-order")
+bz83_task = ed("add_card", view="order-to-shipment", type="Task", label="Inspect", box="bp-bookshop")
+bz83_task_node = by_id(model_now(), bz83_task["added"][0]) if isinstance(bz83_task, dict) and bz83_task.get("added") else None
+own_model("sm83.json",
+          [{"id": "s1", "type": "uml.State", "label": "Active", "members": [{"id": "s1.r1", "type": "uml.Region"}]}],
+          [], {"id": "sm", "diagram": "uml.state-machine", "nodeIds": ["s1"]})
+sm83_init = ed("add_card", view="sm", type="Initial", label="init", box="s1")
+sm83_reg = ed("add_card", view="sm", type="Region", label="Sub", box="s1")
+sm83_m = model_now()
+ok("edit · add_card with box places member owners, selection-scoped elements, and lane/region auto-placements cleanly (audit 83)",
+   isinstance(cs83_part, dict) and cs83_part.get("written")
+   and isinstance(cp83_port, dict) and cp83_port.get("written")
+   and isinstance(bz83_lane, dict) and bz83_lane.get("written")
+   and isinstance(bz83_be, dict) and bz83_be.get("written")
+   and isinstance(bz83_task, dict) and bz83_task.get("written") and bz83_task_node and bz83_task_node.get("parent") == "bp-sales"
+   and isinstance(sm83_init, dict) and sm83_init.get("written") and by_id(sm83_m, sm83_init["added"][0]).get("parent") == "s1.r1"
+   and isinstance(sm83_reg, dict) and sm83_reg.get("written") and any(x.get("id") == sm83_reg["added"][0] and x.get("type") == "uml.Region" for x in by_id(sm83_m, "s1")["members"]),
+   [cs83_part, cp83_port, bz83_lane, bz83_be, bz83_task, sm83_init, sm83_reg])
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep83
 sys.exit(1 if failed else 0)

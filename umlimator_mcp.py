@@ -658,6 +658,9 @@ def said_of(out, written=None):
     """What a change answers: its commands, diff()'s summary, what it adds (problems, rule breaks, layout issues), what
     the type said, the ids it adds; and whether it was written, and what the pages did."""
     added = [c["element"]["id"] for c in out["commands"] if isinstance(c, dict) and c.get("op") == "add" and isinstance(c.get("element"), dict) and "id" in c["element"]]
+    for st in out.get("steps") or ():
+        if st.get("step") in ("add_card", "connect") and isinstance(st.get("id"), str) and st["id"] not in added:
+            added.append(st["id"])
     return {**({"written": written} if written is not None else {}), "commands": out["commands"], "summary": out["summary"], "views": out["views"],
             "problems": out["problems"], "rules": out["rules"], "layout": out["layout"],
             **({"said": s} if (s := [x for st in out["steps"] for x in st.get("said") or []]) else {}), **({"added": added} if added else {})}
@@ -1378,7 +1381,8 @@ def result(method, p):
     if method == "tools/list":
         return {"tools": TOOLS, **CACHED}
     if method == "tools/call":
-        t, a = TOOL.get(p.get("name")) if isinstance(p.get("name"), str) else None, p.get("arguments") or {}  # a list is no name (audit 18)
+        t = TOOL.get(p.get("name")) if isinstance(p.get("name"), str) else None  # a list is no name (audit 18)
+        a = {} if p.get("arguments") is None else p.get("arguments")
         if not t or not isinstance(a, dict):
             raise RpcError(-32602, f"Unknown tool: {p.get('name')}" if not t else "Invalid params: arguments is an object")
         try:
@@ -1454,7 +1458,8 @@ def reply(msg):
     try:
         if here.call is not None and here.call["cancelled"]:  # cancelled while it waited: never run
             return None
-        said = {"jsonrpc": "2.0", "id": msg["id"], "result": {**result(msg["method"], msg.get("params") or {}), "resultType": "complete",
+        raw_p = msg.get("params")
+        said = {"jsonrpc": "2.0", "id": msg["id"], "result": {**result(msg["method"], {} if raw_p is None else raw_p), "resultType": "complete",
                                                               "_meta": {"io.modelcontextprotocol/serverInfo": SERVER}}}
     except RpcError as e:
         said = failure(msg["id"], *e.args)
