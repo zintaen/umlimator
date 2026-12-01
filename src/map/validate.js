@@ -311,11 +311,13 @@ export function validate(model) {
       // the ids of the lines a typed view's picture draws, an implied line's ("a->b") too; null: a model that could not be laid out
       const lineIdsOf = () => { if (!geoOf.has(v)) { let d = null; try { d = new Set(held(() => (ctx ||= mapContext(m)).buildGeo(v.id))[0].edges.map(e => e._id)); } catch { d = null; }
         geoOf.set(v, d); } return geoOf.get(v); };
+      const pos = posLines.get(listOf(m, m.views.indexOf(v)));
       const why = (x, seen) => { // why a model line x is no line of the view, or undefined
-        if (typeof x !== 'string' || mine.has(x) || !modelLine.has(x) || seen.has(x) || arr(v.edges).some(e => e && e.id === x)) return undefined; seen.add(x);
-        const l = modelLine.get(x), card = [l.from, l.to].find(k => cardIds.has(k) && !mine.has(k) && !boxes.has(k));
+        if (typeof x !== 'string' || mine.has(x) || seen.has(x) || arr(v.edges).some(e => e && e.id === x)) return undefined;
+        const inModel = modelLine.has(x), l = inModel ? modelLine.get(x) : pos.get(x); if (!l) return undefined; seen.add(x);
+        const card = [l.from, l.to].find(k => cardIds.has(k) && !mine.has(k) && !boxes.has(k));
         if (card != null) return `its end "${card}" is not one of the view's cards`;
-        if (listed && !v.edges.includes(x)) return 'the view\'s edges list leaves it out';
+        if (listed && inModel && !v.edges.includes(x)) return 'the view\'s edges list leaves it out';
         if (drawn() && !drawn().has(x)) return 'the view does not draw it';
         const line = [l.from, l.to].find(k => why(k, seen) != null);
         return line != null ? `its end "${line}" is no line of the view` : undefined; };

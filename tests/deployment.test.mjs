@@ -596,3 +596,43 @@ test('audit 81: a ring of nodes with leaves draws no crossing, and the second tr
   const f = {"schemaVersion":2,"nodes":[{"id":"n0","type":"uml.Artifact","label":"Notifier.jar"},{"id":"n1","type":"uml.Node","label":"Stock"},{"id":"n2","type":"uml.Node","label":"Payment gateway"},{"id":"n3","type":"uml.Device","label":"Notifier","parent":"n2"},{"id":"n4","type":"uml.Node","label":"Catalog","parent":"n1"},{"id":"n5","type":"uml.ExecutionEnvironment","label":"Invoice","parent":"n1"},{"id":"n6","type":"uml.ExecutionEnvironment","label":"Customer"},{"id":"n7","type":"uml.Artifact","label":"Invoice.jar"},{"id":"n8","type":"uml.ExecutionEnvironment","label":"Auth"}],"edges":[{"id":"e0","type":"uml.CommunicationPath","from":"n2","to":"n4","label":"HTTPS"},{"id":"e1","type":"uml.CommunicationPath","from":"n4","to":"n6","label":"HTTPS"},{"id":"e2","type":"uml.CommunicationPath","from":"n8","to":"n3","label":"HTTPS"},{"id":"e3","type":"uml.CommunicationPath","from":"n6","to":"n4","label":"HTTPS"},{"id":"e4","type":"uml.CommunicationPath","from":"n5","to":"n4","label":"HTTPS"},{"id":"e5","type":"uml.CommunicationPath","from":"n5","to":"n8","label":"HTTPS"},{"id":"e6","type":"uml.CommunicationPath","from":"n8","to":"n6","label":"HTTPS"},{"id":"e7","type":"uml.CommunicationPath","from":"n5","to":"n2","label":"HTTPS"}],"views":[{"id":"v","diagram":"uml.deployment","nodeIds":["n0","n1","n2","n3","n4","n5","n6","n7","n8"]}]};
   for (const dir of ['right', 'down']) { const g = layout(withDir(f, dir), 'v'); assert.deepEqual(g.edges.filter(e => padRun(e.pts, g.families)).map(e => e.id), [], `${dir}: no line inside a box's faces`); }
 });
+
+test('dpOwner refuses moving a node, device or execution environment into a non-target element in nest-kinds words', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const m = model([
+    N('n1', 'Node', 'AppServer'),
+    N('d1', 'Device', 'Phone'),
+    N('e1', 'ExecutionEnvironment', 'JVM'),
+    N('n2', 'Node', 'Host'),
+    N('art', 'Artifact', 'app.jar'),
+    N('spec', 'DeploymentSpecification', 'app.yaml'),
+    N('comp', 'Component', 'Web'),
+    N('pkg', 'Package', 'Infra'),
+    N('cmt', 'Comment', 'Note'),
+    { id: 'raw', label: 'Plain' },
+  ], []);
+  const v = m.views[0];
+
+  for (const id of ['n1', 'd1', 'e1']) {
+    for (const bad of ['art', 'spec', 'comp', 'pkg', 'cmt', 'raw']) {
+      const r = T.edits.owner(m, v, id, bad);
+      assert.ok(r && /^nest-kinds: .*: its owner is a node, a device or an execution environment$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      const d = await dropInto(m, 'v', id, bad);
+      assert.equal(d.ok, false);
+      assert.deepEqual(d.got, []);
+      assert.equal(d.status[0], r.error);
+      const ed = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+        input: JSON.stringify({ model: m, steps: [{ tool: 'move_to_box', view: 'v', id, box: bad }] }),
+        encoding: 'utf8',
+      }));
+      assert.match(ed.error, /nest-kinds: .*: its owner is a node, a device or an execution environment/);
+    }
+    assert.equal(T.edits.owner(m, v, id, 'n2'), null, `${id} -> node`);
+    assert.equal(T.edits.owner(m, v, id, null), null, `${id} -> top`);
+  }
+  // unusual pair (Node in Device, only a warning) and artifact into Node remain allowed
+  assert.equal(T.edits.owner(m, v, 'n1', 'd1'), null);
+  assert.equal(T.edits.owner(m, v, 'art', 'n2'), null);
+  assert.equal(T.edits.owner(m, v, 'spec', 'n2'), null);
+});

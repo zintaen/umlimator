@@ -150,3 +150,29 @@ test('the schema and lib/umlimator.d.ts describe the four fields with the values
   assert.match(d, /export type FlowZone = 'first' \| 'flow' \| 'last' \| 'under';/);
   for (const f of [/\n  zone\?: FlowZone;/, /\n  flow\?: FlowRole;/, /\n  arrange\?: 'flow';/, /\n  zones\?: boolean;/]) assert.match(d, f);
 });
+
+test('lib/umlimator.d.ts and lib/umlimator.schema.json describe arranged typed views, snaking and edge.flow without stale map-only caveats', async () => {
+  const { layout: layoutAll } = await import('../lib/umlimator-all.js');
+  // 12-node arranged typed activity view snakes onto runs [0, 1] and reads edge.flow: 'dep'
+  const nodes = [...Array.from({ length: 12 }, (_, i) => ({ id: `n${i + 1}`, type: 'uml.Action', label: `Step ${i + 1}` })),
+    { id: 'store', type: 'uml.ObjectNode', label: 'Store', zone: 'under' }];
+  const edges = [...Array.from({ length: 11 }, (_, i) => ({ id: `e${i + 1}`, type: 'uml.ControlFlow', from: `n${i + 1}`, to: `n${i + 2}` })),
+    { id: 'dep1', type: 'uml.ObjectFlow', from: 'n2', to: 'store', flow: 'dep' }];
+  const m = { schemaVersion: 2, title: 'T', root: 'v1', nodes, edges, views: [{ id: 'v1', diagram: 'uml.activity', arrange: 'flow', nodeIds: nodes.map(n => n.id) }] };
+  const g = layoutAll(m, 'v1');
+  assert.deepEqual([...new Set(g.nodes.map(n => n.run).filter(r => r != null))], [0, 1]);
+  assert.ok(g.edges.some(e => e.dir === 'down') && g.edges.some(e => e.dir === 'left'));
+  assert.equal(g.edges.find(e => e.id === 'dep1').dep, true);
+
+  const dts = text('../lib/umlimator.d.ts');
+  const flowDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf('\n  flow?: FlowRole;')), dts.indexOf('\n  flow?: FlowRole;'));
+  const arrDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf("\n  arrange?: 'flow';")), dts.indexOf("\n  arrange?: 'flow';"));
+  const schema = read('../lib/umlimator.schema.json').$defs;
+  for (const [label, desc] of [['d.ts MapEdge.flow', flowDoc], ['d.ts MapView.arrange', arrDoc],
+    ['schema edge.flow', schema.edge.properties.flow.description], ['schema view.arrange', schema.view.properties.arrange.description]]) {
+    assert.doesNotMatch(desc, /map views? (?:only|so far)/i, label);
+    assert.match(desc, /typed views?/i, label);
+  }
+  assert.match(arrDoc, /snak/i);
+  assert.match(schema.view.properties.arrange.description, /snake/i);
+});

@@ -247,6 +247,11 @@ function dpBlocks(model, id) {
 // owner: the Owner field's choice, and a drop into a box (src/typed/edit.js), refused where a line would join a node and what
 // it holds, in connect's words; else the default reparent (audit 76, as cloud's line-inside, audit 19)
 function dpOwner(model, view, id, parent) {
+  const I = dpIndex(model), x = I.at.get(id), p = parent != null ? I.at.get(parent) : null;
+  if (x && DP_TARGETS.includes(x.type) && p && !DP_TARGETS.includes(p.type)) {
+    const w = y => aWord(dpWord(y).toLowerCase());
+    return { error: `nest-kinds: ${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+  }
   const e = dpBlocks(model, id)(parent);
   return e ? { error: `A ${(DP_LINE_WORD[e.type] || 'line').toLowerCase()} cannot join a node and what it holds` } : null;
 }

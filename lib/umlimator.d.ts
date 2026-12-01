@@ -415,7 +415,7 @@ export interface MapEdge {
   fromSide?: 'top' | 'bottom' | 'left' | 'right';
   toSide?: 'top' | 'bottom' | 'left' | 'right';
   /** The line's part in a view with `arrange: 'flow'` (layout by business flow): without it, from the line's kind. A typed
-   *  line takes it too. Read on map views so far: a 'dep' line (or a state or guard line with no flow) ranks nothing, and is
+   *  line takes it too. Map views read it, and typed views whose type gives zoneOf or flowRole: a 'dep' line (or a state or guard line with no flow) ranks nothing, and is
    *  routed after the flow lines; 'main' lines are the main flow, which holds one straight row, across a view's boxes too (with
    *  none marked, the stepped lines chained in step order, else the longest path of flow lines). validate() warns on any
    *  other value, and in an arranged view on main-flow lines that are not one path (a card with two main lines out or in, a
@@ -442,7 +442,7 @@ export interface MapView {
    *  lays out as always. On a map view with a flow line, dependency lines rank nothing and a card whose lines are all
    *  dependencies sits under the flow, and the main flow holds one straight row with each branch on one side of it,
    *  across the view's boxes too (more than 10 main cards wrap onto a second row that runs back under the first: the
-   *  snake, whose geometry gives each main card its run and each line its dir), and cards take their zones; a typed view does the same where its type gives flowRole or zoneOf (but for the snake, map views only for now). validate() warns on any other value, on a sequence, timing or mindmap
+   *  snake, whose geometry gives each main card its run and each line its dir), and cards take their zones; a typed view does the same where its type gives flowRole or zoneOf, snaking and across boxes too. validate() warns on any other value, on a sequence, timing or mindmap
    *  view, which does not rank its elements, and on a type that gives neither flowRole nor zoneOf, where it changes nothing; diff() reports a change of it. */
   arrange?: 'flow';
   /** false: no default zones in an arranged view; a card's own `zone` still holds. Default true. */

@@ -423,3 +423,41 @@ test('audit 77: a class or package is not moved into an owner that holds one of 
         const fresh = validate(apply(EX, [{ op: 'reparent', id: x.id, parent: o.id }])).filter(p => p.level === 'error' && !base.has(p.message));
         assert.deepEqual(fresh, [], `${v.id}: ${x.id} -> ${o.id}`); } } }
 });
+
+test('package view rename, Name field and add refuse duplicate classifier or package sibling names, while keeping add_card with box working', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.package' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'P1' },
+      { id: 'p2', type: 'uml.Package', label: 'P2' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof', parent: 'p1' },
+      { id: 'sub', type: 'uml.Package', label: 'Sub', parent: 'p1' },
+      { id: 'c1', type: 'uml.Class', label: 'C1', parent: 'p1' },
+      { id: 'c2', type: 'uml.Class', label: 'C2', parent: 'p1' },
+    ],
+    edges: [{ id: 'imp', type: 'uml.PackageImport', from: 'p1', to: 'p2', label: 'uses' }],
+    views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'p2', 'prof', 'sub', 'c1', 'c2'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(T.edits.rename(m, v, 'p1', 'P2'), { error: 'The model has a package named P2 already' });
+  assert.deepEqual(T.edits.field(m, v, 'p1', 'label', 'P2'), { error: 'The model has a package named P2 already' });
+  assert.deepEqual(T.edits.rename(m, v, 'prof', 'Sub'), { error: 'P1 has a package named Sub already' });
+  assert.deepEqual(T.edits.rename(m, v, 'c1', 'C2'), { error: 'P1 has a classifier named C2 already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', ['label'], 'C2'), { error: 'P1 has a classifier named C2 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'P1', null), { error: 'The model has a package named P1 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'P1', null), null, 'a classifier may share a package name');
+  assert.deepEqual(T.edits.rename(m, v, 'imp', 'P2'), [{ op: 'set', id: 'imp', path: 'label', value: 'P2' }]);
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  assert.match(step({ tool: 'rename', view: 'vp', id: 'p1', label: 'P2' }).error, /The model has a package named P2 already/);
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'uml.Package', label: 'P1' }).error, /The model has a package named P1 already/);
+  const okBox = step({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Extra', box: 'p1' });
+  assert.deepEqual(okBox.commands[1], { op: 'reparent', id: 'package1', parent: 'p1' });
+  assert.deepEqual(validate(okBox.model).filter(p => p.level === 'error'), []);
+});
