@@ -1,6 +1,6 @@
 import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
-import { CLASS_DEF, RULES, classProblems, closesCycle, commentConnect, drawnLines, lineLabel, lineName, lineRename, parseMember, printMember, rowMember, typeGeo } from '../uml/class.js';
-import { OWNER_RULES, holdsLine, ownerChoices, ownerProblems, ownersOn, readingOrder } from '../uml/owners.js';
+import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, closesCycle, commentConnect, drawnLines, lineLabel, lineName, parseMember, printMember, rowMember, typeGeo } from '../uml/class.js';
+import { OWNER_RULES, holdsLine, ownerProblems, ownersOn, readingOrder } from '../uml/owners.js';
 import { SYS_FRAME, SYS_FRAME_EMPTY, SYS_FRAME_RENAME, SYS_PARTS, SYS_ROLES, SYS_CLASH, SYS_FIELD, SYS_TABLE, SYS_TEXT_PROBLEMS } from './sysml.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
 import { apply } from '../core/apply.js';
@@ -219,7 +219,9 @@ function bdTypeGuard(model, r) {
   return { error: `${base[0].toUpperCase()}${base.slice(1)}: ${form}` };
 }
 // a field of the properties panel (edits.field): SYS_FIELD's, and a type or kind set there judged as a row is (audit 44)
-const bdField = (model, view, id, path, value) => { const r = SYS_FIELD(model, view, id, path, value);
+const bdField = (model, view, id, path, value) => {
+  const clash = classNameField(model, view, id, path, value); if (clash) return clash;
+  const r = SYS_FIELD(model, view, id, path, value);
   if (r != null || String(path) === 'label') return r; const g = bdTypeGuard(model, [{ op: 'set', id, path, value }]); return BD_OBJ(g) && g.error != null ? g : null; };
 // the panel's member rows (edits.member): a row of a block, interface block, constraint block or value type, read with the model
 function bdMember(model, view, ownerId, id, text) {
@@ -255,7 +257,7 @@ function bdConnect(model, view, from, to, at, line) {
 const BD_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const BD_PROP_FIELDS = [{ key: 'multiplicity', label: 'Multiplicity', kind: 'text' }, BD_STEREO];
 const BD_TYPE = registerDiagramType('sysml.block-definition', {
-  untyped: 'Class', // an element of no type (or ""): a class, as named (audit 30)
+  untyped: 'Class', untypedAs: 'uml.Class', // an element of no type (or ""): a class, as named (audit 30)
   allLines: true, // a view that lists no lines draws every model line between its blocks, of any kind (drawnLines with no own kinds: audit 31)
   title: 'block definition diagram',
   elements: [['sysml.Block', 'Block'], ['sysml.InterfaceBlock', 'Interface block'], ['sysml.ConstraintBlock', 'Constraint block'], ['sysml.ValueType', 'Value type'], ['uml.Package', 'Package'], ['uml.Comment', 'Comment']]
@@ -272,8 +274,8 @@ const BD_TYPE = registerDiagramType('sysml.block-definition', {
   // a view naming an id that is no node is laid out by the plain flow (the core's ranking by boxes needs every end to be a card
   // or a box); validate() reports the id and its lines, and the frame is still drawn
   boxes: (model, view) => { const n = new Set(BD_ARR(model && model.nodes).map(x => BD_OBJ(x) && x.id)); return BD_ARR(view && view.nodeIds).every(id => n.has(id)) ? bdPic(model, view).boxes : []; },
-  // a SysML classifier is owned by a package as a class is
-  owners: (model, x) => ownerChoices(model, BD_OBJ(x) && BD_CLS.includes(x.type) ? { ...x, type: 'uml.Class' } : x),
+  // a SysML classifier or untyped class is owned by a package as a class is
+  owners: (model, x, view) => classOwners(model, BD_OBJ(x) && (BD_CLS.includes(x.type) || !x.type) ? { ...x, type: 'uml.Class' } : x, view),
   member: { print: bdPrint, add: (text, owner) => bdParse(text, owner, null), edit: (m, text) => bdEdit(null, null, m, text), holds: n => BD_CLS.includes(n.type) },
   validate: (model, view) => [...classProblems(model, view), ...bdProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, null).lines), ...SYS_TEXT_PROBLEMS(model)],
   rules: { ...RULES, ...OWNER_RULES, ...BD_RULES, 'member-kinds': `${RULES['member-kinds']}; ${BD_RULES['member-kinds']}` },
@@ -281,7 +283,7 @@ const BD_TYPE = registerDiagramType('sysml.block-definition', {
   word: (model, id) => { const x = bdNodeOf(model, id); return x && BD_CLS.includes(x.type) ? BD_WORD(x.type) : null; },
   rows: (model, view, id) => { const x = bdNodeOf(model, id); return x && BD_CLS.includes(x.type) ? bdRows(x) : null; },
   text: bdText,
-  edits: { connect: bdConnect, member: bdMember, field: bdField, rename: Object.assign((model, view, id, text) => SYS_FRAME_RENAME(view, id, text) ?? lineRename(lineLabel)(model, view, id, text), { empty: SYS_FRAME_EMPTY }) }, // F2 on a frame with no subject: the view's title (audit 19)
+  edits: { add: classAdd, connect: bdConnect, member: bdMember, field: bdField, owner: classOwner, rename: Object.assign((model, view, id, text) => SYS_FRAME_RENAME(view, id, text) ?? classRename(model, view, id, text), { empty: SYS_FRAME_EMPTY }) }, // F2 on a frame with no subject: the view's title (audit 19)
 });
 
 export { BD_TYPE, BD_RULES, bdGeo, bdProblems, bdDescribe, bdParse, bdPrint, bdConnect, bdMember, bdTypeGuard, bdField };

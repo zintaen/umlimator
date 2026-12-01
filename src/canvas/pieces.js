@@ -120,7 +120,7 @@ function pieces(X, el, o) {
   // a model is data: a link it names is http(s), mailto, file or relative, never javascript: (audit 7). Cleaned as a browser
   // reads a URL first (tabs and newlines dropped, controls and spaces trimmed), so "java\tscript:" is caught too
   const safeUrl = u => (u = String(u ?? '').replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, ''), /^(https?|mailto|file):/i.test(u) || !/^[a-z][\w+.-]+:/i.test(u) ? u : '');
-  const authorChip = login => { login = String(login); const A = (X().ctx().D.authors || {})[login] || {};
+  const authorChip = login => { login = String(login); const aMap = X().ctx().D.authors, rawA = aMap && typeof aMap === 'object' && Object.hasOwn(aMap, login) ? aMap[login] : null, A = rawA && typeof rawA === 'object' && !Array.isArray(rawA) ? rawA : {};
     return `<a class="author" href="${esc(safeUrl(A.url) || 'https://github.com/' + login)}" target="_blank" rel="noopener">${A.avatar ? `<img src="${esc(A.avatar)}" alt="">` : `<i>${esc([...login].slice(0, 2).join('').toUpperCase())}</i>`}<span>${esc(A.name || login)} <b>@${esc(login)}</b></span></a>`; };
   const focused = () => { const a = el.panel.getRootNode().activeElement; return a && el.panel.contains(a) ? a : null; };
   function show(nid) {
@@ -183,7 +183,7 @@ function pieces(X, el, o) {
     };
     const was = focused(), on = was && [...was.attributes].find(a => a.name.startsWith('data-')); // a panel drawn again keeps focus on the control it was on
     panel.innerHTML = `<div class="ph" style="--c:${c}">
-        ${(() => { const I = (D.icons || {})[n.icon];
+        ${(() => { const iMap = D.icons, rawI = iMap && typeof iMap === 'object' && Object.hasOwn(iMap, n.icon) ? iMap[n.icon] : null, I = rawI && typeof rawI === 'object' && !Array.isArray(rawI) ? rawI : null;
   return I && I.src ? `<span class="big logo${I.dark ? ' dark' : ''}" aria-hidden="true"><img src="${esc(I.src)}" width="22" height="22" alt=""></span>`
   : `<span class="big" style="background:${c}" aria-hidden="true"><svg viewBox="0 0 ${I && I.g ? 24 : 16} ${I && I.g ? 24 : 16}" width="20" height="20" fill="none" stroke="currentColor" stroke-width="${I && I.g ? 2 : 1.5}" stroke-linecap="round" stroke-linejoin="round">${I && I.g ? glyph(I.g) : SIGIL[k]}</svg></span>`; })()}
         <div class="pt"><h2>${esc(n.label || nid)}</h2><small><span>${esc(ty || KIND[k][1])}</span><span class="vis ${pub ? 'pub' : ext ? 'ext' : ''}">${ty ? '' : badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : pub ? 'PUBLIC' : ext ? 'EXTERNAL' : 'INTERNAL'}</span>${by}${n.origin ? `<span class="origin">${esc(n.origin)}</span>` : ''}</small></div>

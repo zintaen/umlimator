@@ -44,7 +44,7 @@ test('the definition: sysml.block-definition is registered with its palette, its
   assert.deepEqual(T.props['sysml.Port'][0], { key: 'kind', label: 'Kind', kind: 'enum', options: ['proxy', 'full'] });
   assert.deepEqual(T.props['sysml.FlowProperty'][0].options, ['in', 'out', 'inout']);
   for (const k of ['layout', 'validate', 'describe', 'boxes', 'owners', 'word', 'rows', 'text', 'rankFlip']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits), ['connect', 'member', 'field', 'rename']);
+  assert.deepEqual(Object.keys(T.edits), ['add', 'connect', 'member', 'field', 'owner', 'rename']);
   assert.deepEqual(Object.keys(BD_RULES), ['part-type', 'value-type', 'constraint-type', 'flow-direction', 'port-kind', 'member-kinds', 'general-kinds', 'part-agrees', 'part-unlisted']);
   for (const r of [...Object.keys(BD_RULES), 'generalization-kinds', 'composite-multiplicity', 'owner-kinds', 'line-inside']) assert.ok(Object.hasOwn(T.rules, r), r);
   assert.ok(T.rankFlip({ type: 'uml.Generalization' }) && !T.rankFlip({ type: 'uml.Association' }));
@@ -694,4 +694,65 @@ test('audit 52: a proxy port whose interface block is deleted or not made yet is
   assert.ok(Array.isArray(r) || (r && Array.isArray(r.commands)), JSON.stringify(r)); assert.deepEqual(errs(apply(M, r.commands || r)), []);
   // a proxy port typed by a block that is there: still an error, still refused
   assert.match(T.edits.member(M, V, own, null, `proxy port p : ${M.nodes.find(n => n.type === 'sysml.Block').label}`).error, /not an interface block: /);
+});
+
+test('BDD edits refuse duplicate sibling classifier/package names and owners() handles untyped and clashing classifiers', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { BD_TYPE } = await import('../src/sysml/blocks.js');
+  const m = {
+    schemaVersion: 2,
+    title: 'BDD',
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'p2', type: 'uml.Package', label: 'Pkg2' },
+      { id: 'c1', type: 'uml.Class', label: 'Foo', parent: 'p1' },
+      { id: 'c2', type: 'uml.Class', label: 'Foo', parent: 'p2' },
+      { id: 'c3', type: 'uml.Class', label: 'Bar', parent: 'p1' },
+      { id: 'u1', label: 'UntFoo' },
+      { id: 'u2', label: 'UntBar' },
+      { id: 'b1', type: 'sysml.Block', label: 'Same', parent: 'p1' },
+      { id: 'b2', type: 'sysml.Block', label: 'Other', parent: 'p1' },
+    ],
+    edges: [{ id: 'dep1', type: 'uml.Dependency', from: 'b1', to: 'b2', label: 'uses' }],
+    views: [{ id: 'v', title: 'BDD', diagram: 'sysml.block-definition', nodeIds: ['p1', 'p2', 'c1', 'c2', 'c3', 'u1', 'u2', 'b1', 'b2'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(validate(m), []);
+
+  // untyped node u1 gets package owners; clashing p2 omitted for c1 and for Foo-named untyped node
+  assert.deepEqual(BD_TYPE.owners(m, m.nodes[5], v).map(o => o.id), ['p1', 'p2']);
+  assert.deepEqual(BD_TYPE.owners({ ...m, nodes: [...m.nodes, { id: 'u3', label: 'Foo' }] }, { id: 'u3', label: 'Foo' }, { ...v, nodeIds: [...v.nodeIds, 'u3'] }).map(o => o.id), []);
+  assert.deepEqual(BD_TYPE.owners(m, m.nodes[2], v).map(o => o.id), ['p1']);
+
+  // edit hooks refuse classifier-names and package-names clashes
+  assert.deepEqual(T.edits.rename(m, v, 'c3', 'Foo'), { error: 'Pkg1 has a classifier named Foo already' });
+  assert.deepEqual(T.edits.rename(m, v, 'u2', 'UntFoo'), { error: 'The model has a classifier named UntFoo already' });
+  assert.equal(T.edits.rename(m, v, 'c1', 'UntBar'), null); // UntBar is top-level, c1 is in Pkg1 -> no clash!
+  assert.deepEqual(T.edits.rename(m, v, 'u1', 'UntBar'), { error: 'The model has a classifier named UntBar already' });
+  assert.deepEqual(T.edits.field(m, v, 'c3', 'label', 'Foo'), { error: 'Pkg1 has a classifier named Foo already' });
+  assert.deepEqual(T.edits.field(m, v, 'u2', ['label'], 'UntFoo'), { error: 'The model has a classifier named UntFoo already' });
+  assert.deepEqual(T.edits.owner(m, v, 'c1', 'p2'), { error: 'Pkg2 has a classifier named Foo already' });
+  assert.deepEqual(T.edits.owner(m, v, 'p1', 'p2'), null);
+  assert.deepEqual(T.edits.rename(m, v, 'p1', 'Pkg2'), { error: 'The model has a package named Pkg2 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Pkg1', null), { error: 'The model has a package named Pkg1 already' });
+
+  // sysml.Block edits, frame rename, line rename, and non-clashing moves still succeed
+  assert.equal(T.edits.rename(m, v, 'b2', 'Same'), null);
+  assert.deepEqual(T.edits.rename(m, v, 'v->frame', 'NewBDD'), [{ op: 'set', view: 'v', path: 'title', value: 'NewBDD' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'dep1', 'needs'), [{ op: 'set', id: 'dep1', path: 'label', value: 'needs' }]);
+  assert.equal(T.edits.owner(m, v, 'u1', 'p1'), null);
+
+  // umlimator_edit.mjs integration
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  assert.match(step({ tool: 'rename', view: 'v', id: 'c3', label: 'Foo' }).error, /Pkg1 has a classifier named Foo already/);
+  assert.match(step({ tool: 'rename', view: 'v', id: 'u2', label: 'UntFoo' }).error, /The model has a classifier named UntFoo already/);
+  assert.match(step({ tool: 'set_field', view: 'v', id: 'c3', path: 'label', value: 'Foo' }).error, /Pkg1 has a classifier named Foo already/);
+  assert.match(step({ tool: 'move_to_box', view: 'v', id: 'c1', box: 'p2' }).error, /Pkg2 has a classifier named Foo already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Package', label: 'Pkg1' }).error, /The model has a package named Pkg1 already/);
+  const okMove = step({ tool: 'move_to_box', view: 'v', id: 'u1', box: 'p1' });
+  assert.ok(!okMove.error && okMove.model.nodes.find(n => n.id === 'u1').parent === 'p1');
 });

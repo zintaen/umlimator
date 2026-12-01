@@ -608,8 +608,9 @@ function assocClassProblems(model, view) {
     first.set(a, x.id); });
   if (!UML_OBJ(view)) return out;
   const { pic, lines } = drawnLines(model, view, CLASS_LINES), cards = new Set(pic.ids.filter(id => !pic.open.has(id))), drawn = new Set(lines.filter(({ from, to }) => !holdsLine(pic, from, to)).map(l => l.e.id));
+  const byLine = new Map(); lines.forEach(x => { if (x.e && !byLine.has(x.e.id)) byLine.set(x.e.id, x); });
   first.forEach((c, a) => { const r = at.get(c), vi = UML_ARR(model.views).indexOf(view), where = `view ${jsonText(view.id)}`;
-    const l = lines.find(x => x.e.id === a);
+    const l = byLine.get(a);
     if (cards.has(c) && l && l.from === l.to) say('warning', `${r.path}.props.associationClass`, [c, a], `${where} draws ${a}, a loop, with no tie to its class ${q(c)}`);
     else if (cards.has(c) && !drawn.has(a)) say('warning', `${r.path}.props.associationClass`, [c, a], `${where} shows ${q(c)} but does not draw its association ${a}`);
     else if (!cards.has(c) && drawn.has(a)) say('warning', vi >= 0 ? `views[${vi}].nodeIds` : `${r.path}.props.associationClass`, [a, c], `${where} draws association ${a} but does not show its class ${q(c)}`); });
@@ -714,6 +715,61 @@ const describeAs = look => (model, viewId) => {
 const classDescribe = describeAs(CLASS_LOOK);
 
 /* ---- the type ---- */
+// memoize read-only PDF index helpers per model or (model, view), handling both untouched models and withOwnNodes shallow clones
+function umlModelMemo(make) {
+  const byModel = new WeakMap(), byViews = new WeakMap();
+  return model => {
+    const ns = UML_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = UML_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = UML_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    if (UML_OBJ(model)) {
+      const c = byModel.get(model);
+      if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en) return c.val;
+    }
+    if (vs) {
+      const c = byViews.get(vs);
+      if (c && c.own && c.edges === es && c.nn === nn && c.en === en && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast) return c.val;
+    }
+    const own = !!vs && vs.some(v => UML_OBJ(v) && Array.isArray(v.nodes) && v.nodes.length > 0);
+    const entry = { nodes: ns, edges: es, views: vs, nn, en, n0, nMid, nLast, own, val: make(model) };
+    if (UML_OBJ(model)) byModel.set(model, entry);
+    if (own && vs) byViews.set(vs, entry);
+    return entry.val;
+  };
+}
+function umlViewMemo(make) {
+  const byView = new WeakMap(), byModel = umlModelMemo(m => make(m, null));
+  return (model, view) => {
+    if (!UML_OBJ(view)) return byModel(model);
+    const ns = UML_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = UML_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = UML_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    const vn = Array.isArray(view.nodes) ? view.nodes : null, vnl = vn ? vn.length : 0;
+    const ve = Array.isArray(view.edges) ? view.edges : null, vel = ve ? ve.length : 0;
+    const vi = Array.isArray(view.nodeIds) ? view.nodeIds : null, vil = vi ? vi.length : 0;
+    const vp = view.present;
+    const c = byView.get(view);
+    if (c && c.en === en && c.vn === vn && c.vnl === vnl && c.ve === ve && c.vel === vel && c.vi === vi && c.vil === vil && c.vp === vp
+      && (vnl > 0 ? (c.model === model || (c.views === vs && c.edges === es && c.nn === nn && c.n0 === n0 && c.nLast === nLast))
+        : (c.model === model && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.vnl === 0))) return c.val;
+    const entry = { model, nodes: ns, edges: es, views: vs, nn, en, n0, nLast, vn, vnl, ve, vel, vi, vil, vp, val: make(model, view) };
+    byView.set(view, entry);
+    return entry.val;
+  };
+}
+const classPdf = umlModelMemo(model => {
+  const byId = new Map(), hasAssoc = new Set();
+  UML_ARR(model && model.nodes).forEach(n => {
+    if (!UML_OBJ(n)) return;
+    if (!byId.has(n.id)) byId.set(n.id, n);
+    if (assocOf(n)) hasAssoc.add(n.id);
+  });
+  let bad = null;
+  return { byId, hasAssoc, isBad: id => (bad ||= new Set(assocClassProblems(model).map(p => p.ids[0]))).has(id) };
+});
+
 const CLASS_TYPE = registerDiagramType('uml.class', {
   untyped: 'Class', untypedAs: 'uml.Class', // an element of no type (or ""): a class, as drawn, named, edited and judged (audit 30)
   ...CLASS_DEF,
@@ -732,11 +788,11 @@ const CLASS_TYPE = registerDiagramType('uml.class', {
   describe: classDescribe,
   // the PDF's Members: what the box draws, its compartments' rows, so a port or a reception it does not draw is not listed as if
   // it were (audit 31, as the object type's since audit 30); null (a comment, a package): its members
-  rows: (model, view, id) => { const x = UML_ARR(model && model.nodes).find(n => UML_OBJ(n) && n.id === id); if (!x || x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) return null;
+  rows: (model, view, id) => { const x = classPdf(model).byId.get(id); if (!x || x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) return null;
     return compartmentsOf(x).flatMap(c => c.members.map(rowMember)); },
   // the PDF's Kind (asked with no view): a class that is an association's class, rule association-class kept, is "Association
   // class"; null: the element's kind
-  word: (model, id) => (assocClassProblems(model).some(p => p.ids[0] === id) || !UML_ARR(model && model.nodes).some(n => UML_OBJ(n) && n.id === id && assocOf(n)) ? null : 'Association class'),
+  word: (model, id) => { const c = classPdf(model); return !c.hasAssoc.has(id) || c.isBad(id) ? null : 'Association class'; },
   edits: { add: classAdd, connect: classConnect, rename: classRename, owner: classOwner, field: classField },
   // a deleted association leaves its class a plain class: apply()'s delete takes props.associationClass out of the class that
   // names it, of no type ('', a class here) too (audit 65: left naming a gone id, an error of rule association-class)
@@ -749,7 +805,7 @@ const CLASS_TYPE = registerDiagramType('uml.class', {
 // (audit 77); the object view's too, which shares the field. clashes(model, view, id) gives parent => the words, or null; one
 // index for every owner the field asks of
 const classAt = model => { const at = new Map(); UML_ARR(model && model.nodes).forEach(n => { if (UML_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); }); return at; };
-const classShown = view => new Set(UML_OBJ(view) && /^uml\.(class|package|profile)$/.test(view.diagram) ? UML_ARR(view.nodeIds) : []);
+const classShown = view => new Set(UML_OBJ(view) && /^(uml\.(class|package|profile)|sysml\.block-definition)$/.test(view.diagram) ? UML_ARR(view.nodeIds) : []);
 function siblingClashes(at, view, self, tx, nm, sameSty = false) {
   // an element of no type a class, package or profile view shows is a class there (classProblems' tyOf); an object view's, an instance
   const shown = classShown(view), ty = n => (!n.type && shown.has(n.id) ? 'uml.Class' : n.type);
@@ -784,4 +840,4 @@ function classNameField(model, view, id, path, value) { return (Array.isArray(pa
 function classOwner(model, view, id, parent) { const d = defOwner(model, view, id, parent); if (d) return d; const c = clashes(model, view, id)(parent); return c ? { error: c } : null; }
 function classOwners(model, x, view) { const os = ownerChoices(model, x); if (!Array.isArray(os)) return os; const c = clashes(model, view, x.id); return os.filter(o => !c(o.id)); }
 
-export { classOwner, classOwners, clashes, classAdd, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };
+export { umlModelMemo, umlViewMemo, classOwner, classOwners, clashes, classAdd, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };

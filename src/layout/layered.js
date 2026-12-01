@@ -745,7 +745,9 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     if (n.step) n.decoT.push([n.x - 10, 24]);
     if (n.kids || n.opens) n.decoT.push([n.x + n.w - 46, 40]);
     if (n.author || n.k === 'm-ext') {
-      const A = (dg.authors || {})[n.author] || {}, max = n.w - 40;
+      const aMap = dg.authors && typeof dg.authors === 'object' ? dg.authors : null;
+      const rawA = aMap && Object.hasOwn(aMap, n.author) ? aMap[n.author] : null;
+      const A = rawA && typeof rawA === 'object' && !Array.isArray(rawA) ? rawA : {}, max = n.w - 40;
       let t = n.author ? '@' + n.author : 'unknown';
       // cut by whole characters (never half an emoji): the j-th cut keeps all but j + 1 of them and adds an ellipsis; the first that
       // fits, or is 4 long or less, found by halves (a character at a time was quadratic in the author's length, audit cf1)

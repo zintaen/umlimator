@@ -899,3 +899,42 @@ test('uml.class package containers lay out in <= 16x time for 4x size (timed)', 
   assert.equal(g.nodes.length, 800);
   assert.ok(ratio <= 16, `expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('tablesOf() scales near-linearly on uml.class including association classes (timed)', () => {
+  const make = (n, withAssoc = false) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = 'k' + i;
+      const assoc = withAssoc && i % 2 === 1 && i >= 2;
+      nodes.push({
+        id,
+        type: 'uml.Class',
+        label: 'Class' + i,
+        ...(assoc ? { props: { associationClass: 'e' + i } } : {}),
+        members: [{ id: `${id}.a`, type: 'uml.Attribute', label: 'x: int' }],
+      });
+      if (assoc) edges.push({ id: 'e' + i, type: 'uml.Association', from: 'k0', to: 'k' + (i - 1) });
+      nodeIds.push(id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', nodeIds }] };
+  };
+  const run = (n, withAssoc = false) => {
+    const m = make(n, withAssoc), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(40, true);
+  const [tq] = run(600), [tf, tsf] = run(2400);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class tablesOf 600=${tq.toFixed(1)}ms 2400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsf[0].rows.length, 2400);
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const [aq] = run(600, true), [af, tsa] = run(2400, true);
+  const aRatio = af / Math.max(aq, 1);
+  console.log(`# class tablesOf (assoc) 600=${aq.toFixed(1)}ms 2400=${af.toFixed(1)}ms (${aRatio.toFixed(2)}x)`);
+  assert.ok(tsa[0].rows[3].includes('Association class'));
+  assert.ok(aRatio < 8, `expected near-linear assoc growth (< 8x for 4x), got ${aRatio.toFixed(2)}x (${aq.toFixed(1)}ms -> ${af.toFixed(1)}ms)`);
+});

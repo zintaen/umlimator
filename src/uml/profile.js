@@ -1,7 +1,7 @@
 import { kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
-import { CLASSIFIERS, classOwner, classOwners, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, printMember, classProblems, drawnLines, lineLabel, lineName, lineRename, typeGeo } from './class.js';
+import { CLASSIFIERS, classOwner, classOwners, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, printMember, classProblems, drawnLines, lineLabel, lineName, lineRename, typeGeo, umlModelMemo } from './class.js';
 import { OWN_BOXES, OWNER_RULES, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, viewLines, modelLines } from './owners.js';
 import { STY_RULES, UML_META, appliedOf, metaKnown, styKey } from './stereotypes.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
@@ -27,9 +27,19 @@ const PR_DEFS = ['uml.Stereotype', 'uml.MetaclassReference', 'uml.Enumeration'];
 function prIndex(model) {
   const at = new Map(), mem = new Map();
   PR_ARR(model && model.nodes).forEach(n => { if (PR_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) { at.set(n.id, n); PR_ARR(n.members).forEach(m => { if (PR_OBJ(m) && typeof m.id === 'string') mem.set(m.id, m); }); } });
-  const E = modelLines(model).filter(e => PR_OBJ(e) && typeof e.id === 'string'), of = t => E.filter(e => e.type === t);
-  return { at, mem, E, of, ty: id => (at.get(id) || {}).type };
+  const E = modelLines(model).filter(e => PR_OBJ(e) && typeof e.id === 'string');
+  let byType = null, fromBy = null, toBy = null, kidsBy = null;
+  const indexEdges = () => { if (byType) return; byType = new Map(); fromBy = new Map(); toBy = new Map();
+    const put = (m, t, id, e) => { let g = m.get(t); if (!g) m.set(t, g = new Map()); let a = g.get(id); if (!a) g.set(id, a = []); a.push(e); };
+    E.forEach(e => { let l = byType.get(e.type); if (!l) byType.set(e.type, l = []); l.push(e);
+      if (at.has(e.to)) put(fromBy, e.type, e.from, e); if (at.has(e.from)) put(toBy, e.type, e.to, e); }); };
+  const of = t => (indexEdges(), byType.get(t) || []);
+  const from = (t, id) => (indexEdges(), fromBy.get(t)?.get(id) || []);
+  const to = (t, id) => (indexEdges(), toBy.get(t)?.get(id) || []);
+  const kids = pid => { if (!kidsBy) { kidsBy = new Map(); at.forEach(n => { if (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') { let a = kidsBy.get(n.parent); if (!a) kidsBy.set(n.parent, a = []); a.push(n); } }); } return kidsBy.get(pid) || []; };
+  return { at, mem, E, of, from, to, kids, ty: id => (at.get(id) || {}).type };
 }
+const prPdfIdx = umlModelMemo(prIndex);
 
 // a stereotype as an element has it: «key», required, and its tags `name = value` (a default when unset; `?` for a value a
 // tag of lower bound 1 needs; an optional one unset is left out). A list or a map is written as jsonText() writes it, so a host's
@@ -48,8 +58,8 @@ const prBare = (model, m) => { const P = PR_OBJ(m.props) ? m.props : {}, A = app
   const st = PR_ARR(P.stereotypes).filter(s => !A.some(e => e.key === s || k(elName(e.stereotype)) === k(s)));
   return printMember({ ...m, props: { ...P, stereotypes: st.length ? st : undefined } }); };
 function prRows(model, x, I = prIndex(model)) {
-  const nm = id => prName(I.at.get(id)), from = (t, id) => I.of(t).filter(e => e.from === id && I.at.has(e.to)), to = (t, id) => I.of(t).filter(e => e.to === id && I.at.has(e.from));
-  if (x.type === 'uml.Profile') return [...[...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference')).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
+  const nm = id => prName(I.at.get(id)), from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))), to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from)));
+  if (x.type === 'uml.Profile') return [...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
     ...to('uml.ProfileApplication', x.id).map(e => `applied to ${nm(e.from)}`)];
   if (x.type === 'uml.Stereotype') return [...from('uml.Extension', x.id).map(e => `extends ${nm(e.to)}${PR_OBJ(e.props) && e.props.isRequired === true ? ' {required}' : ''}`),
     ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property').map(printMember)];
@@ -258,11 +268,11 @@ const PR_TYPE = registerDiagramType('uml.profile', {
   rules: { ...RULES, ...OWNER_RULES, ...PR_RULES, ...STY_RULES },
   describe: prDescribe,
   // the PDF's tables (§9): a profile's, a stereotype's and a metaclass's kind; each element's stereotypes and tags
-  word: (model, id) => { const x = prIndex(model).at.get(id);
+  word: (model, id) => { const x = prPdfIdx(model).at.get(id);
     return !x ? null : x.type === 'uml.Stereotype' ? (PR_OBJ(x.props) && x.props.isAbstract === true ? 'Stereotype (abstract)' : 'Stereotype') : x.type === 'uml.MetaclassReference' ? 'Metaclass' : x.type === 'uml.Profile' ? 'Profile' : null; },
   // an element drawn as a profiled classifier prints what it draws, nothing more (a class with no stereotype: no row, not its
   // members, which the view does not draw; audit 27); a comment and a closed package with none, their own rows
-  rows: (model, view, id) => { const I = prIndex(model), x = I.at.get(id); if (!x) return null; const r = prRows(model, x, I); return r.length || !(x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) ? r : null; },
+  rows: (model, view, id) => { const I = prPdfIdx(model), x = I.at.get(id); if (!x) return null; const r = prRows(model, x, I); return r.length || !(x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) ? r : null; },
   edits: { add: prAdd, connect: prConnect, rename: prRename, field: prField, owner: prOwner },
 });
 

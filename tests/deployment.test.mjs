@@ -636,3 +636,38 @@ test('dpOwner refuses moving a node, device or execution environment into a non-
   assert.equal(T.edits.owner(m, v, 'art', 'n2'), null);
   assert.equal(T.edits.owner(m, v, 'spec', 'n2'), null);
 });
+
+test('tablesOf() scales near-linearly on uml.deployment with targets, artifacts and manifestations (timed)', async () => {
+  const { tablesOf } = await import('../src/page/print.js');
+  const make = n => {
+    const nodes = [], edges = [], nodeIds = [], groups = Math.floor(n / 3);
+    for (let i = 0; i < groups; i++) {
+      const nid = 'd' + i, aid = 'a' + i, cid = 'c' + i;
+      nodes.push(
+        { id: nid, type: 'uml.Node', label: 'Host' + i },
+        { id: aid, type: 'uml.Artifact', label: 'app' + i + '.jar', parent: nid },
+        { id: cid, type: 'uml.Component', label: 'Svc' + i },
+      );
+      edges.push(
+        { id: 'dep' + i, type: 'uml.Deployment', from: aid, to: nid },
+        { id: 'man' + i, type: 'uml.Manifestation', from: aid, to: cid },
+      );
+      nodeIds.push(nid, aid, cid);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.deployment', nodeIds }] };
+  };
+  const run = n => {
+    const m = make(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(30);
+  const [tq] = run(600), [tf, tsf] = run(2400);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# deployment tablesOf 600=${tq.toFixed(1)}ms 2400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsf[0].rows.length, 2400);
+  assert.ok(tsf[0].rows[0].includes('app0.jar') && tsf[0].rows[1].includes('manifests Svc0'));
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});

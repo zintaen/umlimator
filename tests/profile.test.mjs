@@ -698,3 +698,37 @@ test('audit 78: a class, package or profile view refuses a stereotype into a pro
   assert.ok(errs(apply(m, [{ op: 'reparent', id: 's2', parent: 'p1' }])).includes('stereotype-names'), 'what the hook keeps away');
   assert.deepEqual(errs(apply(m, [{ op: 'reparent', id: 's4', parent: 'p1' }])), [], 'what it lets through');
 });
+
+test('tablesOf() scales near-linearly on uml.profile with stereotypes, extensions and profiles (timed)', () => {
+  const make = n => {
+    const nodes = [], edges = [], nodeIds = [], groups = Math.floor(n / 3);
+    for (let i = 0; i < groups; i++) {
+      const pid = 'pr' + i, sid = 'st' + i, mid = 'mt' + i;
+      nodes.push(
+        { id: pid, type: 'uml.Profile', label: 'Prof' + i },
+        { id: sid, type: 'uml.Stereotype', label: 'Tag' + i, parent: pid },
+        { id: mid, type: 'uml.MetaclassReference', label: 'Class', parent: pid },
+      );
+      edges.push(
+        { id: 'ext' + i, type: 'uml.Extension', from: sid, to: mid },
+        { id: 'app' + i, type: 'uml.ProfileApplication', from: pid, to: pid },
+      );
+      nodeIds.push(pid, sid, mid);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.profile', nodeIds }] };
+  };
+  const run = n => {
+    const m = make(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(30);
+  const [tq] = run(600), [tf, tsf] = run(2400);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# profile tablesOf 600=${tq.toFixed(1)}ms 2400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsf[0].rows.length, 2400);
+  assert.ok(tsf[0].rows[0].includes('«Tag0»') && tsf[0].rows[1].includes('extends Class') && tsf[0].rows[2].includes('extended by «Tag0»'));
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
