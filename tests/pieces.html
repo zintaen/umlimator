@@ -224,6 +224,77 @@ try {
     check('a model\'s icon glyph draws as inert shapes on the card and in the panel: its image and event attributes are dropped, no handler runs (audit 18)',
       window.__hit === undefined && !sr.querySelector('.stage image:not([href^="data:"]), .panel .big image') && !/\son\w+=/.test(marks) && marks.includes('<path d="M2 2h20"></path>') && !!circle,
       [window.__hit, marks.slice(0, 200)]); h.destroy(); }
+  { const { render: renderAll, mountPage: mountAll } = await import('../lib/umlimator-all.js');
+    const ov = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const LONG_KINDS = {
+      title: 'Desktop legend overlap check',
+      kinds: {
+        gw: { label: 'Microservice API Gateway Edge' }, db: { label: 'Primary PostgreSQL Cluster' },
+        idp: { label: 'External Identity Provider' }, q: { label: 'Background Worker Message Queue' },
+        cache: { label: 'Distributed Session Cache' }, cdn: { label: 'Global Content Delivery Network' },
+      },
+      nodes: [
+        { id: 'n1', label: 'Gateway', kind: 'gw', line: 1 }, { id: 'n2', label: 'Users DB', kind: 'db', line: 2 },
+        { id: 'n3', label: 'SSO', kind: 'idp', line: 3 }, { id: 'n4', label: 'Jobs', kind: 'q', line: 4 },
+        { id: 'n5', label: 'Redis', kind: 'cache', line: 5 }, { id: 'n6', label: 'Edge', kind: 'cdn', line: 6 },
+      ],
+      edges: [{ from: 'n1', to: 'n2', label: 'queries' }, { from: 'n1', to: 'n3', label: 'auth' }, { from: 'n4', to: 'n2', kind: 'async', label: 'writes' }],
+      views: [{ id: 'v', title: 'Overview', nodeIds: ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'] }],
+    };
+    const host = document.createElement('div'); host.style.cssText = 'width:760px;height:640px'; document.body.appendChild(host);
+    const h = render(host, LONG_KINDS, { editable: true, legend: true, minimap: true, instant: true });
+    await until(() => { const lg = host.querySelector('.umlimator')?.shadowRoot.querySelector('.m-legend'); return lg && lg.offsetWidth > 0; });
+    const sr = host.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage').getBoundingClientRect();
+    const lgR = sr.querySelector('.m-legend').getBoundingClientRect(), cR = sr.querySelector('.ctl').getBoundingClientRect();
+    check('audit 83 #30: editable map at 760x640 keeps .m-legend inside .stage and clear of .ctl (even with +)',
+      !ov(lgR, cR) && lgR.left >= st.left - 1 && lgR.right <= st.right + 1, { lgR, cR, st });
+    h.destroy(); host.remove();
+
+    const COMP = {
+      schemaVersion: 2,
+      title: 'Component legend check',
+      nodes: [
+        { id: 'c1', label: 'Order Entry Gateway Service', type: 'uml.Component', members: [{ id: 'p1', label: 'orders-out', type: 'uml.Port' }], line: 1 },
+        { id: 'c2', label: 'Billing Ledger Microservice', type: 'uml.Component', members: [{ id: 'p2', label: 'orders-in', type: 'uml.Port' }, { id: 'p3', label: 'events', type: 'uml.Port' }], line: 2 },
+        { id: 'c3', label: 'Payment Adapter Subcomponent', type: 'uml.Component', parent: 'c2', members: [{ id: 'p4', label: 'pay-out', type: 'uml.Port' }], line: 3 },
+        { id: 'i1', label: 'OrderPlacementContract', type: 'uml.Interface', line: 4 },
+        { id: 'i2', label: 'AuditEventContract', type: 'uml.Interface', line: 5 },
+        { id: 'a1', label: 'LedgerArtifact.jar', type: 'uml.Artifact', line: 6 },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Connector', from: 'p1', to: 'p2', props: { kind: 'assembly' }, label: 'placeOrder' },
+        { id: 'e2', type: 'uml.Connector', from: 'p4', to: 'p3', props: { kind: 'delegation' }, label: 'delegate' },
+        { id: 'e3', type: 'uml.InterfaceRealization', from: 'c1', to: 'i1', label: 'provides' },
+        { id: 'e4', type: 'uml.Usage', from: 'c2', to: 'i1', label: 'requires' },
+        { id: 'e5', type: 'uml.Dependency', from: 'c1', to: 'i2', label: 'depends' },
+        { id: 'e6', type: 'uml.Manifestation', from: 'a1', to: 'c2', label: 'manifests' },
+        { id: 'e7', type: 'uml.ComponentRealization', from: 'c3', to: 'c2', label: 'realizes' },
+      ],
+      views: [
+        { id: 'comp', title: 'Components', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3', 'i1', 'i2', 'a1'], present: { i1: { as: 'ball' } } },
+        { id: 'comp2', title: 'Summary', diagram: 'uml.component', nodeIds: ['c1', 'c2'] },
+      ],
+    };
+    const tplCss = (await (await fetch('../engine/assets/template.html')).text()).match(/<style>([\s\S]*?)<\/style>/)[1];
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, allHref = new URL('../lib/umlimator-all.js', location.href).href;
+    for (const [vw, vh, withOutline] of [[1024, 768, false], [1024, 768, true], [1280, 800, true]]) {
+      const f = document.createElement('iframe'); f.style.cssText = `width:${vw}px;height:${vh}px;border:0`;
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><style>${tplCss}</style><main id="app"></main>`
+        + `<script type="module">import { mountPage } from '${allHref}'; window.pg = mountPage(document.getElementById('app'), ${JSON.stringify(COMP).replace(/</g, '\\u003c')}, { instant: true });`
+        + `const um = document.querySelector('.umlimator'); if (um) document.adoptedStyleSheets = [um.shadowRoot.adoptedStyleSheets[0]];<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentDocument && f.contentDocument.querySelector('#m-legend') && f.contentDocument.querySelector('.umlimator')?.shadowRoot.querySelector('.ctl'), 6000);
+      const fd = f.contentDocument;
+      if (withOutline !== fd.body.classList.contains('tree-open')) fd.getElementById('m-outline').click();
+      await wait(300);
+      const st = fd.getElementById('m-stage').getBoundingClientRect();
+      const lg = fd.getElementById('m-legend'), lgOn = !!(lg && !lg.hidden && lg.offsetWidth > 0 && lg.offsetHeight > 0);
+      const lgR = lgOn ? lg.getBoundingClientRect() : null, cR = fd.querySelector('.umlimator').shadowRoot.querySelector('.ctl').getBoundingClientRect();
+      check(`audit 83 #30: standalone typed uml.component at ${vw}x${vh} (outline=${withOutline}) keeps .m-legend visible and clear of .ctl`,
+        lgOn && !ov(lgR, cR) && lgR.left >= st.left - 1 && lgR.right <= st.right + 1, { lgOn, lgR, cR, st });
+      f.remove();
+    }
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

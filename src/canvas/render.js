@@ -177,7 +177,7 @@ export function render(container, model, options = {}) {
       else l += E.width ? Math.ceil(E.right - S.left + 8) : (tx ? tx.width() : 0);
     }
     const I = { t, r: 16, b: tell ? 40 : 16, l }; // a typed view's panels, left or docked across top
-    return lg && !lg.hidden && lg.offsetHeight ? [{ ...I, b: 48 + lg.offsetHeight }, { ...I, l: Math.max(I.l, 24 + lg.offsetWidth) }] : I; };
+    return lg && !lg.hidden && lg.offsetHeight ? [{ ...I, b: 48 + lg.offsetHeight }, { ...I, l: Math.max(I.l, lg.offsetLeft + lg.offsetWidth + 8) }] : I; };
 
   /* at fit, the zoom controls and the minimap keep off the cards (#50): when a card would sit under one of them, the fit
      also tries room for them at the bottom and at the right, and keeps whichever leaves the map larger */
@@ -796,9 +796,9 @@ export function render(container, model, options = {}) {
   function standalone(scale = 1, vid = cur, fontCSS = '') {
     if (settle) settle(); // an export right after update() draws where things end up, not mid-ease
     if (!svg || !geo || vid == null) return ''; // a model with no views draws nothing
+    const v = ctx.V[vid]; if (!v || !(v.nodeIds || []).some(i => ctx.N[i])) return ''; // an empty or unknown view (including cur) draws nothing
     let s = svg, g = geo, off = null;
     if (vid !== cur) { // another view: drawn off screen, inside the shadow root so the same styles apply
-      const v = ctx.V[vid]; if (!v || !(v.nodeIds || []).some(i => ctx.N[i])) return '';
       const c = pic(vid);
       off = document.createElement('div'); off.style.cssText = 'position:absolute;left:-100000px;top:0;width:10px;height:10px;overflow:hidden;pointer-events:none';
       off.innerHTML = c.markup; stage.parentNode.appendChild(off); s = off.querySelector('svg'); s.classList.add('map-svg'); g = c.g;
@@ -821,7 +821,7 @@ export function render(container, model, options = {}) {
     clone.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`); clone.setAttribute('width', b.w * scale); clone.setAttribute('height', b.h * scale);
     const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     Object.entries({ x: b.x, y: b.y, width: b.w, height: b.h, fill: getComputedStyle(stage).backgroundColor }).forEach(([k2, v]) => bg.setAttribute(k2, v));
-    clone.insertBefore(bg, clone.firstChild.nextSibling);
+    clone.insertBefore(bg, clone.firstChild && clone.firstChild.nextSibling);
     if (fontCSS) { const st = document.createElementNS('http://www.w3.org/2000/svg', 'style'); st.textContent = fontCSS; clone.insertBefore(st, clone.firstChild); } // the host's own @font-face rules, carried into the file
     return new XMLSerializer().serializeToString(clone);
   }

@@ -190,6 +190,33 @@ try {
   const on = $('m-res').querySelector('.fr.on');
   check('the search field is a combobox whose active result a reader hears, in a named list (audit 2)', $('m-q').getAttribute('role') === 'combobox' && !!on && $('m-q').getAttribute('aria-activedescendant') === on.id && !!$('m-res').getAttribute('aria-label'),
     [$('m-q').getAttribute('aria-activedescendant'), on && on.id]);
+  { const dlg = $('m-pal').querySelector('[role="dialog"]');
+    const sendTab = shift => { const ev = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: !!shift, bubbles: true, cancelable: true }); (document.activeElement || $('m-q')).dispatchEvent(ev); return ev; };
+    $('m-q').focus();
+    const t0 = sendTab(false), s0 = sendTab(true);
+    const hitResOk = t0.defaultPrevented && s0.defaultPrevented && document.activeElement === $('m-q');
+    const cands = [...$('m-res').querySelectorAll('.fr b')].map(b => b.textContent).filter(t => t.length >= 4);
+    let fillBtn = null;
+    for (const c of cands) {
+      $('m-q').value = c[0] + (c[1] === 'q' ? 'z' : 'q') + c.slice(2);
+      $('m-q').dispatchEvent(new Event('input'));
+      fillBtn = $('m-none').querySelector('button[data-fill]');
+      if (fillBtn) break;
+    }
+    let typoOk = false;
+    if (fillBtn) {
+      $('m-q').focus();
+      const s1 = sendTab(true); const afterShift = document.activeElement;
+      const t1 = sendTab(false); const afterTab = document.activeElement;
+      typoOk = s1.defaultPrevented && afterShift === fillBtn && t1.defaultPrevented && afterTab === $('m-q');
+    }
+    $('m-q').value = 'qqqqqxxxx'; $('m-q').dispatchEvent(new Event('input')); $('m-q').focus();
+    const t2 = sendTab(false), s2 = sendTab(true);
+    const noneOk = t2.defaultPrevented && s2.defaultPrevented && document.activeElement === $('m-q');
+    check('audit 83 #33: #m-pal dialog has aria-modal="true" and traps Tab/Shift+Tab across results, Did-you-mean button, and empty states',
+      dlg && dlg.getAttribute('aria-modal') === 'true' && hitResOk && typoOk && noneOk,
+      { ariaModal: dlg && dlg.getAttribute('aria-modal'), hitResOk, hasFill: !!fillBtn, typoOk, noneOk });
+  }
   key('Escape', $('m-q')); pg.update(M); await until(() => pg.navigating === null);
 
   /* ---------- destroy() takes the page's listeners with it ---------- */
@@ -410,6 +437,25 @@ try {
     const fd = f.contentDocument, ruleRow = [...fd.querySelectorAll('tr')].find(r => r.querySelector('td b') && /broken|holds/.test(r.textContent) && r.querySelector('td b').textContent === '0');
     check('audit 33: the PDF of a map titled 0: its title reads 0, and a rule titled 0 is listed as 0', fd.title === '0' && !!ruleRow, [fd.title, [...fd.querySelectorAll('tr td b')].map(b => b.textContent).slice(-4)]);
     f.remove(); }
+  { const E0 = { title: 'Empty root PDF', nodes: [{ id: 'a', label: 'Service A', role: 'service', parent: null, line: 1 }], edges: [], views: [
+      { id: 'empty', title: 'Empty', parentId: null, nodeIds: [] },
+      { id: 'sub', title: 'Populated', parentId: 'empty', nodeIds: ['a'] },
+    ] };
+    const lib0 = new URL('../lib/umlimator.js', location.href).href, f = document.createElement('iframe'); f.style.cssText = 'width:1200px;height:700px;border:0';
+    let pdfErr = null;
+    const html0 = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${new URL('../lib/umlimator-theme.css', location.href).href}"><main id="app"></main>`
+      + `<script type="module">window.addEventListener('error', e => { window.__pdfErr = (e.error && e.error.message) || e.message; }); window.addEventListener('unhandledrejection', e => { window.__pdfErr = String(e.reason); });`
+      + `import { mountPage } from '${lib0}'; window.h = mountPage(document.getElementById('app'), ${JSON.stringify(E0).replace(/</g, '\\u003c')}, { instant: true, params: new URLSearchParams('pdf=1') });<\/script>`;
+    const blobUrl = URL.createObjectURL(new Blob([html0], { type: 'text/html' }));
+    f.src = blobUrl;
+    document.body.appendChild(f);
+    await until(() => (f.contentWindow && f.contentWindow.__pdfErr) || (f.contentDocument && f.contentDocument.getElementById('um-pdf')), 8000);
+    pdfErr = f.contentWindow && f.contentWindow.__pdfErr;
+    const fd = f.contentDocument, svgs = fd ? fd.querySelectorAll('svg.map-svg').length : 0;
+    check('audit 83 #0: #pdf=1 with an empty root view and populated child view does not throw and prints populated view',
+      !pdfErr && !!fd && !!fd.getElementById('um-pdf') && !fd.getElementById('app') && svgs >= 1,
+      { pdfErr, hasPdf: !!(fd && fd.getElementById('um-pdf')), hasApp: !!(fd && fd.getElementById('app')), svgs });
+    f.remove(); URL.revokeObjectURL(blobUrl); }
   { /* ---------- audit 37: the view pill, its About box and the views list count what a typed view draws, one number ---------- */
     box.innerHTML = ''; pg = mountAll(box, await (await fetch('fixtures/integration.json')).json(), { instant: true, params: new URLSearchParams() });
     await until(() => pg.view && document.querySelector('#m-canvas .umlimator')); const got = {};

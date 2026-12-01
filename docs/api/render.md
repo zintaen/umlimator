@@ -376,7 +376,7 @@ speed: number;
 ## mountPage
 
 ```ts
-function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote' }): Handle;
+function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote'; docs?: string }): Handle;
 ```
 
 The whole standalone viewer that `umlimator.py render` writes: top bar, breadcrumbs, views list, details panel, search,
@@ -390,6 +390,7 @@ listeners it added to the document and the window.
 | `instant` | Draw with no animation, as the CLI's checks and stills do. |
 | `images` | Which images a model names are drawn, as `render()`'s [`images`](#renderoptions). Default `'data'`; the page `umlimator.py render` writes passes `'local'`, since the CLI has already left out every image but a `data:` one and a path beside the page. |
 | `stableFrom` | The model before an edit, as `render()`'s [`stableFrom`](#renderoptions). A page the CLI writes with `diff` (unless `--no-stable`), or the MCP page after an edit, holds it in a `#umlimator-base` script. |
+| `docs` | URL of a docs page to link to as **Back to Docs** at the end of the header (`umlimator.py render --docs`). Omitted in a frame and ignored when the URL uses a script scheme such as `javascript:` or `data:`. |
 
 ```js
 import { mountPage } from 'umlimator';
