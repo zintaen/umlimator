@@ -810,3 +810,77 @@ test('audit 77: a class view of many random associations lays out near quadratic
     assert.equal(g.nodes.length, 4 * q); assert.ok(g.edges.every(e => Array.isArray(e.pts) && e.pts.length >= 2 && e.pts.flat().every(Number.isFinite)), 'every line is drawn');
   }
 });
+
+test('rename, Name field and add refuse duplicate classifier or package sibling names, while keeping add_card with box working', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  await import('../src/typed/edit.js');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'p2', type: 'uml.Package', label: 'Billing' },
+      { id: 'top', type: 'uml.Class', label: 'Top' },
+      { id: 'c1', type: 'uml.Class', label: 'Order', parent: 'p1' },
+      { id: 'c2', type: 'uml.Interface', label: 'Payable', parent: 'p1' },
+      { id: 'u', label: 'Untyped', parent: 'p1' },
+      { id: 'k1', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2', label: 'pays' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'p2', 'top', 'c1', 'c2', 'u', 'k1'] }],
+  };
+  const v = m.views[0];
+
+  // hooks refuse sibling classifier & package clashes across rename, field (label), and add
+  assert.deepEqual(T.edits.rename(m, v, 'c1', 'Payable'), { error: 'Sales has a classifier named Payable already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', 'label', 'Payable'), { error: 'Sales has a classifier named Payable already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', ['label'], 'Untyped'), { error: 'Sales has a classifier named Untyped already' });
+  assert.deepEqual(T.edits.rename(m, v, 'u', 'Order'), { error: 'Sales has a classifier named Order already' });
+  assert.deepEqual(T.edits.rename(m, v, 'p1', 'Billing'), { error: 'The model has a package named Billing already' });
+  assert.deepEqual(T.edits.field(m, v, 'p1', 'label', 'Billing'), { error: 'The model has a package named Billing already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Top', null), { error: 'The model has a classifier named Top already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Enumeration' }, 'Top', null), { error: 'The model has a classifier named Top already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sales', null), { error: 'The model has a package named Sales already' });
+
+  // allowed edits return null (or []/commands for lines)
+  assert.equal(T.edits.rename(m, v, 'c1', 'Order'), null);
+  assert.equal(T.edits.rename(m, v, 'c1', 'Invoice'), null);
+  assert.equal(T.edits.field(m, v, 'c1', 'label', 'Invoice'), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Interface' }, 'Invoice', null), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Comment' }, 'Note', null), null);
+  assert.deepEqual(T.edits.rename(m, v, 'e1', 'Order'), [{ op: 'set', id: 'e1', path: 'label', value: 'Order' }]);
+  // untyped node not shown in view is not treated as a classifier
+  const hidden = structuredClone(m); hidden.views[0].nodeIds = hidden.views[0].nodeIds.filter(id => id !== 'u');
+  assert.equal(T.edits.rename(hidden, hidden.views[0], 'c1', 'Untyped'), null);
+
+  // typedEditor integration: F2 rename, field, addNode refuse clashes cleanly
+  const runEd = fn => {
+    const cmds = [], status = [];
+    const ctx = mapContext(m), geo = ctx.buildGeo('v');
+    const I = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s),
+      emit: cs => cmds.push(...(Array.isArray(cs) ? cs : [cs])), view: () => 'v', model: () => m, ctx: () => ctx, geo: () => geo, picked: () => [], sel: () => null,
+    });
+    const ok = fn(I);
+    return { ok, cmds, status };
+  };
+  assert.deepEqual(runEd(I => I.label({ type: 'node', id: 'c1' }, 'Payable')), { ok: false, cmds: [], status: ['Sales has a classifier named Payable already'] });
+  assert.deepEqual(runEd(I => I.field('p1', 'label', 'Billing', () => true)), { ok: false, cmds: [], status: ['The model has a package named Billing already'] });
+
+  // umlimator_edit.mjs: rename, set_field, add_card refuse clashes, while add_card with box keeps emitting [add, reparent]
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  assert.match(step({ tool: 'rename', view: 'v', id: 'c1', label: 'Payable' }).error, /Sales has a classifier named Payable already/);
+  assert.match(step({ tool: 'set_field', view: 'v', id: 'p1', path: 'label', value: 'Billing' }).error, /The model has a package named Billing already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Class', label: 'Top' }).error, /The model has a classifier named Top already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Package', label: 'Sales' }).error, /The model has a package named Sales already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Class', label: 'Order', box: 'p1' }).error, /Sales has a classifier named Order already/);
+  const okBox = step({ tool: 'add_card', view: 'v', type: 'Interface', label: 'Invoice', box: 'p1' });
+  assert.equal(okBox.commands[0].op, 'add');
+  assert.deepEqual(okBox.commands[1], { op: 'reparent', id: 'interface1', parent: 'p1' });
+  assert.deepEqual(validate(okBox.model).filter(p => p.level === 'error'), []);
+});

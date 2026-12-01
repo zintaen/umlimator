@@ -248,10 +248,14 @@ function run(m, c, gone) {
       // What names them in this view (a story step's select or highlight) goes too, as the element's own
       // A line the view lists, its own or a model line by id, also goes with what a type's refs cascade it on (a reply with its call),
       // as a delete takes it (audit 66, 67)
-      { const to = new Map(), put = (k, id) => { if (typeof k === 'string') (to.get(k) || to.set(k, []).get(k)).push(id); };
-        [...arr(m.edges), ...arr(v.edges)].forEach(l => { if (isObj(l) && typeof l.id === 'string') [l.from, l.to].forEach(k => put(k, l.id)); });
-        arr(v.edges).map(y => (typeof y === 'string' ? (at.get(y) || {}).x : y)).forEach(l => { if (isObj(l) && typeof l.id === 'string') Object.entries(propRefs(l.type)).forEach(([p, how]) => { if (/\bcascade\b/.test(how)) [].concat(dig(l, p)).forEach(k => put(k, l.id)); }); });
-        for (const q = [...ids]; q.length;) arr(to.get(q.pop())).forEach(k => { if (!ids.has(k)) { ids.add(k); q.push(k); } }); }
+      const posIds = new Set(), posKey = new Map();
+      if (!Array.isArray(v.edges)) (names0.get(-1) || new Map()).forEach((l, k) => posKey.set(l, k));
+      { const to = new Map(), put = (k, x) => { if (typeof k === 'string') (to.get(k) || to.set(k, []).get(k)).push(x); };
+        const add = (l, k) => { const pos = typeof l.id !== 'string', id = pos ? posKey.get(l) : l.id; if (id != null) put(k, { id, pos }); };
+        [...arr(m.edges), ...arr(v.edges)].forEach(l => { if (isObj(l)) [l.from, l.to].forEach(k => add(l, k)); });
+        (Array.isArray(v.edges) ? arr(v.edges) : arr(m.edges)).map(y => (typeof y === 'string' ? (at.get(y) || {}).x : y)).forEach(l => {
+          if (isObj(l)) Object.entries(propRefs(l.type)).forEach(([p, how]) => { if (/\bcascade\b/.test(how)) [].concat(dig(l, p)).forEach(k => add(l, k)); }); });
+        for (const q = [...ids]; q.length;) arr(to.get(q.pop())).forEach(({ id, pos }) => { const S = pos ? posIds : ids; if (!S.has(id)) { S.add(id); q.push(id); } }); }
       const ends = l => isObj(l) && (ids.has(l.from) || ids.has(l.to) || (typeof l.id === 'string' && ids.has(l.id)));
       // a line the view holds goes for good: a later delete of it in this transaction finds it gone, as after a delete (audit 32)
       const lost = new Set(); // the view's own lines gone for good
@@ -259,6 +263,7 @@ function run(m, c, gone) {
         if (out && isObj(l) && typeof l.id === 'string') { ids.add(l.id); if (l === y) { gone.add(l.id); lost.add(l.id); } } return !out; });
       // a prop names model elements, kept, but for an interaction use's covers: lifelines of its view (audit 14)
       clear(m, refs(m, ids, i => i === vi).filter(r => !['end', 'parent', 'part'].includes(r.kind) && (r.kind !== 'prop' || r.path[r.path.length - 2] === 'covers')));
+      if (posIds.size) clear(m, refs(m, posIds, i => i === vi).filter(r => r.kind === 'present' || (r.kind === 'story' && (r.path.at(-1) === 'select' || r.path.at(-2) === 'highlight'))));
       // what names a view's own line gone for good, anywhere, goes as after a delete of it: a class's associationClass (audit 66)
       if (lost.size) clear(m, refs(m, lost));
       follow(m, names0, i => i === vi);

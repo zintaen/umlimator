@@ -293,3 +293,34 @@ test('the "Association class of" field refuses an association another class alre
   const kind = model(); kind.nodes[2].type = 'uml.Interface'; kind.nodes.push({ id: 'contract', type: 'uml.Class', label: 'Contract' });
   assert.ok(Array.isArray(field(kind, kind.views[0], 'contract', 'props.associationClass', 'works')));
 });
+
+test('clearing props.associationClass with "" or whitespace clears the field even when an unnamed association exists', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const base = model();
+  base.edges.push({ id: 'unnamed', type: 'uml.Association', from: 'person', to: 'company' });
+  const noUnnamed = model();
+
+  for (const m of [base, noUnnamed]) {
+    for (const val of ['', '   ', '\t\n ']) {
+      for (const path of ['props.associationClass', ['props', 'associationClass']]) {
+        const cmds = T.edits.field(m, m.views[0], 'job', path, val);
+        assert.deepEqual(cmds, [{ op: 'set', id: 'job', path: 'props.associationClass', value: undefined }], `${JSON.stringify(val)} ${JSON.stringify(path)}`);
+        const cleared = apply(m, cmds);
+        assert.deepEqual(cleared.nodes.find(n => n.id === 'job').props, {});
+        assert.deepEqual(validate(cleared), []);
+      }
+    }
+  }
+  assert.equal(T.edits.field(base, base.views[0], 'job', 'props.associationClass', undefined), null);
+
+  for (const val of ['', '   ']) {
+    const res = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+      input: JSON.stringify({ model: base, steps: [{ tool: 'set_field', view: 'v', id: 'job', path: 'props.associationClass', value: val }] }),
+      encoding: 'utf8',
+    }));
+    assert.equal(res.model.nodes.find(n => n.id === 'job').props.associationClass, undefined, JSON.stringify(val));
+    assert.deepEqual(validate(res.model), [], JSON.stringify(val));
+  }
+});
