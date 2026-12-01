@@ -281,7 +281,7 @@ function typedProblems(model) {
   nodes.forEach((n, i) => { element(n, `nodes[${i}]`, 'node'); typeOf(n, `nodes[${i}]`, false); });
   const typedEdge = e => isObj(e) && e.type != null;
   arr(m.edges).forEach((e, i) => { if (typedEdge(e)) { element(e, `edges[${i}]`, 'edge'); typeOf(e, `edges[${i}]`, true, 'line'); } });
-  views.forEach((v, i) => { if (!typedView(v)) return;
+  VIEWS.forEach(([v, i]) => { if (!typedView(v)) return;
     arr(v.nodes).forEach((n, j) => element(n, `views[${i}].nodes[${j}]`, 'node'));
     arr(v.edges).forEach((e, j) => { if (isObj(e)) { element(e, `views[${i}].edges[${j}]`, 'edge', undefined, markedCopy(modelL, e)); typeOf(e, `views[${i}].edges[${j}]`, true, 'line'); } });
     arr(v.fragments).forEach((f, j) => element(f, `views[${i}].fragments[${j}]`, 'fragment'));
@@ -297,7 +297,7 @@ function typedProblems(model) {
     else { if (where.get(x.id) === at) { parentOf.set(x.id, x.parent); written.add(x.id); }
       // a parent one view alone holds (its own node, a member of one) is no owner in the other views: a model element, or
       // another view's own one, under it is drawn with no owner there and lifted out when it goes (registry.js ownGuard, audit 24)
-      const h = heldIn(where.get(x.parent)); if (h != null && h !== homeOf(at)) warn(at + '.parent', `parent ${name(x.parent)} lives in view ${name(views[h].id)} only: ${homeOf(at) == null ? 'an element of the model' : 'an element of another view'} cannot go under it`); } });
+      const h = heldIn(where.get(x.parent)); if (h != null && h !== homeOf(at)) warn(at + '.parent', `parent ${name(x.parent)} lives in view ${name(m.views[h].id)} only: ${homeOf(at) == null ? 'an element of the model' : 'an element of another view'} cannot go under it`); } });
   const walked = new Map(), loop = new Set(); // linear: a walk stops where one went before, a cycle if this one
   for (const id of written) { let p = id;
     for (; p != null && !walked.has(p); p = parentOf.get(p)) walked.set(p, id);
@@ -313,7 +313,7 @@ function typedProblems(model) {
   arr(m.edges).forEach(e => { if (typedEdge(e) && typeof e.id === 'string' && !modelEdge.has(e.id)) modelEdge.set(e.id, e); });
   // a line's kind in words: 'uml.Dependency' "dependency", 'sysml.DeriveReqt' "derive reqt"
   const lineWord = t => (String(t).includes('.') ? kindWord(t).toLowerCase() : String(t)); // of no notation: as written (audit 30)
-  views.forEach((v, i) => { if (!typedView(v)) return; const at = `views[${i}]`;
+  VIEWS.forEach(([v, i]) => { if (!typedView(v)) return; const at = `views[${i}]`;
     if (typeof v.diagram !== 'string' || !/^[a-z0-9]+(\.[a-z0-9-]+)?$/.test(v.diagram)) warn(at + '.diagram', `diagram ${name(v.diagram)} is not <notation> or <notation>.<kind> (uml.class)`);
     // a type that draws every view one way (layout.direction: a sequence down, a timing diagram right) says a direction itself, in
     // its own words; the core's "drawn right" would be false for it (audit 52)

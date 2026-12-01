@@ -224,6 +224,18 @@ try {
     check('a model\'s icon glyph draws as inert shapes on the card and in the panel: its image and event attributes are dropped, no handler runs (audit 18)',
       window.__hit === undefined && !sr.querySelector('.stage image:not([href^="data:"]), .panel .big image') && !/\son\w+=/.test(marks) && marks.includes('<path d="M2 2h20"></path>') && !!circle,
       [window.__hit, marks.slice(0, 200)]); h.destroy(); }
+  { const M = { nodes: [{ id: 'a', label: 'A', author: 'constructor' }, { id: 'b', label: 'B', author: 'toString' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    const [h, sr, q] = make({ details: true }, M);
+    const titleA = (q('.node[data-id="a"] .ntag title') || {}).textContent || '';
+    const ariaA = q('.node[data-id="a"]')?.getAttribute('aria-label') || '';
+    h.select({ type: 'node', id: 'a' });
+    const panelA = (q('.panel .author') || {}).textContent || '';
+    h.select({ type: 'node', id: 'b' });
+    const panelB = (q('.panel .author') || {}).textContent || '';
+    check('author named constructor or toString without an authors map does not read Object.prototype in SVG or details panel',
+      titleA === '@constructor' && !/by Object/.test(ariaA) && panelA === 'COconstructor @constructor' && panelB === 'TOtoString @toString',
+      [titleA, ariaA, panelA, panelB]);
+    h.destroy(); }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

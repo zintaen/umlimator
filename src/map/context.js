@@ -103,6 +103,9 @@ function ownImages(D, allow, say) {
 function mapContext(model, opts = {}) {
   const D = copyOf(unreadable(migrate(model)).model || {}); // a newer schemaVersion throws: drawn wrongly otherwise (F6); no text String() throws on (audit 19)
   ownImages(D, opts.images, !!opts.say); // no address the model names is fetched unless the host allows it (audit bh1)
+  const ob = x => x && typeof x === 'object' && !Array.isArray(x);
+  D.authors = byId(ob(D.authors) ? Object.entries(D.authors) : []);
+  D.icons = byId(ob(D.icons) ? Object.entries(D.icons) : []);
   plainViews(D); // typed views of a diagram this release does not draw: plain cards
   const M = opts.measure || null, withM = f => (...a) => measured(M, () => f(...a));
   // a field that must be a list and is not (validate() says so) is left out, as a missing one is
@@ -1528,7 +1531,8 @@ function mapContext(model, opts = {}) {
   // what a view's picture is drawn from: an update keeps the layout of every view whose key did not change (jsonText: a host's cycle or BigInt in a card is no throw, audit 28)
   const viewKey = vid => {
     const v = V[vid], ids = (v.nodeIds || []).filter(i => N[i]), ns = ids.map(i => nodeIn(i, vid));
-    const icons = [...new Set(ns.map(n => n.icon).filter(Boolean))].map(k => (D.icons || {})[k]), who = [...new Set(ns.map(n => n.author).filter(Boolean))].map(k => (D.authors || {})[k]);
+    const own = (o, k) => (o && typeof o === 'object' && Object.hasOwn(o, k) ? o[k] : undefined);
+    const icons = [...new Set(ns.map(n => n.icon).filter(Boolean))].map(k => own(D.icons, k)), who = [...new Set(ns.map(n => n.author).filter(Boolean))].map(k => own(D.authors, k));
     return jsonText([v, ns, viewEdges(v), ids.map(i => [kidCount(i, vid), opensOf(i, vid)]), icons, who, boxesOf(vid), v.diagram && v.diagram != 'map' && [D.nodes, D.edges, D.icons, views, (V[v.parent] || {}).nodeIds, D.schemaVersion]]); // a type's boxes lay it out; a typed view also draws what it does not list (a package's name, the title of a view it opens, a DFD parent's cards, the lifelines, messages and fragments of the sequence view an overview's inline interaction draws, audit 30): the whole model, and its schemaVersion (version 1 draws it as a map, audit 38)
   };
   /* ---------- unfolding in place (#71): a stacked card opens into a box on the view it is on ----------

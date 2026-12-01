@@ -865,3 +865,91 @@ test('audit 81: the box pass\'s last round draws no more crossings for a line ou
   for (const dir of ['right', 'down']) { const ps = check(withDir(m, dir), 'v', { throughBoxes: true }).map(p => p.message);
     assert.ok(ps.filter(x => / cross$/.test(x)).length <= 3 && ps.length <= 4, `${dir}: ${ps.join(' | ')}`); }
 });
+
+test('cpConnect refuses Dependency and Usage between a component and its own port or sibling ports', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'p1' }, { id: 'p2', type: 'uml.Port', label: 'p2' }] },
+      { id: 'inner', type: 'uml.Component', label: 'Inner', parent: 'c1' },
+      { id: 'c2', type: 'uml.Component', label: 'Comp2' },
+      { id: 'u1', label: 'Untyped', members: [{ id: 'up1', type: 'uml.Port', label: 'up1' }] },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'inner', 'c2', 'u1'] }],
+  };
+  const v = m.views[0], line = label => T.lines.find(l => l.label === label);
+  for (const kind of ['Dependency', 'Usage']) {
+    for (const [f, t] of [['p1', 'c1'], ['c1', 'p1'], ['p1', 'p2'], ['p1', 'p1'], ['up1', 'u1'], ['up1', 'up1']]) {
+      const r = T.edits.connect(m, v, f, t, null, line(kind));
+      assert.ok(r && typeof r.error === 'string', `${kind} ${f} -> ${t}: ${JSON.stringify(r)}`);
+    }
+    assert.equal(T.edits.connect(m, v, 'c1', 'c1', null, line(kind)), null, `${kind} c1 -> c1 (no ports) stays allowed`);
+    assert.equal(T.edits.connect(m, v, 'p1', 'c2', null, line(kind)), null, `${kind} p1 -> c2 allowed`);
+  }
+  const edit = step => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }));
+  for (const type of ['Dependency', 'Usage']) {
+    for (const [from, to] of [['p1', 'c1'], ['p1', 'p2'], ['up1', 'u1']]) {
+      const res = edit({ tool: 'connect', view: 'v', from, to, type, id: 'e_bad' });
+      assert.ok(typeof res.error === 'string' && res.error.length > 0, `${type} ${from} -> ${to}: ${JSON.stringify(res)}`);
+    }
+  }
+  const ok = edit({ tool: 'connect', view: 'v', from: 'p1', to: 'c2', type: 'Dependency', id: 'e_ok' });
+  assert.ok(!ok.error && ok.model.edges.some(e => e.id === 'e_ok'));
+});
+
+test('tablesOf() scales near-linearly on uml.component with ports and artifacts (timed)', () => {
+  const make = (n, own = false) => {
+    const nodes = [], edges = [], nodeIds = [], pairs = Math.floor(n / 3);
+    for (let i = 0; i < pairs; i++) {
+      const c = 'c' + i, ii = 'i' + i, a = 'a' + i, p = `${c}.p`;
+      nodes.push(
+        { id: c, type: 'uml.Component', label: 'Comp' + i, members: [{ id: p, type: 'uml.Port', label: 'p' }] },
+        { id: ii, type: 'uml.Interface', label: 'Api' + i },
+        { id: a, type: 'uml.Artifact', label: 'art' + i },
+      );
+      edges.push(
+        { id: 'r' + i, type: 'uml.InterfaceRealization', from: p, to: ii },
+        { id: 'm' + i, type: 'uml.Manifestation', from: a, to: c },
+      );
+      nodeIds.push(c, ii, a);
+    }
+    return own
+      ? { schemaVersion: 2, nodes: [], edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds, nodes }] }
+      : { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds }] };
+  };
+  const run = (n, own = false) => {
+    const m = make(n, own), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: v.nodeIds.map((id, i) => ({ id, label: m.nodes[i]?.label || v.nodes[i].label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(60); run(60, true);
+  const [tq, tsq] = run(450), [tf, tsf] = run(1800);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# component tablesOf 450=${tq.toFixed(1)}ms 1800=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsq[0].rows.length, 450);
+  assert.equal(tsf[0].rows.length, 1800);
+  assert.ok(tsf[0].rows[0].includes('provides Api0') && tsf[0].rows[2].includes('manifests Comp0'));
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const [, tso] = run(12, true);
+  assert.equal(tso[0].rows.length, 12);
+  assert.ok(tso[0].rows[0].includes('provides Api0') && tso[0].rows[2].includes('manifests Comp0') && tso[0].rows[0].includes('Component'));
+  // cache invalidates cleanly when view.nodes changes in place
+  const mMut = make(6, true), ctxMut = mapContext(mMut), vMut = ctxMut.V.v;
+  tablesOf(ctxMut, vMut, { nodes: vMut.nodeIds.map((id, i) => ({ id, label: vMut.nodes[i].label })), edges: ctxMut.viewEdges(vMut) });
+  const extra = { id: 'extra', type: 'uml.Interface', label: 'ExtraApi' };
+  vMut.nodes.push(extra);
+  vMut.nodeIds.push('extra');
+  ctxMut.N.extra = extra;
+  ctxMut.D.edges.push({ _id: 're', id: 're', type: 'uml.InterfaceRealization', from: 'c0.p', to: 'extra' });
+  const tsMut = tablesOf(ctxMut, vMut, { nodes: vMut.nodeIds.map(id => ({ id, label: vMut.nodes.find(n => n.id === id).label })), edges: ctxMut.viewEdges(vMut) });
+  assert.ok(tsMut[0].rows[0].includes('provides Api0, ExtraApi'));
+});

@@ -659,3 +659,74 @@ test('hide clears positional edge refs on omitted view.edges, and validate() fla
   assert.deepEqual(hr.views[0].present, {});
   assert.deepEqual(hr.stories[0].steps[0], { view: 'v', tour: ['a->b#0'], camera: { card: 'a->b#0' } });
 });
+
+test('references(), delete and hide walk stories[].chapters[].steps[] including Ref objects and positional edge names', async () => {
+  const { apply: applyAll, validate: validateAll, references: refsAll } = await import('../lib/umlimator-all.js');
+  const mkMap = () => ({
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', label: 'first' },
+      { from: 'a', to: 'b', label: 'second' },
+      { from: 'a', to: 'b', label: 'third' },
+      { from: 'b', to: 'c', label: 'link' },
+    ],
+    views: [{ id: 'v1', title: 'V1', nodeIds: ['a', 'b', 'c'] }],
+    stories: [{
+      id: 's1',
+      title: 'Main',
+      steps: [{ view: 'v1', select: 'a->b#1', tour: ['a', 'c'], camera: { card: 'c' } }],
+      chapters: [{
+        id: 'ch1',
+        title: 'Branch',
+        at: 0,
+        steps: [
+          { view: 'v1', select: 'a->b#1', highlight: ['b->c#0', { type: 'edge', ids: ['a->b#1', 'b->c#0'] }], tour: ['a', 'c'], camera: { card: 'c' } },
+          { view: 'v1', select: 'c', highlight: [{ type: 'node', id: 'c' }, { type: 'edge', ids: ['a->b#1'] }, 'b'] },
+        ],
+      }],
+    }],
+  });
+
+  for (const [ap, val, rf] of [[apply, validate, references], [applyAll, validateAll, refsAll]]) {
+    const m = mkMap();
+    assert.deepEqual(val(m), []);
+    const cPaths = rf(m, 'c').map(r => r.path.join('.'));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.0.tour.1'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.0.camera'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.1.select'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.1.highlight.0'), cPaths.join(', '));
+
+    const delC = ap(m, { op: 'delete', id: 'c' });
+    assert.deepEqual(val(delC), []);
+    assert.deepEqual(delC.stories[0].chapters[0].steps[0], { view: 'v1', select: 'a->b#1', highlight: [], tour: ['a'] });
+    assert.deepEqual(delC.stories[0].chapters[0].steps[1], { view: 'v1', highlight: [{ type: 'edge', ids: ['a->b#1'] }, 'b'] });
+
+    const hideC = ap(m, { op: 'hide', id: 'c', view: 'v1' });
+    assert.deepEqual(val(hideC), []);
+    assert.deepEqual(hideC.stories[0].chapters[0].steps[0], { view: 'v1', select: 'a->b#1', highlight: [], tour: ['a'] });
+    assert.deepEqual(hideC.stories[0].chapters[0].steps[1], { view: 'v1', highlight: [{ type: 'edge', ids: ['a->b#1'] }, 'b'] });
+
+    const delE1 = ap(m, { op: 'delete', id: 'e1' });
+    assert.deepEqual(val(delE1), []);
+    assert.equal(delE1.stories[0].steps[0].select, 'a->b#0');
+    assert.equal(delE1.stories[0].chapters[0].steps[0].select, 'a->b#0');
+    assert.deepEqual(delE1.stories[0].chapters[0].steps[0].highlight[1].ids, ['a->b#0', 'b->c#0']);
+    assert.deepEqual(delE1.stories[0].chapters[0].steps[1].highlight[1].ids, ['a->b#0']);
+  }
+
+  const typed = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }, { id: 'b', type: 'uml.Class', label: 'B' }, { id: 'c', type: 'uml.Class', label: 'C' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'a', to: 'b' }, { id: 'e2', type: 'uml.Association', from: 'b', to: 'c' }],
+    views: [{ id: 'v1', diagram: 'uml.class', title: 'V1', nodeIds: ['a', 'b', 'c'] }],
+    stories: [{
+      id: 's1',
+      steps: [{ view: 'v1', select: 'a', tour: ['a', 'b'] }],
+      chapters: [{ id: 'ch1', at: 0, steps: [{ view: 'v1', select: 'c', highlight: [{ type: 'edge', ids: ['e1', 'e2'] }, { type: 'node', id: 'a' }], camera: { card: 'c' } }] }],
+    }],
+  };
+  assert.deepEqual(validateAll(typed), []);
+  const th = applyAll(typed, { op: 'hide', id: 'c', view: 'v1' });
+  assert.deepEqual(validateAll(th), []);
+  assert.deepEqual(th.stories[0].chapters[0].steps[0], { view: 'v1', highlight: [{ type: 'node', id: 'a' }] });
+});

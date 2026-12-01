@@ -93,10 +93,12 @@ function refs(m, ids, only, top = !only) {
     arr(v.intake).forEach((x, j) => { if (isObj(x) && has(x.to)) say([...at, 'intake', j], 'view'); }); });
   // a step's select and highlight: an id or a Ref (a line's Ref names several edges: it goes with any of them)
   const named = x => has(x) || isObj(x) && x.type !== 'container' && (has(x.id) || has(x.node) || arr(x.ids).some(has));
-  arr(m.stories).forEach((s, i) => arr(isObj(s) && s.steps).forEach((st, j) => { if (!isObj(st) || (only && !vids.has(st.view))) return; const at = ['stories', i, 'steps', j];
+  const steps = (list, base) => arr(list).forEach((st, j) => { if (!isObj(st) || (only && !vids.has(st.view))) return; const at = [...base, j];
     if (named(st.select)) say([...at, 'select'], 'story');
     ['highlight', 'tour'].forEach(k => arr(st[k]).forEach((id, n) => { if (named(id)) say([...at, k, n], 'story'); }));
-    if (isObj(st.camera) && has(st.camera.card)) say([...at, 'camera'], 'story'); }));
+    if (isObj(st.camera) && has(st.camera.card)) say([...at, 'camera'], 'story'); });
+  arr(m.stories).forEach((s, i) => { if (!isObj(s)) return; steps(s.steps, ['stories', i, 'steps']);
+    arr(s.chapters).forEach((c, k) => isObj(c) && steps(c.steps, ['stories', i, 'chapters', k, 'steps'])); });
   if (!top) return out;
   const picks = (sel, at, kind) => { if (!isObj(sel)) return;
     if (has(sel.id)) say([...at, 'id'], kind); else arr(sel.id).forEach((id, k) => { if (has(id)) say([...at, 'id', k], kind); });

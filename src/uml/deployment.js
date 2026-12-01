@@ -3,7 +3,7 @@ import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
-import { commentConnect, commentLinkProblems, lineItem, lineRename } from './class.js'; // SHAPE.note, a comment's look too
+import { commentConnect, commentLinkProblems, lineItem, lineRename, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
 import { lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
 import { SN_SAY, STRUCT_RULES, snKindName, snKindWord, structProblems } from './structure.js'; // SHAPE.artifact and SHAPE.component too
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
@@ -70,7 +70,11 @@ function dpIndex(model, view) {
   const at = new Map(); DP_ARR(model && model.nodes).forEach(n => { if (DP_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
   const V = DP_OBJ(view) ? DP_ARR(model && model.views).find(x => x === view) || DP_ARR(model && model.views).find(x => DP_OBJ(x) && x.id === view.id) : null; // a copy by its id
   const E = viewLines(model, V).map(([e]) => e).filter(e => DP_OBJ(e) && typeof e.id === 'string');
-  const into = (t, id) => E.filter(e => e.type === t && e.to === id), outOf = (t, id) => E.filter(e => e.type === t && e.from === id);
+  let byTo = null, byFrom = null;
+  const indexEdges = () => { if (byTo) return; byTo = new Map(); byFrom = new Map();
+    const put = (m, t, id, e) => { let g = m.get(t); if (!g) m.set(t, g = new Map()); let a = g.get(id); if (!a) g.set(id, a = []); a.push(e); };
+    E.forEach(e => { put(byTo, e.type, e.to, e); put(byFrom, e.type, e.from, e); }); };
+  const into = (t, id) => (indexEdges(), byTo.get(t)?.get(id) || []), outOf = (t, id) => (indexEdges(), byFrom.get(t)?.get(id) || []);
   // what is deployed on a target: the artifacts it owns, then those a «deploy» line brings, each once
   // live: not one diff() drew back removed, nor through a removed «deploy» line, as the model after counts them (audit 55)
   const gone = isGone;
@@ -292,6 +296,7 @@ function dpRemove(model, view, ids, fromModel) {
 
 /* ---- the type ---- */
 const DP_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
+const dpWordIdx = umlModelMemo(model => dpIndex(model)), dpRowIdx = umlViewMemo(dpIndex);
 const DP_TYPE = registerDiagramType('uml.deployment', {
   title: 'deployment diagram',
   elements: [['Node', 'Node'], ['Device', 'Device'], ['ExecutionEnvironment', 'Execution environment'], ['Artifact', 'Artifact'], ['DeploymentSpecification', 'Deployment specification'], ['Component', 'Component'], ['Comment', 'Comment']]
@@ -306,8 +311,8 @@ const DP_TYPE = registerDiagramType('uml.deployment', {
   rules: DP_RULES,
   describe: dpDescribe,
   // the PDF's tables (§11): an element's kind; a target's rows, what is deployed on it, by nesting or by a line; an artifact's, what it manifests
-  word: (model, id) => { const x = dpIndex(model).at.get(id); return x && Object.hasOwn(DP_WORD, x.type) ? DP_WORD[x.type] : x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
-  rows: (model, view, id) => { const I = dpIndex(model, view), x = I.at.get(id), nm = k => dpName(I.at.get(k));
+  word: (model, id) => { const x = dpWordIdx(model).at.get(id); return x && Object.hasOwn(DP_WORD, x.type) ? DP_WORD[x.type] : x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
+  rows: (model, view, id) => { const I = dpRowIdx(model, view), x = I.at.get(id), nm = k => dpName(I.at.get(k));
     if (x && DP_TARGETS.includes(x.type)) return I.deployed(id).map(a => (I.at.get(a).parent === id ? nm(a) : `${nm(a)}, by «deploy»`));
     if (x && DP_ARTIFACTS.includes(x.type)) return I.outOf('uml.Manifestation', id).filter(e => I.at.has(e.to)).map(e => `manifests ${nm(e.to)}`);
     return x ? [] : null; }, // any other kind is drawn with no compartments: no members in the PDF (audit 29)
