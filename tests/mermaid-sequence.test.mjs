@@ -528,3 +528,36 @@ test('audit 82 [25]: writeMermaidSequence warns on empty, whitespace, padded, or
     assert.match(out, /\bparticipant B\b/);
   }
 });
+
+test('audit 83 [24]: readMermaidSequence sanitizes -> in view %% id: hint and writeMermaidSequence refuses ids holding ->', () => {
+  for (const [hint, want] of [['v->1', 'v-1'], ['a->>b', 'a-b'], ['->', '-']]) {
+    const r = read(`%% id: ${hint}\nsequenceDiagram\n  Alice->>Bob: hi`);
+    assert.equal(r.model.views[0].id, want);
+    assert.equal(r.model.root, want);
+    assert.deepEqual(r.report, [{ line: 2, status: 'approximated', message: `%% id: ${hint}: an id holds no "->", so the view is ${want}` }]);
+  }
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'Alice', type: 'uml.Lifeline', label: 'Alice' },
+      { id: 'Bob->2', type: 'uml.Lifeline', label: 'Bob2' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v->1',
+      diagram: 'uml.sequence',
+      nodeIds: ['Alice', 'Bob->2'],
+      edges: [{ id: 'm->1', type: 'uml.Message', from: 'Alice', to: 'Alice', label: 'ping', props: { sort: 'call' } }],
+    }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /^\s*(?:participant|actor)\s+Bob->2/m);
+  assert.doesNotMatch(out, /^\s*%% id: Bob->2/m);
+  assert.doesNotMatch(out, /%% id: m->1/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: Bob->2 \(uml\.Lifeline\)/);
+  assert.match(out, /%% not written: m->1 \(uml\.Message\)/);
+  assert.deepEqual(read(out).report, []);
+});

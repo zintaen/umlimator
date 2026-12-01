@@ -329,7 +329,9 @@ function readMermaidClass(text) {
     }
     if (!started) {
       if (!/^classDiagram(-v2)?$/.test(s)) { say(no, 'skipped', 'not a Mermaid classDiagram: nothing read'); return empty(); }
-      started = true; viewId = hint.id; hint = {}; continue;
+      started = true; viewId = hint.id; hint = {};
+      if (viewId != null && mcId(viewId) !== viewId) { say(no, 'approximated', `%% id: ${viewId}: an id holds no "->", so the view is ${mcId(viewId)}`); viewId = mcId(viewId); }
+      continue;
     }
     // a "string" left open before any label's : (a class's or namespace's ["label"], a note, a cardinality, a link) goes on
     // over the lines to its closing quote, as Mermaid's string token; a member's text never does (audit 49)
@@ -603,7 +605,8 @@ function writeMermaidClass(model, viewId) {
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
   const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)); // a comment is one line
-  const badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id; // the reader trims a hint and a name: an id with a space at either end comes back as another
+  const badStr = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id;
+  const badId = id => badStr(id) || id.includes('->'); // the reader trims a hint and a name, and rejects "->"
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.class');
   // a model with views is written through its class view; one with none, whole
@@ -679,7 +682,7 @@ function writeMermaidClass(model, viewId) {
     // apart, and the tie between them is said
     if (np.associationClass != null) lose(n.id, `association class of ${flat(np.associationClass)}, which Mermaid has no notation for: the class and the association are written apart`);
     const anns = [...(KIND[n.type] ? [KIND[n.type]] : []), ...(np.isAbstract ? ['abstract'] : []), ...arr(np.stereotypes).filter(s => {
-      const k = String(s).toLowerCase(), ok = !badId(s) && s !== '' && !String(s).includes('>>') && !String(s).endsWith('>') && k !== 'abstract' && !(k in MC_TYPES); // one the reader reads back as itself
+      const k = String(s).toLowerCase(), ok = !badStr(s) && s !== '' && !String(s).includes('>>') && !String(s).endsWith('>') && k !== 'abstract' && !(k in MC_TYPES); // one the reader reads back as itself
       if (!ok) lose(n.id, `stereotype ${s}`);
       return ok;
     })];

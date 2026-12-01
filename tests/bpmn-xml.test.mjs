@@ -999,3 +999,38 @@ test('audit 82 [26]: writeBpmnXml warns and preserves cyclic sub-processes, vali
   assert.doesNotMatch(wNodeBlank.xml, /umlimator:id=/, 'blank node id must not emit whitespace umlimator:id');
   assert.ok(wNodeBlank.report.some(r => /blank id/.test(r.message)));
 });
+
+test('audit 83 [22]: writeBpmnXml survives unreadable ids/fields/geo without discarding valid XML and emits string report lines', needs, async () => {
+  const badObj = () => JSON.parse('{"toString":1}');
+  const sym = Symbol('s');
+  const cases = [
+    ['node.id badObj', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }], nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, { id: badObj(), type: 'bpmn.Task', label: 'Bad' }], edges: [] }, null],
+    ['member.id badObj', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p'] }], nodes: [{ id: 'p', type: 'bpmn.Participant', label: 'OK', members: [{ id: badObj(), type: 'bpmn.Lane', label: 'L' }] }], edges: [] }, null],
+    ['edge.id badObj', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['a', 'b'] }], nodes: [{ id: 'a', type: 'bpmn.StartEvent', label: 'OK' }, { id: 'b', type: 'bpmn.EndEvent', label: 'E' }], edges: [{ id: badObj(), type: 'bpmn.SequenceFlow', from: 'a', to: 'b' }] }, null],
+    ['view.id badObj', { schemaVersion: 2, root: 'v', views: [{ id: badObj(), diagram: 'bpmn', nodeIds: ['ok'] }, { id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }], nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }], edges: [] }, null],
+    ['opensView badObj', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['sp'] }], nodes: [{ id: 'sp', type: 'bpmn.SubProcess', label: 'OK', opensView: badObj() }], edges: [] }, null],
+    ['BoundaryEvent attachedTo Symbol', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok', 'be'] }], nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, { id: 'be', type: 'bpmn.BoundaryEvent', label: 'BE', props: { definition: 'timer', attachedTo: sym } }], edges: [] }, null],
+    ['BoundaryEvent attachedTo badObj', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok', 'be'] }], nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, { id: 'be', type: 'bpmn.BoundaryEvent', label: 'BE', props: { definition: 'timer', attachedTo: badObj() } }], edges: [] }, null],
+    ['non-array geo.nodes and geo.edges', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }], nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }], edges: [] }, { nodes: { ok: { x: 0, y: 0, w: 100, h: 80 } }, edges: 'bad' }],
+    ['Array node.id + BX_BAD char', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }], nodes: [{ id: ['a', 'b'], type: 'bpmn.Task', label: 'Arr\u0001' }, { id: 'ok', type: 'bpmn.Task', label: 'OK' }], edges: [] }, null],
+    ['sibling badObj/Symbol props and view refs', { schemaVersion: 2, root: 'v', views: [{ id: 'v', diagram: 'bpmn', subject: badObj(), parent: sym, nodeIds: ['ok', badObj(), sym] }], nodes: [
+      { id: 'ok', type: 'bpmn.Task', label: 'OK', props: { taskType: badObj() } },
+      { id: 'ev', type: 'bpmn.StartEvent', label: 'EV', props: { definition: sym } },
+      { id: 'an', type: 'bpmn.TextAnnotation', label: 'Note' },
+      { id: sym, type: 'bpmn.SubProcess', label: 'Cyc', parent: sym },
+      { id: 'p', type: 'bpmn.Participant', label: 'P', members: [{ id: badObj(), type: 'bpmn.Lane', label: 'L1', parent: sym }] },
+    ], edges: [{ id: 'as1', type: 'bpmn.Association', from: 'ok', to: 'an', props: { direction: badObj() } }] }, null],
+  ];
+
+  for (const [label, m, geo] of cases) {
+    const w = await write(m, 'v', geo, BpmnModdle());
+    assert.ok(w.xml.includes('OK'), `${label}: expected valid XML with OK (got xmlLen=${w.xml.length}, report=${JSON.stringify(w.report)})`);
+    assert.ok(w.report.every(r => typeof r.line === 'string' && typeof r.message === 'string'), `${label}: non-string report fields: ${JSON.stringify(w.report)}`);
+    const back = await read(w.xml, BpmnModdle());
+    assert.ok(back.model.nodes.some(n => n.label === 'OK'), `${label}: round-trip read failed to recover OK`);
+  }
+
+  // null model does not throw
+  const wNull = await write(null, 'v', null, BpmnModdle());
+  assert.ok(typeof wNull.xml === 'string' && wNull.report.every(r => typeof r.line === 'string'));
+});

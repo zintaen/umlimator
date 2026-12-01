@@ -575,3 +575,80 @@ test('audit 82 [25]: writeMermaidFlowchart warns on empty, whitespace, padded, o
   assert.doesNotMatch(omitted, /^%% id:/m);
   assert.doesNotMatch(omitted, /%% not written:/);
 });
+
+test('audit 83 [23, 24]: writeMermaidFlowchart reports skipped edges with missing or duplicate ids and refuses ids holding ->', () => {
+  const nodes = [{ id: 'a', type: 'flow.Process', label: 'A' }, { id: 'b', type: 'flow.Process', label: 'B' }, { id: 'x', type: 'flow.Process', label: 'X' }, { id: 'y', type: 'flow.Process', label: 'Y' }];
+  // 1) omitted view.edges: multiple id-less edges each get %% not written:
+  const idLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['a', 'b'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { type: 'other.Edge', from: 'a', to: 'b' },
+      { type: 'flow.Flow', from: 'a', to: 'b', label: 'second_idless' },
+    ],
+  });
+  assert.doesNotMatch(idLess, /second_idless/);
+  assert.deepEqual(idLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (flow.Flow)',
+  ]);
+
+  // 2) omitted view.edges: duplicate string ids after other.Edge, off-view flow, or valid flow each get %% not written:
+  const dupAfterOther = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['a', 'b'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'a', to: 'b' },
+      { id: 'dup', type: 'flow.Flow', from: 'a', to: 'b', label: 'dup_flow' },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOther, /dup_flow/);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (flow.Flow)',
+  ]);
+
+  const dupAfterOffView = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['a', 'b'] }],
+    nodes,
+    edges: [
+      { id: 'dup', type: 'flow.Flow', from: 'x', to: 'y', label: 'off' },
+      { id: 'dup', type: 'flow.Flow', from: 'a', to: 'b', label: 'on' },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOffView, /\bon\b/);
+  assert.deepEqual(dupAfterOffView.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (flow.Flow)',
+  ]);
+
+  // 3) array view.edges: two inline id-less edges both get %% not written:, while repeated string id writes once
+  const inlineIdLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['a', 'b'], edges: [{ type: 'other.Edge', from: 'a', to: 'b' }, { type: 'flow.Flow', from: 'a', to: 'b' }] }],
+    nodes: nodes.slice(0, 2),
+    edges: [],
+  });
+  assert.deepEqual(inlineIdLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (flow.Flow)',
+  ]);
+
+  const dupListed = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['a', 'b'], edges: ['e1', 'e1'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [{ id: 'e1', type: 'flow.Flow', from: 'a', to: 'b', label: 'rel' }],
+  });
+  assert.equal(dupListed.match(/a -->\|"rel"\| b/g)?.length, 1);
+
+  // 4) view.id / node.id / edge.id containing "->" is refused on write so read(write(m)) has empty report
+  const arrowView = write({ schemaVersion: 2, nodes: nodes.slice(0, 2), edges: [{ id: 'e->1', type: 'flow.Flow', from: 'a', to: 'b' }], views: [{ id: 'v->1', diagram: 'flowchart', nodeIds: ['a', 'b'] }] });
+  assert.doesNotMatch(arrowView, /^%% id: v->1/m);
+  assert.doesNotMatch(arrowView, /%% id: e->1/);
+  assert.match(arrowView, /%% not written: v->1: the view's id/);
+  assert.match(arrowView, /%% not written: e->1 \(flow\.Flow\)/);
+  assert.deepEqual(read(arrowView).report, []);
+});

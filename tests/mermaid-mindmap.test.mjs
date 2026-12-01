@@ -376,3 +376,23 @@ test('audit 82 [25]: writeMermaidMindmap warns on empty, whitespace, padded, or 
   assert.doesNotMatch(omitted, /^%% id:/m);
   assert.doesNotMatch(omitted, /%% not written:/);
 });
+
+test('audit 83 [24]: writeMermaidMindmap refuses view.id and topic.id holding -> while keeping opensView', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: 'mindmap.Topic', label: 'Root', opensView: 'other->view' },
+      { id: 't->1', type: 'mindmap.Topic', label: 'Bad', parent: 'root' },
+    ],
+    edges: [],
+    views: [{ id: 'v->1', diagram: 'mindmap', nodeIds: ['root', 't->1'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /^\s*t->1\[/m);
+  assert.doesNotMatch(out, /^\s*%% id: t->1/m);
+  assert.match(out, /%% opens: other->view/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: t->1 \(mindmap\.Topic\)/);
+  assert.deepEqual(read(out).report, []);
+});

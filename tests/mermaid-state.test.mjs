@@ -719,3 +719,72 @@ test('audit 82 [25]: writeMermaidState warns on empty, whitespace, padded, or no
     assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
   }
 });
+
+test('audit 83 [23, 24]: writeMermaidState reports skipped edges with missing or duplicate ids and refuses ids holding ->', () => {
+  const nodes = [{ id: 'A', type: 'uml.State', label: 'A' }, { id: 'B', type: 'uml.State', label: 'B' }, { id: 'X', type: 'uml.State', label: 'X' }, { id: 'Y', type: 'uml.State', label: 'Y' }];
+  // 1) omitted view.edges: multiple id-less edges each emit %% not written:
+  const idLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { type: 'other.Edge', from: 'A', to: 'B' },
+      { type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'second_idless' } },
+    ],
+  });
+  assert.doesNotMatch(idLess, /second_idless/);
+  assert.deepEqual(idLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Transition)',
+  ]);
+
+  // 2) omitted view.edges: duplicate string ids after off-view or skipped edges emit %% not written:
+  const dupAfterOffView = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes,
+    edges: [
+      { id: 'dup', type: 'uml.Transition', from: 'X', to: 'Y', props: { trigger: 'off' } },
+      { id: 'dup', type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'on' } },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOffView, /\bon\b/);
+  assert.deepEqual(dupAfterOffView.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (uml.Transition)',
+  ]);
+
+  const dupAfterOther = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'dup', type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'dup_trans' } },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOther, /dup_trans/);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (uml.Transition)',
+  ]);
+
+  // 3) array view.edges: two inline id-less edges both emit %% not written:, while ['go', 'go'] writes once
+  const inlineIdLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'], edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'uml.Transition', from: 'A', to: 'B' }] }],
+    nodes: nodes.slice(0, 2),
+    edges: [],
+  });
+  assert.deepEqual(inlineIdLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Transition)',
+  ]);
+
+  // 4) view.id / node.id / edge.id containing "->" is refused on write so read(write(m)) has empty report
+  const arrowView = write({ schemaVersion: 2, nodes: nodes.slice(0, 2), edges: [{ id: 'e->1', type: 'uml.Transition', from: 'A', to: 'B' }], views: [{ id: 'v->1', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }] });
+  assert.doesNotMatch(arrowView, /^%% id: v->1/m);
+  assert.doesNotMatch(arrowView, /%% id: e->1/);
+  assert.match(arrowView, /%% not written: v->1: the view's id/);
+  assert.match(arrowView, /%% not written: e->1 \(uml\.Transition\)/);
+  assert.deepEqual(read(arrowView).report, []);
+});

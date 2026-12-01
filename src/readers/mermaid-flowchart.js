@@ -422,7 +422,7 @@ function writeMermaidFlowchart(model, viewId) {
   // entity, which the reader's trim keeps; # first, so no other text reads as a code
   const ent = c => `#${c.codePointAt(0)};`;
   const enc = s => `"${String(s).replace(/[#"|;<>\\`\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent)}"`; // \r too, so it reads back
-  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id); // a hint keeps it
+  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
@@ -463,14 +463,24 @@ function writeMermaidFlowchart(model, viewId) {
     for (const k of Object.keys(n)) if (!['id', 'type', 'label'].includes(k)) lose(n.id, k === 'props' || k === 'ext' ? `its ${k}` : `property ${k}`);
   }
   // the flows, each with its id when the reader would derive another (it derives them in this order, after the nodes)
-  const isNode = new Set(nodes.map(n => n.id)), used = new Set(isNode), next = new Map(), seen = new Set();
+  const isNode = new Set(nodes.map(n => n.id)), used = new Set(isNode), next = new Map();
   // the flows the view draws: its own list (ids, or flows written inline), else every flow (as fcIndex chooses them)
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x);
-  const flows = Array.isArray(view.edges) ? view.edges.map(x => (typeof x === 'string' ? byEdge.get(x) : x)) : arr(m.edges);
+  for (const x of arr(m.edges)) if (isObj(x) && str(x.id) && !byEdge.has(x.id)) byEdge.set(x.id, x);
+  const listed = Array.isArray(view.edges);
+  const flows = listed ? view.edges.map(x => (typeof x === 'string' ? byEdge.get(x) : x)) : arr(m.edges);
+  const seenObjs = new Set(), seenIds = new Set();
   for (const e of flows) {
-    if (!isObj(e) || seen.has(e.id) || !(shown.has(e.from) || shown.has(e.to))) continue;
-    seen.add(e.id);
+    if (!isObj(e)) continue;
+    if (listed) {
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+    }
+    if (!(shown.has(e.from) || shown.has(e.to))) { if (!listed && str(e.id)) seenIds.add(e.id); continue; }
+    if (!listed && str(e.id)) {
+      if (seenIds.has(e.id)) { skip(e); continue; }
+      seenIds.add(e.id);
+    }
     if (e.type !== 'flow.Flow' || !isNode.has(e.from) || !isNode.has(e.to) || !okId(e.id) || used.has(e.id)) { skip(e); continue; }
     const d = mfFree(used, next, mfId(`${e.from}-${e.to}`));
     used.add(e.id);
