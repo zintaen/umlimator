@@ -651,10 +651,18 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   };
   // Boxes keep apart: a column (row) gap widens wherever a box would come within 32 px of another box, or of a card outside
   // it, so their borders never touch and a line can run between them. Frames are measured again until nothing is too close.
-  const CELL = 256, cellKey = (cx, cy) => cx * 1048576 + cy;
+  const CELL = 256, CELL_LIM = 1e6, cellKey = (cx, cy) => cx * 1048576 + cy;
+  const cellBox = (x0, y0, x1, y1, max) => {
+    const cx0 = Math.floor(x0 / CELL), cx1 = Math.floor(x1 / CELL), cy0 = Math.floor(y0 / CELL), cy1 = Math.floor(y1 / CELL);
+    if (!Number.isSafeInteger(cx0) || !Number.isSafeInteger(cx1) || !Number.isSafeInteger(cy0) || !Number.isSafeInteger(cy1)) return null;
+    if (Math.abs(cx0) > CELL_LIM || Math.abs(cx1) > CELL_LIM || Math.abs(cy0) > CELL_LIM || Math.abs(cy1) > CELL_LIM) return null;
+    if (cx1 < cx0 || cy1 < cy0 || cx1 - cx0 + 1 > max || cy1 - cy0 + 1 > max || (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > max) return null;
+    return [cx0, cx1, cy0, cy1];
+  };
   const gridInsert = (grid, huge, r, idx) => {
-    const cx0 = Math.floor(r.x / CELL), cx1 = Math.floor((r.x + r.w) / CELL), cy0 = Math.floor(r.y / CELL), cy1 = Math.floor((r.y + r.h) / CELL);
-    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) { huge.push(idx); return; }
+    const box = cellBox(r.x, r.y, r.x + r.w, r.y + r.h, 64);
+    if (!box) { huge.push(idx); return; }
+    const [cx0, cx1, cy0, cy1] = box;
     for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) {
       const k = cellKey(cx, cy); let b = grid.get(k); if (!b) grid.set(k, b = []); b.push(idx);
     }
@@ -662,9 +670,9 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const spanFromBox = (f, nodeGrid, nodeHuge, nodesByX, nodesByY) => {
     let c0 = Infinity, c1 = -Infinity, r0 = Infinity, r1 = -Infinity;
     const visit = n => { if (owns(f, n)) { if (n.col < c0) c0 = n.col; if (n.col > c1) c1 = n.col; if (n.row < r0) r0 = n.row; if (n.row > r1) r1 = n.row; } };
-    const cx0 = Math.floor(f.x / CELL), cx1 = Math.floor((f.x + f.w) / CELL), cy0 = Math.floor(f.y / CELL), cy1 = Math.floor((f.y + f.h) / CELL);
-    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= 16) {
-      const seen = new Set();
+    const box = cellBox(f.x, f.y, f.x + f.w, f.y + f.h, 16);
+    if (box) {
+      const [cx0, cx1, cy0, cy1] = box, seen = new Set();
       for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) {
         const b = nodeGrid.get(cellKey(cx, cy)); if (!b) continue;
         for (let k = 0; k < b.length; k++) { const idx = b[k]; if (!seen.has(idx)) { seen.add(idx); visit(nodes[idx]); } }
@@ -703,10 +711,10 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     };
     fr.forEach((A, i) => {
       stamp++;
-      const x0 = A.x - BOXGAP, y0 = A.y - BOXGAP, x1 = A.x + A.w + BOXGAP, y1 = A.y + A.h + BOXGAP;
-      const cx0 = Math.floor(x0 / CELL), cx1 = Math.floor(x1 / CELL), cy0 = Math.floor(y0 / CELL), cy1 = Math.floor(y1 / CELL);
+      const box = cellBox(A.x - BOXGAP, A.y - BOXGAP, A.x + A.w + BOXGAP, A.y + A.h + BOXGAP, 64);
       const checkIdx = idx => { if (idx < fr.length && idx <= i || seenIt[idx] === stamp) return; seenIt[idx] = stamp; const B = items[idx]; testPair(A, B, Math.max(BOXGAP, B.n ? tracks(A, B.n) : 0)); };
-      if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= 64) {
+      if (box) {
+        const [cx0, cx1, cy0, cy1] = box;
         for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) { const b = itemGrid.get(cellKey(cx, cy)); if (b) for (let k = 0; k < b.length; k++) checkIdx(b[k]); }
         for (let k = 0; k < hugeItems.length; k++) checkIdx(hugeItems[k]);
       } else { for (let idx = i + 1; idx < items.length; idx++) checkIdx(idx); }
@@ -796,8 +804,9 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const famGrid = new Map(), famHuge = [];
   families.forEach((f, idx) => gridInsert(famGrid, famHuge, f, idx));
   const famsAt = (r, out = []) => {
-    const cx0 = Math.floor(r.x / CELL), cx1 = Math.floor((r.x + r.w) / CELL), cy0 = Math.floor(r.y / CELL), cy1 = Math.floor((r.y + r.h) / CELL);
-    const seen = new Set();
+    const box = cellBox(r.x, r.y, r.x + r.w, r.y + r.h, 256);
+    if (!box) return families;
+    const [cx0, cx1, cy0, cy1] = box, seen = new Set();
     for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) { const b = famGrid.get(cellKey(cx, cy)); if (b) for (let k = 0; k < b.length; k++) if (!seen.has(b[k])) { seen.add(b[k]); out.push(families[b[k]]); } }
     for (let k = 0; k < famHuge.length; k++) out.push(families[famHuge[k]]);
     return out;
@@ -1079,7 +1088,9 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   if (obsSeen) obsNodeRects.forEach((r, idx) => gridInsert(obsGrid, obsHuge, r, idx));
   const obsAtBox = (x0, y0, x1, y1, out = []) => {
     if (!obsSeen) return obsNodeRects;
-    const g = ++obsGen, cx0 = Math.floor(x0 / CELL), cx1 = Math.floor(x1 / CELL), cy0 = Math.floor(y0 / CELL), cy1 = Math.floor(y1 / CELL);
+    const box = cellBox(x0, y0, x1, y1, 256);
+    if (!box) return obsNodeRects;
+    const g = ++obsGen, [cx0, cx1, cy0, cy1] = box;
     for (let cx = cx0; cx <= cx1; cx++) for (let cy = cy0; cy <= cy1; cy++) {
       const b = obsGrid.get(cellKey(cx, cy));
       if (b) for (let k = 0; k < b.length; k++) { const idx = b[k]; if (obsSeen[idx] !== g) { obsSeen[idx] = g; out.push(obsNodeRects[idx]); } }
