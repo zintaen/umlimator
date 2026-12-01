@@ -336,3 +336,43 @@ test('(- opens a topic Mermaid draws with no border, as does -) opening a line: 
   const back = read(out);
   assert.deepEqual(back.model.nodes.map(n => [n.id, n.label, n.ext?.mermaid?.shape]), m.nodes.map(n => [n.id, n.label, n.ext?.mermaid?.shape]));
 });
+
+test('audit 82 [22]: unclosed brackets and quotes before a long closer line scan in linear time (timed)', () => {
+  const cases = [
+    (n, w) => `mindmap\n  root\n${'    node[text\n'.repeat(n)}${' '.repeat(w)})`,
+    (n, w) => `mindmap\n  root\n${'    node{{text\n'.repeat(n)}${' '.repeat(w)}}`,
+    (n, w) => `mindmap\n  root\n${'    node["text\n'.repeat(n)}${' '.repeat(w)}"`,
+  ];
+  const measure = (n, w) => {
+    const texts = cases.map(fn => fn(n, w));
+    let best = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const t0 = performance.now();
+      for (const s of texts) {
+        const r = read(s);
+        assert.ok(r.model.nodes.length >= n, 'every unclosed line still read');
+      }
+      best = Math.min(best, performance.now() - t0);
+    }
+    return best;
+  };
+  measure(40, 1000);
+  const quarter = measure(300, 16000), full = measure(1200, 64000);
+  assert.ok(full < 10 * Math.max(quarter, 2), `four times lines and width took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)} ms vs ${full.toFixed(1)} ms)`);
+  // valid multi-line closers still close cleanly
+  const multi = read('mindmap\n  root\n    a["line 1\n    line 2"]\n    b{{hex 1\n    hex 2}}\n');
+  assert.deepEqual(multi.model.nodes.map(n => n.label), ['root', 'line 1\n    line 2', 'hex 1\n    hex 2']);
+  assert.deepEqual(multi.report, [{ line: 5, status: 'approximated', message: 'a hexagon {{ }} is kept, drawn as a rounded box' }]);
+});
+
+test('audit 82 [25]: writeMermaidMindmap warns on empty, whitespace, padded, or non-string view.id and skips omitted view.id', () => {
+  const base = id => ({ schemaVersion: 2, nodes: [{ id: 'root', type: 'mindmap.Topic', label: 'Root' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'mindmap', nodeIds: ['root'] }] });
+  for (const id of ['', '  ', ' pad ', 42]) {
+    const out = write(base(id));
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  const omitted = write(base(undefined));
+  assert.doesNotMatch(omitted, /^%% id:/m);
+  assert.doesNotMatch(omitted, /%% not written:/);
+});

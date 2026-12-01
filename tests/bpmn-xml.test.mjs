@@ -947,3 +947,55 @@ test('audit 80: a flow node in two lanes of one lane set is read in the first an
     { line: 'v', status: 'approximated', message: 'v is in lanes L1 and M: read in L1 (a flow node is in one lane of a lane set)' }]);
   assert.deepEqual(validate(model).filter(p => p.level === 'error'), []);
 });
+
+test('audit 82 [26]: writeBpmnXml warns and preserves cyclic sub-processes, validates boundary event attachedTo, and skips blank/non-text umlimator:id', needs, async () => {
+  // 1) cyclic bpmn.SubProcess nodes + self-parent sub-process must not be dropped from XML
+  const cyc = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'sp1', type: 'bpmn.SubProcess', label: 'SP1', parent: 'sp2' },
+      { id: 'sp2', type: 'bpmn.SubProcess', label: 'SP2', parent: 'sp1' },
+      { id: 'sp3', type: 'bpmn.SubProcess', label: 'SP3', parent: 'sp3' },
+      { id: 't1', type: 'bpmn.Task', label: 'T1', parent: 'sp1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['sp1', 'sp2', 'sp3', 't1'] }],
+  };
+  const wCyc = await write(cyc, undefined, null, BpmnModdle());
+  for (const id of ['sp1', 'sp2', 'sp3', 't1']) assert.match(wCyc.xml, new RegExp(`id="${id}"`), `${id} must be written in XML`);
+  assert.ok(wCyc.report.some(r => r.line === 'sp1' && /leads round/.test(r.message)), JSON.stringify(wCyc.report));
+  assert.ok(wCyc.report.some(r => r.line === 'sp2' && /leads round/.test(r.message)), JSON.stringify(wCyc.report));
+  assert.ok(wCyc.report.some(r => r.line === 'sp3' && /leads round/.test(r.message)), JSON.stringify(wCyc.report));
+  const rCyc = await read(wCyc.xml, BpmnModdle());
+  assert.deepEqual(new Set(rCyc.model.nodes.map(n => n.id)), new Set(['sp1', 'sp2', 'sp3', 't1']));
+
+  // 2) boundary event attachedTo missing, nonexistent, or non-activity must warn and omit attachedToRef
+  const beModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'st', type: 'bpmn.StartEvent', label: 'Start' },
+      { id: 'beMissing', type: 'bpmn.BoundaryEvent', label: 'Missing', props: { definition: 'timer' } },
+      { id: 'beGhost', type: 'bpmn.BoundaryEvent', label: 'Ghost', props: { definition: 'timer', attachedTo: 'nope' } },
+      { id: 'beEvent', type: 'bpmn.BoundaryEvent', label: 'OnEvent', props: { definition: 'timer', attachedTo: 'st' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['st', 'beMissing', 'beGhost', 'beEvent'] }],
+  };
+  const wBe = await write(beModel, undefined, null, BpmnModdle());
+  assert.doesNotMatch(wBe.xml, /attachedToRef=/, 'must not attach boundary event to non-activity');
+  for (const id of ['beMissing', 'beGhost', 'beEvent']) {
+    assert.ok(wBe.report.some(r => r.line === id && /attachedTo/.test(r.message)), `missing warning for ${id}: ${JSON.stringify(wBe.report)}`);
+  }
+
+  // 3) blank or non-string view.id and node id must warn and not write empty/whitespace/coerced umlimator:id
+  for (const [kind, vid, msgRe] of [['empty', '', /blank id/], ['spaces', '   ', /blank id/], ['number', 42, /not text/]]) {
+    const wVid = await write({ schemaVersion: 2, nodes: [{ id: 't1', type: 'bpmn.Task', label: 'T' }], edges: [], views: [{ id: vid, diagram: 'bpmn', parent: null, nodeIds: ['t1'] }] }, undefined, null, BpmnModdle());
+    assert.doesNotMatch(wVid.xml, /umlimator:id=/, `${kind} view.id must not emit umlimator:id`);
+    assert.ok(wVid.report.some(r => msgRe.test(r.message)), `${kind} view.id must warn: ${JSON.stringify(wVid.report)}`);
+  }
+  const wNodeBlank = await write({ schemaVersion: 2, nodes: [{ id: '  ', type: 'bpmn.Task', label: 'T' }], edges: [], views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['  '] }] }, undefined, null, BpmnModdle());
+  assert.doesNotMatch(wNodeBlank.xml, /umlimator:id=/, 'blank node id must not emit whitespace umlimator:id');
+  assert.ok(wNodeBlank.report.some(r => /blank id/.test(r.message)));
+});

@@ -112,8 +112,9 @@ function readMermaidState(text) {
   let viewId, direction = 'down', started = false, hint = {}, block = false, note = null, flat = 0;
   const cur = () => (stack.length ? stack[stack.length - 1].cur : top);
   const up = s => s.owner.body || top;
+  const depthOf = s => { let d = 0; for (; s !== top && d <= MT_DEEP + 1; d++) s = up(s); return d; };
   const inside = (s, a) => { for (let n = 0; n < MT_WALK; n++) { if (s === a) return true; if (s === top) return false; s = up(s); } return false; }; // a holds s
-  const under = (s, rec) => { for (let n = 0; n < MT_WALK; n++) { if (s === top) return false; if (s.owner === rec) return true; s = up(s); } return true; }; // s is in rec's body
+  const under = (s, rec) => { if (!rec.parts) return false; for (let n = 0; n < MT_WALK; n++) { if (s === top) return false; if (s.owner === rec) return true; s = up(s); } return true; }; // s is in rec's body
   const mention = (name, no) => {
     let rec = states.get(name);
     if (!rec) { rec = { name, no, node: { type: 'uml.State', label: name }, body: null, parts: null, internal: 0, acts: [] }; states.set(name, rec); order.push(rec); }
@@ -138,9 +139,12 @@ function readMermaidState(text) {
     return s && !/[\s"{}]/.test(s) ? s : null;
   };
   const open = (rec, no) => {
-    if (stack.length >= MT_DEEP) {
+    const where = rec.body || cur(), dw = depthOf(where);
+    if (stack.length >= MT_DEEP || dw >= MT_DEEP || depthOf(cur()) >= MT_DEEP) {
+      let target = dw >= MT_DEEP ? where : cur(), dt = depthOf(target);
+      while (dt > MT_DEEP && target !== top) { target = up(target); dt--; }
       if (!flat++) say(no, 'approximated', `state ${rec.name} is nested over ${MT_DEEP} deep: what it holds is read flat from there`);
-      stack.push({ flat: true, cur: cur(), no, rec });
+      stack.push({ flat: true, cur: target, no, rec });
       return;
     }
     if (rec.parts) say(no, 'approximated', `state ${rec.name} { is opened again: what it holds is read into its last region`);
@@ -282,6 +286,67 @@ function readMermaidState(text) {
   if (!started) { say(1, 'skipped', 'not a Mermaid stateDiagram: nothing read'); return empty(); }
   if (note) { say(note.no, 'approximated', 'a note with no end note: read to the end'); items.push(note); }
   for (const o of stack) if (!o.flat) say(o.no, 'approximated', `state ${o.rec.name} { is never closed: read to the end`);
+  // reverse-grafting (a composite opened before being placed in a deep state) can push its subtree past MT_DEEP: cap once in linear time
+  const dp = new Map([[top, 0]]);
+  const sDepth = s0 => {
+    if (!s0) return 0;
+    if (dp.has(s0)) return dp.get(s0);
+    const path = [], on = new Set();
+    let s = s0;
+    while (!dp.has(s)) { if (on.has(s)) { dp.set(s, Infinity); break; } on.add(s); path.push(s); s = up(s); }
+    let d = dp.get(s);
+    for (let k = path.length - 1; k >= 0; k--) dp.set(path[k], d = d + 1);
+    return dp.get(s0);
+  };
+  let needCap = false;
+  for (const rec of order) if ((rec.body && sDepth(rec.body) > MT_DEEP) || (rec.parts && rec.parts.some(p => sDepth(p) > MT_DEEP))) { needCap = true; break; }
+  if (needCap) {
+    const capped = new Map([[top, top]]);
+    const capScope = s0 => {
+      if (!s0 || s0 === top) return top;
+      if (sDepth(s0) <= MT_DEEP) return s0;
+      if (capped.has(s0)) return capped.get(s0);
+      const path = [], on = new Set();
+      let s = s0;
+      while (s !== top && sDepth(s) > MT_DEEP && !capped.has(s) && !on.has(s)) { on.add(s); path.push(s); s = up(s); }
+      const target = on.has(s) ? top : sDepth(s) <= MT_DEEP ? s : capped.get(s);
+      for (const x of path) capped.set(x, target);
+      return target;
+    };
+    for (const rec of order) {
+      if (rec.parts && rec.parts.some(p => sDepth(p) > MT_DEEP)) {
+        if (!flat++) say(rec.no, 'approximated', `state ${rec.name} is nested over ${MT_DEEP} deep: what it holds is read flat from there`);
+        rec.parts = null;
+        rec.opened = 0;
+      }
+      if (rec.body && sDepth(rec.body) > MT_DEEP) rec.body = capScope(rec.body);
+    }
+    const seenStar = { start: new Map(), end: new Map() }, starMap = new Map(), kept = [];
+    for (const x of items) {
+      if (x.kind === 'region') {
+        if (sDepth(x.part) <= MT_DEEP) kept.push(x);
+        continue;
+      }
+      if (x.kind === 'start' || x.kind === 'end') {
+        if (sDepth(x.scope) > MT_DEEP) x.scope = capScope(x.scope);
+        const bucket = seenStar[x.kind], prev = bucket.get(x.scope);
+        if (prev) { starMap.set(x, prev); continue; }
+        bucket.set(x.scope, x);
+      }
+      kept.push(x);
+    }
+    if (starMap.size) {
+      const nodeMap = new Map([...starMap].map(([a, b]) => [a.node, b]));
+      for (const x of kept) if (x.kind === 'trans') {
+        if (starMap.has(x.from)) x.from = starMap.get(x.from);
+        else if (nodeMap.has(x.from.node)) x.from = nodeMap.get(x.from.node);
+        if (starMap.has(x.to)) x.to = starMap.get(x.to);
+        else if (nodeMap.has(x.to.node)) x.to = nodeMap.get(x.to.node);
+      }
+    }
+    items.length = 0;
+    items.push(...kept);
+  }
   // only a state holds activities, internal transitions and a body: on a pseudostate or a final state they are reported,
   // and what its body holds is read into the scope around it
   const isState = rec => rec.node.type === 'uml.State', what = rec => (rec.node.type === 'uml.FinalState' ? 'a final state' : `${/^[aeiou]/.test(rec.node.props.kind) ? 'an' : 'a'} ${rec.node.props.kind} pseudostate`);
@@ -388,7 +453,7 @@ function writeMermaidState(model, viewId) {
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
-  if (view.id !== MT_VIEW) { if (/[\r\n]/.test(view.id)) lose(view.id, "the view's id, which has a line break"); else out.push(`%% id: ${view.id}`); }
+  if (view.id !== MT_VIEW) { if (!okId(view.id)) lose(view.id, "the view's id, which a hint cannot carry"); else out.push(`%% id: ${view.id}`); }
   out.push('stateDiagram-v2', view.direction === 'down' ? '  direction TB' : '  direction LR');
 
   // what is written: the view's states, pseudostates, final states and comments

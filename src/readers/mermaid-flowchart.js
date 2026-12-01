@@ -123,16 +123,18 @@ function mfLink(s, i) {
 function mfFields(s, i) {
   const out = new Map();
   // full: val holds a character that is not blank, kept as it grows: a val.trim() at each quote cost val's length (audit 65)
-  let k = i + 2, key = '', val = '', inKey = true, q = null, quoted = false, full = false;
-  const put = () => { if (key.trim()) out.set(key.trim(), quoted ? val : val.trim()); key = ''; val = ''; inKey = true; quoted = false; full = false; };
+  let k = i + 2, key = '', val = '', inKey = true, q = null, quoted = false, full = false, closed = false, wsFrom = -1;
+  const put = () => { if (key.trim()) out.set(key.trim(), quoted ? val : val.trim()); key = ''; val = ''; inKey = true; quoted = false; full = false; closed = false; wsFrom = -1; };
   const add = c => { val += c; if (!full && /\S/.test(c)) full = true; };
   for (; k < s.length; k++) {
     const c = s[k];
-    if (q) { if (c === '\\' && k + 1 < s.length) add(s[++k]); else if (c === q) q = null; else add(c); continue; }
+    if (q) { if (c === '\\' && k + 1 < s.length) add(s[++k]); else if (c === q) { q = null; closed = true; wsFrom = -1; } else add(c); continue; }
     if (c === '}') { put(); return { fields: out, end: k + 1 }; }
     if (inKey) { if (c === ':') inKey = false; else if (c === ',') put(); else key += c; continue; }
     if (c === ',') put();
-    else if ((c === '"' || c === "'") && !full) { q = c; quoted = true; val = ''; } else add(c);
+    else if ((c === '"' || c === "'") && !full) { q = c; quoted = true; closed = false; wsFrom = -1; val = ''; }
+    else if (closed && /\s/.test(c)) { if (wsFrom < 0) wsFrom = k; }
+    else { if (wsFrom >= 0) { val += s.slice(wsFrom, k); wsFrom = -1; } closed = false; add(c); }
   }
   return null;
 }
@@ -427,7 +429,7 @@ function writeMermaidFlowchart(model, viewId) {
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
-  if (has(view.id) && view.id !== MF_VIEW) { if (/[\r\n]/.test(view.id)) lose(view.id, "the view's id, which has a line break"); else out.push(`%% id: ${view.id}`); }
+  if (view.id != null && view.id !== MF_VIEW) { if (!okId(view.id)) lose(view.id, "the view's id, which a hint cannot carry"); else out.push(`%% id: ${view.id}`); }
   out.push(`flowchart ${view.direction == null || view.direction === 'down' ? 'TD' : 'LR'}`); // the layout's rule: else drawn right
 
   const byId = new Map();

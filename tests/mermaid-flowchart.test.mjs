@@ -543,3 +543,35 @@ m, unread = imp.read("mermaid", sys.stdin.read(), "flowchart")
 print(json.dumps([[e["from"], e["to"]] for e in m["edges"]]))`], { input: src, encoding: 'utf8' }));
   assert.deepEqual(py, want);
 });
+
+test('audit 82 [23]: mfFields ignores trailing whitespace after a closing quote while preserving quoted spaces', () => {
+  const tight = read('flowchart LR\n  a@{ shape: "doc"}').model.nodes[0];
+  for (const line of [
+    'a@{ shape: "doc" }',
+    "a@{ shape: 'doc' }",
+    'a@{ shape: "doc"\t }',
+    'a@{ shape: "doc" , label: "x  y" }',
+  ]) {
+    const r = read(`flowchart LR\n  ${line}`);
+    assert.deepEqual(r.report, [], `no skipped shape report for ${line}`);
+    assert.equal(r.model.nodes[0].type, tight.type, `shape matches tight form for ${line}`);
+    if (line.includes('x  y')) assert.equal(r.model.nodes[0].label, 'x  y');
+  }
+  const kept = read('flowchart LR\n  a@{ shape: " doc " }');
+  assert.deepEqual(kept.report.map(x => x.message), ['a: shape  doc  is read as a process']);
+  const escaped = read('flowchart LR\n  a@{ shape: "doc" , label: "a\\"b" }');
+  assert.deepEqual(escaped.report, []);
+  assert.equal(escaped.model.nodes[0].label, 'a"b');
+});
+
+test('audit 82 [25]: writeMermaidFlowchart warns on empty, whitespace, padded, or non-string view.id while leaving omitted view.id silent', () => {
+  const make = id => ({ schemaVersion: 2, nodes: [{ id: 'A', type: 'flow.Process', label: 'A' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'flowchart', nodeIds: ['A'] }] });
+  for (const id of ['', '   ', ' pad ', 42]) {
+    const out = write(make(id));
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  const omitted = write(make(undefined));
+  assert.doesNotMatch(omitted, /^%% id:/m);
+  assert.doesNotMatch(omitted, /%% not written:/);
+});

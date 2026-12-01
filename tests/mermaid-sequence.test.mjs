@@ -514,3 +514,17 @@ test('audit 68: thousands of created and destroyed lifelines are read and valida
   const probs = grows(model, 20000, m => validate(m).filter(p => /create-once|delete-once/.test(p.rule)));
   assert.equal(probs.length, 20000);
 });
+
+test('audit 82 [25]: writeMermaidSequence warns on empty, whitespace, padded, or non-string view.id and lifeline id without writing broken syntax', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.sequence', nodeIds: ['A'], edges: [] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  for (const bad of ['', '   ', ' pad ', 99]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: bad, type: 'uml.Lifeline', label: 'Blank' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }], edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: [bad, 'B'], edges: [] }] });
+    assert.doesNotMatch(out, /^\s*participant\s*(as|$)/m, `must not emit blank participant for ${JSON.stringify(bad)}`);
+    assert.match(out, /%% not written: .*\(uml\.Lifeline\)/, `bad lifeline id ${JSON.stringify(bad)} must warn`);
+    assert.match(out, /\bparticipant B\b/);
+  }
+});

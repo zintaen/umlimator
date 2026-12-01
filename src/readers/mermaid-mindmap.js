@@ -70,8 +70,7 @@ function mmrTopic(s, more, ahead) {
   const over = (stops, q) => {
     const n = ahead(stops);
     if (!n) return null;
-    let p = 0;
-    while (!stops.includes(n.line[p])) p++;
+    const p = n.p;
     if (!n.line.startsWith(c, p + q)) return null;
     const parts = n.take();
     return { text: [s.slice(j + q), ...parts.slice(0, -1), n.line.slice(0, p)].join('\n'), after: n.line.slice(p + q + c.length).trim() };
@@ -139,14 +138,23 @@ function mmrRead(text, report, say, empty) {
   // is not part of the text; cut is the first such line a topic took, said once the topic is read
   let cut = -1;
   const nextAt = new Map(), ahead = stops => {
-    let a = nextAt.get(stops);
-    if (!a) {
-      a = new Int32Array(lines.length + 1).fill(-1);
-      for (let k = lines.length - 1; k >= 0; k--) a[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : a[k + 1];
-      nextAt.set(stops, a);
+    let entry = nextAt.get(stops);
+    if (!entry) {
+      const next = new Int32Array(lines.length + 1).fill(-1), pos = new Int32Array(lines.length).fill(-1);
+      for (let k = lines.length - 1; k >= 0; k--) next[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : next[k + 1];
+      entry = { next, pos };
+      nextAt.set(stops, entry);
     }
-    const m = a[i + 1];
-    return m < 0 ? null : { line: lines[m], take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
+    const m = entry.next[i + 1];
+    if (m < 0) return null;
+    let p = entry.pos[m];
+    if (p < 0) {
+      const ln = lines[m];
+      p = 0;
+      while (p < ln.length && !stops.includes(ln[p])) p++;
+      entry.pos[m] = p;
+    }
+    return { line: lines[m], p, take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
   };
   // the next line of a Markdown string, past %% comment lines and the blank lines before them, or null
   const more = () => {
@@ -273,7 +281,7 @@ function writeMermaidMindmap(model, viewId) {
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
   const hintable = s => str(s) && s !== '' && s.trim() === s && !/[\r\n]/.test(s);
-  if (has(view.id) && view.id !== MMR_VIEW) { if (hintable(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
+  if (view.id != null && view.id !== MMR_VIEW) { if (hintable(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
   out.push('mindmap');
 
   // the shown topics, their children in nodeIds order; the first with no shown parent is the root

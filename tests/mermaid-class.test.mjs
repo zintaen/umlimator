@@ -1057,3 +1057,41 @@ test('validate() of namespaces and nodes thousands deep grows about linearly (au
     assert.ok(ms < 300 || ms / Math.max(q, 1) < 8, `${what}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   }
 });
+
+test('audit 82 [14]: accDescr and accTitle-prefixed class names round-trip cleanly through writeMermaidClass and readMermaidClass', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'accDescr', type: 'uml.Class', label: 'accDescr' },
+      { id: 'accTitle', type: 'uml.Class', label: 'accTitle' },
+      { id: 'accDescr-note', type: 'uml.Class', label: 'accDescr-note', members: [{ id: 'accDescr-note.body', type: 'uml.Property', label: 'body', props: { valueType: 'string' } }] },
+      { id: 'accTitleFoo', type: 'uml.Class', label: 'accTitleFoo' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.Association', from: 'accDescr', to: 'accTitle' },
+      { id: 'e2', type: 'uml.Dependency', from: 'accDescr-note', to: 'accTitleFoo' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['accDescr', 'accTitle', 'accDescr-note', 'accTitleFoo'] }],
+  };
+  const text = write(m), back = read(text);
+  assert.doesNotMatch(text, /%% not written:/);
+  assert.deepEqual(back.report, [], text);
+  assert.deepEqual(back.model.nodes.map(n => n.id), ['accDescr', 'accTitle', 'accDescr-note', 'accTitleFoo']);
+  assert.equal(back.model.edges.length, 2);
+});
+
+test('audit 82 [25]: writeMermaidClass warns on empty, whitespace, padded, or non-string view.id and class id without writing broken syntax', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.class', nodeIds: ['A'] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  for (const bad of ['', '   ', ' pad ', 99]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: bad, type: 'uml.Class', label: 'Blank' }, { id: 'B', type: 'uml.Class', label: 'B' }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [bad, 'B'] }] });
+    assert.doesNotMatch(out, /^\s*class\s+``/m, `must not emit empty backticked class for ${JSON.stringify(bad)}`);
+    assert.doesNotMatch(out, /^\s*class\s*$/m, `must not emit bare class keyword for ${JSON.stringify(bad)}`);
+    assert.match(out, /%% not written: .*\(uml\.Class\)/, `bad class id ${JSON.stringify(bad)} must warn`);
+    assert.match(out, /\bclass B\b/);
+  }
+});
