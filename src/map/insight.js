@@ -17,7 +17,9 @@ const viewType = (model, viewId) => { const v = model && model.schemaVersion ===
 function lineGraph(model, viewId) {
   const ctx = mapContext(model), v = ctx.V[viewId];
   if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const live = liveIn(ctx, v), ids = (v.nodeIds || []).filter(i => ctx.N[i] && live.card(i)), M = new Map(arrOf(ctx.D.edges).map(e => [e && e._id, e]));
+  const live = liveIn(ctx, v), ids = (v.nodeIds || []).filter(i => ctx.N[i] && live.card(i));
+  const M = new Map(arrOf(ctx.D.edges).filter(e => e && typeof e === 'object' && e._id != null).map(e => [e._id, e]));
+  arrOf(v.edges).forEach(e => { if (e && typeof e === 'object' && e._id != null) M.set(e._id, e); });
   if (!viewType(model, viewId)) { const all = ctx.viewEdges(v).filter(e => e.from !== e.to); return { ctx, v, ids, edges: all.filter(live.line), gone: all }; }
   // a typed view: its lines as drawn (a port's between the cards it is on)
   const g = ctx.buildGeo(viewId), out = new Set(g.nodes.filter(n => isGone(n) || !live.card(n.id)).map(n => n.id)), ok = id => !out.has(id) && live.card(id);
@@ -63,18 +65,63 @@ function afterOf(model) {
     return w; }) : model.views;
   return { ...model, nodes: Array.isArray(model.nodes) ? model.nodes.filter(n => !isGone(n)).map(keep) : model.nodes, edges, views };
 }
-const walkFrom = (edges, start, back) => { const seen = new Set([start]); // breadth first along lines (back: against them)
-  for (let q = [start]; q.length;) { const u = q.shift(); edges.forEach(e => { const [a, b] = back ? [e.to, e.from] : [e.from, e.to]; if (a === u && !seen.has(b)) { seen.add(b); q.push(b); } }); }
-  return seen; };
+// breadth-first walk along pre-indexed adjacency lists (back: against lines); tracks distance and seed index
+const bfsWalk = (edges, back, seeds, depth = Infinity) => {
+  const adj = new Map();
+  for (const e of edges) {
+    const a = back ? e.to : e.from, b = back ? e.from : e.to;
+    let list = adj.get(a);
+    if (!list) adj.set(a, list = []);
+    list.push(b);
+  }
+  const dist = new Map(), src = new Map(), q = [];
+  seeds.forEach((id, si) => { if (!dist.has(id)) { dist.set(id, 0); src.set(id, si); q.push(id); } });
+  for (let qi = 0; qi < q.length; qi++) {
+    const u = q[qi], d = dist.get(u);
+    if (d >= depth) continue;
+    const su = src.get(u), next = adj.get(u);
+    if (!next) continue;
+    for (let i = 0; i < next.length; i++) {
+      const b = next[i];
+      if (!dist.has(b)) { dist.set(b, d + 1); src.set(b, su); q.push(b); }
+    }
+  }
+  return { dist, src };
+};
+const reachRefs = (ids, edges, viewId, back, seeds, depth = Infinity, dedup = false) => {
+  const { dist, src } = bfsWalk(edges, back, seeds, depth);
+  const by = (a, b) => a[1] - b[1] || a[2] - b[2];
+  const nodes = [], seenNode = dedup ? new Set() : null;
+  for (const id of ids) {
+    const d = dist.get(id);
+    if (d === undefined || (seenNode && (seenNode.has(id) || !seenNode.add(id)))) continue;
+    nodes.push([{ type: 'node', id, view: viewId, distance: d }, d, src.get(id)]);
+  }
+  nodes.sort(by);
+  const outEdges = [], edgeAt = dedup ? new Map() : null;
+  for (const e of edges) {
+    const [a, b] = back ? [e.to, e.from] : [e.from, e.to], da = dist.get(a);
+    if (da === undefined || !dist.has(b) || !(da < depth)) continue;
+    const d = da + 1, s = src.get(a), item = [{ type: 'edge', ids: [e._id], view: viewId, distance: d }, d, s];
+    if (!edgeAt) outEdges.push(item);
+    else {
+      const prev = edgeAt.get(e._id);
+      if (!prev || d < prev[1] || (d === prev[1] && s < prev[2])) edgeAt.set(e._id, item);
+    }
+  }
+  const eList = edgeAt ? [...edgeAt.values()] : outEdges;
+  eList.sort(by);
+  return [...nodes.map(x => x[0]), ...eList.map(x => x[0])];
+};
 
 /** Every card and line on a path from one card to another, following lines forward: the cards both reachable from `from`
  *  and leading to `to`, and the lines between them. [] when no path joins them. */
 export function paths(model, viewId, from, to) {
   model = unreadable(model).model; // read as mapContext reads it: a host's getter that throws is no value (audit 25)
   const T = viewType(model, viewId); if (T && T.paths) return T.paths(model, viewId, from, to); // a type's own walk (a sequence's, in time)
-  const { ids, edges } = lineGraph(model, viewId);
-  if (!ids.includes(from) || !ids.includes(to)) return [];
-  const F = walkFrom(edges, from), B = walkFrom(edges, to, true), on = id => F.has(id) && B.has(id);
+  const { ids, edges } = lineGraph(model, viewId), idSet = new Set(ids);
+  if (!idSet.has(from) || !idSet.has(to)) return [];
+  const F = bfsWalk(edges, false, [from]).dist, B = bfsWalk(edges, true, [to]).dist, on = id => F.has(id) && B.has(id);
   if (!F.has(to)) return [];
   return [...ids.filter(on).map(id => ({ type: 'node', id, view: viewId })), ...edges.filter(e => on(e.from) && on(e.to)).map(e => ({ type: 'edge', ids: [e._id], view: viewId }))];
 }
@@ -85,13 +132,7 @@ export function reach(model, viewId, from, options = {}) {
   model = unreadable(model).model; // as paths() (audit 25)
   const { ids, edges } = lineGraph(model, viewId), back = !!options.backward, depth = options.depth ?? Infinity;
   if (!ids.includes(from)) return [];
-  const ends = e => back ? [e.to, e.from] : [e.from, e.to], dist = new Map([[from, 0]]);
-  for (let q = [from]; q.length;) { const u = q.shift(), d = dist.get(u); if (d >= depth) continue;
-    edges.forEach(e => { const [a, b] = ends(e); if (a === u && !dist.has(b)) { dist.set(b, d + 1); q.push(b); } }); }
-  const near = (x, y) => x.distance - y.distance; // a stable sort: the view's order among equals
-  return [...ids.filter(id => dist.has(id)).map(id => ({ type: 'node', id, view: viewId, distance: dist.get(id) })).sort(near),
-    ...edges.filter(e => { const [a, b] = ends(e); return dist.has(a) && dist.has(b) && dist.get(a) < depth; })
-      .map(e => ({ type: 'edge', ids: [e._id], view: viewId, distance: dist.get(ends(e)[0]) + 1 })).sort(near)];
+  return reachRefs(ids, edges, viewId, back, [from], depth);
 }
 
 // describe()'s sentences are one per line: a line break in a label, a title or any text but an id is a space there, as
@@ -216,10 +257,12 @@ export function critical(model, viewId, options = {}) {
  *  view (backward, as reach() finds it: for calls, what depends on them), each with its distance in lines from the nearest,
  *  the cards themselves at 0. No rule breaks: rules only forbid lines and cycles, which taking cards out never adds. */
 export function whatIf(model, viewId, options = {}) {
-  const gone = new Set([].concat(options.remove ?? []).map(String)), near = new Map();
-  gone.forEach(id => reach(model, viewId, id, { backward: true }).forEach(r => { const k = r.type === 'node' ? r.id : '>' + r.ids[0];
-    if (!near.has(k) || r.distance < near.get(k).distance) near.set(k, r); }));
-  return { unreachable: [...near.values()].sort((a, b) => (a.type === 'edge') - (b.type === 'edge') || a.distance - b.distance) };
+  const gone = new Set([].concat(options.remove ?? []).map(String));
+  if (!gone.size) return { unreachable: [] };
+  model = unreadable(model).model; // as paths() (audit 25)
+  const { ids, edges } = lineGraph(model, viewId), idSet = new Set(ids);
+  const seeds = [...gone].filter(id => idSet.has(id));
+  return { unreachable: seeds.length ? reachRefs(ids, edges, viewId, true, seeds, Infinity, true) : [] };
 }
 
 /** A trace kept as a numbered view (#96): `model` with a sequence view (`render: "sequence"`) made from `spans` (as

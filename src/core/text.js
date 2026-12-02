@@ -8,11 +8,16 @@ const measured = (M, f) => { const prev = measureText; measureText = M; try { re
    One code unit for one: a text is as wide, and wraps where it did */
 const XML_BAD = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/u, XML_BADS = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/gu;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])).replace(XML_BADS, '\uFFFD');
-const inline = s => esc(s)
+const formatInline = t => t
   .replace(/`([^`]+)`/g, '<code>$1</code>')
   .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-  .replace(/==([^=]+)==/g, '<mark>$1</mark>')
-  .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  .replace(/==([^=]+)==/g, '<mark>$1</mark>');
+// Extract [label](url) links before formatting markers so URLs containing `, **, or == keep href intact (as mdPlain())
+const inline = s => {
+  const links = [];
+  return formatInline(esc(s).replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, label, url) => `\0${links.push(`<a href="${url}" target="_blank" rel="noopener">${formatInline(label)}</a>`) - 1}\0`))
+    .replace(/\0(\d+)\0/g, (_, i) => links[i]);
+};
 const md = s => String(s ?? '').trim().split(/\n{2,}/).map(b => /^\s*[-*] /.test(b)
     ? '<ul>' + b.split(/\n/).map(l => '<li>' + inline(l.replace(/^\s*[-*] /, '')) + '</li>').join('') + '</ul>'
     : '<p>' + inline(b).replace(/\n/g, '<br>') + '</p>').join('');

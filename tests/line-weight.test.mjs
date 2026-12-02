@@ -222,3 +222,39 @@ test('audit 58: a hard-wrapped what ends at a number that ends its sentence; a c
     assert.ok(drawn.trim() && !/\]\(|==|\[|- /.test(drawn), drawn);
   }
 });
+
+test('audit 84 #3: inline() and md() protect Markdown link URLs containing backticks, **, or ==', async () => {
+  const { inline, md, mdPlain } = await import('../src/core/text.js');
+  const { mapContext } = await import('../src/map/context.js');
+  const { tablesOf } = await import('../src/page/print.js');
+  const cases = [
+    ['[docs](https://example.com/**bold**)', '<a href="https://example.com/**bold**" target="_blank" rel="noopener">docs</a>', 'docs'],
+    ['[api](https://example.com/`code`)', '<a href="https://example.com/`code`" target="_blank" rel="noopener">api</a>', 'api'],
+    ['[q](https://example.com/a==b==c)', '<a href="https://example.com/a==b==c" target="_blank" rel="noopener">q</a>', 'q'],
+    ['[multi](https://example.com/**a**/`b`/==c==?x==1&y==2)', '<a href="https://example.com/**a**/`b`/==c==?x==1&amp;y==2" target="_blank" rel="noopener">multi</a>', 'multi'],
+    ['[**bold** `code` ==hi==](https://example.com/**url**)', '<a href="https://example.com/**url**" target="_blank" rel="noopener"><b>bold</b> <code>code</code> <mark>hi</mark></a>', 'bold code hi'],
+    ['**[wrap](https://example.com/**inner**)**', '<b><a href="https://example.com/**inner**" target="_blank" rel="noopener">wrap</a></b>', 'wrap'],
+    ['See [a](https://example.com/**half) and **tail**', 'See <a href="https://example.com/**half" target="_blank" rel="noopener">a</a> and <b>tail</b>', 'See a and tail'],
+  ];
+  for (const [src, wantInline, wantPlain] of cases) {
+    assert.equal(inline(src), wantInline, src);
+    assert.equal(md(src), `<p>${wantInline}</p>`, src);
+    assert.equal(mdPlain(src), wantPlain, src);
+  }
+  assert.equal(inline('\0[nul](https://example.com/**x**)'), '\uFFFD<a href="https://example.com/**x**" target="_blank" rel="noopener">nul</a>');
+  assert.equal(md('\0[nul](https://example.com/**x**)'), '<p>\uFFFD<a href="https://example.com/**x**" target="_blank" rel="noopener">nul</a></p>');
+  assert.equal(
+    md('- [one](https://example.com/**a**)\n- [two](https://example.com/`b`)\n- [three](https://example.com/==c==)'),
+    '<ul><li><a href="https://example.com/**a**" target="_blank" rel="noopener">one</a></li><li><a href="https://example.com/`b`" target="_blank" rel="noopener">two</a></li><li><a href="https://example.com/==c==" target="_blank" rel="noopener">three</a></li></ul>'
+  );
+  // public-flow check through mapContext + layout + PDF tablesOf()
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', label: 'A', what: 'See [docs](https://example.com/**bold**), [api](https://example.com/`code`), [q](https://example.com/?a==1&b==2).' }],
+    views: [{ id: 'v', nodeIds: ['a'] }],
+  };
+  const ctx = mapContext(m), cardsHtml = tablesOf(ctx, ctx.V.v, layout(m, 'v'))[0].rows[0];
+  assert.ok(cardsHtml.includes('<a href="https://example.com/**bold**" target="_blank" rel="noopener">docs</a>'), cardsHtml);
+  assert.ok(cardsHtml.includes('<a href="https://example.com/`code`" target="_blank" rel="noopener">api</a>'), cardsHtml);
+  assert.ok(cardsHtml.includes('<a href="https://example.com/?a==1&amp;b==2" target="_blank" rel="noopener">q</a>'), cardsHtml);
+});
