@@ -473,6 +473,37 @@ def local_items(v, edge_by_id=None):
     return nodes, uses
 
 
+def model_node_ids(m, vs):
+    """All card ids declared on the model or any view's own `nodes` list."""
+    return {
+        n["id"]
+        for src in [m.get("nodes"), *(vv.get("nodes") for vv in vs.values())]
+        for n in (src if isinstance(src, list) else ())
+        if isinstance(n, dict) and isinstance(n.get("id"), str)
+    }
+
+
+def map_boxes(v, drawn_cards):
+    """Map-view container index (by, at) and drawn box ids (boxes holding >= 1 drawn card directly or via child boxes)."""
+    by, at = {}, {}
+    for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+        cid = c.get("id") if isinstance(c, dict) else None
+        if isinstance(cid, str) and cid and cid not in by:
+            by[cid] = c
+            for nid in c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ():
+                if isinstance(nid, str):
+                    at.setdefault(nid, []).append(cid)
+    drawn = set()
+    for cid, c in by.items():
+        c_nids = c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ()
+        if any(isinstance(nid, str) and nid in drawn_cards for nid in c_nids):
+            cur = cid
+            while isinstance(cur, str) and cur in by and cur not in drawn:
+                drawn.add(cur)
+                cur = by[cur].get("parent")
+    return by, at, drawn
+
+
 def view_inventory(m):
     """Per-view sets of drawn nodes/boxes and raw edges, shared by known(), view_for(), and tour()."""
     vs = views(m)
@@ -488,12 +519,18 @@ def view_inventory(m):
                 k = f"{e.get('from')}->{e.get('to')}"; seen[k] = seen.get(k, -1) + 1
                 raw_lines.setdefault(str(e["id"]) if e.get("id") is not None else f"{k}#{seen[k]}", e)
     td = typed_drawn(m)
+    all_nodes = model_node_ids(m, vs)
     v_nodes, v_boxes = {}, {}
     for vid, v in vs.items():
+        nids = v.get("nodeIds") if isinstance(v.get("nodeIds"), list) else ()
         lnodes, _ = local_items(v, by_id)
         d = td.get(vid) or {}
-        v_nodes[vid] = set(v.get("nodeIds") or []) | lnodes | set(d.get("nodes") or ())
-        v_boxes[vid] = {c.get("id") for c in v.get("containers") or [] if isinstance(c, dict) and isinstance(c.get("id"), str)} | set(d.get("boxes") or ())
+        v_nodes[vid] = {x for x in nids if isinstance(x, str)} | lnodes | set(d.get("nodes") or ())
+        if is_typed(m, v):
+            v_boxes[vid] = set(d.get("boxes") or ())
+        else:
+            drawn_cards = {x for x in nids if isinstance(x, str) and x in all_nodes}
+            v_boxes[vid] = map_boxes(v, drawn_cards)[2]
     return vs, by_id, raw_lines, td, v_nodes, v_boxes
 
 
@@ -517,12 +554,7 @@ def map_edges_by_view(m, vs=None, drawn_anywhere=None, owner=None):
         drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
     if owner is None:
         owner = member_owners(m)
-    all_nodes = {
-        n["id"]
-        for src in [m.get("nodes"), *(vv.get("nodes") for vv in vs.values())]
-        for n in (src if isinstance(src, list) else ())
-        if isinstance(n, dict) and isinstance(n.get("id"), str)
-    }
+    all_nodes = model_node_ids(m, vs)
     seen_m, m_edges, m_by_id = {}, [], {}
     for e in m.get("edges") if isinstance(m.get("edges"), list) else ():
         if not isinstance(e, dict):
@@ -535,38 +567,9 @@ def map_edges_by_view(m, vs=None, drawn_anywhere=None, owner=None):
             m_by_id.setdefault(e["id"], (e, eid))
     out = {}
     for vid, v in vs.items():
-        drawn_cards = {i for i in (v.get("nodeIds") or []) if isinstance(i, str) and i in all_nodes}
-        by, at, kids = {}, {}, {}
-        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
-            if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] not in by:
-                by[c["id"]] = c
-                for nid in c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ():
-                    if isinstance(nid, str):
-                        at.setdefault(nid, []).append(c["id"])
-        for cid, c in by.items():
-            p = c.get("parent")
-            if isinstance(p, str) and p in by:
-                kids.setdefault(p, []).append(cid)
-        drawn_boxes = set()
-
-        def is_drawn_box(cid, trail=None):
-            if cid in drawn_boxes:
-                return True
-            trail = set() if trail is None else trail
-            if cid in trail:
-                return False
-            trail.add(cid)
-            c = by[cid]
-            c_nids = c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ()
-            if any(isinstance(nid, str) and nid in drawn_cards for nid in c_nids) or any(
-                is_drawn_box(kid, trail) for kid in kids.get(cid, ())
-            ):
-                drawn_boxes.add(cid)
-                return True
-            return False
-
-        for cid in by:
-            is_drawn_box(cid)
+        nids = v.get("nodeIds") if isinstance(v.get("nodeIds"), list) else ()
+        drawn_cards = {i for i in nids if isinstance(i, str) and i in all_nodes}
+        by, at, drawn_boxes = map_boxes(v, drawn_cards)
 
         def inside(b, x):
             if b not in by or is_typed(m, v):
@@ -607,9 +610,9 @@ def map_edges_by_view(m, vs=None, drawn_anywhere=None, owner=None):
             eid
             for e, eid in raw_list
             if e.get("type") != "uml.InteractionUse"
-            and (typed or e.get("from") != e.get("to"))
             and (ef := resolve_end(e, "from")) in valid_ends
             and (et := resolve_end(e, "to")) in valid_ends
+            and (typed or ef != et)
             and not inside(ef, et)
             and not inside(et, ef)
         }
@@ -1087,9 +1090,11 @@ def call(name, a):
             w.update(view=asked, tour=None, story=None, highlight=w["highlight"] if w["highlight"] and w["highlight"]["view"] == asked else None)
     elif name == "highlight":
         lit = refs(m, a["refs"])
-        at = asked or view_for(m, lit, shown_view(m))
+        at = asked if asked is not None else view_for(m, lit, shown_view(m))
+        if at is None:
+            raise Fail("no view shows all these cards and lines; describe_view lists each view's cards")
         def fold(w, n):
-            w.update(view=at or w["view"], highlight={"refs": lit, "view": at or w["view"]}, story=None)
+            w.update(view=at, highlight={"refs": lit, "view": at}, story=None)
     elif name == "tour":
         cards = a["cards"] if isinstance(a["cards"], list) else [a["cards"]]
         vs, _, _, _, v_nodes, v_boxes = view_inventory(m)
@@ -1227,6 +1232,8 @@ def view_for(m, lit, current, every_view=False):
     there, never on a view where it would dim every card. every_view: each view that would do, in that order (a list)."""
     named = [r["view"] for r in lit if isinstance(r, dict) and isinstance(r.get("view"), str)]
     if named:
+        if len(set(named)) > 1:
+            return [] if every_view else None
         return named[:1] if every_view else named[0]
     vs, _, raw_lines, td, v_nodes, v_boxes = view_inventory(m)
     lines = known(m)[2]  # local/derived typed edges and "<from>-><to>#<n>" too
