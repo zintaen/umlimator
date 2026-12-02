@@ -39,7 +39,7 @@ test('the definition: uml.component is registered with its palette, its eight li
   assert.deepEqual(T.props['uml.Connector'][0], { key: 'kind', label: 'Kind', kind: 'enum', options: ['assembly', 'delegation'] });
   assert.equal(T.layout.rank, false, 'the type ranks the view: the host passes the pins');
   for (const k of ['layout', 'validate', 'describe', 'boxes', 'owners', 'word', 'rows']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'key', 'member', 'moveTo', 'owner', 'remove', 'rename']); // owner: a move that breaks a connector (audit 76)
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'key', 'member', 'moveTo', 'owner', 'remove', 'rename']); // owner: a move that breaks a connector (audit 76); field: Name clash guard (audit 86)
   assert.deepEqual(Object.keys(T.rules).sort(), ['assembly-ends', 'ball-interface', 'component-owner', 'component-realization-ends', 'delegation-ends', 'line-inside', 'manifest-ends', 'multiplicity', 'own-boxes', 'port-owner', 'present-values', 'provided-ends', 'required-ends', 'comment-link'].sort());
   assert.deepEqual(['uml.Component', 'uml.Interface', 'uml.Artifact'].map(t => T.member.holds({ type: t })), [true, true, false]);
 });
@@ -952,4 +952,87 @@ test('tablesOf() scales near-linearly on uml.component with ports and artifacts 
   ctxMut.D.edges.push({ _id: 're', id: 're', type: 'uml.InterfaceRealization', from: 'c0.p', to: 'extra' });
   const tsMut = tablesOf(ctxMut, vMut, { nodes: vMut.nodeIds.map(id => ({ id, label: vMut.nodes.find(n => n.id === id).label })), edges: ctxMut.viewEdges(vMut) });
   assert.ok(tsMut[0].rows[0].includes('provides Api0, ExtraApi'));
+});
+
+test('audit 86 [5]: uml.component add, rename, and Name field refuse duplicate sibling uml.Package and uml.Interface names', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg1', type: 'uml.Package', label: 'App' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Infra' },
+      { id: 'prof1', type: 'uml.Profile', label: 'Conv' },
+      { id: 'i1', type: 'uml.Interface', label: 'Api' },
+      { id: 'iOther', type: 'uml.Interface', label: 'Metrics' },
+      { id: 'c1', type: 'uml.Class', label: 'Svc' },
+      { id: 'comp1', type: 'uml.Component', label: 'Web' },
+      { id: 'u1', label: 'Gateway' },
+      { id: 'sub1', type: 'uml.Package', label: 'Sub', parent: 'pkg1' },
+      { id: 'sub2', type: 'uml.Package', label: 'Other', parent: 'pkg1' },
+      { id: 'i2', type: 'uml.Interface', label: 'Store', parent: 'pkg1' },
+      { id: 'c2', type: 'uml.Class', label: 'Repo', parent: 'pkg1' },
+      { id: 'comp2', type: 'uml.Component', label: 'Worker', parent: 'pkg1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['pkg1', 'pkg2', 'prof1', 'i1', 'iOther', 'c1', 'comp1', 'u1', 'sub1', 'sub2', 'i2', 'c2', 'comp2'] }],
+  };
+  const v = m.views[0];
+
+  assert.equal(typeof T.edits.field, 'function');
+
+  // Direct edits.add refuses duplicate uml.Package and uml.Interface (before Ball/Rectangle picker)
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'App', {}), { error: 'The model has a package named App already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Conv', {}), { error: 'The model has a package named Conv already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'pkg1' }), { error: 'App has a package named Sub already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Interface' }, 'Api', {}), { error: 'The model has a classifier named Api already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Interface' }, 'Svc', {}), { error: 'The model has a classifier named Svc already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Interface' }, 'Store', { box: 'pkg1' }), { error: 'App has a classifier named Store already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Interface' }, 'Repo', { box: 'pkg1' }), { error: 'App has a classifier named Repo already' });
+
+  // Non-duplicate Interfaces and Interfaces matching uml.Component / untyped nodes still offer the Ball/Rectangle picker
+  for (const okLabel of ['Web', 'Gateway', 'Store', 'Auth']) {
+    const res = T.edits.add(m, v, { type: 'uml.Interface' }, okLabel, {});
+    assert.ok(res && Array.isArray(res.pick), `expected Ball/Rectangle picker for ${okLabel}`);
+  }
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', {}), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Component' }, 'Api', {}), null);
+
+  // Direct edits.rename and edits.field refuse duplicate Package and Interface/Class sibling names
+  for (const [id, next, expected] of [
+    ['pkg2', 'App', 'The model has a package named App already'],
+    ['pkg2', 'Conv', 'The model has a package named Conv already'],
+    ['prof1', 'App', 'The model has a package named App already'],
+    ['sub2', 'Sub', 'App has a package named Sub already'],
+    ['i1', 'Svc', 'The model has a classifier named Svc already'],
+    ['iOther', 'Api', 'The model has a classifier named Api already'],
+    ['c1', 'Api', 'The model has a classifier named Api already'],
+    ['i2', 'Repo', 'App has a classifier named Repo already'],
+  ]) {
+    assert.deepEqual(T.edits.rename(m, v, id, next), { error: expected }, `rename ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, 'label', next), { error: expected }, `field string ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, ['label'], next), { error: expected }, `field path ${id} -> ${next}`);
+  }
+
+  // Allowed renames and field edits: Components, untyped elements, unique names, same name, and non-label fields
+  assert.equal(T.edits.rename(m, v, 'i1', 'Web'), null);
+  assert.equal(T.edits.rename(m, v, 'i1', 'FreshApi'), null);
+  assert.equal(T.edits.rename(m, v, 'comp1', 'Api'), null);
+  assert.equal(T.edits.rename(m, v, 'u1', 'Api'), null);
+  assert.equal(T.edits.field(m, v, 'i1', 'label', '  Api  '), null);
+  assert.equal(T.edits.field(m, v, 'i1', 'stereotypes', ['service']), null);
+
+  // umlimator_edit.mjs integration on uml.component
+  const edit = step => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(edit({ tool: 'add_card', view: 'v', type: 'Package', label: 'App' }).error, /The model has a package named App already/);
+  assert.match(edit({ tool: 'add_card', view: 'v', type: 'Interface', label: 'Api' }).error, /The model has a classifier named Api already/);
+  assert.match(edit({ tool: 'add_card', view: 'v', type: 'Interface', label: 'Store', box: 'pkg1' }).error, /App has a classifier named Store already/);
+  assert.match(edit({ tool: 'rename', view: 'v', id: 'pkg2', label: 'App' }).error, /The model has a package named App already/);
+  assert.match(edit({ tool: 'rename', view: 'v', id: 'iOther', label: 'Api' }).error, /The model has a classifier named Api already/);
+  assert.match(edit({ tool: 'set_field', view: 'v', id: 'iOther', path: 'label', value: 'Svc' }).error, /The model has a classifier named Svc already/);
+  assert.match(edit({ tool: 'set_field', view: 'v', id: 'pkg2', path: 'label', value: 'Conv' }).error, /The model has a package named Conv already/);
+  const okStep = edit({ tool: 'rename', view: 'v', id: 'iOther', label: 'BillingApi' });
+  assert.equal(okStep.error, undefined);
 });

@@ -3,7 +3,7 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { CLASSIFIERS, RULES, clashes, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
+import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
 import { lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
@@ -380,6 +380,7 @@ function cpAdd(model, view, entry, label, at) {
     // on a class, a name another member holds: refused in member-names' words, as the composite view refuses it (audit 43)
     const no = memberClash(cpClashOwner(I.N.get(sel)), {}, { type: 'uml.Port', label: r.label }); if (no) return no;
     return [{ op: 'add', element: { id: cpNewId(model, 'port'), type: 'uml.Port', ...(r.label ? { label: r.label } : {}), ...(r.valueType ? { props: { valueType: r.valueType } } : {}) }, owner: sel }]; }
+  const clash = classAdd(model, view, entry, label, at); if (clash) return clash;
   if (entry.type !== 'uml.Interface') return null;
   const id = cpNewId(model, 'interface'), add = { op: 'add', element: { id, type: 'uml.Interface', ...(label ? { label } : {}) }, view: view.id };
   return { pick: ['Ball', 'Rectangle'], then: i => (i === 0 ? [add, { op: 'set', view: view.id, path: ['present', id, 'as'], value: 'ball' }] : [add]) };
@@ -395,7 +396,7 @@ function cpMember(model, view, owner, id, text) {
 // rename: F2 on a port reads `name` or `name : Type`, a name alone keeping its type (F2 opens on the name; audit 16); a line, its label
 const cpLineRename = lineRename((e, model, view) => cpLabel({ e, kind: cpKind(cpIndex(model), view, e) }));
 function cpRename(model, view, id, text) {
-  const I = cpIndex(model), q = I.P.get(id); if (!q) return cpLineRename(model, view, id, text);
+  const I = cpIndex(model), q = I.P.get(id); if (!q) return classClash(model, view, id, text) ?? cpLineRename(model, view, id, text);
   const r = cpPortText(text); if (r.error) return r;
   const no = memberClash(cpClashOwner(I.N.get(q.owner)), q.x, { type: 'uml.Port', label: r.label, props: q.x.props }); if (no) return no; // a class's port: as the composite view (audit 43)
   return [['label', q.x.label, r.label], ['props.valueType', cpProps(q.x).valueType, String(text).includes(':') ? r.valueType : cpProps(q.x).valueType]]
@@ -478,7 +479,7 @@ const CP_TYPE = registerDiagramType('uml.component', {
   validate: cpProblems,
   rules: CP_RULES,
   describe: cpDescribe,
-  edits: { connect: cpConnect, moveTo: cpMoveTo, add: cpAdd, member: cpMember, key: cpKey, remove: cpRemove, rename: cpRename, owner: cpOwner },
+  edits: { connect: cpConnect, moveTo: cpMoveTo, add: cpAdd, member: cpMember, key: cpKey, remove: cpRemove, rename: cpRename, field: classNameField, owner: cpOwner },
   // the PDF's tables (§11): a component's ports, each with what it provides and requires; an interface's operations; what an artifact manifests
   word: (model, id) => { const x = cpWordIdx(model).N.get(id); return x ? ({ __proto__: null, 'uml.Component': 'Component', 'uml.Interface': 'Interface', 'uml.Artifact': 'Artifact', 'uml.Package': 'Package', 'uml.Comment': 'Comment' }[x.type] || (!x.type ? snKindName(x.type) : null)) : null; }, // no type (or ""): "Element", as its accessible name (audits 28, 29)
   // a connector's Lines row: its kind (delegation or assembly) and the ports it joins, as the picture and describe() give them (audit 18)
