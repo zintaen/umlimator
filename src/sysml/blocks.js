@@ -1,5 +1,5 @@
 import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
-import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, closesCycle, commentConnect, drawnLines, lineLabel, lineName, parseMember, printMember, rowMember, typeGeo } from '../uml/class.js';
+import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, closesCycle, commentConnect, drawnLines, lineLabel, lineName, parseMember, printMember, rowMember, typeGeo, umlModelMemo, umlViewMemo } from '../uml/class.js';
 import { OWNER_RULES, holdsLine, ownerProblems, ownersOn, readingOrder } from '../uml/owners.js';
 import { SYS_FRAME, SYS_FRAME_EMPTY, SYS_FRAME_RENAME, SYS_PARTS, SYS_ROLES, SYS_CLASH, SYS_FIELD, SYS_TABLE, SYS_TEXT_PROBLEMS } from './sysml.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
@@ -154,12 +154,23 @@ function bdDescribe(model, viewId) {
   return [`${labelOr(view.title, view.id)}: a block definition diagram of ${pl(ids.length, 'element')} and ${pl(lines.length, 'line')}.`, frame.aria + '.',
     ...ids.map(id => bdSaid(model, pic, id) + '.'), ...lines.map(({ e }) => lineName(e, at, pic) + '.')].join('\n');
 }
-const bdNodeOf = (model, id) => BD_ARR(model && model.nodes).find(n => BD_OBJ(n) && n.id === id);
+const bdNodeIdx = umlModelMemo(model => {
+  const m = new Map();
+  for (const n of BD_ARR(model && model.nodes)) if (BD_OBJ(n) && !m.has(n.id)) m.set(n.id, n);
+  return m;
+});
+const bdNodeOf = (model, id) => bdNodeIdx(model).get(id);
 // a node's rows: each compartment's, as drawn, after its name ("parts: battery: Battery [1]")
 const bdRows = n => bdComps(n).flatMap(c => c.members.map(m => `${c.name}: ${m.id == null ? m.label : rowMember({ ...m, type: m.type === 'uml.Operation' ? m.type : 'uml.Property' })}`));
+const bdEdgeIdx = umlViewMemo((model, view) => {
+  const m = new Map();
+  for (const e of BD_ARR(model && model.edges)) if (BD_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  for (const e of BD_ARR(BD_OBJ(view) ? view.edges : null)) if (BD_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  return m;
+});
 // a line's text: its label, then each end's role and multiplicity
 function bdText(model, view, id) {
-  const is = x => BD_OBJ(x) && x.id === id, e = BD_ARR(model && model.edges).find(is) || BD_ARR(BD_OBJ(view) ? view.edges : null).find(is); if (!e) return null; // the view's own line too (audit 23)
+  const e = bdEdgeIdx(model, view).get(id); if (!e) return null; // the view's own line too (audit 23)
   const E = BD_OBJ(BD_PROPS(e).ends) ? BD_PROPS(e).ends : {}, end = w => { const x = BD_OBJ(E[w]) ? E[w] : {}; return [x.role, BD_HAS(x.multiplicity) ? `[${x.multiplicity}]` : ''].filter(BD_HAS).join(' '); };
   return [lineLabel(e), ...(e.type === 'uml.Association' ? ['from', 'to'].map(end) : [])].filter(BD_HAS).join(' · ') || null;
 }
