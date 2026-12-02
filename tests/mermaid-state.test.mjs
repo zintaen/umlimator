@@ -820,3 +820,123 @@ test('audit 86 [15]: writeMermaidState survives Proxy models, prototype getters,
   const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A'] }] });
   assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
+
+test('audit 86 [18]: writeMermaidState flattens states nested over 64 deep and parent cycles identically regardless of node order', () => {
+  const mkChain = (orderFn, viewIdsFn = orderFn) => {
+    const nodes = Array.from({ length: 70 }, (_, i) => ({
+      id: 's' + i,
+      type: 'uml.State',
+      label: 's' + i,
+      ...(i ? { parent: 's' + (i - 1) } : {}),
+    }));
+    const ordered = orderFn(nodes);
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes: ordered,
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: viewIdsFn(nodes).map(n => n.id) }],
+    };
+  };
+  const warns = txt => txt.split('\n').filter(l => l.includes('%% not written:')).map(l => l.trim()).sort();
+
+  const fwd = mkChain(xs => [...xs]);
+  const rev = mkChain(xs => [...xs].reverse());
+  const revViewOnly = mkChain(xs => [...xs], xs => [...xs].reverse());
+  const mixed = mkChain(xs => [
+    ...xs.slice(0, 65),
+    xs[66], xs[65], xs[67], xs[69], xs[68],
+  ]);
+
+  const baseTxt = write(fwd), baseBack = read(baseTxt);
+  assert.deepEqual(validate(fwd).filter(p => p.level === 'error'), []);
+  assert.deepEqual(baseBack.report, []);
+  assert.equal(warns(baseTxt).length, 5);
+  for (let i = 65; i <= 69; i++) {
+    assert.equal(baseBack.model.nodes.find(n => n.id === 's' + i).parent, undefined, `s${i} flattened to top`);
+  }
+  assert.equal(baseBack.model.nodes.find(n => n.id === 's64').parent, 's63');
+
+  for (const m of [rev, revViewOnly, mixed]) {
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+    const txt = write(m), back = read(txt);
+    assert.deepEqual(warns(txt), warns(baseTxt));
+    assert.deepEqual(back.report, []);
+    assert.deepEqual(canon(back.model), canon(baseBack.model));
+  }
+
+  // Deep initial pseudostate inside s65 (with top-level start already present)
+  const mkDeepStart = revOrder => {
+    const nodes = [
+      { id: 'start', type: 'uml.Pseudostate', props: { kind: 'initial' } },
+      ...Array.from({ length: 67 }, (_, i) => ({
+        id: 's' + i, type: 'uml.State', label: 's' + i, ...(i ? { parent: 's' + (i - 1) } : {}),
+      })),
+      { id: 's65.start', type: 'uml.Pseudostate', parent: 's65', props: { kind: 'initial' } },
+    ];
+    if (revOrder) nodes.reverse();
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes,
+      edges: [
+        { id: 't0', type: 'uml.Transition', from: 'start', to: 's0' },
+        { id: 't1', type: 'uml.Transition', from: 's65.start', to: 's66' },
+      ],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id) }],
+    };
+  };
+  const dsFwdTxt = write(mkDeepStart(false)), dsRevTxt = write(mkDeepStart(true));
+  assert.deepEqual(warns(dsRevTxt), warns(dsFwdTxt));
+  assert.match(dsFwdTxt, /%% not written: s65\.start: parent s65:/);
+  assert.match(dsRevTxt, /%% not written: s65\.start: parent s65:/);
+  assert.deepEqual(canon(read(dsRevTxt).model), canon(read(dsFwdTxt).model));
+
+  // Deep regions inside s64 and s65
+  const mkDeepRegions = revOrder => {
+    const nodes = Array.from({ length: 67 }, (_, i) => ({
+      id: 's' + i,
+      type: 'uml.State',
+      label: 's' + i,
+      ...(i === 64 || i === 65 ? { members: [{ id: `s${i}.r1`, type: 'uml.Region' }] } : {}),
+      ...(i === 65 ? { parent: 's64.r1' } : i === 66 ? { parent: 's65.r1' } : i ? { parent: 's' + (i - 1) } : {}),
+    }));
+    if (revOrder) nodes.reverse();
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes,
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id) }],
+    };
+  };
+  const drFwdTxt = write(mkDeepRegions(false)), drRevTxt = write(mkDeepRegions(true));
+  assert.deepEqual(warns(drRevTxt), warns(drFwdTxt));
+  assert.equal(warns(drFwdTxt).length, 2);
+  assert.deepEqual(canon(read(drRevTxt).model), canon(read(drFwdTxt).model));
+
+  // Parent cycle with descendants (a <-> b, e -> a, d -> e)
+  const mkCycle = order => {
+    const byName = {
+      a: { id: 'a', type: 'uml.State', label: 'a', parent: 'b' },
+      b: { id: 'b', type: 'uml.State', label: 'b', parent: 'a' },
+      e: { id: 'e', type: 'uml.State', label: 'e', parent: 'a' },
+      d: { id: 'd', type: 'uml.State', label: 'd', parent: 'e' },
+    };
+    const nodes = order.map(k => byName[k]);
+    return {
+      schemaVersion: 2, root: 'v', nodes, edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: [...order] }],
+    };
+  };
+  const cycBaseTxt = write(mkCycle(['a', 'b', 'e', 'd'])), cycBaseBack = read(cycBaseTxt);
+  assert.equal(warns(cycBaseTxt).length, 4);
+  assert.deepEqual(cycBaseBack.report, []);
+  for (const id of ['a', 'b', 'e', 'd']) assert.equal(cycBaseBack.model.nodes.find(n => n.id === id).parent, undefined);
+  for (const ord of [['d', 'e', 'b', 'a'], ['e', 'b', 'd', 'a']]) {
+    const txt = write(mkCycle(ord)), back = read(txt);
+    assert.deepEqual(warns(txt), warns(cycBaseTxt));
+    assert.deepEqual(back.report, []);
+    assert.deepEqual(canon(back.model), canon(cycBaseBack.model));
+  }
+});

@@ -54,21 +54,20 @@ function mmrText(s, bad, badChar) {
   });
 }
 
-// a topic's line (indent taken off): { id, text, shape, md, quote, after, bare } or { unclosed }. more(): the next line,
-// for a Markdown string over several lines, or null. ahead(stops): { line, take } for the next line holding one of stops,
-// or null; take() its lines from the next on, the reader moved past them. Each search is one indexOf from where the last
-// stopped, or one look-up (R2)
-function mmrTopic(s, more, ahead) {
+// a topic's line (indent taken off): { id, text, shape, md, quote, after, bare } or { unclosed }. ahead(stops, exact?):
+// { line, p, take } for the next line holding stops (exact substring when exact is true, else one of stops), or null;
+// take() its lines from the next on, the reader moved past them. Each search is one indexOf or one look-up (R2)
+function mmrTopic(s, ahead) {
   let k = 0;
   if (!s.startsWith('-)')) while (k < s.length && !'()[]{}'.includes(s[k])) k++; // -) opens a line with no id (Mermaid's id text takes a -)
   if (k === s.length) return { text: s.trim(), bare: true };
   const id = s.slice(0, k).trim(), sh = MMR_SHAPES.find(([o]) => s.startsWith(o, k));
   if (!sh) return { text: s.trim(), bare: true, unclosed: `${s[k]} opens no shape` };
   const [o, c, shape, what] = sh, j = k + o.length, out = { id, shape, ...(!shape && what ? { plain: o } : {}) };
-  // Mermaid's string ("[^"]+) and a shape's bare text ([^)\](}]+) run over line breaks (audit 49): when the line holds
-  // no stop, the text goes on to the next stop, if that stop is the quote before the closer, or the closer
-  const over = (stops, q) => {
-    const n = ahead(stops);
+  // Mermaid's Markdown string ("`...`"), string ("[^"]+) and a shape's bare text ([^)\](}]+) run over line breaks
+  // (audit 49): when the line holds no stop, the text goes on to the next stop, if that stop is followed by the closer
+  const over = (stops, q, exact = false) => {
+    const n = ahead(stops, exact);
     if (!n) return null;
     const p = n.p;
     if (!n.line.startsWith(c, p + q)) return null;
@@ -77,12 +76,10 @@ function mmrTopic(s, more, ahead) {
   };
   let end, x;
   if (s.startsWith('"`', j)) { // a Markdown string: to its `", over lines if it must
-    let q = s.indexOf('`"', j + 2), at = s.length + 1; // `" never spans a line break: each line is searched once
-    const parts = [s];
-    while (q < 0) { const n = more(); if (n == null) break; parts.push(n); q = n.indexOf('`"'); if (q < 0) at += n.length + 1; else q += at; }
-    s = parts.join('\n');
+    const q = s.indexOf('`"', j + 2);
+    if (q < 0 && (x = over('`"', 2, true))) return Object.assign(out, { text: x.text, md: true, after: x.after });
     if (q >= 0 && s.startsWith(c, q + 2)) { out.text = s.slice(j + 2, q); out.md = true; end = q + 2 + c.length; }
-    else return { text: parts[0].trim(), bare: true, unclosed: `${o}"\` is not closed by \`"${c}`, rewind: true };
+    else return { text: s.trim(), bare: true, unclosed: `${o}"\` is not closed by \`"${c}` };
   } else if (s[j] === '"') {
     const q = s.indexOf('"', j + 1);
     if (q < 0 && (x = over('"', 1))) return Object.assign(out, { text: x.text, quote: true, after: x.after });
@@ -137,37 +134,33 @@ function mmrRead(text, report, say, empty) {
   // A %% comment line inside a string is taken out by Mermaid before it reads (audit 51): its stops are no stops, and it
   // is not part of the text; cut is the first such line a topic took, said once the topic is read
   let cut = -1;
-  const nextAt = new Map(), ahead = stops => {
-    let entry = nextAt.get(stops);
+  const nextAt = new Map(), ahead = (stops, exact = false) => {
+    const key = exact ? `\0${stops}` : stops;
+    let entry = nextAt.get(key);
     if (!entry) {
       const next = new Int32Array(lines.length + 1).fill(-1), pos = new Int32Array(lines.length).fill(-1);
-      for (let k = lines.length - 1; k >= 0; k--) next[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : next[k + 1];
+      for (let k = lines.length - 1; k >= 0; k--) {
+        const hit = !mermaidComment(lines[k]) && (exact ? lines[k].includes(stops) : [...stops].some(ch => lines[k].includes(ch)));
+        next[k] = hit ? k : next[k + 1];
+      }
       entry = { next, pos };
-      nextAt.set(stops, entry);
+      nextAt.set(key, entry);
     }
     const m = entry.next[i + 1];
     if (m < 0) return null;
     let p = entry.pos[m];
     if (p < 0) {
       const ln = lines[m];
-      p = 0;
-      while (p < ln.length && !stops.includes(ln[p])) p++;
+      if (exact) p = ln.indexOf(stops);
+      else { p = 0; while (p < ln.length && !stops.includes(ln[p])) p++; }
       entry.pos[m] = p;
     }
     return { line: lines[m], p, take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
   };
-  // the next line of a Markdown string, past %% comment lines and the blank lines before them, or null
-  const more = () => {
-    if (!(i + 1 < lines.length && i < dry)) return null;
-    let k = i + 1, last = -1;
-    for (; k < lines.length && (!lines[k].trim() || mermaidComment(lines[k])); k++) if (mermaidComment(lines[k])) { last = k; if (cut < 0) cut = k; }
-    if (last >= 0) i = last;
-    return i + 1 < lines.length && i < dry ? lines[++i] : null;
-  };
   const topics = [], stack = [], once = new Set(), hints = new Map();
   const first = (key, no, message) => { if (!once.has(key)) { once.add(key); say(no, 'approximated', message); } };
   const unused = () => { for (const [k, h] of hints) say(h.no, 'skipped', `%% ${k}: ${h.v}: no topic below it takes it`); hints.clear(); };
-  let started = false, viewId, deep = false, dry = Infinity; // past line dry, no `" is left: an unclosed Markdown string looks no further
+  let started = false, viewId, deep = false;
   for (; i < lines.length; i++) {
     const no = i + 1, line = lines[i], s = line.trim();
     if (!s) continue;
@@ -210,9 +203,8 @@ function mmrRead(text, report, say, empty) {
     let ind = 0;
     while (/\s/.test(line[ind])) ind++;
     cut = -1;
-    const t = mmrTopic(line.slice(ind), more, ahead);
-    if (t.rewind) { dry = no - 1; i = no - 1; } // unclosed: the one line read as text, the lines after it read as they are
-    else if (cut >= 0) say(cut + 1, 'approximated', MERMAID_IN_STRING);
+    const t = mmrTopic(line.slice(ind), ahead);
+    if (cut >= 0) say(cut + 1, 'approximated', MERMAID_IN_STRING);
     if (t.unclosed) say(no, 'approximated', `${mmrClip(t.text)}: ${t.unclosed}, read as text`);
     if (t.after) say(no, 'skipped', `${mmrClip(t.after)}: text after the topic is not read`);
     const bad = e => say(no, 'skipped', `${e}: an entity Mermaid does not know, kept as written`);
