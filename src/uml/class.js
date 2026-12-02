@@ -872,4 +872,38 @@ function classNameField(model, view, id, path, value) { return (Array.isArray(pa
 function classOwner(model, view, id, parent) { const d = defOwner(model, view, id, parent); if (d) return d; const c = clashes(model, view, id)(parent); return c ? { error: c } : null; }
 function classOwners(model, x, view) { const os = ownerChoices(model, x); if (!Array.isArray(os)) return os; const c = clashes(model, view, x.id); return os.filter(o => !c(o.id)); }
 
-export { umlModelMemo, umlPicBox, umlViewMemo, classOwner, classOwners, clashes, classAdd, classClash, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };
+/** Return a cycle-safe O(1) strict-ancestry predicate holds(a, b) over a node Map. */
+function treeHolds(at) {
+  let tin = null, tout = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map();
+    const kids = new Map(), roots = [];
+    at.forEach((n, id) => {
+      const p = n.parent;
+      if (p != null && p !== id && at.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+      else if (p == null || !at.has(p)) roots.push(id);
+    });
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); stI[k] = 0; continue; }
+        const ks = kids.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; const c = ks[i]; if (!tin.has(c)) { stN.push(c); stI.push(-1); } }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  return (a, b) => {
+    if (a == null || b == null || a === b || !at.has(a) || !at.has(b)) return false;
+    tour();
+    if (tin.has(b)) return tin.has(a) && tin.get(a) < tin.get(b) && tout.get(b) <= tout.get(a);
+    const seen = new Set([b]);
+    for (let p = at.get(b).parent; p != null && at.has(p) && !seen.has(p); p = at.get(p).parent) { if (p === a) return true; seen.add(p); }
+    return false;
+  };
+}
+
+export { umlModelMemo, umlPicBox, umlViewMemo, treeHolds, classOwner, classOwners, clashes, classAdd, classClash, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };

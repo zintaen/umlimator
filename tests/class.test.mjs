@@ -1094,3 +1094,37 @@ test('audit 86 [4]: uml.class, uml.package, and sysml.block-definition refuse du
   assert.equal(okRen.error, undefined);
   assert.equal(validate(okRen.model).filter(p => p.rule === 'stereotype-names' || p.rule === 'package-names').length, 0);
 });
+
+test('audit 87: treeHolds answers strict ancestry in O(1) across deep trees and cycle-safe inputs', async () => {
+  const { treeHolds } = await import('../src/uml/class.js');
+  const empty = treeHolds(new Map());
+  assert.equal(empty('a', 'b'), false);
+  assert.equal(empty(null, 'a'), false);
+
+  const deep = new Map();
+  for (let i = 0; i < 3500; i++) deep.set('n' + i, { id: 'n' + i, ...(i ? { parent: 'n' + (i - 1) } : {}) });
+  deep.set('other', { id: 'other' });
+  const holdsDeep = treeHolds(deep);
+  assert.equal(holdsDeep('n0', 'n3499'), true);
+  assert.equal(holdsDeep('n100', 'n2500'), true);
+  assert.equal(holdsDeep('n3499', 'n0'), false);
+  assert.equal(holdsDeep('n100', 'n100'), false);
+  assert.equal(holdsDeep('n50', 'other'), false);
+  assert.equal(holdsDeep('n50', 'missing'), false);
+
+  const cyc = new Map([
+    ['c1', { id: 'c1', parent: 'c2' }],
+    ['c2', { id: 'c2', parent: 'c1' }],
+    ['leaf', { id: 'leaf', parent: 'c2' }],
+    ['self', { id: 'self', parent: 'self' }],
+    ['underSelf', { id: 'underSelf', parent: 'self' }],
+    ['root', { id: 'root' }],
+  ]);
+  const holdsCyc = treeHolds(cyc);
+  assert.equal(holdsCyc('c1', 'leaf'), true);
+  assert.equal(holdsCyc('c2', 'c1'), true);
+  assert.equal(holdsCyc('c1', 'c1'), false);
+  assert.equal(holdsCyc('root', 'leaf'), false);
+  assert.equal(holdsCyc('self', 'underSelf'), true);
+  assert.equal(holdsCyc('self', 'self'), false);
+});

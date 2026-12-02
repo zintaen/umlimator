@@ -3,7 +3,7 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
+import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
 import { lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
@@ -37,11 +37,12 @@ function cpIndex(model) {
   const N = new Map(), P = new Map(); // P: port id -> { x, owner }
   CP_ARR(model && model.nodes).forEach(n => { if (CP_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
   N.forEach(n => cpPortsOf(n).forEach(p => { if (!P.has(p.id) && !N.has(p.id)) P.set(p.id, { x: p, owner: n.id }); }));
-  const chain = id => { const out = []; for (let p = (N.get(id) || {}).parent; p != null && N.has(p) && !out.includes(p) && p !== id; p = N.get(p).parent) out.push(p); return out; };
+  const chain = id => { const out = [], seen = new Set([id]); for (let p = (N.get(id) || {}).parent; p != null && N.has(p) && !seen.has(p); p = N.get(p).parent) { seen.add(p); out.push(p); } return out; };
+  const holds = treeHolds(N);
   const comp = id => (P.has(id) ? P.get(id).owner : id); // a port's end: its owner
   // an element of no type is drawn as a component holding its ports (cpGeo), so the rules and connect() judge it as one (audit 29)
   const ty = id => { const n = N.get(comp(id)); return n && !n.type ? 'uml.Component' : (n || {}).type; };
-  return { N, P, chain, comp, ty, name: id => (P.has(id) ? `${cpName(P.get(id).x)} of ${cpName(N.get(P.get(id).owner))}` : N.has(id) ? cpName(N.get(id)) : String(id)) };
+  return { N, P, chain, holds, comp, ty, name: id => (P.has(id) ? `${cpName(P.get(id).x)} of ${cpName(N.get(P.get(id).owner))}` : N.has(id) ? cpName(N.get(id)) : String(id)) };
 }
 const cpBall = (I, view, id) => (I.N.get(id) || {}).type === 'uml.Interface' && (CP_OWN(CP_OWN(view && view.present, id), 'as') === 'ball');
 // what a line is drawn as: its key in the look, the legend and the words
@@ -80,7 +81,7 @@ function cpPic(model, view) {
   const E = new Map(); CP_ARR(model && model.edges).forEach(e => { if (CP_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
   const list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => CP_LINES.includes(e.type));
   const at = id => (shown.has(id) ? { at: id, port: null } : I.P.has(id) && shown.has(I.P.get(id).owner) ? { at: I.P.get(id).owner, port: id } : null);
-  const holds = (b, x) => pic.open.has(b) && pic.chain(x).includes(b);
+  const holds = (b, x) => pic.open.has(b) && I.holds(b, x);
   const lines = [], inside = []; list.forEach(e => { if (!CP_OBJ(e) || typeof e.id !== 'string') return; const f = at(e.from), t = at(e.to); if (!f || !t) return;
     // a line between a box and what it holds leaves the box's port inward (§5); without a port at the box's end it is not drawn (inside: line-inside)
     const inner = holds(f.at, t.at) ? 'from' : holds(t.at, f.at) ? 'to' : null;
@@ -148,15 +149,71 @@ const cpLegend = kinds => Object.keys(CP_LOOK).filter(k => kinds.has(k)).map(k =
    contents' columns and rows; columns ordered by untangle and rows by rowsFor (src/layout/layered.js); what no line reaches
    in rows under its block. A pin (the view's layout, by element) wins where it is clean (settlePins), and a node it would cover moves down */
 function cpRank(items, links) {
-  const outs = new Map(items.map(id => [id, []])), st = new Map(), fwd = [];
-  links.forEach(l => outs.get(l[0]).push(l));
+  const outs = new Map(items.map(id => [id, []])), st = new Map(), fwd = [], hasIn = new Set();
+  links.forEach(l => { outs.get(l[0]).push(l); hasIn.add(l[1]); });
   const dfs = u => { const fr = [[u, 0]]; st.set(u, 1); // a stack of frames, not recursion: a chain of any length
     while (fr.length) { const f = fr[fr.length - 1], ls = outs.get(f[0]); if (f[1] === ls.length) { fr.pop(); st.set(f[0], 2); continue; }
       const l = ls[f[1]++]; if (st.get(l[1]) === 1) continue; fwd.push(l); if (!st.has(l[1])) { st.set(l[1], 1); fr.push([l[1], 0]); } } };
-  [...items.filter(id => !links.some(l => l[1] === id)), ...items].forEach(id => { if (!st.has(id)) dfs(id); });
-  const rank = Object.fromEntries(items.map(id => [id, 0]));
-  for (let it = 0, more = true; more && it <= items.length; it++) { more = false; fwd.forEach(([a, b]) => { if (rank[b] < rank[a] + 1) { rank[b] = rank[a] + 1; more = true; } }); }
+  [...items.filter(id => !hasIn.has(id)), ...items].forEach(id => { if (!st.has(id)) dfs(id); });
+  const rank = Object.fromEntries(items.map(id => [id, 0])), adj = new Map(items.map(id => [id, []])), deg = new Map(items.map(id => [id, 0]));
+  fwd.forEach(([a, b]) => { adj.get(a).push(b); deg.set(b, deg.get(b) + 1); });
+  const q = items.filter(id => deg.get(id) === 0);
+  for (let h = 0; h < q.length; h++) { const a = q[h], ra = (Object.hasOwn(rank, a) ? rank[a] : 0) + 1;
+    for (const b of adj.get(a)) { if (rank[b] < ra) rank[b] = ra; const d = deg.get(b) - 1; deg.set(b, d); if (!d) q.push(b); } }
   return { rank, fwd };
+}
+/* Group each link [a, b] under its LCA container g as [childOfGHoldingA, childOfGHoldingB]. */
+function cpLinkBuckets(links, nodes, parentOf, depth) {
+  const buckets = new Map();
+  if (!links.length) return buckets;
+  const M = nodes.length, idx = new Map();
+  for (let i = 0; i < M; i++) idx.set(nodes[i], i);
+  const par = new Int32Array(M), dep = new Int32Array(M);
+  let maxD = 0;
+  for (let i = 1; i < M; i++) {
+    const p = idx.get(parentOf.get(nodes[i])), d = depth.get(nodes[i]);
+    par[i] = p; dep[i] = d;
+    if (d > maxD) maxD = d;
+  }
+  const push = (g, u, v) => { let a = buckets.get(g); if (!a) buckets.set(g, a = []); a.push([nodes[u], nodes[v]]); };
+  if (maxD <= 32 || links.length <= 4) {
+    for (const [a, b] of links) {
+      if (a === b) continue;
+      let ui = idx.get(a), vi = idx.get(b);
+      if (ui === undefined || vi === undefined) continue;
+      let du = dep[ui], dv = dep[vi];
+      while (du > dv) { ui = par[ui]; du--; }
+      while (dv > du) { vi = par[vi]; dv--; }
+      if (ui === vi) continue;
+      while (par[ui] !== par[vi]) { ui = par[ui]; vi = par[vi]; }
+      push(nodes[par[ui]], ui, vi);
+    }
+    return buckets;
+  }
+  let LOG = 1;
+  while ((1 << LOG) <= maxD) LOG++;
+  const jump = [par];
+  for (let k = 1; k < LOG; k++) {
+    const prev = jump[k - 1], cur = new Int32Array(M);
+    for (let i = 0; i < M; i++) cur[i] = prev[prev[i]];
+    jump.push(cur);
+  }
+  const lift = (u, steps) => { for (let k = 0; steps > 0; k++, steps >>= 1) if (steps & 1) u = jump[k][u]; return u; };
+  for (const [a, b] of links) {
+    if (a === b) continue;
+    let ui = idx.get(a), vi = idx.get(b);
+    if (ui === undefined || vi === undefined) continue;
+    const du = dep[ui], dv = dep[vi];
+    if (du > dv) ui = lift(ui, du - dv);
+    else if (dv > du) vi = lift(vi, dv - du);
+    if (ui === vi) continue;
+    for (let k = LOG - 1; k >= 0; k--) {
+      const ju = jump[k][ui], jv = jump[k][vi];
+      if (ju !== jv) { ui = ju; vi = jv; }
+    }
+    push(nodes[par[ui]], ui, vi);
+  }
+  return buckets;
 }
 /* o (layout-flow.md sections 5.3, 6.3 and 7.3, section 12 step 10), from a type whose arranged view reads the flow: role(line)
    'dep' ranks nothing; anchor, the main flow's items, each the first of its column held at the main row (rowsFor's and
@@ -164,41 +221,52 @@ function cpRank(items, links) {
    ids, an item no ranked line reaches, under the items its dependency lines join it to */
 function cpPlace(pic, lines, pins, o = {}) {
   const links = lines.filter(l => !l.inner && !(o.role && o.role(l) === 'dep')).map(l => (l.kind === 'socket' ? [l.t.at, l.f.at] : [l.f.at, l.t.at]));
-  const itemIn = (x, g) => { for (let k = 0; x != null && k <= seq.size; k++, x = pic.owner(x)) if (pic.owner(x) === g) return x; };
-  const done = new Map(), seq = new Set([null]); for (const g of seq) pic.holds(g).forEach(x => pic.open.has(x) && seq.add(x)); // top down; laid out bottom up: no recursion, boxes nested to any depth
-  const block = g => { const items = pic.holds(g), size = Object.create(null), pos = Object.create(null);
-    items.forEach(x => { size[x] = pic.open.has(x) ? done.get(x) : { w: 1, h: 1, pos: { [x]: [0, 0] } }; });
-    const L = links.map(([a, b]) => [itemIn(a, g), itemIn(b, g)]).filter(([a, b]) => a !== undefined && b !== undefined && a !== b), lined = new Set(L.flat());
-    const { rank, fwd } = cpRank(items.filter(x => lined.has(x)), L), cols = [], hh = x => size[x].h, Z = o.zone || {};
-    const zoned = items.filter(x => lined.has(x) && (Z[x] === 'first' || Z[x] === 'last')), rest = items.filter(x => lined.has(x) && !zoned.includes(x));
+  const done = new Map(), seq = new Set([null]), parentOf = new Map(), depth = new Map([[null, 0]]), nodes = [null], kidsOf = new Map();
+  for (const g of seq) { const hs = pic.holds(g), dg = depth.get(g) + 1; kidsOf.set(g, hs); // top down; laid out bottom up: no recursion, boxes nested to any depth
+    hs.forEach(x => { if (!parentOf.has(x) && x !== null) { parentOf.set(x, g); depth.set(x, dg); nodes.push(x); } if (pic.open.has(x)) seq.add(x); }); }
+  const linkBuckets = cpLinkBuckets(links, nodes, parentOf, depth), rel = new Map(), placedInLined = new Set();
+  const block = g => { const items = kidsOf.get(g) || [], size = Object.create(null);
+    items.forEach(x => { size[x] = pic.open.has(x) ? done.get(x) : { w: 1, h: 1 }; });
+    const L = linkBuckets.get(g) || [], lined = new Set(L.flat()), linedItems = items.filter(x => lined.has(x));
+    const { rank, fwd } = cpRank(linedItems, L), cols = [], hh = x => size[x].h, Z = o.zone || {};
+    const zoned = linedItems.filter(x => Z[x] === 'first' || Z[x] === 'last'), zonedSet = new Set(zoned), rest = linedItems.filter(x => !zonedSet.has(x));
     if (zoned.length && rest.length) { const f = zoned.some(x => Z[x] === 'first') && rest.some(x => rank[x] === 0) ? 1 : 0;
       rest.forEach(x => { rank[x] += f; }); const last = Math.max(...rest.map(x => rank[x])) + 1; zoned.forEach(x => { rank[x] = Z[x] === 'first' ? 0 : last; }); }
-    items.filter(x => lined.has(x)).forEach(x => (cols[rank[x]] ||= []).push(x));
+    linedItems.forEach(x => (cols[rank[x]] ||= []).push(x));
     if (zoned.length) cols.splice(0, cols.length, ...cols.filter(c => c && c.length)); // a column zones emptied: none
-    let anchor = null; const holds = []; if (o.anchor) { const taken = new Set(); items.filter(x => lined.has(x) && o.anchor.has(x)).forEach(x => { if (taken.has(rank[x])) return; taken.add(rank[x]); (anchor ||= Object.create(null))[x] = 0; });
+    let anchor = null; const holds = []; if (o.anchor) { const taken = new Set(); linedItems.forEach(x => { if (!o.anchor.has(x) || taken.has(rank[x])) return; taken.add(rank[x]); (anchor ||= Object.create(null))[x] = 0; });
       // a column between two main items with none of its own holds its place on the main row (the main line runs through it)
-      if (anchor) { const rs = [...taken], lo = Math.min(...rs), hi = Math.max(...rs); for (let k = lo + 1; k < hi; k++) if (!taken.has(k) && cols[k]) { const id = '\u0003' + k; holds.push(id); size[id] = { w: 1, h: 1, pos: {} }; anchor[id] = 0; cols[k].push(id); } } }
+      if (anchor) { const rs = [...taken], lo = Math.min(...rs), hi = Math.max(...rs); for (let k = lo + 1; k < hi; k++) if (!taken.has(k) && cols[k]) { const id = '\u0003' + k; holds.push(id); size[id] = { w: 1, h: 1 }; anchor[id] = 0; cols[k].push(id); } } }
     untangle(cols, fwd, hh, undefined, anchor || undefined);
-    if (holds.length) cols.forEach(c => { const k = c.findIndex(x => holds.includes(x)); if (k > 0) c.unshift(...c.splice(k, 1)); }); // a held column's branch items under the main row
+    const heldSet = new Set(holds);
+    if (holds.length) cols.forEach(c => { const k = c.findIndex(x => heldSet.has(x)); if (k > 0) c.unshift(...c.splice(k, 1)); }); // a held column's branch items under the main row
     const row = rowsFor(cols, fwd, hh, undefined, anchor || undefined);
-    if (holds.length) cols.forEach((c, k) => { cols[k] = c.filter(x => !holds.includes(x)); });
+    if (holds.length) cols.forEach((c, k) => { cols[k] = c.filter(x => !heldSet.has(x)); });
     if (anchor) { const low = Math.min(0, ...Object.values(row)); if (low < 0) Object.keys(row).forEach(x => { row[x] -= low; }); } // a branch above: the main row moves down
     let c0 = 0, h = 0; cols.forEach(list => { let r0 = 0, w = 0;
-      list.forEach(x => { r0 = Math.max(r0, row[x] ?? 0); Object.entries(size[x].pos).forEach(([id, [c, r]]) => { pos[id] = [c0 + c, r0 + r]; }); r0 += size[x].h; w = Math.max(w, size[x].w); });
+      list.forEach(x => { r0 = Math.max(r0, row[x] ?? 0); rel.set(x, [c0, r0]); placedInLined.add(x); r0 += size[x].h; w = Math.max(w, size[x].w); });
       c0 += w; h = Math.max(h, r0); });
     // an under item (o.under: id -> the items its dependency lines join it to) in a band under the lined columns, in the column of
     // the median of those placed here (the later of two middles), stacked when two share one
-    const near = x => (o.under && o.under[x] || []).filter(y => pos[y]).map(y => pos[y][0]).sort((a, b) => a - b);
-    const band = items.filter(x => !lined.has(x) && size[x].w === 1 && size[x].h === 1 && near(x).length), at = Object.create(null);
-    band.forEach(x => { const cs = near(x), k = cs[cs.length >> 1]; pos[x] = [k, h + (at[k] = (at[k] ?? -1) + 1)]; });
-    if (band.length) h += Math.max(...Object.values(at)) + 1;
-    const loose = items.filter(x => !lined.has(x) && !band.includes(x)), per = Math.max(2, c0);
+    const posIn = y => { if (y == null || !depth.has(y) || pic.open.has(y)) return null;
+      let cx = 0, cy = 0, cur = y, p = parentOf.get(cur);
+      while (cur != null && p !== g) { const r = rel.get(cur); if (!r) return null; cx += r[0]; cy += r[1]; cur = p; p = parentOf.get(cur); }
+      if (p !== g || !placedInLined.has(cur)) return null; const r = rel.get(cur); return [cx + r[0], cy + r[1]]; };
+    const near = x => (o.under && o.under[x] || []).map(posIn).filter(Boolean).map(p => p[0]).sort((a, b) => a - b);
+    const band = o.under ? items.filter(x => !lined.has(x) && size[x].w === 1 && size[x].h === 1 && near(x).length) : [], atCol = Object.create(null);
+    band.forEach(x => { const cs = near(x), k = cs[cs.length >> 1]; rel.set(x, [k, h + (atCol[k] = (atCol[k] ?? -1) + 1)]); });
+    if (band.length) h += Math.max(...Object.values(atCol)) + 1;
+    const bandSet = new Set(band), loose = items.filter(x => !lined.has(x) && !bandSet.has(x)), per = Math.max(2, c0);
     let c = 0, r = h, rh = 0; // packed by size in rows under the lined columns, a row as tall as its tallest
     loose.forEach(x => { if (c && c + size[x].w > per) { r += rh; c = 0; rh = 0; }
-      Object.entries(size[x].pos).forEach(([id, [a, b]]) => { pos[id] = [c + a, r + b]; }); c += size[x].w; rh = Math.max(rh, size[x].h); c0 = Math.max(c0, c); });
-    return { w: c0, h: r + rh, pos }; };
+      rel.set(x, [c, r]); c += size[x].w; rh = Math.max(rh, size[x].h); c0 = Math.max(c0, c); });
+    return { w: c0, h: r + rh }; };
   [...seq].reverse().forEach(g => done.set(g, block(g)));
-  const at = done.get(null).pos, P = Object.entries(CP_OBJ(pins) ? pins : {}).filter(([id, p]) => Object.hasOwn(at, id) && Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
+  const at = Object.create(null), abs = new Map([[null, [0, 0]]]);
+  for (const g of seq) { const [gx, gy] = abs.get(g);
+    for (const x of kidsOf.get(g) || []) { const [dx, dy] = rel.get(x), p = [gx + dx, gy + dy];
+      if (pic.open.has(x)) abs.set(x, p); else at[x] = p; } }
+  const P = Object.entries(CP_OBJ(pins) ? pins : {}).filter(([id, p]) => Object.hasOwn(at, id) && Array.isArray(p) && p.length === 2 && p.every(Number.isFinite));
   if (!P.length) return at;
   // the pins settled first (pinCells, src/layout/layered.js: audit 58): none on another pin, nor on or in a box it is not in,
   // nor growing its own box over what it does not hold; a card a pin would then cover moves down, and on to a clean slot
@@ -214,11 +282,13 @@ function cpGeo({ model, view, pos: pins, memo }) {
   // each port's side (§4.2): pinned, else facing its lines' far ends outside it; a port whose only lines run to its owner's
   // owner's ports takes their side, so a delegation runs straight in, and their order: the mean place of their far ends
   const shownPorts = pic.ids.flatMap(id => cpPortsOf(I.N.get(id)).filter(p => I.P.has(p.id) && I.P.get(p.id).owner === id).map((p, k) => ({ p, owner: id, rank: k })));
-  const ends = id => lines.flatMap(l => [[l, 'from', l.f, l.t], [l, 'to', l.t, l.f]].filter(([, , me]) => me.port === id));
-  const far = id => ends(id).filter(([l, w, me, o]) => l.inner !== w && !pic.chain(me.at).includes(o.at)).map(([, , , o]) => o.at);
+  const endsByPort = new Map(), addEnd = (pid, entry) => { if (!pid) return; let a = endsByPort.get(pid); if (!a) endsByPort.set(pid, a = []); a.push(entry); };
+  lines.forEach(l => { addEnd(l.f.port, [l, 'from', l.f, l.t]); addEnd(l.t.port, [l, 'to', l.t, l.f]); });
+  const ends = id => endsByPort.get(id) || [];
+  const far = id => ends(id).filter(([l, w, me, o]) => l.inner !== w && !I.holds(o.at, me.at)).map(([, , , o]) => o.at);
   const side = portSides(shownPorts.map(({ p, owner }) => ({ id: p.id, owner, pin: CP_OWN(CP_OWN(present, p.id), 'side'), far: far(p.id) })), pos2, down);
   const follow = Object.create(null); shownPorts.forEach(({ p }) => { if (CP_OWN(CP_OWN(present, p.id), 'side') != null || far(p.id).length) return;
-    const up = ends(p.id).find(([l, w, me, o]) => o.port && pic.chain(me.at).includes(o.at)); if (up) { side[p.id] = side[up[3].port]; follow[p.id] = up[3].port; } });
+    const up = ends(p.id).find(([l, w, me, o]) => o.port && I.holds(o.at, me.at)); if (up) { side[p.id] = side[up[3].port]; follow[p.id] = up[3].port; } });
   const lay = s => CP_SIDE[down ? CP_TURN[s] : s]; // a picture's side as layoutTyped takes it: laid out down, turned
   const k = id => Math.max(1, ...['out', 'in'].map(w => ends(id).filter(([l, wh]) => (l.inner === wh) === (w === 'in')).length)); // its busiest face
   const fit = portFit(shownPorts.map(({ p, owner }) => ({ id: p.id, owner, lines: k(p.id) })), side);
@@ -234,7 +304,7 @@ function cpGeo({ model, view, pos: pins, memo }) {
     const s = SHAPE[d.shape].size(d), f = CP_OWN(fit, id); return { ...d, w: Math.max(s.w, f ? f.w : 0), h: d.shape === 'ball' ? 16 : Math.max(s.h, f ? f.h : 0) }; });
   // a box whose ports have lines, or that holds one that does, takes 48 px of padding (§7)
   const lined = new Set(shownPorts.filter(({ p }) => ends(p.id).length).map(x => x.owner));
-  const pad = new Set(); lined.forEach(x => { if (pic.open.has(x)) for (const p of [x, ...pic.chain(x)]) { if (pad.has(p)) break; pad.add(p); } }); // marked up once: nesting to any depth
+  const pad = new Set(); lined.forEach(x => { if (pic.open.has(x)) for (let p = x, m = 0; p != null && m <= pic.boxes.length && !pad.has(p); m++, p = pic.owner(p)) pad.add(p); }); // marked up once: nesting to any depth
   const boxes = pic.boxes.map(b => ({ ...b, ...(pad.has(b.id) ? { pad: 48 } : {}) }));
   const ball = (l, w) => { const me = w === 'from' ? l.f : l.t, o = w === 'from' ? l.t : l.f; if (me.port || !cpBall(I, view, me.at)) return {};
     const a = P(me.at) || [0, 0], b = P(o.at) || [0, 0]; // a ball's line on its left or right by the rank ([col, row] holds it first either way) (§9.2); laid out down, a line from
@@ -243,7 +313,8 @@ function cpGeo({ model, view, pos: pins, memo }) {
   const end = (l, w) => { const me = w === 'from' ? l.f : l.t; if (!me.port) return ball(l, w); const s = side[me.port];
     return { [w + 'Port']: me.port, [w + 'Side']: lay(l.inner === w ? CP_OPP[s] : s) }; };
   const along = id => { const a = (side[id] === 'L' || side[id] === 'R') !== down ? 1 : 0, f = far(id).map(P).filter(Boolean); return f.length ? f.reduce((t, q) => t + q[a], 0) / f.length : 0; };
-  const rank = id => (follow[id] ? along(follow[id]) : (shownPorts.find(x => x.p.id === id) || {}).rank);
+  const portRank = new Map(shownPorts.map(x => [x.p.id, x.rank]));
+  const rank = id => (follow[id] ? along(follow[id]) : portRank.get(id));
   const edges = lines.map(l => { const label = cpLabel(l), r = [l.f.port, l.t.port].map(x => (x ? rank(x) : null));
     return { id: l.e.id, _id: l.e.id, type: l.e.type, from: l.f.at, to: l.t.at, ...end(l, 'from'), ...end(l, 'to'), ...(l.inner ? { inner: l.inner } : {}),
       ...(l.f.port || l.t.port ? { portRank: l.f.port && l.t.port ? r : r[l.f.port ? 0 : 1] } : {}), label: label || undefined, ...(label ? { cut: 280 } : {}),
@@ -285,7 +356,7 @@ function cpEndsOk(I, e, within) {
 function cpProblems(model, view) {
   const out = [...structProblems(model, view)], I = cpIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const shown = new Set(CP_ARR(view && view.nodeIds)), seen = id => !view || shown.has(I.comp(id)), listed = view && Array.isArray(view.edges) ? new Set(view.edges.map(x => (CP_OBJ(x) ? x.id : x))) : null;
-  const q = id => JSON.stringify(I.name(id)), within = (a, b) => I.chain(I.comp(a)).includes(I.comp(b));
+  const q = id => JSON.stringify(I.name(id)), within = (a, b) => I.holds(I.comp(b), I.comp(a));
   CP_ARR(model && model.nodes).forEach((n, i) => { if (!CP_OBJ(n) || drawnKind(CP_TYPE, n) !== 'uml.Component' || !seen(n.id) || n.parent == null || !I.N.has(n.parent)) return;
     // an element or owner of no type is drawn as a component (CP_BOX), so judged as one (audit 33); the kind in words, "an artifact" (audit 31: "a undefined", "a Artifact")
     const p = I.N.get(n.parent); if (!['uml.Component', 'uml.Package'].includes(drawnKind(CP_TYPE, p))) say('warning', 'component-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(CP_TYPE, p)}: a component's owner is a component or a package`); });
@@ -340,7 +411,7 @@ const cpPortPrint = m => `${m.label ?? ''}${CP_HAS(cpProps(m).valueType) ? ' : '
 function cpConnect(model, view, from, to, at, line) {
   if (!CP_OBJ(line)) return null;
   if (line.type === 'uml.CommentLink') return commentConnect(model, view, from, to, line); // from the comment (audit 45)
-  const I = cpIndex(model), within = (a, b) => I.chain(I.comp(a)).includes(I.comp(b)), t = line.type, port = id => I.P.has(id);
+  const I = cpIndex(model), within = (a, b) => I.holds(I.comp(b), I.comp(a)), t = line.type, port = id => I.P.has(id);
   // a realization, a component realization or a manifestation the rules call an error is refused, said in the rule's words; a
   // manifestation drawn from the component to its artifact is added from the artifact, as the deployment view's (audit 20)
   if (t === 'uml.InterfaceRealization' && (!['uml.Component', 'uml.Class'].includes(I.ty(from)) || port(to) || I.ty(to) !== 'uml.Interface'))
@@ -402,6 +473,17 @@ function cpRename(model, view, id, text) {
   return [['label', q.x.label, r.label], ['props.valueType', cpProps(q.x).valueType, String(text).includes(':') ? r.valueType : cpProps(q.x).valueType]]
     .filter(([, a, b]) => (a ?? undefined) !== b).map(([path, , value]) => ({ op: 'set', id, path, value }));
 }
+// Name field on a classifier's port: guard against member-names duplicates just like cpRename (F2)
+function cpField(model, view, id, path, value) {
+  if ((Array.isArray(path) ? path.join('.') : String(path)) === 'label') {
+    const I = cpIndex(model), q = I.P.get(id);
+    if (q) {
+      const label = typeof value === 'string' ? value.trim() : value;
+      return memberClash(cpClashOwner(I.N.get(q.owner)), q.x, { type: 'uml.Port', label, props: q.x.props });
+    }
+  }
+  return classNameField(model, view, id, path, value);
+}
 // B on an interface: a ball, or back to a rectangle (S11)
 function cpKey(model, view, ids, key) {
   if (key !== 'b' && key !== 'B') return null;
@@ -432,18 +514,22 @@ function cpOwners(model, x, view) {
   // nor one a connector of it would then break (cpBlocks, audit 76), nor one holding a classifier or package of its name (the
   // class view's clashes: classifier-names, package-names, audit 78)
   const B = cpBlocks(model, x.id), C = clashes(model, view, x.id);
-  return CP_ARR(model.nodes).filter(n => CP_OBJ(n) && kinds.includes(cpKindOf(n)) && n.id !== x.id && !I.chain(n.id).includes(x.id) && B(n.id) == null && !C(n.id)).map(n => ({ id: n.id, label: cpName(n) }));
+  return CP_ARR(model.nodes).filter(n => CP_OBJ(n) && kinds.includes(cpKindOf(n)) && n.id !== x.id && !I.holds(x.id, n.id) && B(n.id) == null && !C(n.id)).map(n => ({ id: n.id, label: cpName(n) }));
 }
 // what blocks a new owner for id (null: none): the first connector (the model's, or any view's own: the owner is the model's)
 // at id, what it holds or their ports, whose ends delegation-ends or assembly-ends accepts now and would not once id is in
 // parent: an assembly then joining a component and one inside it, a delegation no longer from a box to what it holds (audit 76)
 function cpBlocks(model, id) {
-  const I = cpIndex(model), mine = c => c === id || I.chain(c).includes(id), now = (a, b) => I.chain(I.comp(a)).includes(I.comp(b));
+  const I = cpIndex(model), mine = c => c === id || I.holds(id, c), now = (a, b) => I.holds(I.comp(b), I.comp(a));
   const L = modelLines(model).filter(e => CP_OBJ(e) && e.type === 'uml.Connector' && mine(I.comp(e.from)) !== mine(I.comp(e.to)) && cpEndsOk(I, e, now));
-  return parent => { const up = parent == null ? [] : [parent, ...I.chain(parent)]; if (up.includes(id)) return null; // inside itself: apply() refuses it
-    // a chain once moved: what it holds keeps its owners up to id, then parent's
-    const chain = c => (mine(c) ? [...(c === id ? [] : [...I.chain(c).slice(0, I.chain(c).indexOf(id)), id]), ...up] : I.chain(c));
-    return L.find(e => !cpEndsOk(I, e, (a, b) => chain(I.comp(a)).includes(I.comp(b)))) || null; };
+  return parent => {
+    if (parent === id || I.holds(id, parent)) return null; // inside itself: apply() refuses it
+    const inUp = b => parent != null && (b === parent || I.holds(b, parent));
+    return L.find(e => !cpEndsOk(I, e, (a, b) => {
+      const ca = I.comp(a), cb = I.comp(b);
+      return mine(ca) === mine(cb) ? I.holds(cb, ca) : mine(ca) && inUp(cb);
+    })) || null;
+  };
 }
 // owner: the Owner field's choice, and a drop into a box (src/typed/edit.js asks it where moveTo, for a port alone, gives
 // null), refused where a connector would break, in its rule's words (audit 76), or where the owner holds a classifier or package
@@ -479,7 +565,7 @@ const CP_TYPE = registerDiagramType('uml.component', {
   validate: cpProblems,
   rules: CP_RULES,
   describe: cpDescribe,
-  edits: { connect: cpConnect, moveTo: cpMoveTo, add: cpAdd, member: cpMember, key: cpKey, remove: cpRemove, rename: cpRename, field: classNameField, owner: cpOwner },
+  edits: { connect: cpConnect, moveTo: cpMoveTo, add: cpAdd, member: cpMember, key: cpKey, remove: cpRemove, rename: cpRename, field: cpField, owner: cpOwner },
   // the PDF's tables (§11): a component's ports, each with what it provides and requires; an interface's operations; what an artifact manifests
   word: (model, id) => { const x = cpWordIdx(model).N.get(id); return x ? ({ __proto__: null, 'uml.Component': 'Component', 'uml.Interface': 'Interface', 'uml.Artifact': 'Artifact', 'uml.Package': 'Package', 'uml.Comment': 'Comment' }[x.type] || (!x.type ? snKindName(x.type) : null)) : null; }, // no type (or ""): "Element", as its accessible name (audits 28, 29)
   // a connector's Lines row: its kind (delegation or assembly) and the ports it joins, as the picture and describe() give them (audit 18)
