@@ -951,3 +951,50 @@ test('audit 86 [11]: c4.deployment lifts person and robot portTop on a copy so h
     assert.deepEqual(dynOff, [], `${label}: SVG line ends sit on outlines`);
   }
 });
+
+test('audit 87 [13]: c4.dynamic excludes implied edges while collapsed c4.deployment includes implied relationships in autoPos', () => {
+  assert.equal(DYN.impliedEdges, undefined);
+  assert.equal(DYN.boxEdges, undefined);
+  assert.equal(typeof DEP.impliedEdges, 'function');
+
+  const dynModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+      { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', parent: 's', label: 'Web', props: { description: 'Web', technology: 'JS' } },
+    ],
+    edges: [{ id: 'r1', type: 'c4.Relationship', from: 'p', to: 'c1', label: 'uses' }],
+    views: [{ id: 'dyn', title: 'Dyn', diagram: 'c4.dynamic', direction: 'right', nodeIds: ['p', 's'], edges: [] }],
+  };
+  const dynGeoRes = layout(dynModel, 'dyn');
+  assert.equal(dynGeoRes.byId.p.col, 0);
+  assert.equal(dynGeoRes.byId.s.col, 0);
+  assert.equal(mapContext(dynModel).storyFlow('dyn').main, null);
+
+  const depModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'Edge', props: { technology: 'CDN' } },
+      { id: 'ci1', type: 'c4.ContainerInstance', parent: 'dn1', props: { container: 'c1' } },
+      { id: 'dn2', type: 'c4.DeploymentNode', label: 'App Tier', props: { technology: 'VM' } },
+      { id: 'ci2', type: 'c4.ContainerInstance', parent: 'dn2', props: { container: 'c2' } },
+      { id: 'dn3', type: 'c4.DeploymentNode', label: 'Data Tier', props: { technology: 'RDS' } },
+      { id: 'ci3', type: 'c4.ContainerInstance', parent: 'dn3', props: { container: 'c3' } },
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', parent: 'sys', label: 'Proxy', props: { description: 'Proxy', technology: 'Nginx' } },
+      { id: 'c2', type: 'c4.Container', parent: 'sys', label: 'API', props: { description: 'API', technology: 'Node' } },
+      { id: 'c3', type: 'c4.Container', parent: 'sys', label: 'DB', props: { description: 'DB', technology: 'PG' } },
+    ],
+    edges: [
+      { id: 're1', type: 'c4.Relationship', from: 'ci1', to: 'ci2', label: 'forwards' },
+      { id: 're2', type: 'c4.Relationship', from: 'ci2', to: 'ci3', label: 'queries' },
+    ],
+    views: [{ id: 'dep', title: 'Dep', diagram: 'c4.deployment', direction: 'right', nodeIds: ['dn1', 'dn2', 'dn3'] }],
+  };
+  const depGeoRes = layout(depModel, 'dep');
+  assert.equal(depGeoRes.byId.dn1.col, 0);
+  assert.equal(depGeoRes.byId.dn2.col, 1);
+  assert.equal(depGeoRes.byId.dn3.col, 2);
+  assert.deepEqual(depGeoRes.edges.map(e => e.id).sort(), ['dn1->dn2', 'dn2->dn3']);
+});

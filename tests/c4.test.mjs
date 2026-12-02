@@ -1016,3 +1016,113 @@ test('audit 85 [14]: prototype-key view.diagram or c4.dynamic subject type does 
   assert.deepEqual(c4Owners(mEdge, mEdge.nodes[2]).map(o => o.id), ['s1']);
   assert.match(diagramOf(mEdge.views[0]).edits.owner(mEdge, mEdge.views[0], 'c1', 's2').error, /An element is not listed with its owner/);
 });
+
+test('audit 87 [13]: C4 implied relationships participate in autoPos, rankFlip, flowing, typedMain, flowMarks, flowKeys, and boxEdges filtering', () => {
+  const mkBase = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'shopper', type: 'c4.Person', label: 'Shopper', props: { description: 'Buyer' } },
+      { id: 'web', type: 'c4.SoftwareSystem', label: 'Web', props: { description: 'Web app' } },
+      { id: 'web_fe', type: 'c4.Container', parent: 'web', label: 'Frontend', props: { description: 'UI', technology: 'React' } },
+      { id: 'orders', type: 'c4.SoftwareSystem', label: 'Orders', props: { description: 'Order system' } },
+      { id: 'orders_api', type: 'c4.Container', parent: 'orders', label: 'Order API', props: { description: 'API', technology: 'Node' } },
+      { id: 'billing', type: 'c4.SoftwareSystem', label: 'Billing', props: { description: 'Ledger' } },
+      { id: 'billing_db', type: 'c4.Container', parent: 'billing', label: 'Billing DB', props: { description: 'Ledger', technology: 'PG' } },
+      { id: 'audit', type: 'c4.SoftwareSystem', label: 'Audit', props: { description: 'Audit sink' } },
+      { id: 'audit_log', type: 'c4.Container', parent: 'audit', label: 'Audit Log', props: { description: 'Log', technology: 'S3' } },
+    ],
+    edges: [
+      { id: 'r1', type: 'c4.Relationship', from: 'shopper', to: 'web_fe', label: 'Visits' },
+      { id: 'r2', type: 'c4.Relationship', from: 'web_fe', to: 'orders_api', label: 'Calls' },
+      { id: 'r3', type: 'c4.Relationship', from: 'orders_api', to: 'billing_db', label: 'Charges' },
+      { id: 'r4', type: 'c4.Relationship', from: 'orders_api', to: 'audit_log', label: 'Logs', flow: 'dep' },
+    ],
+    views: [
+      { id: 'land', title: 'Landscape', diagram: 'c4.landscape', direction: 'right', nodeIds: ['shopper', 'web', 'orders', 'billing', 'audit'] },
+      { id: 'ctx', title: 'Context', diagram: 'c4.context', subject: 'web', direction: 'down', nodeIds: ['shopper', 'web', 'orders', 'billing', 'audit'] },
+      { id: 'landFlow', title: 'Landscape flow', diagram: 'c4.landscape', direction: 'right', arrange: 'flow', nodeIds: ['shopper', 'web', 'orders', 'billing', 'audit'] },
+    ],
+  });
+
+  const m = mkBase();
+  const gl = layout(m, 'land');
+  assert.ok(gl.byId.shopper.col < gl.byId.web.col && gl.byId.web.col < gl.byId.orders.col && gl.byId.orders.col < gl.byId.billing.col,
+    `landscape right ranks implied chain left-to-right: ${JSON.stringify(gl.nodes.map(n => [n.id, n.col, n.row]))}`);
+
+  const gc = layout(m, 'ctx');
+  assert.ok(gc.byId.shopper.col < gc.byId.web.col && gc.byId.web.col < gc.byId.orders.col && gc.byId.orders.col < gc.byId.billing.col && gc.byId.shopper.y < gc.byId.web.y && gc.byId.web.y < gc.byId.orders.y && gc.byId.orders.y < gc.byId.billing.y,
+    `context down ranks implied chain top-to-bottom: ${JSON.stringify(gc.nodes.map(n => [n.id, n.col, n.row, n.y]))}`);
+
+  const gf = layout(m, 'landFlow');
+  assert.deepEqual(gf.edges.filter(e => e.mainLine).map(e => e.id).sort(), ['orders->billing', 'shopper->web', 'web->orders']);
+  assert.deepEqual(gf.edges.filter(e => e.dep).map(e => e.id), ['orders->audit']);
+  const mainRows = ['shopper', 'web', 'orders', 'billing'].map(id => gf.byId[id].row);
+  assert.ok(mainRows.every(r => r === mainRows[0]), `arranged main implied chain holds one row: ${JSON.stringify(mainRows)}`);
+  assert.ok(gf.byId.audit.row > gf.byId.orders.row && gf.byId.audit.col <= gf.byId.orders.col,
+    `dep implied edge leaves audit under flow instead of advancing col: ${JSON.stringify([gf.byId.orders, gf.byId.audit])}`);
+
+  const ctx = mapContext(m);
+  const sf = ctx.storyFlow('land');
+  assert.deepEqual(sf.main.cards, ['shopper', 'web', 'orders', 'billing']);
+  assert.deepEqual(sf.main.lineIds, ['shopper->web', 'web->orders', 'orders->billing']);
+
+  // flowKeys reflects implied edges on child relationships (including with view.nodes)
+  const mVn = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'A', props: { description: 'A' } },
+      { id: 'c1', type: 'c4.Container', parent: 's1', label: 'C1', props: { description: 'C1', technology: 'Go' } },
+      { id: 'c2', type: 'c4.Container', parent: 's2', label: 'C2', props: { description: 'C2', technology: 'Go' } },
+    ],
+    edges: [{ id: 'e1', type: 'c4.Relationship', from: 'c1', to: 'c2', label: 'calls' }],
+    views: [{
+      id: 'v', title: 'Ctx', diagram: 'c4.landscape', direction: 'right', nodeIds: ['s1', 's2'],
+      nodes: [{ id: 's2', type: 'c4.SoftwareSystem', label: 'B', props: { description: 'B' } }],
+    }],
+  };
+  assert.equal(mapContext(mVn).flowKeys('v', 's1'), 's1\u0000s2');
+  const mVnEmpty = { ...mVn, edges: [] };
+  assert.equal(mapContext(mVnEmpty).flowKeys('v', 's1'), '');
+
+  // rankFlip applies to implied edges ending on external c4.Person
+  const mFlip = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'c4.Person', label: 'Buyer', external: true, props: { description: 'Buyer' } },
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'Portal', props: { description: 'Portal' } },
+      { id: 'c1', type: 'c4.Container', parent: 's1', label: 'Web', props: { description: 'Web', technology: 'JS' } },
+      { id: 's2', type: 'c4.SoftwareSystem', label: 'API', props: { description: 'API' } },
+    ],
+    edges: [
+      { id: 're1', type: 'c4.Relationship', from: 'c1', to: 'p', label: 'notifies' },
+      { id: 're2', type: 'c4.Relationship', from: 's1', to: 's2', label: 'calls' },
+    ],
+    views: [{ id: 'v', title: 'Ctx', diagram: 'c4.context', subject: 's1', direction: 'right', nodeIds: ['p', 's1', 's2'] }],
+  };
+  const gFlip = layout(mFlip, 'v');
+  assert.ok(gFlip.byId.p.col < gFlip.byId.s1.col && gFlip.byId.s1.col < gFlip.byId.s2.col,
+    `rankFlip lifts implied edge into external person: ${JSON.stringify(gFlip.nodes.map(n => [n.id, n.col]))}`);
+
+  // boxEdges: false excludes explicit edges terminating on open container boxes from storyFlow / mainLine
+  const mBox = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'u', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys', props: { description: 'Sys' } },
+      { id: 'ca', type: 'c4.Container', parent: 'sys', label: 'A', props: { description: 'A', technology: 'Go' } },
+      { id: 'cb', type: 'c4.Container', parent: 'sys', label: 'B', props: { description: 'B', technology: 'Go' } },
+      { id: 'ext', type: 'c4.SoftwareSystem', label: 'Ext', external: true, props: { description: 'Ext' } },
+      { id: 'ex1', type: 'c4.Container', parent: 'ext', label: 'X', props: { description: 'X', technology: 'Go' } },
+    ],
+    edges: [
+      { id: 'e_box', type: 'c4.Relationship', from: 'u', to: 'sys', label: 'to open box' },
+      { id: 'e_ca', type: 'c4.Relationship', from: 'u', to: 'ca', label: 'visits' },
+      { id: 'e_cb', type: 'c4.Relationship', from: 'ca', to: 'cb', label: 'calls' },
+      { id: 'e_ext', type: 'c4.Relationship', from: 'cb', to: 'ex1', label: 'sends' },
+    ],
+    views: [{ id: 'v', title: 'Cont', diagram: 'c4.container', subject: 'sys', arrange: 'flow', direction: 'right', nodeIds: ['u', 'sys', 'ca', 'cb', 'ext'] }],
+  };
+  assert.deepEqual(mapContext(mBox).storyFlow('v').main.cards, ['u', 'ca', 'cb', 'ext']);
+  assert.deepEqual(mapContext(mBox).storyFlow('v').main.lineIds, ['e_ca', 'e_cb', 'cb->ext']);
+  assert.deepEqual(layout(mBox, 'v').edges.filter(e => e.mainLine).map(e => e.id).sort(), ['cb->ext', 'e_ca', 'e_cb']);
+});
