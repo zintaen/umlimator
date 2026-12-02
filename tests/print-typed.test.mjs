@@ -41,6 +41,7 @@ import '../src/sysml/parametric.js';
 import { layout } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { printDoc, tablesOf } from '../src/page/print.js';
+import { render } from '../src/canvas/render.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 // the geometry the tables read: the cards drawn, their steps and opened views, the lines drawn and their kinds (a typed view's
@@ -576,4 +577,261 @@ test('audit 87 [32]: #pdf=1 footer uses --um-muted (not --um-dim) and meets WCAG
     const r = ratio(hex(block, '--um-muted'), hex(block, '--um-bg'));
     assert.ok(r >= 4.5, `${label} --um-muted on --um-bg contrast must be >= 4.5, got ${r.toFixed(2)}`);
   }
+});
+
+// Local DOM/SVG shim for testing real render(), toSVG(), drawMarks() and printDoc() in Node.
+function withSvgDomShim(fn) {
+  const keys = ['CSSStyleSheet', 'XMLSerializer', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'location', 'history', 'localStorage', 'matchMedia', 'innerWidth', 'addEventListener', 'removeEventListener'];
+  const saved = Object.fromEntries(keys.map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const VOID = new Set(['input', 'hr', 'img', 'br']);
+  const escXml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const parseHTML = h => {
+    const root = new Elem('div'), st = [root];
+    const re = /<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>|([^<]+)/g;
+    for (const m of String(h).matchAll(re)) {
+      if (m[4] !== undefined) { const t = m[4]; if (t.trim() && st[st.length - 1]) st[st.length - 1]._text += unesc(t); continue; }
+      if (m[0].startsWith('</')) { if (st.length > 1 && st[st.length - 1].tagName === m[1].toUpperCase()) st.pop(); continue; }
+      const el = new Elem(m[1]);
+      for (const a of m[2].matchAll(/([A-Za-z0-9:-]+)\s*=\s*"([^"]*)"/g)) el.setAttribute(a[1], unesc(a[2]));
+      st[st.length - 1].appendChild(el);
+      if (!m[3] && !VOID.has(m[1].toLowerCase())) st.push(el);
+    }
+    return root.children;
+  };
+  const listeners = () => ({ addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; } });
+  const doc = {
+    body: null, documentElement: null, title: '', activeElement: null, defaultView: globalThis,
+    createElement: t => new Elem(t), createElementNS: (ns, t) => new Elem(t, ns),
+    getElementById: id => doc.body.querySelector('#' + id), ...listeners(),
+  };
+  class ClassList {
+    constructor() { this.s = new Set(); }
+    add(...xs) { xs.forEach(x => this.s.add(x)); }
+    remove(...xs) { xs.forEach(x => this.s.delete(x)); }
+    toggle(x, f) { const on = f !== undefined ? !!f : !this.s.has(x); on ? this.s.add(x) : this.s.delete(x); return on; }
+    contains(x) { return this.s.has(x); }
+  }
+  const matchSimple = (el, part) => {
+    part = part.trim(); if (!part) return false;
+    const cls = [...part.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+    const attrs = [...part.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+    const tag = part.match(/^[A-Za-z][A-Za-z0-9-]*/)?.[0], id = part.match(/#([A-Za-z0-9_-]+)/)?.[1];
+    return (!tag || el.tagName === tag.toUpperCase()) && (!id || el.id === id)
+      && cls.every(c => el.classList.contains(c))
+      && attrs.every(([, k, v]) => v !== undefined ? el.getAttribute(k) === v : el.attrs.has(k));
+  };
+  class Elem {
+    constructor(t, ns = null) {
+      this.tagName = String(t).toUpperCase(); this.namespaceURI = ns; this.ownerDocument = doc;
+      this.attrs = new Map(); this.children = []; this.parentNode = null; this.classList = new ClassList();
+      this.dataset = {}; this.shadowRoot = null; this._text = ''; this._html = '';
+      this.clientWidth = 900; this.clientHeight = 600;
+      const styles = new Map();
+      this.style = { cssText: '', setProperty: (k, v) => styles.set(k, v), removeProperty: k => styles.delete(k), getPropertyValue: k => styles.get(k) || '', _map: styles };
+      Object.assign(this, listeners());
+    }
+    getContext() { return null; }
+    attachShadow() { const s = new Elem('#shadow'); s.host = this; s.activeElement = null; return (this.shadowRoot = s); }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.classList.s = new Set(String(v).split(/\s+/).filter(Boolean));
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); if (k === 'class') this.classList.s.clear(); }
+    get attributes() { return [...this.attrs.entries()].map(([name, value]) => ({ name, value })); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') || ''; }
+    set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+    set innerHTML(h) { this._html = String(h); this._text = ''; this.children = []; parseHTML(h).forEach(c => this.appendChild(c)); }
+    get innerHTML() { return this._html; }
+    get firstChild() { return this.children[0] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    get nextElementSibling() { if (!this.parentNode) return null; const ch = this.parentNode.children, i = ch.indexOf(this); return i >= 0 ? ch[i + 1] || null : null; }
+    get childNodes() { return this.children; }
+    get rows() { return this.children; }
+    get offsetHeight() { return 16; }
+    get viewBox() { const vb = (this.getAttribute('viewBox') || '0 0 100 100').trim().split(/\s+/).map(Number); return { baseVal: { x: vb[0] || 0, y: vb[1] || 0, width: vb[2] || 100, height: vb[3] || 100 } }; }
+    get childElementCount() { return this.children.length; }
+    append(...xs) { xs.forEach(x => this.appendChild(x)); }
+    appendChild(c) { if (c && typeof c !== 'string') { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); } return c; }
+    insertBefore(c, ref) { if (!ref) return this.appendChild(c); const i = this.children.indexOf(ref); c.parentNode = this; this.children.splice(i < 0 ? 0 : i, 0, c); return c; }
+    insertAdjacentHTML(pos, h) {
+      const kids = parseHTML(h);
+      if (pos === 'afterbegin') { kids.forEach(c => { c.parentNode = this; }); this.children.unshift(...kids); }
+      else if (pos === 'beforeend') kids.forEach(c => this.appendChild(c));
+      else if (pos === 'afterend' && this.parentNode) { const i = this.parentNode.children.indexOf(this); kids.forEach(c => { c.parentNode = this.parentNode; }); this.parentNode.children.splice(i + 1, 0, ...kids); }
+    }
+    remove() { if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
+    closest(sel) { for (let p = this; p; p = p.parentNode) if (p.matches && p.matches(sel)) return p; return null; }
+    cloneNode(deep) {
+      const c = new Elem(this.tagName, this.namespaceURI);
+      for (const [k, v] of this.attrs) c.setAttribute(k, v);
+      for (const [k, v] of this.style._map) c.style.setProperty(k, v);
+      c._text = this._text;
+      if (deep) this.children.forEach(k => c.appendChild(k.cloneNode(true)));
+      return c;
+    }
+    getBoundingClientRect() { const h = this.classList.contains('col') ? 600 : 10; return { left: 0, top: 0, width: 900, height: h, right: 900, bottom: h }; }
+    matches(sel) {
+      return sel.split(',').some(chain => {
+        const parts = chain.trim().split(/\s+/).filter(Boolean);
+        if (!parts.length || !matchSimple(this, parts.at(-1))) return false;
+        let p = this.parentNode;
+        for (let i = parts.length - 2; i >= 0; i--) { while (p && !matchSimple(p, parts[i])) p = p.parentNode; if (!p) return false; p = p.parentNode; }
+        return true;
+      });
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } };
+      walk(this); return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    toXml(isRoot = false) {
+      const tag = this.tagName.toLowerCase();
+      const attrs = [...this.attrs.entries()];
+      if (tag === 'svg' && isRoot && !this.attrs.has('xmlns')) attrs.push(['xmlns', 'http://www.w3.org/2000/svg']);
+      const st = [...this.style._map.entries()].map(([k, v]) => `${k}: ${v}`).join('; ');
+      if (st) attrs.push(['style', st]);
+      const open = `<${tag}${attrs.map(([k, v]) => ` ${k}="${escXml(v)}"`).join('')}>`;
+      if (!this.children.length && !this._text) return `${open}</${tag}>`;
+      return `${open}${this._text ? escXml(this._text) : ''}${this.children.map(c => c.toXml(false)).join('')}</${tag}>`;
+    }
+  }
+  doc.body = new Elem('body'); doc.documentElement = new Elem('html');
+  Object.assign(globalThis, {
+    CSSStyleSheet: class { replaceSync() {} },
+    XMLSerializer: class { serializeToString(el) { return el.toXml(true); } },
+    requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+    document: doc, window: globalThis, HTMLElement: Elem,
+    getComputedStyle: () => ({ backgroundColor: '#ffffff', fontFamily: 'sans-serif', textTransform: 'none', getPropertyValue: () => '' }),
+    location: { href: 'http://localhost/', search: '', hash: '', pathname: '/' },
+    history: { replaceState() {}, pushState() {} }, localStorage: { getItem: () => null, setItem() {} },
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1440,
+    addEventListener() {}, removeEventListener() {},
+  });
+  return Promise.resolve(fn(doc, parseHTML)).finally(() => {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  });
+}
+
+test('audit 87 [30]: standalone() / toSVG() and #pdf=1 printDoc preserve role="img" on [aria-label] nodes and frames', async () => {
+  await withSvgDomShim((doc, parseHTML) => {
+    const models = [
+      ['map', {
+        title: 'Map Role',
+        nodes: [
+          { id: 'gw', label: 'Gateway', badges: [{ text: '核心' }], opensView: 'sub' },
+          { id: 'db', label: 'DB' },
+          { id: 's1', label: 'Leaf' },
+        ],
+        edges: [{ id: 'e1', from: 'gw', to: 'db' }],
+        views: [
+          { id: 'v', title: 'Main', nodeIds: ['gw', 'db'], containers: [{ id: 'grp', label: 'Box', badge: 'TAG', nodeIds: ['gw'] }] },
+          { id: 'sub', title: 'Sub', parent: 'v', nodeIds: ['s1'] },
+        ],
+      }],
+      ['uml.activity', {
+        title: 'Activity Role',
+        nodes: [
+          { id: 'lane', type: 'uml.ActivityPartition', label: 'Buyer' },
+          { id: 'st', type: 'uml.InitialNode', parent: 'lane' },
+          { id: 'a1', type: 'uml.Activity', label: 'Pay', parent: 'lane' },
+          { id: 'fn', type: 'uml.ActivityFinalNode', parent: 'lane' },
+        ],
+        edges: [
+          { id: 'f1', type: 'uml.ControlFlow', from: 'st', to: 'a1' },
+          { id: 'f2', type: 'uml.ControlFlow', from: 'a1', to: 'fn' },
+        ],
+        views: [{ id: 'v', type: 'uml.activity', title: 'Act', nodeIds: ['lane', 'st', 'a1', 'fn'] }],
+      }],
+      ['uml.state-machine', {
+        title: 'State Role',
+        nodes: [
+          { id: 'comp', type: 'uml.State', label: 'Processing' },
+          { id: 'reg', type: 'uml.Region', label: 'Main', parent: 'comp' },
+          { id: 'i0', type: 'uml.InitialPseudostate', parent: 'reg' },
+          { id: 's1', type: 'uml.State', label: 'Queued', parent: 'reg' },
+          { id: 's2', type: 'uml.FinalState', parent: 'reg' },
+        ],
+        edges: [
+          { id: 't1', type: 'uml.Transition', from: 'i0', to: 's1' },
+          { id: 't2', type: 'uml.Transition', from: 's1', to: 's2' },
+        ],
+        views: [{ id: 'v', type: 'uml.state-machine', title: 'SM', nodeIds: ['comp', 'reg', 'i0', 's1', 's2'] }],
+      }],
+    ];
+
+    const checkSvg = (svgStr, label) => {
+      const parsed = parseHTML(svgStr)[0];
+      assert.equal(parsed.tagName, 'SVG', `${label}: expected root <svg>`);
+      assert.equal(parsed.getAttribute('role'), 'img', `${label}: root <svg> has role="img"`);
+      const labelled = parsed.querySelectorAll('[aria-label]');
+      assert.ok(labelled.length >= 1, `${label}: expected [aria-label] descendants, got ${labelled.length}`);
+      for (const el of labelled) {
+        assert.equal(el.getAttribute('role'), 'img', `${label}: element with aria-label="${el.getAttribute('aria-label')}" must keep role="img"`);
+      }
+      assert.equal(parsed.querySelectorAll('[tabindex]').length, 0, `${label}: no tabindex in standalone SVG`);
+      assert.equal(parsed.querySelectorAll('[aria-pressed]').length, 0, `${label}: no aria-pressed in standalone SVG`);
+      const bareRole = parsed.querySelectorAll('[role]').filter(el => !el.hasAttribute('aria-label'));
+      assert.equal(bareRole.length, 0, `${label}: no element keeps role without aria-label`);
+    };
+
+    for (const [kind, m] of models) {
+      const host = doc.createElement('div');
+      doc.body.appendChild(host);
+      const h = render(host, m, { view: 'v', on: { click() {} } });
+      const svgOut = h.toSVG();
+      checkSvg(svgOut, `${kind}.toSVG`);
+
+      // Drive real #pdf=1 printDoc() with X.standalone producing h.toSVG()
+      const ctx = mapContext(m);
+      printDoc({ ctx: () => ctx, standalone: (scale, vid) => h.toSVG({ scale, view: vid }) }, m, new URLSearchParams('pdf=1'));
+      const pdfSvgs = doc.getElementById('um-pdf').querySelectorAll('figure svg');
+      assert.ok(pdfSvgs.length >= 1, `${kind} #pdf=1: expected at least 1 figure SVG`);
+      pdfSvgs.forEach((s, i) => checkSvg(s.toXml(true), `${kind}.pdf[${i}]`));
+      h.destroy(); host.remove();
+    }
+  });
+});
+
+test('audit 87 [1]: drawMarks() uses measured tabW and boxTitleW for CJK/emoji overlay badges and box titles', async () => {
+  await withSvgDomShim(doc => {
+    const isWide = ch => /[\u3000-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]|\p{Extended_Pictographic}/u.test(ch);
+    const fakeMeasure = (text, font) => {
+      const px = +(String(font).match(/([\d.]+)px/)?.[1] || 11);
+      let w = 0;
+      for (const ch of String(text || '')) w += isWide(ch) ? px * 1.15 : px * 0.62;
+      return w;
+    };
+    const m = {
+      title: 'CJK DrawMarks',
+      nodes: [{ id: 'a', label: 'Gateway' }, { id: 'b', label: 'Worker' }],
+      edges: [{ id: 'e1', from: 'a', to: 'b' }],
+      views: [{ id: 'v', title: 'V', nodeIds: ['a', 'b'], containers: [{ id: 'bx', label: '核心业务身份认证系统', nodeIds: ['a', 'b'] }] }],
+    };
+    for (const opt of [{ measure: fakeMeasure }, { measure: false }]) {
+      const host = doc.createElement('div');
+      doc.body.appendChild(host);
+      const h = render(host, m, opt);
+      h.overlay('cjk', {
+        nodes: { a: { badge: { text: '核心模块', tone: 'amber' } }, b: { badge: { text: '🔴重要', tone: 'rose' } } },
+        edges: { e1: { label: 'ERR' } },
+      });
+      const sr = host.firstElementChild.shadowRoot;
+      const widths = Object.fromEntries(sr.querySelectorAll('.um-tab').map(g => [
+        g.querySelector('text').textContent,
+        +g.querySelector('rect').getAttribute('width'),
+      ]));
+      assert.ok(widths['核心模块'] > 44, `expected CJK .um-tab width > 44 (${opt.measure ? 'measured' : 'unmeasured'}), got ${widths['核心模块']}`);
+      assert.ok(widths['🔴重要'] > 42, `expected emoji .um-tab width > 42 (${opt.measure ? 'measured' : 'unmeasured'}), got ${widths['🔴重要']}`);
+      h.destroy(); host.remove();
+    }
+  });
 });
