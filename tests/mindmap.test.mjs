@@ -9,6 +9,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -56,7 +58,7 @@ test('the definition: the palette\'s Topic, no lines, a layout of its own with n
   assert.deepEqual(D.elements, [{ type: T, label: 'Topic' }]);
   assert.deepEqual(D.lines, []);
   assert.deepEqual([typeof D.layout.run, D.layout.pins, typeof D.draw, typeof D.describe, typeof D.rows, D.word(null, 'x')], ['function', false, 'function', 'function', 'function', 'Topic']);
-  assert.deepEqual(Object.keys(D.edits), ['connect', 'moveTo', 'add', 'remove', 'rename', 'field']); // field: the Name field, pinned as F2 (audit 44)
+  assert.deepEqual(Object.keys(D.edits), ['connect', 'moveTo', 'add', 'remove', 'rename', 'field', 'owner']); // field: the Name field, pinned as F2 (audit 44); owner: Owner & move_to_box (audit 86)
   assert.deepEqual(Object.keys(D.rules), ['mindmap-root', 'topic-parent', 'side-first', 'mindmap-depth', 'mindmap-kinds']);
 });
 
@@ -708,4 +710,222 @@ test('audit 84 #21: mindmap tablesOf() and MM_TYPE.rows() scale near-linearly wi
   const tsMut = tablesOf(ctxMut, vMut, g1);
   assert.equal(tsMut[0].rows.length, 7);
   assert.ok(tsMut[0].rows[6].includes('Under Topic 1'));
+});
+
+test('audit 86 [12]: MM_TYPE.edits.owner and mmOwner keep first-level sides pinned, clear non-first-level sides, and guard root, topic-parent, cycle, and view-own invariants', async () => {
+  const { mmOwner } = await import('../src/mindmap/mindmap.js');
+  assert.equal(typeof mmOwner, 'function');
+  assert.equal(typeof MM_TYPE.edits.owner, 'function');
+
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => {
+    const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.status, 0, r.stderr || r.error?.message);
+    return JSON.parse(r.stdout);
+  };
+  const sides = (m, vid = 'v') => Object.fromEntries(layout(m, vid).nodes.filter(n => n.depth === 1).map(n => [n.id, n.side]));
+  const topic = (id, label, parent) => ({ id, type: T, label, ...(parent ? { parent } : {}) });
+
+  // 1) Stored present.<id>.side: moving a first-level branch under another topic clears its side (no side-first warning)
+  const pinnedModel = {
+    schemaVersion: 2,
+    nodes: [
+      topic('opening', 'Opening the bookshop'),
+      topic('catalogue', 'Catalogue', 'opening'),
+      topic('first-titles', 'Choose the first 500 titles', 'catalogue'),
+      topic('website', 'Website', 'opening'),
+      topic('checkout', 'Checkout', 'website'),
+      topic('launch', 'Launch', 'opening'),
+      topic('newsletter', 'Newsletter', 'launch'),
+      topic('warehouse', 'Warehouse', 'opening'),
+      topic('legal', 'Legal and money', 'opening'),
+      topic('hosting', 'Hosting', 'opening'),
+    ],
+    edges: [],
+    views: [{
+      id: 'v', diagram: 'mindmap',
+      nodeIds: ['opening', 'catalogue', 'first-titles', 'website', 'checkout', 'launch', 'newsletter', 'warehouse', 'legal', 'hosting'],
+      present: {
+        catalogue: { side: 'right' }, website: { side: 'right' }, launch: { side: 'right' },
+        warehouse: { side: 'left' }, legal: { side: 'left' }, hosting: { side: 'left' },
+      },
+    }],
+  };
+  const beforePinned = sides(pinnedModel);
+  const c1 = MM_TYPE.edits.owner(pinnedModel, pinnedModel.views[0], 'catalogue', 'launch');
+  const m1 = run(pinnedModel, c1);
+  assert.equal(node(m1, 'catalogue').parent, 'launch');
+  assert.equal(V(m1).present.catalogue?.side, undefined);
+  assert.deepEqual(validate(m1), []);
+  for (const [k, s] of Object.entries(beforePinned)) if (k !== 'catalogue') assert.equal(sides(m1)[k], s, k);
+
+  // Also via umlimator_edit.mjs move_to_box
+  const e1 = runEdit(pinnedModel, [{ tool: 'move_to_box', view: 'v', id: 'catalogue', box: 'launch' }]);
+  assert.equal(e1.error, undefined, e1.error);
+  assert.deepEqual(e1.problems, []);
+  assert.equal(e1.model.views[0].present.catalogue?.side, undefined);
+
+  // 2) Mermaid-style (no present) and partial-present: remaining unpinned first-level topics are pinned so none flips
+  for (const partial of [false, true]) {
+    const u = structuredClone(pinnedModel);
+    if (!partial) delete V(u).present;
+    else V(u).present = { catalogue: { side: 'right' }, website: { side: 'right' } };
+    const beforeU = sides(u);
+    const moved = run(u, mmOwner(u, V(u), 'catalogue', 'launch'));
+    assert.deepEqual(validate(moved), []);
+    for (const [k, s] of Object.entries(beforeU)) if (k !== 'catalogue') assert.equal(sides(moved)[k], s, `partial=${partial} ${k}`);
+
+    // Promoting depth-2 checkout under root opening pins unpinned branches too
+    const promoted = run(u, MM_TYPE.edits.owner(u, V(u), 'checkout', 'opening'));
+    assert.deepEqual(validate(promoted), []);
+    for (const [k, s] of Object.entries(beforeU)) assert.equal(sides(promoted)[k], s, `promote partial=${partial} ${k}`);
+  }
+
+  // 3) parent: null refuses creating a second root (both shown root and hidden root), while clearing broken topic-parent or cycle works
+  const rDetached = MM_TYPE.edits.owner(pinnedModel, pinnedModel.views[0], 'catalogue', null);
+  assert.match(rDetached.error, /mindmap-root/);
+  const eDetached = runEdit(pinnedModel, [{ tool: 'move_to_box', view: 'v', id: 'catalogue', box: null }]);
+  assert.match(eDetached.error, /^move_to_box: mindmap-root:/);
+
+  const hiddenRoot = structuredClone(pinnedModel);
+  V(hiddenRoot).nodeIds = V(hiddenRoot).nodeIds.filter(id => id !== 'opening');
+  assert.match(mmOwner(hiddenRoot, V(hiddenRoot), 'catalogue', null).error, /mindmap-root/);
+
+  const strayModel = {
+    schemaVersion: 2,
+    nodes: [topic('r', 'Root'), topic('a', 'A', 'r'), { id: 'note', type: 'uml.Comment', label: 'Note' }, topic('stray', 'Stray', 'note')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 'a', 'stray'] }],
+  };
+  const strayCleared = apply(strayModel, MM_TYPE.edits.owner(strayModel, V(strayModel), 'stray', null) ?? [{ op: 'reparent', id: 'stray', parent: null }]);
+  assert.equal(node(strayCleared, 'stray').parent, undefined);
+  assert.deepEqual(errors(strayCleared), []);
+
+  const cycleModel = {
+    schemaVersion: 2,
+    nodes: [topic('a', 'A', 'b'), topic('b', 'B', 'a')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['a', 'b'], present: { b: { side: 'left' } } }],
+  };
+  const cycleBroken = apply(cycleModel, mmOwner(cycleModel, V(cycleModel), 'a', null) ?? [{ op: 'reparent', id: 'a', parent: null }]);
+  assert.deepEqual([node(cycleBroken, 'a').parent, node(cycleBroken, 'b').parent], [undefined, 'a']);
+  assert.deepEqual(validate(cycleBroken), []);
+
+  // 4) Merging a second root under the first root or a deeper topic clears its children's sides without pinning them
+  const twoRoots = {
+    schemaVersion: 2,
+    nodes: [topic('r', 'Root'), topic('a', 'A', 'r'), topic('r2', 'Second'), topic('b', 'B', 'r2'), topic('c', 'C', 'r2')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 'a', 'r2', 'b', 'c'], present: { b: { side: 'left' } } }],
+  };
+  const mergedUnderA = run(twoRoots, mmOwner(twoRoots, V(twoRoots), 'r2', 'a'));
+  assert.deepEqual(validate(mergedUnderA), []);
+  assert.equal(V(mergedUnderA).present.b?.side, undefined);
+  assert.equal(sides(mergedUnderA).a, 'right');
+
+  // 5) Guards: non-topic parent, non-topic node, self/descendant cycle, view-own owner for model topic, and no-op
+  assert.match(mmOwner(strayModel, V(strayModel), 'a', 'note').error, /topic-parent/);
+  assert.match(mmOwner(strayModel, V(strayModel), 'note', 'r').error, /mindmap-kinds/);
+  assert.match(mmOwner(pinnedModel, V(pinnedModel), 'catalogue', 'catalogue').error, /under itself/);
+  assert.match(mmOwner(pinnedModel, V(pinnedModel), 'catalogue', 'first-titles').error, /own subtopics/);
+  assert.deepEqual(mmOwner(pinnedModel, V(pinnedModel), 'catalogue', 'opening'), []);
+
+  const ownModel = {
+    schemaVersion: 2,
+    nodes: [topic('r', 'Root'), topic('a', 'A', 'r')],
+    edges: [],
+    views: [{
+      id: 'v', diagram: 'mindmap', nodeIds: ['r', 'a', 'o1', 'o2'],
+      nodes: [topic('o1', 'Own 1', 'r'), topic('o2', 'Own 2', 'r')],
+    }],
+  };
+  for (const fn of [MM_TYPE.edits.owner, mmOwner]) {
+    assert.match(fn(ownModel, V(ownModel), 'a', 'o1').error, /lives in this view only/);
+  }
+  const ownMoved = run(ownModel, MM_TYPE.edits.owner(ownModel, V(ownModel), 'o2', 'o1'));
+  assert.equal(V(ownMoved).nodes.find(n => n.id === 'o2').parent, 'o1');
+  assert.deepEqual(validate(ownMoved), []);
+});
+
+test('audit 86 [14]: mmRemove skips view.subject hide when !fromModel and preserves remaining topics and sides', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => {
+    const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.status, 0, r.stderr || r.error?.message);
+    return JSON.parse(r.stdout);
+  };
+  const topic = (id, label, parent) => ({ id, type: T, label, ...(parent ? { parent } : {}) });
+
+  // 1) view.subject with subtopics: skips hiding subject r, hides subtopic a, pins r and b, applies cleanly
+  const m = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Plan'), topic('r', 'Root', 'root'), topic('a', 'A', 'r'), topic('b', 'B', 'root')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'r', nodeIds: ['root', 'r', 'a', 'b'] }],
+  };
+  const beforeSides = Object.fromEntries(layout(m, 'v').nodes.filter(n => n.depth === 1).map(n => [n.id, n.side]));
+  for (const fn of [MM_TYPE.edits.remove, mmRemove]) {
+    const res = fn(m, V(m), ['r'], false);
+    assert.ok(!res.commands.some(c => c.op === 'hide' && c.id === 'r'), JSON.stringify(res.commands));
+    assert.ok(res.commands.some(c => c.op === 'hide' && c.id === 'a'), JSON.stringify(res.commands));
+    assert.match(res.say, /Hid A.*kept Root, the view's subject/s);
+    const out = apply(m, res.commands);
+    assert.deepEqual(V(out).nodeIds, ['root', 'r', 'b']);
+    assert.deepEqual(validate(out), []);
+    const afterSides = Object.fromEntries(layout(out, 'v').nodes.filter(n => n.depth === 1).map(n => [n.id, n.side]));
+    assert.deepEqual(afterSides, beforeSides);
+  }
+
+  const edRes = runEdit(m, [{ tool: 'remove', view: 'v', ids: ['r'], from_model: false }]);
+  assert.equal(edRes.error, undefined, edRes.error);
+  assert.deepEqual(edRes.model.views[0].nodeIds, ['root', 'r', 'b']);
+
+  // 2) Multi-selection ['r', 'b']: hides a and b, skips r, applies cleanly
+  const both = MM_TYPE.edits.remove(m, V(m), ['r', 'b'], false);
+  assert.ok(!both.commands.some(c => c.op === 'hide' && c.id === 'r'));
+  const bothOut = apply(m, both.commands);
+  assert.deepEqual(V(bothOut).nodeIds, ['root', 'r']);
+  assert.deepEqual(validate(bothOut), []);
+
+  // 3) Subject alone with no subtopics: returns empty commands with kept-subject message (never throws in apply or emits stray pins)
+  const leafSubj = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Plan'), topic('r', 'Root', 'root'), topic('b', 'B', 'root')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'r', nodeIds: ['root', 'r', 'b'] }],
+  };
+  const emptyRes = MM_TYPE.edits.remove(leafSubj, V(leafSubj), ['r'], false);
+  assert.deepEqual(emptyRes.commands, []);
+  assert.match(emptyRes.say, /^Kept Root, the view's subject:/);
+  assert.deepEqual(apply(leafSubj, emptyRes.commands), leafSubj);
+  const edLeaf = runEdit(leafSubj, [{ tool: 'remove', view: 'v', ids: ['r'], from_model: false }]);
+  assert.match(edLeaf.error, /^remove: Kept Root, the view's subject:/);
+
+  // 4) fromModel = true (Shift + Delete) still deletes view.subject and its subtopics
+  const hard = MM_TYPE.edits.remove(m, V(m), ['r'], true);
+  assert.ok(hard.commands.some(c => c.op === 'delete' && c.id === 'r'));
+  const hardOut = apply(m, hard.commands);
+  assert.deepEqual(hardOut.nodes.map(n => n.id), ['root', 'b']);
+  assert.equal(V(hardOut).subject, undefined);
+
+  // 5) View-own topic set as view.subject still deletes on !fromModel; topic holding view.subject as a member is skipped on !fromModel
+  const ownSubj = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Plan')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'o', nodeIds: ['root', 'o'], nodes: [topic('o', 'Own', 'root')] }],
+  };
+  const ownRes = mmRemove(ownSubj, V(ownSubj), ['o'], false);
+  assert.deepEqual(ownRes.commands, [{ op: 'delete', id: 'o' }]);
+  assert.deepEqual(V(apply(ownSubj, ownRes.commands)).nodes, []);
+
+  const memSubj = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Plan'), { id: 'r', type: T, label: 'Holder', parent: 'root', members: [{ id: 'sub', label: 'Sub' }] }, topic('b', 'B', 'root')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'sub', nodeIds: ['root', 'r', 'b'] }],
+  };
+  const memRes = mmRemove(memSubj, V(memSubj), ['r'], false);
+  assert.deepEqual(memRes.commands, []);
+  assert.match(memRes.say, /^Kept Holder, which holds the view's subject:/);
 });
