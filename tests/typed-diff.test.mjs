@@ -538,3 +538,112 @@ test('a typed model deleted (after null) keeps its schemaVersion and own fields,
     assert.ok(gone.model.nodes.every(n => n.change === 'removed'), f);
   }
 });
+
+test('audit 85 [9]: diff() omits cascaded timing constraints when their deleted endpoint change stays out of timeline.changes, while keeping direct deletes and deleted lifelines', () => {
+  const tm = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'worker', type: 'uml.Lifeline', label: 'worker', props: { states: ['Idle', 'Waiting', 'Recording'] } },
+      { id: 'payments', type: 'uml.Lifeline', label: 'payments', props: { states: ['Idle', 'Charging'] } },
+    ],
+    edges: [],
+    views: [{
+      id: 'one-charge',
+      diagram: 'uml.timing',
+      title: 'One charge',
+      nodeIds: ['worker', 'payments'],
+      edges: [],
+      timeline: {
+        unit: 'ms',
+        changes: [
+          { id: 'w-idle', lifeline: 'worker', at: 0, state: 'Idle' },
+          { id: 'w-waiting', lifeline: 'worker', at: 100, state: 'Waiting' },
+          { id: 'w-recording', lifeline: 'worker', at: 760, state: 'Recording' },
+          { id: 'w-done', lifeline: 'worker', at: 900, state: 'Idle' },
+          { id: 'p-idle', lifeline: 'payments', at: 0, state: 'Idle' },
+          { id: 'p-charging', lifeline: 'payments', at: 140, state: 'Charging' },
+        ],
+        constraints: [
+          { id: 'c-wait', type: 'uml.DurationConstraint', from: 'w-waiting', to: 'w-recording', label: '{<= 800 ms}' },
+          { id: 'c-finished', type: 'uml.TimeConstraint', from: 'w-done', label: '{<= 1000 ms}' },
+          { id: 'c-cross', type: 'uml.DurationConstraint', from: 'w-idle', to: 'p-charging', label: '{<= 500 ms}' },
+        ],
+      },
+    }],
+  };
+  // deleting a change referenced by DurationConstraint or TimeConstraint
+  for (const [cid, kid] of [['w-waiting', 'c-wait'], ['w-done', 'c-finished']]) {
+    const after = all.apply(tm, { op: 'delete', id: cid });
+    const d = all.diff(tm, after);
+    assert.deepEqual(all.validate(d.model), [], cid);
+    const g = all.layout(d.model, 'one-charge');
+    assert.deepEqual(g.problems, [], cid);
+    assert.ok(!d.model.views[0].timeline.constraints.some(c => c.id === kid), cid);
+    assert.ok(d.views.includes('one-charge'), cid);
+  }
+  // deleting a constraint directly still restores it marked removed
+  const noWait = edit(tm, m => { m.views[0].timeline.constraints.shift(); });
+  const dCon = all.diff(tm, noWait);
+  assert.deepEqual(all.validate(dCon.model), []);
+  assert.equal(all.layout(dCon.model, 'one-charge').byId['c-wait'].change, 'removed');
+
+  // deleting a lifeline that has a non-change nodeOverride still restores its changes and constraints
+  const withOv = edit(tm, m => { m.views[0].nodeOverrides = { worker: { label: 'Worker' } }; });
+  const dOv = all.diff(withOv, all.apply(withOv, { op: 'delete', id: 'worker' }));
+  assert.deepEqual(all.validate(dOv.model), []);
+  assert.equal(all.layout(dOv.model, 'one-charge').byId['w-waiting'].change, 'removed');
+  assert.equal(all.layout(dOv.model, 'one-charge').byId['c-wait'].change, 'removed');
+
+  // deleting one lifeline AND separately deleting a change on a remaining lifeline sharing a cross-lane constraint
+  const both = all.apply(tm, [{ op: 'delete', id: 'worker' }, { op: 'delete', id: 'p-charging' }]);
+  const dBoth = all.diff(tm, both);
+  assert.deepEqual(all.validate(dBoth.model), []);
+  assert.ok(!dBoth.model.views[0].timeline.constraints.some(c => c.id === 'c-cross'));
+  assert.equal(all.layout(dBoth.model, 'one-charge').byId['c-wait'].change, 'removed');
+});
+
+test('audit 85 [10]: diff() after deleting a referenced uml.ExtensionPoint passes validate() across model, inline, string, and view-own extends', () => {
+  const mk = mode => {
+    const base = {
+      schemaVersion: 2,
+      nodes: mode === 'view-own' ? [] : [
+        { id: 'u1', type: 'uml.UseCase', label: 'Base', members: [
+          { id: 'ep1', type: 'uml.ExtensionPoint', label: 'ext' },
+          { id: 'ep2', type: 'uml.ExtensionPoint', label: 'more' },
+        ] },
+        { id: 'u2', type: 'uml.UseCase', label: 'Extra' },
+      ],
+      edges: mode === 'model' || mode === 'listed'
+        ? [{ id: 'e1', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1'] } }]
+        : [],
+      views: [{
+        id: 'v',
+        diagram: 'uml.use-case',
+        nodeIds: ['u1', 'u2'],
+        ...(mode === 'view-own' ? {
+          nodes: [
+            { id: 'u1', type: 'uml.UseCase', label: 'Base', members: [{ id: 'ep1', type: 'uml.ExtensionPoint', label: 'ext' }] },
+            { id: 'u2', type: 'uml.UseCase', label: 'Extra' },
+          ],
+        } : {}),
+        ...(mode === 'listed' ? { edges: ['e1'] }
+          : mode === 'inline' || mode === 'view-own' ? { edges: [{ id: 'e1', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1'] } }] }
+          : {}),
+      }],
+    };
+    return base;
+  };
+  for (const mode of ['model', 'listed', 'inline', 'view-own']) {
+    const a = mk(mode), b = all.apply(a, { op: 'delete', id: 'ep1' });
+    assert.deepEqual(all.validate(b), [], mode);
+    const d = all.diff(a, b);
+    assert.deepEqual(all.validate(d.model), [], `${mode}: diff validates`);
+    const e1 = all.layout(d.model, 'v').edges.find(e => e.id === 'e1');
+    assert.equal(e1?.change, 'removed', `${mode}: removed extend is laid out`);
+    if (mode !== 'view-own') assert.match(e1.label, /\(ext\)/, `${mode}: extend reads point name`);
+  }
+  const multi = mk('model');
+  multi.edges[0].props.extensionPoints = ['ep1', 'ep2'];
+  const dMulti = all.diff(multi, all.apply(multi, [{ op: 'delete', id: 'ep1' }, { op: 'delete', id: 'e1' }]));
+  assert.deepEqual(all.validate(dMulti.model), []);
+});
