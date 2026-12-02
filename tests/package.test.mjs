@@ -607,3 +607,30 @@ test('audit 84 #23: placeTabs scales near-linearly with closed packages and edge
   console.log(`# placeTabs hub 500=${hq.toFixed(1)}ms 2000=${hf.toFixed(1)}ms (${hRatio.toFixed(2)}x)`);
   assert.ok(hRatio < 8, `expected sub-quadratic placeTabs hub (< 8x for 4x), got ${hRatio.toFixed(2)}x (${hq.toFixed(1)}ms -> ${hf.toFixed(1)}ms)`);
 });
+
+test('audit 85 #6: describe on uml.package scales near-linearly with packages, nested classifiers, and edges (timed)', () => {
+  const mk = n => {
+    const nodes = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `p${i}`, type: 'uml.Package', label: `Pkg${i}`, ...(i >= 20 ? { parent: `p${i % 20}` } : {}) });
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push({ id: `imp${i}`, type: 'uml.PackageImport', from: `p${i}`, to: `p${(i + 1) % n}` });
+      edges.push({ id: `dep${i}`, type: 'uml.Dependency', from: `p${i}`, to: `p${(i + 7) % n}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.package', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  describe(qM, 'v');
+  describe(fM, 'v');
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 5; i++) {
+    let t = performance.now(); describe(fM, 'v'); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); describe(qM, 'v'); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  console.log(`# pkg describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 6, `expected near-linear uml.package describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
+});

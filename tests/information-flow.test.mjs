@@ -576,3 +576,65 @@ test('audit 84 #16: IF_TYPE.rows returns [] (not null) for unconveyed elements i
   assert.equal(T.rows(m, v, 'missing'), null);
   assert.equal(T.rows(m, v, 'f1'), null);
 });
+
+test('audit 85 #15: IF_TYPE.rows, IF_TYPE.text, and tablesOf resolve cross-view view.nodes labels without canvas bleed', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('r1', 'Class', 'RootSender'),
+      N('r2', 'Class', 'RootReceiver'),
+      N('iRoot', 'InformationItem', 'RootItem'),
+    ],
+    edges: [
+      F('fMixed', 'r1', 'vnB', ['iRoot'], 'cross'),
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.information-flow', title: 'Main', nodeIds: ['r1', 'r2', 'iRoot'] },
+      {
+        id: 'v2',
+        diagram: 'uml.information-flow',
+        title: 'Local',
+        nodes: [
+          N('vnA', 'Class', 'LocalAlpha'),
+          N('vnB', 'Actor', 'LocalBeta'),
+          N('vnItem', 'InformationItem', 'LocalPayload'),
+          N('r1', 'Class', 'ShadowedOtherName'),
+        ],
+        nodeIds: ['vnA', 'vnB', 'vnItem', 'r1'],
+        edges: [
+          F('fLocal', 'vnA', 'vnB', ['vnItem'], 'sync'),
+          F('fRootToLocal', 'r1', 'vnA', ['iRoot']),
+        ],
+      },
+    ],
+  };
+
+  const [v1, v2] = m.views;
+  // rows() on v1 must resolve LocalAlpha and LocalBeta from v2.nodes instead of raw ids
+  assert.deepEqual(T.rows(m, v1, 'iRoot'), ['RootSender → LocalBeta', 'RootSender → LocalAlpha']);
+  assert.deepEqual(T.rows(m, v2, 'vnItem'), ['LocalAlpha → LocalBeta']);
+
+  // text() must resolve LocalPayload from v2.nodes across views without leaking 'vnItem'
+  assert.equal(T.text(m, v1, 'fLocal'), 'sync: LocalPayload');
+  assert.equal(T.text(m, v2, 'fLocal'), 'sync: LocalPayload');
+  assert.equal(T.text(m, v1, 'fMixed'), 'cross: RootItem');
+  assert.equal(T.text(m, v2, 'fRootToLocal'), 'RootItem');
+
+  // tablesOf must display human labels, never raw ids vnA / vnB / vnItem
+  const ctx = mapContext(m), cells = r => [...r.matchAll(/<td>(.*?)<\/td>/g)].map(x => x[1]);
+  const [e1] = tablesOf(ctx, ctx.V.v1, ctx.buildGeo('v1'));
+  const iRow = e1.rows.map(cells).find(c => c[0] === '<b>RootItem</b>');
+  assert.ok(iRow[2].includes('RootSender → LocalBeta'), iRow[2]);
+  assert.ok(iRow[2].includes('RootSender → LocalAlpha'), iRow[2]);
+  assert.ok(!iRow[2].includes('vnB') && !iRow[2].includes('vnA'), iRow[2]);
+  const [e2, l2] = tablesOf(ctx, ctx.V.v2, ctx.buildGeo('v2'));
+  const vnRow = e2.rows.map(cells).find(c => c[0] === '<b>LocalPayload</b>');
+  assert.equal(vnRow[2], '<p>LocalAlpha → LocalBeta</p>');
+  const fLocalRow = l2.rows.map(cells).find(c => c[0].includes('LocalAlpha → LocalBeta'));
+  assert.equal(fLocalRow[1], 'sync: LocalPayload');
+
+  // Canvas isolation: v1 layout must NOT bleed v2.nodes onto v1, and root node label wins on v1
+  const g1 = layout(m, 'v1');
+  assert.deepEqual(g1.nodes.map(n => n.id), ['r1', 'r2', 'iRoot']);
+  assert.equal(g1.byId.r1.label, 'RootSender');
+});

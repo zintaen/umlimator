@@ -662,3 +662,73 @@ test('audit 84 #18: planar ER cycles with a back edge lay out with zero crossing
     assert.deepEqual(check(mb, mb.views[0].id).filter(p => / cross$/.test(p.message)), [], `mermaid branch ${dir}`);
   }
 });
+
+test('audit 85 #17: parseColumn, erMember, and erRef accept multiline quoted column names, types, and FK targets', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'parent',
+        type: 'er.Entity',
+        label: 'Parent',
+        members: [
+          C('parent.col1', 'line1\nline2', { dataType: 'int', primaryKey: true }),
+          C('parent.colQ', 'line1\n"q"', { dataType: 'int', unique: true }),
+        ],
+      },
+      {
+        id: 'hdr',
+        type: 'er.Entity',
+        label: 'Order\nHeader',
+        members: [
+          C('hdr.key', 'key\npart', { dataType: 'int', primaryKey: true }),
+        ],
+      },
+      {
+        id: 'child',
+        type: 'er.Entity',
+        label: 'Child',
+        members: [
+          C('child.id', 'id', { dataType: 'int', primaryKey: true }),
+          C('child.fk', 'p_id', { dataType: 'int', foreignKey: true, references: 'parent.col1' }),
+        ],
+      },
+    ],
+    edges: [
+      R('r1', 'parent', 'child', '1', '0..*'),
+    ],
+    views: [{ id: 'v', diagram: 'er', title: 'Multiline', nodeIds: ['parent', 'hdr', 'child'] }],
+  };
+  const v = m.views[0];
+
+  // Various FK reference syntaxes naming multiline columns/tables must resolve without error
+  for (const [fkText, expectedRef] of [
+    ['p_id int FK "Parent"."line1\nline2"', 'parent.col1'],
+    ['p_id int FK Parent."line1\nline2"', 'parent.col1'],
+    ['p_id int FK "Parent.line1\nline2"', 'parent.col1'],
+    ['p_id int FK "Parent"."line1\n\\"q\\""', 'parent.colQ'],
+    ['h_id int FK "Order\nHeader"."key\npart"', 'hdr.key'],
+  ]) {
+    const cmds = erMember(m, v, 'child', null, fkText);
+    assert.ok(Array.isArray(cmds), `expected commands for ${JSON.stringify(fkText)}, got ${JSON.stringify(cmds)}`);
+    assert.equal(cmds[0].element.props.references, expectedRef);
+  }
+
+  // Updating own column with multiline label + quoted multiline dataType + multiline FK and round-tripping
+  const editCmds = erMember(m, v, 'child', 'child.fk', '"col\n\\"name\\"" "not\nnull" FK "Parent"."line1\nline2" UK NULL');
+  assert.ok(Array.isArray(editCmds), `expected edit commands, got ${JSON.stringify(editCmds)}`);
+  const m2 = apply(m, editCmds);
+  const updated = col(m2, 'child.fk');
+  assert.equal(updated.label, 'col\n"name"');
+  assert.equal(updated.props.dataType, 'not\nnull');
+  assert.equal(updated.props.references, 'parent.col1');
+  assert.equal(updated.props.unique, true);
+  assert.equal(updated.props.nullable, true);
+  assert.deepEqual(validate(m2).filter(p => p.level === 'error'), []);
+  assert.deepEqual(check(m2, 'v').filter(p => p.level === 'error'), []);
+
+  // printColumn -> erMember round-trip for multiline column referencing multiline FK target
+  const printed = printColumn(updated);
+  const rt = erMember(m2, v, 'child', 'child.fk', printed);
+  assert.ok(Array.isArray(rt), `round-trip failed for printed=${JSON.stringify(printed)}: ${JSON.stringify(rt)}`);
+});

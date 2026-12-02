@@ -535,3 +535,61 @@ test('audit 84 #8: obRename() clears label when clearing a stereotyped uml.Link 
   assert.deepEqual(T.edits.rename(m, v, 'l5', '«s»'), []);
   assert.deepEqual(T.edits.rename(m, v, 'l5', '«s» places'), []);
 });
+
+test('audit 85 #5 & #6: tablesOf and describe on uml.object scale near-linearly with elements, packages, and links (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'pkg0', type: 'uml.Package', label: 'Domain' }];
+    for (let i = 0; i < n; i++) {
+      if (i % 10 === 0) nodes.push({ id: `inst${i}`, type: 'uml.Class', label: `Cls${i}`, parent: 'pkg0',
+        props: { isAbstract: true },
+        members: [{ id: `inst${i}.a`, type: 'uml.Property', label: 'x', props: { valueType: 'Int' } }] });
+      else nodes.push(I(`inst${i}`, `o${i}`, `Cls${i - (i % 10)}`, [['id', String(i)]], { parent: 'pkg0' }));
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push(L(`lnkA${i}`, `inst${i}`, `inst${(i + 1) % n}`, { stereotypes: ['trace'], association: `assoc${i}` }));
+      edges.push(L(`lnkB${i}`, `inst${i}`, `inst${(i + 7) % n}`, { ends: { to: { role: 'next' } } }, `step${i}`));
+    }
+    nodes.push({ id: 'pkg1', type: 'uml.Package', label: 'Extra' });
+    nodes.push({ id: 'cmt', type: 'uml.Comment', label: 'note' });
+    edges.push({ id: 'cl0', type: 'uml.CommentLink', from: 'cmt', to: 'inst0', label: 'see' });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.object', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  // Correctness spot-check for instance kind, slots, classifier rows, and link text
+  const prep = m => { const c = mapContext(m); return [c, c.V.v, c.buildGeo('v')]; };
+  const stripHtml = s => s.replace(/<[^>]+>/g, '');
+  const small = mk(12);
+  const [els, lns] = tablesOf(...prep(small));
+  const elemRows = els.rows.map(r => r.split('<td>').slice(1).map(stripHtml));
+  const rInst1 = elemRows.find(c => c[0].startsWith('o1'));
+  const rInst0 = elemRows.find(c => c[0].startsWith('Cls0'));
+  assert.equal(rInst1[1], 'Instance specification');
+  assert.equal(rInst1[2], 'id = 1');
+  assert.equal(rInst0[1], 'Class');
+  assert.equal(rInst0[2], 'x: Int');
+  assert.ok(lns.rows.some(r => r.includes('«trace» assoc0')));
+  assert.ok(lns.rows.some(r => r.includes('step0')));
+
+  const runTables = args => tablesOf(...args);
+  const bestOf5 = (fn, qArg, fArg) => {
+    fn(qArg);
+    fn(fArg);
+    let bq = Infinity, bf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); fn(fArg); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(qArg); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5)];
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  const [tq, tf, tRatio] = bestOf5(runTables, prep(qM), prep(fM));
+  console.log(`# obj tablesOf 500=${tq.toFixed(1)}ms 2000=${tf.toFixed(1)}ms (${tRatio.toFixed(2)}x)`);
+  assert.ok(tRatio < 6, `expected near-linear uml.object tablesOf (< 6x for 4x), got ${tRatio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const runDesc = m => describe(m, 'v');
+  const [dq, df, dRatio] = bestOf5(runDesc, qM, fM);
+  console.log(`# obj describe 500=${dq.toFixed(1)}ms 2000=${df.toFixed(1)}ms (${dRatio.toFixed(2)}x)`);
+  assert.ok(dRatio < 6, `expected near-linear uml.object describe (< 6x for 4x), got ${dRatio.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+});
