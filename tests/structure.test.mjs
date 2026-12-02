@@ -367,3 +367,41 @@ test('audit 24: a view\'s own line (view.edges object) gets the object, package,
     assert.deepEqual(hit(mk(true)), ['views[0].edges[0]'], `${d} ${rule}: the own line, alike`);
   }
 });
+
+test('audit 83 [18]: portsDrawn() scales <= 8x for 4x nodes, ports, and edges and preserves port geometry (timed)', () => {
+  const mkGeo = n => {
+    const nodes = Array.from({ length: n }, (_, i) => N(`n${i}`, (i % 40) * 200, Math.floor(i / 40) * 140, 120, 64));
+    const edges = Array.from({ length: n - 1 }, (_, i) => {
+      const a = nodes[i], b = nodes[i + 1];
+      return {
+        id: `e${i}`, from: a.id, to: b.id, fromPort: `${a.id}.r`, toPort: `${b.id}.l`, fs: 'R', ts: 'L',
+        pts: [[a.x + a.w, a.y + 32], [b.x, b.y + 32]],
+        fpb: { x: a.x + a.w - 6, y: a.y + 26, w: 12, h: 12 },
+        tpb: { x: b.x - 6, y: b.y + 26, w: 12, h: 12 },
+      };
+    });
+    const ports = nodes.flatMap(a => [
+      { id: `${a.id}.r`, owner: a.id, side: 'R', label: 'out', valueType: 'T' },
+      { id: `${a.id}.l`, owner: a.id, side: 'L', label: 'in', valueType: 'T' },
+      { id: `${a.id}.u`, owner: a.id, side: 'T', label: 'cfg' },
+    ]);
+    return {
+      g: { nodes, edges, families: [{ id: 'f', label: 'F', x: -40, y: -40, w: 8200, h: Math.ceil(n / 40) * 140 + 80 }], byId: Object.fromEntries(nodes.map(x => [x.id, x])), bounds: { x: -40, y: -40, w: 8200, h: Math.ceil(n / 40) * 140 + 80 } },
+      ports,
+    };
+  };
+  const small = mkGeo(6), over = [];
+  const res = portsDrawn(small.g, small.ports, over);
+  assert.equal(res.nodes.filter(n => n.shape === 'port').length, 18);
+  assert.deepEqual(over, []);
+  const q = mkGeo(250), f = mkGeo(1000);
+  portsDrawn(q.g, q.ports, []); portsDrawn(f.g, f.ports, []);
+  let bq = Infinity, bf = Infinity, outF;
+  for (let i = 0; i < 3; i++) {
+    let t = performance.now(); outF = portsDrawn(f.g, f.ports, []); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); portsDrawn(q.g, q.ports, []); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  assert.equal(outF.nodes.filter(n => n.shape === 'port').length, 3000);
+  assert.ok(ratio <= 8, `portsDrawn 250->1000: ${bq.toFixed(2)}ms -> ${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+});

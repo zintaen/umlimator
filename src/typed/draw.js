@@ -91,18 +91,68 @@ const endOf = (E, w) => hasKey(ENDS, E[w]) && ENDS[E[w]] ? E[w] : null;
 // a box placed before it moves away from the line, 4 px at a time, on its side and then the other, at the end or centred
 // across it (a short end segment, a loop). pts: the line as drawn; e.s and e.t: its nodes. Layout (1.4) may take the boxes
 // as obstacles; it moves them apart where many lines meet (L5). A role the author broke (a Mermaid <br>) is a line each, 12 px apart, its box as tall (audit 23)
-function endLabels(e, pts = e.pts, also = []) { // also: boxes to keep clear of too (other lines, their labels: svgOf)
+const TD_BOXES = Symbol('boxes');
+const tdMeets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+function tdBoxGrid(boxes = []) {
+  const small = new Map(), coarse = new Map(), big = [];
+  const put = (grid, s, b) => {
+    const x0 = Math.min(b.x, b.x + b.w), x1 = Math.max(b.x, b.x + b.w), y0 = Math.min(b.y, b.y + b.h), y1 = Math.max(b.y, b.y + b.h);
+    const cx0 = Math.floor(x0 / s), cx1 = Math.floor(x1 / s), cy0 = Math.floor(y0 / s), cy1 = Math.floor(y1 / s);
+    if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 64) return false;
+    for (let cx = cx0; cx <= cx1; cx++) {
+      let col = grid.get(cx); if (!col) grid.set(cx, col = new Map());
+      for (let cy = cy0; cy <= cy1; cy++) { let cell = col.get(cy); if (!cell) col.set(cy, cell = []); cell.push(b); }
+    }
+    return true;
+  };
+  const add = b => {
+    if (!b || !Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.w) || !Number.isFinite(b.h)) return;
+    if (!put(small, 64, b) && !put(coarse, 512, b)) big.push(b);
+  };
+  const hitGrid = (grid, s, c, skip) => {
+    if (!grid.size) return false;
+    const cx0 = Math.floor(c.x / s), cx1 = Math.floor((c.x + c.w) / s), cy0 = Math.floor(c.y / s), cy1 = Math.floor((c.y + c.h) / s);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      const col = grid.get(cx); if (!col) continue;
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const cell = col.get(cy); if (!cell) continue;
+        for (let i = 0; i < cell.length; i++) { const k = cell[i]; if (k._alive !== false && (skip === undefined || k._skip !== skip) && tdMeets(c, k)) return true; }
+      }
+    }
+    return false;
+  };
+  const hits = (c, skip) => {
+    for (let i = 0; i < big.length; i++) { const k = big[i]; if (k._alive !== false && (skip === undefined || k._skip !== skip) && tdMeets(c, k)) return true; }
+    return hitGrid(coarse, 512, c, skip) || hitGrid(small, 64, c, skip);
+  };
+  for (let i = 0; i < boxes.length; i++) add(boxes[i]);
+  return { [TD_BOXES]: true, add, hits };
+}
+
+function endLabels(e, pts = e.pts, also = [], skip) { // also: boxes to keep clear of too (other lines, their labels: svgOf)
   const T = e.end && e.end.labels, out = []; if (!T || !pts || pts.length < 2) return out;
-  const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-  const keep = [...pts.slice(1).map((q, i) => { const p = pts[i]; return { x: Math.min(p[0], q[0]) - 7.5, y: Math.min(p[1], q[1]) - 7.5, w: Math.abs(q[0] - p[0]) + 15, h: Math.abs(q[1] - p[1]) + 15 }; }),
-    ...[e.s, e.t].filter(n => n && Number.isFinite(n.x)).map(n => ({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 })), ...also];
+  const local = [];
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i - 1], q = pts[i];
+    local.push({ x: Math.min(p[0], q[0]) - 7.5, y: Math.min(p[1], q[1]) - 7.5, w: Math.abs(q[0] - p[0]) + 15, h: Math.abs(q[1] - p[1]) + 15 });
+  }
+  for (const n of [e.s, e.t]) if (n && Number.isFinite(n.x)) local.push({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 });
+  const indexed = also && also[TD_BOXES] ? also : Array.isArray(also) && also.length >= 24 ? tdBoxGrid(also) : null;
+  const extra = indexed || !Array.isArray(also) ? null : also;
+  const blocked = c => {
+    for (let i = 0; i < local.length; i++) if (tdMeets(c, local[i])) return true;
+    for (let i = 0; i < out.length; i++) if (tdMeets(c, out[i])) return true;
+    if (indexed) return indexed.hits(c, skip);
+    if (extra) for (let i = 0; i < extra.length; i++) if (tdMeets(c, extra[i])) return true;
+    return false;
+  };
   [['from', pts[0], pts[1]], ['to', pts[pts.length - 1], pts[pts.length - 2]]].forEach(([end, p, q]) => {
     const at = T[end] || {}, flat = Math.abs(q[0] - p[0]) >= Math.abs(q[1] - p[1]), dir = Math.sign(flat ? q[0] - p[0] : q[1] - p[1]) || 1;
     [['role', at.role, -1], ['mult', at.mult, 1]].forEach(([kind, t, side]) => { if (t == null || t === '') return;
       const ls = brLines(t), w = r2(widest(ls, l => textW(l, 10)) + 6), h = 14 + (ls.length - 1) * 12, along = (v, d, mid) => mid ? v - d / 2 : dir > 0 ? v + 4 : v - 4 - d, aside = (v, d, s, o) => s < 0 ? v - o - d : v + o;
       const box = (o, s, mid) => ({ end, kind, text: String(t), x: r2(flat ? along(p[0], w, mid) : aside(p[0], w, s, o)), y: r2(flat ? aside(p[1], h, s, o) : along(p[1], h, mid)), w, h });
       let b = null;
-      for (let o = 8; !b && o <= 400; o += 4) for (const s of [side, -side]) for (const mid of [false, true]) { const c = box(o, s, mid); if (!b && ![...keep, ...out].some(k => meets(c, k))) b = c; }
+      search: for (let o = 8; o <= 400; o += 4) for (const s of [side, -side]) for (const mid of [false, true]) { const c = box(o, s, mid); if (!blocked(c)) { b = c; break search; } }
       out.push(b || box(8, side, false)); }); });
   return out;
 }
@@ -124,11 +174,27 @@ TYPED.lines = ({ id, nodes = [], families = [], edges, drawn, lstyle, MC }) => {
     return `<marker id="${id}-${km}" markerWidth="${L || 16}" markerHeight="${2 * H}" refX="${L}" refY="${H}" orient="auto-start-reverse" markerUnits="userSpaceOnUse" overflow="visible"><path d="${p}" fill="${fl === 'line' ? MC[m] : fl === 'hollow' ? 'var(--um-stage-bg)' : 'none'}" stroke="${MC[m]}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/></marker>`; };
   // a typed line's end labels keep clear of the other lines, every line's label (its own too: audit 38), every node drawn
   // and each box's header room (audit 38, as portsDrawn's port names) and the end labels placed before them (1.9, L5)
-  const segs = drawn.map(p => (p || []).slice(1).map((q, k) => ({ x: Math.min(p[k][0], q[0]) - 3, y: Math.min(p[k][1], q[1]) - 3, w: Math.abs(q[0] - p[k][0]) + 6, h: Math.abs(q[1] - p[k][1]) + 6 }))), placed = [];
+  let grid = null;
   const fin = b => b && Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.w) && Number.isFinite(b.h);
-  const solid = [...(Array.isArray(nodes) ? nodes : []).filter(fin).map(n => ({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 })),
-    ...(Array.isArray(families) ? families : []).filter(fin).map(f => ({ x: f.x - 2, y: f.y - 2, w: f.w + 4, h: 26 })), ...edges.map(e => e.lbl).filter(fin)];
-  const endLabs = i => { const bs = endLabels(edges[i], drawn[i], [...placed, ...solid, ...segs.flatMap((S, j) => j === i ? [] : S)]); placed.push(...bs); return bs; };
+  const endGrid = () => {
+    if (grid) return grid;
+    grid = tdBoxGrid();
+    if (Array.isArray(nodes)) nodes.forEach(n => { if (fin(n)) grid.add({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 }); });
+    if (Array.isArray(families)) families.forEach(f => { if (fin(f)) grid.add({ x: f.x - 2, y: f.y - 2, w: f.w + 4, h: 26 }); });
+    edges.forEach((e, j) => {
+      if (fin(e.lbl)) grid.add(e.lbl);
+      const p = drawn[j];
+      if (p) for (let k = 1; k < p.length; k++) grid.add({ x: Math.min(p[k - 1][0], p[k][0]) - 3, y: Math.min(p[k - 1][1], p[k][1]) - 3, w: Math.abs(p[k][0] - p[k - 1][0]) + 6, h: Math.abs(p[k][1] - p[k - 1][1]) + 6, _skip: j });
+    });
+    return grid;
+  };
+  const endLabs = i => {
+    const e = edges[i], pts = drawn[i];
+    if (!e.end || !e.end.labels || !pts || pts.length < 2) return [];
+    const bs = endLabels(e, pts, endGrid(), i);
+    bs.forEach(b => grid.add(b));
+    return bs;
+  };
   return {
     defs: ends.map(endMark).join(''),
     edge(e, i) { const E = e.end; if (!E) return null;
@@ -156,4 +222,4 @@ function liveOf(ids, gone, kids = () => [], seen = new Set()) { const out = [];
   for (const id of ids) { if (seen.has(id)) continue; seen.add(id); if (gone(id)) out.push(...liveOf(kids(id), gone, kids, seen)); else out.push(id); }
   return out; }
 
-export { brLines, endLabels, ENDS, goneIn, liveLine, liveOf };
+export { brLines, endLabels, ENDS, goneIn, liveLine, liveOf, tdBoxGrid };

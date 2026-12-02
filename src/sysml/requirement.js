@@ -54,12 +54,30 @@ function rqIndex(model, view) {
   return { at, path, ty, is, q, rels, lines };
 }
 // what an element's relations say of it (§13): its containment, then each relationship, as its rows and describe() read them
+function rqSayMaps(I) {
+  if (I._say) return I._say;
+  const kids = new Map(), rels = new Map();
+  I.at.forEach(y => {
+    if (y.type === RQ && y.from == null && y.parent != null) {
+      let a = kids.get(y.parent); if (!a) kids.set(y.parent, a = []); a.push(y);
+    }
+  });
+  I.rels.forEach(e => {
+    let a = rels.get(e.to); if (!a) rels.set(e.to, a = []); a.push(e);
+    if (e.from !== e.to) { let b = rels.get(e.from); if (!b) rels.set(e.from, b = []); b.push(e); }
+  });
+  return (I._say = { kids, rels });
+}
 function rqSays(I, id) {
-  const x = I.at.get(id), out = [], nm = k => rqName(I.at.get(k));
+  const x = I.at.get(id), out = [], nm = k => rqName(I.at.get(k)), { kids, rels } = rqSayMaps(I);
   if (x.type === RQ && I.is(x.parent, RQ)) out.push(`contained in ${nm(x.parent)}`);
-  I.at.forEach(y => { if (y.type === RQ && y.parent === id && x.type === RQ && y.from == null) out.push(`contains ${nm(y.id)}`); });
+  if (x.type === RQ) (kids.get(id) || []).forEach(y => out.push(`contains ${nm(y.id)}`));
   // a relationship's own text, as drawn after its keyword, in brackets: "derived from B (because of law X)" (audit 28)
-  I.rels.forEach(e => { const [, sup, cli] = RQ_REL[e.type], t = rqOwnText(e) ? ` (${rqOwnText(e)})` : ''; if (e.to === id) out.push(`${sup} ${nm(e.from)}${t}`); if (e.from === id) out.push(`${cli} ${nm(e.to)}${t}`); });
+  (rels.get(id) || []).forEach(e => {
+    const [, sup, cli] = RQ_REL[e.type], own = rqOwnText(e), t = own ? ` (${own})` : '';
+    if (e.to === id) out.push(`${sup} ${nm(e.from)}${t}`);
+    if (e.from === id) out.push(`${cli} ${nm(e.to)}${t}`);
+  });
   return out;
 }
 
@@ -103,7 +121,7 @@ function rqBoxes(model, view) {
    layered layout's own (untangle, rowsFor); what no link reaches goes in rows under the rest. links: [first, then] ---- */
 function rqRank(frame, boxes, links) {
   const kids = new Map(), cards = new Map([[frame.id, frame.nodeIds], ...boxes.map(b => [b.id, b.nodeIds])]), home = new Map(), up = new Map(boxes.map(b => [b.id, b.parent]));
-  boxes.forEach(b => kids.set(b.parent, [...(kids.get(b.parent) || []), b.id]));
+  boxes.forEach(b => { let a = kids.get(b.parent); if (!a) kids.set(b.parent, a = []); a.push(b.id); });
   cards.forEach((ids, g) => ids.forEach(id => home.set(id, g)));
   const itemIn = (x, g) => { for (let y = x, k = 0; y != null && k < 64; k++) { const u = home.has(y) ? home.get(y) : up.get(y); if (u === g) return y; y = u; } return null; };
   // each box placed after the boxes it holds, and flattened, with no recursion: packages from an import can nest deep
@@ -118,7 +136,13 @@ function rqRank(frame, boxes, links) {
         const k = ks[top[1]++], v = ls[k][1]; if (st.get(v) === 1) back.add(k); else if (!st.has(v)) { st.set(v, 1); path.push([v, 0]); } } };
     items.forEach(id => { if (!st.has(id)) dfs(id); });
     const fwd = ls.filter((l, k) => !back.has(k));
-    for (let i = 0, more = true; more && i <= items.length; i++) { more = false; fwd.forEach(([a, b]) => { if (rank.get(b) < rank.get(a) + 1) { rank.set(b, rank.get(a) + 1); more = true; } }); }
+    const indeg = new Map(items.map(id => [id, 0])), adj = new Map(items.map(id => [id, []]));
+    fwd.forEach(([a, b]) => { adj.get(a).push(b); indeg.set(b, indeg.get(b) + 1); });
+    const q = items.filter(id => indeg.get(id) === 0);
+    for (let i = 0; i < q.length; i++) {
+      const a = q[i], ra = rank.get(a) + 1;
+      adj.get(a).forEach(b => { if (rank.get(b) < ra) rank.set(b, ra); const d = indeg.get(b) - 1; indeg.set(b, d); if (d === 0) q.push(b); });
+    }
     const lined = new Set(ls.flat()), cols = []; items.filter(id => lined.has(id)).forEach(id => (cols[rank.get(id)] ||= []).push(id));
     const mains = cols.filter(Boolean), h = id => sz(id).h; untangle(mains, fwd, h); const row = rowsFor(mains, fwd, h), at = new Map();
     let x = 0; mains.forEach(c => { c.forEach(id => at.set(id, [x, row[id]])); x += Math.max(...c.map(id => sz(id).w)); });
@@ -225,7 +249,7 @@ function rqProblems(model, view) {
     if (e.type === 'sysml.Satisfy' && I.is(e.from, RQ)) say('warning', 'satisfy-from', path, ends, `${runs}: what satisfies a requirement is usually a block, not a requirement`);
     if (e.type === 'sysml.Verify' && !I.is(e.from, RQ_TC)) say('warning', 'verify-from', path, ends, `${runs}: what verifies a requirement is usually a test case`);
     if ((e.type === 'sysml.Refine' || e.type === 'sysml.Trace') && !I.is(e.from, RQ) && !I.is(e.to, RQ)) say('warning', e.type === 'sysml.Refine' ? 'refine-ends' : 'trace-ends', path, ends, `${runs}: neither end is a requirement`);
-    if (e.type === 'sysml.DeriveReqt' && !bad) derives.set(e.from, [...(derives.get(e.from) || []), [e.to, e.id, path]]); });
+    if (e.type === 'sysml.DeriveReqt' && !bad) { let a = derives.get(e.from); if (!a) derives.set(e.from, a = []); a.push([e.to, e.id, path]); } });
   // a derive cycle: said once, at the line that closes it, naming every requirement on it
   const st = new Map();
   const walk = s => { const at = [[s, 0]]; st.set(s, 1); // depth first with its own stack, as rqRank's dfs, so a long derive chain does not overflow
@@ -308,6 +332,51 @@ function rqRemove(model, view, ids, fromModel) {
     say: [...cut.map(([c, o]) => `${rqName(I.at.get(c))} is no longer contained in ${rqName(I.at.get(o))}`), ...(kept.length ? [`${rqPlural(kept.length, 'element')} kept, moved to the owner`] : [])].join('; ') || null };
 }
 
+// memoize read-only PDF index helpers per model or (model, view), handling untouched models and withOwnNodes shallow clones
+function rqModelMemo(make) {
+  const byModel = new WeakMap(), byViews = new WeakMap();
+  return model => {
+    const ns = RQ_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = RQ_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = RQ_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    if (RQ_OBJ(model)) {
+      const c = byModel.get(model);
+      if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en) return c.val;
+    }
+    if (vs) {
+      const c = byViews.get(vs);
+      if (c && c.own && c.edges === es && c.nn === nn && c.en === en && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast) return c.val;
+    }
+    const own = !!vs && vs.some(v => RQ_OBJ(v) && Array.isArray(v.nodes) && v.nodes.length > 0);
+    const entry = { nodes: ns, edges: es, views: vs, nn, en, n0, nMid, nLast, own, val: make(model) };
+    if (RQ_OBJ(model)) byModel.set(model, entry);
+    if (own && vs) byViews.set(vs, entry);
+    return entry.val;
+  };
+}
+function rqViewMemo(make) {
+  const byView = new WeakMap(), byModel = rqModelMemo(m => make(m, null));
+  return (model, view) => {
+    if (!RQ_OBJ(view)) return byModel(model);
+    const ns = RQ_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+    const es = RQ_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+    const vs = RQ_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+    const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+    const vn = Array.isArray(view.nodes) ? view.nodes : null, vnl = vn ? vn.length : 0;
+    const ve = Array.isArray(view.edges) ? view.edges : null, vel = ve ? ve.length : 0;
+    const vi = Array.isArray(view.nodeIds) ? view.nodeIds : null, vil = vi ? vi.length : 0;
+    const c = byView.get(view);
+    if (c && c.en === en && c.vn === vn && c.vnl === vnl && c.ve === ve && c.vel === vel && c.vi === vi && c.vil === vil
+      && (vnl > 0 ? (c.model === model || (c.views === vs && c.edges === es && c.nn === nn && c.n0 === n0 && c.nLast === nLast))
+        : (c.model === model && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.vnl === 0))) return c.val;
+    const entry = { model, nodes: ns, edges: es, views: vs, nn, en, n0, nLast, vn, vnl, ve, vel, vi, vil, val: make(model, view) };
+    byView.set(view, entry);
+    return entry.val;
+  };
+}
+const rqWordIdx = rqModelMemo(m => rqIndex(m)), rqViewIdx = rqViewMemo((m, v) => rqIndex(m, v));
+
 const RQ_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const RQ_TYPE = registerDiagramType('sysml.requirement', {
   title: 'requirement diagram',
@@ -326,10 +395,10 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   describe: rqDescribe,
   edits: { add: rqAdd, connect: rqConnect, rename: rqRename, remove: rqRemove, owner: rqOwner },
   // the PDF's tables (§13): an element's kind; a requirement's id, text whole, risk, verify method and relations; a test case's and a block's relations; a line's keyword
-  word: (model, id) => { const x = rqIndex(model).at.get(id); return x && x.from == null && Object.hasOwn(RQ_WORD, x.type) && x.type !== 'uml.Comment' ? RQ_WORD[x.type] : x && x.from == null && !x.type ? 'Element' : null; }, // no type: "Element", as named (audit 29)
-  rows: (model, view, id) => { const I = rqIndex(model, view), x = I.at.get(id); if (!x || ![RQ, RQ_TC, 'sysml.Block'].includes(x.type)) return null; const p = RQ_PROPS(x);
+  word: (model, id) => { const x = rqWordIdx(model).at.get(id); return x && x.from == null && Object.hasOwn(RQ_WORD, x.type) && x.type !== 'uml.Comment' ? RQ_WORD[x.type] : x && x.from == null && !x.type ? 'Element' : null; }, // no type: "Element", as named (audit 29)
+  rows: (model, view, id) => { const I = rqViewIdx(model, view), x = I.at.get(id); if (!x || ![RQ, RQ_TC, 'sysml.Block'].includes(x.type)) return null; const p = RQ_PROPS(x);
     return [...[['id', p.reqId], ['text', p.text], ['risk', p.risk], ['verify method', p.verifyMethod]].filter(([, v]) => RQ_HAS(v)).map(([k, v]) => `${k}: ${v}`), ...rqSays(I, id)]; },
-  text: (model, view, id) => { const e = rqIndex(model, view).at.get(id); return e && Object.hasOwn(RQ_REL, e.type) ? rqLabel(e) : null; },
+  text: (model, view, id) => { const e = rqViewIdx(model, view).at.get(id); return e && Object.hasOwn(RQ_REL, e.type) ? rqLabel(e) : null; },
 });
 
 export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqWrap, rqRank };

@@ -18,7 +18,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { tablesOf } from '../src/page/print.js';
 import { textW } from '../src/core/text.js';
-import '../src/sysml/parametric.js';
+import { SYS_PAR_GEO } from '../src/sysml/parametric.js';
 
 const M19 = JSON.parse(readFileSync(new URL('sysml-targets.json', import.meta.url)))['19-parametric'];
 const T = diagramOf({ diagram: 'sysml.parametric' }), VID = 'range-analysis', V = M19.views[0];
@@ -530,4 +530,129 @@ test('portless value property wired to two parameters on one constraint property
       views: [{ id: 'v', diagram: 'sysml.parametric', title: 'Par', direction: dir, subject: 'sub', nodeIds: ['sub', vid, 'sub.eq'] }] };
     assert.deepEqual(check(m, 'v').map(p => p.message), [], `${vid} ${dir}`);
   }
+});
+
+test('audit 83 [18]: Parametric describe() matches layout aria order and SYS_PAR_NAMES keeps off-frame labels inside the frame', () => {
+  const fromGeo = (m, vid) => {
+    const v = m.views.find(x => x.id === vid), g = SYS_PAR_GEO({ model: m, view: v, pos: v.layout || {}, memo: {} });
+    const lines = new Set(g.edges.map(e => e.id)), said = new Map([...g.families, ...g.nodes, ...g.edges].map(x => [x.id, x.aria]));
+    const ids = g.order.filter(id => said.has(id));
+    return [`${v.title || v.id}: a parametric diagram of ${ids.filter(id => !lines.has(id)).length} ${ids.filter(id => !lines.has(id)).length === 1 ? 'element' : 'elements'} and ${ids.filter(id => lines.has(id)).length} ${ids.filter(id => lines.has(id)).length === 1 ? 'line' : 'lines'}.`,
+      ...ids.map(id => said.get(id) + '.')].join('\n');
+  };
+  assert.equal(describe(M19, VID), fromGeo(M19, VID));
+  const N = nested();
+  for (const vid of ['model', 'bare']) assert.equal(describe(N, vid), fromGeo(N, vid), vid);
+  const extra = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'sysml.Block', label: 'Sub', members: [{ id: 's.v', type: 'sysml.ValueProperty', label: 'v', props: { valueType: 'Real' } }] },
+      { id: 'cb', type: 'sysml.ConstraintBlock', label: 'CB', props: { constraint: 'x = 1' }, members: [{ id: 'cb.x', type: 'sysml.ConstraintParameter', label: 'x' }] },
+      { id: 'note', type: 'uml.Comment', label: 'c' },
+    ],
+    edges: [{ id: 'cl', type: 'uml.CommentLink', from: 'note', to: 'cb' }],
+    views: [{ id: 'v', diagram: 'sysml.parametric', subject: 's', nodeIds: ['s', 'cb', 'note'] }],
+  };
+  assert.equal(describe(extra, 'v'), fromGeo(extra, 'v'));
+  const off = layout(N, 'model');
+  const F = off.families.find(f => f.id === 'range-model');
+  off.nodes.filter(n => n.shape === 'port' && n.owner === 'range-model' && n.nameBox).forEach(n => {
+    assert.ok(n.nameBox.x >= F.x && n.nameBox.y >= F.y && n.nameBox.x + n.nameBox.w <= F.x + F.w && n.nameBox.y + n.nameBox.h <= F.y + F.h, n.id);
+  });
+});
+
+test('audit 83 [18]: Parametric describe(), layout(), validate(), and tablesOf() scale near-linearly (timed)', () => {
+  const mkPar = (n, { edges = true, unbound = false } = {}) => ({
+    schemaVersion: 2,
+    id: 'm',
+    title: 'm',
+    nodes: [
+      { id: 's', type: 'sysml.Block', label: 'S', members: [
+        ...Array.from({ length: n }, (_, i) => ({ id: `v${i}`, type: 'sysml.ValueProperty', label: `v${i}`, props: { valueType: 'VTSub' } })),
+        ...Array.from({ length: n }, (_, i) => ({ id: `c${i}`, type: 'sysml.ConstraintProperty', label: `c${i}`, props: { valueType: 'Eq' } })),
+      ] },
+      { id: 'eq', type: 'sysml.ConstraintBlock', label: 'Eq', props: { constraint: 'a = b' }, members: [
+        { id: 'pa', type: 'sysml.ConstraintParameter', label: 'a', props: { valueType: 'VTBase' } },
+        ...(unbound ? [{ id: 'pb', type: 'sysml.ConstraintParameter', label: 'b', props: { valueType: 'VTBase' } }] : []),
+      ] },
+      { id: 'vtsub', type: 'sysml.ValueType', label: 'VTSub' },
+      { id: 'vtmid', type: 'sysml.ValueType', label: 'VTMid' },
+      { id: 'vtbase', type: 'sysml.ValueType', label: 'VTBase' },
+    ],
+    edges: [
+      { id: 'g1', type: 'uml.Generalization', from: 'vtsub', to: 'vtmid' },
+      { id: 'g2', type: 'uml.Generalization', from: 'vtmid', to: 'vtbase' },
+      ...(edges ? Array.from({ length: n }, (_, i) => ({ id: `e${i}`, type: 'sysml.BindingConnector', from: `v${i}`, to: 'pa', props: { ends: { to: { part: `c${i}` } } } })) : []),
+    ],
+    views: [{ id: 'v', title: 'V', diagram: 'sysml.parametric', subject: 's', nodeIds: ['s'] }],
+  });
+  const mkOffNames = n => ({
+    schemaVersion: 2,
+    id: 'moff',
+    title: 'moff',
+    nodes: [
+      {
+        id: 'cb',
+        type: 'sysml.ConstraintBlock',
+        label: 'Eq',
+        props: { constraint: 'y = x' },
+        members: [
+          ...Array.from({ length: n }, (_, i) => ({ id: `qp${i}`, type: 'sysml.ConstraintParameter', label: `param_${i}`, props: { valueType: 'Real' } })),
+          { id: 'cp0', type: 'sysml.ConstraintProperty', label: 'a', props: { valueType: 'Sub' } },
+          { id: 'cp1', type: 'sysml.ConstraintProperty', label: 'b', props: { valueType: 'Sub' } },
+        ],
+      },
+      { id: 'sub', type: 'sysml.ConstraintBlock', label: 'Sub', props: { constraint: 'z = 0' } },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      title: 'V',
+      diagram: 'sysml.parametric',
+      subject: 'cb',
+      nodeIds: ['cb'],
+      layout: { cp0: [0, 0], cp1: [0, 3] },
+      present: Object.fromEntries(Array.from({ length: n }, (_, i) => [`qp${i}`, { side: 'top' }])),
+    }],
+  });
+  const interleavedMed = (mkQ, mkF, fn, runs = 3) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    const tq = [], tf = [];
+    let outF;
+    for (let i = 0; i < runs; i++) {
+      let t = performance.now(); outF = fn(f); tf.push(performance.now() - t);
+      t = performance.now(); fn(q); tq.push(performance.now() - t);
+    }
+    const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+    const mq = med(tq), mf = med(tf);
+    return [mq, mf, mf / Math.max(mq, 0.5), outF];
+  };
+  const [dq, df, dRatio, dOut] = interleavedMed(() => mkPar(300), () => mkPar(1200), m => describe(m, 'v'), 5);
+  assert.ok(dOut.split('\n').length > 4800);
+  assert.ok(dRatio <= 8, `PAR describe 300->1200: ${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms (${dRatio.toFixed(2)}x)`);
+
+  const [vq, vf, vRatio, vOut] = interleavedMed(() => mkPar(1000, { unbound: true }), () => mkPar(4000, { unbound: true }), m => validate(m), 5);
+  assert.equal(vOut.length, 4000);
+  assert.ok(vRatio <= 8, `PAR validate 1000->4000: ${vq.toFixed(2)}ms -> ${vf.toFixed(2)}ms (${vRatio.toFixed(2)}x)`);
+  assert.deepEqual(validate(mkPar(30)), []);
+
+  const [lq, lf, lRatio, lOut] = interleavedMed(() => mkPar(400, { edges: false }), () => mkPar(1600, { edges: false }), m => layout(m, 'v'), 3);
+  assert.equal(lOut.nodes.filter(n => n.shape === 'port').length, 1600);
+  assert.ok(lRatio <= 8, `PAR layout noEdge 400->1600: ${lq.toFixed(2)}ms -> ${lf.toFixed(2)}ms (${lRatio.toFixed(2)}x)`);
+  assert.equal(layout(mkPar(200), 'v').edges.length, 200);
+
+  const [nq, nf, nRatio, nOut] = interleavedMed(() => mkOffNames(100), () => mkOffNames(400), m => SYS_PAR_GEO({ model: m, view: m.views[0], pos: {}, memo: {} }), 3);
+  const frameF = nOut.families.find(f => f.id === 'cb');
+  assert.ok(nOut.nodes.some(x => x.shape === 'port' && x.nameBox && x.nameBox.y >= frameF.y + 28));
+  assert.ok(nRatio <= 8, `SYS_PAR_NAMES off-frame 100->400: ${nq.toFixed(2)}ms -> ${nf.toFixed(2)}ms (${nRatio.toFixed(2)}x)`);
+
+  const runTables = m => {
+    const ctx = mapContext(m), v = ctx.V.v;
+    const es = m.edges.filter(e => e.type === 'sysml.BindingConnector').map(e => ({ _id: e.id, id: e.id, from: e.from, to: e.props.ends.to.part, wk: 'calls' }));
+    return tablesOf(ctx, v, { nodes: [{ id: 's', label: 'S' }], edges: es });
+  };
+  const [tq, tf, tRatio, tOut] = interleavedMed(() => mkPar(300), () => mkPar(1200), runTables, 3);
+  assert.equal(tOut[1].rows.length, 1200);
+  assert.ok(tRatio <= 8, `PAR tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
 });
