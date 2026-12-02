@@ -926,3 +926,76 @@ test('audit 84 #10: tmIndex, layout, describe, tmProblems, and tmRemove preserve
   assert.ok(rem.commands.some(c => c.op === 'hide' && c.id === 'mc'));
   assert.ok(rem.commands.some(c => c.op === 'delete' && c.id === 'mr'));
 });
+
+test('audit 85 [8]: layout() handles 130,000 changes and 65,000 constraints without RangeError stack overflow', () => {
+  const manyChanges = {
+    schemaVersion: 2,
+    nodes: [{ id: 'l0', type: 'uml.Lifeline', label: 'L0', props: { states: ['S0', 'S1'] } }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.timing',
+      nodeIds: ['l0'],
+      timeline: { changes: Array.from({ length: 130000 }, (_, i) => ({ id: `c${i}`, lifeline: 'l0', at: i, state: i % 2 ? 'S1' : 'S0' })) },
+    }],
+  };
+  const gc = layout(manyChanges, 'v');
+  assert.equal(gc.nodes.filter(n => n.shape === 'tm-change').length, 130000);
+
+  const nodes = Array.from({ length: 650 }, (_, j) => ({ id: `l${j}`, type: 'uml.Lifeline', label: `L${j}`, props: { states: ['S0'] } }));
+  const changes = [], constraints = [];
+  for (let j = 0; j < 650; j++) {
+    for (let i = 0; i < 100; i++) {
+      const cid = `l${j}c${i}`;
+      changes.push({ id: cid, lifeline: `l${j}`, at: i * 10, state: 'S0' });
+      constraints.push({ id: `k${j}_${i}`, type: 'uml.TimeConstraint', from: cid, label: 't' });
+    }
+  }
+  const manyCons = {
+    schemaVersion: 2,
+    nodes,
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.timing', nodeIds: nodes.map(n => n.id), timeline: { changes, constraints } }],
+  };
+  const gk = layout(manyCons, 'v');
+  assert.equal(gk.nodes.filter(n => n.shape === 'tm-mark').length, 65000);
+});
+
+test('audit 85 [9]: diff() after deleting a timing change or view-own lifeline keeps validate() and layout() error-free', async () => {
+  await import('../src/uml/diff.js');
+  const { diff } = await import('../src/map/diff.js');
+  const m = EX();
+  for (const [cid, kid] of [['w-waiting', 'c-wait'], ['w-done', 'c-finished']]) {
+    const m2 = apply(m, { op: 'delete', id: cid });
+    assert.deepEqual(validate(m2), []);
+    const d = diff(m, m2);
+    assert.deepEqual(validate(d.model), [], cid);
+    const g = layout(d.model, 'charge');
+    assert.deepEqual(g.problems, [], cid);
+    assert.ok(!g.nodes.some(n => n.id === cid || n.id === kid), cid);
+  }
+  const own = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'worker', props: { states: ['Idle'] } }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.timing',
+      nodeIds: ['A', 'B'],
+      nodes: [{ id: 'B', type: 'uml.Lifeline', label: 'bank', props: { states: ['Up'] } }],
+      edges: [],
+      timeline: {
+        unit: 'ms',
+        changes: [{ id: 'c1', lifeline: 'A', at: 0, state: 'Idle' }, { id: 'c2', lifeline: 'B', at: 10, state: 'Up' }],
+        constraints: [{ id: 'k1', type: 'uml.TimeConstraint', from: 'c2', label: '{t}' }],
+      },
+    }],
+  };
+  const delOwn = apply(own, { op: 'delete', id: 'B' });
+  const dOwn = diff(own, delOwn);
+  assert.deepEqual(validate(dOwn.model), []);
+  const gOwn = layout(dOwn.model, 'v');
+  assert.deepEqual(gOwn.problems, []);
+  assert.equal(gOwn.byId.c2.change, 'removed');
+  assert.equal(gOwn.byId.k1.change, 'removed');
+});

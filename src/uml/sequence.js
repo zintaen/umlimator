@@ -318,13 +318,14 @@ function sqProblems(model, view) {
     else if (js[js.length - 1] - js[0] + 1 !== new Set(js).size) say('covers', o.path + '.props.covers', [o.id, ...cs], `${o.id} covers ${cs.join(', ')}, which are not next to each other in nodeIds`); });
   // operator, empty
   const holds = id => held.has(id);
-  X.frags.forEach(f => { const op = sqProps(f).operator, ms = SQ_ARR(f.members).filter(SQ_OBJ);
+  X.frags.forEach(f => { const op = sqProps(f).operator, raw = SQ_ARR(f.members), ms = [];
+    for (let j = 0; j < raw.length; j++) if (j in raw && SQ_OBJ(raw[j])) ms.push([raw[j], j]);
     // an operator that is not text is said so, with what is drawn, as labelProblem says a label (audit 46)
     if (op != null && typeof op !== 'string' && typeof op !== 'number') say('operator', fPath(f) + '.props.operator', [f.id], `fragment ${f.id} has operator ${jsonText(op)}, which is not text: drawn as ${jsonText(sqOperator(f))}`, 'warning');
     else if (!SQ_OPS.includes(op)) say('operator', fPath(f) + '.props.operator', [f.id], `fragment ${f.id} has ${op === undefined ? 'no operator' : `operator ${jsonText(op)}`}, not one of ${SQ_OPS.join(', ')}: it is drawn by its name`, 'warning');
     else if (['opt', 'loop', 'break'].includes(op) && ms.length !== 1) say('operator', fPath(f) + '.members', [f.id], `fragment ${f.id} is ${op}, which has one operand, not ${ms.length}`, 'warning');
-    if (!ms.length || !ms.some(m => holds(m.id))) say('empty', fPath(f), [f.id], `fragment ${f.id} holds nothing: it has no place in time and is drawn at the end of what holds it`, 'warning');
-    else ms.forEach((m, j) => { if (!holds(m.id)) say('empty', `${fPath(f)}.members[${j}]`, [m.id, f.id], `operand ${m.id} of ${f.id} holds nothing`, 'warning'); }); });
+    if (!ms.length || !ms.some(([m]) => holds(m.id))) say('empty', fPath(f), [f.id], `fragment ${f.id} holds nothing: it has no place in time and is drawn at the end of what holds it`, 'warning');
+    else ms.forEach(([m, j]) => { if (!holds(m.id)) say('empty', `${fPath(f)}.members[${j}]`, [m.id, f.id], `operand ${m.id} of ${f.id} holds nothing`, 'warning'); }); });
   // view
   if (SQ_OBJ(V.layout) && Object.keys(V.layout).length) say('view', at + '.layout', Object.keys(V.layout), `view ${V.id} pins ${Object.keys(V.layout).join(', ')}: a sequence places its lifelines in nodeIds order, so pins mean nothing`, 'warning');
   if (V.direction != null && V.direction !== 'down') say('view', at + '.direction', [], `view ${V.id} has direction ${jsonText(V.direction)}: a sequence is drawn down`, 'warning');
@@ -470,13 +471,14 @@ function sqMoveTo(model, view, id, at) {
     return sqGuard(model, V, [{ op: 'move', id, view: V.id, index: j }]); }
   const X = sqIndex(model, V);
   if (X.opOf.has(id)) { // an operand among its fragment's operands: { by: [0, ±1] } or { index }; edges follows (contiguous)
-    const f = X.opOf.get(id), ops = SQ_ARR(f.members).filter(SQ_OBJ).map(o => o.id), k = ops.indexOf(id);
+    const f = X.opOf.get(id), mem = SQ_ARR(f.members), rawOps = mem.filter(SQ_OBJ), ops = rawOps.map(o => o.id), k = ops.indexOf(id);
     const j = by ? (by[0] ? null : k + Math.sign(by[1])) : place();
     if (j == null) return null; if (j < 0 || j >= ops.length || j === k) return [];
     const R = sqRunOf(X, V, f.id); if (R.error) return R;
     const mine = opId => { const sub = X.reachesCycle.has(f) ? null : sqSubOps(X, [opId]); return (sub ? X.occ.filter(x => sub.has(x.parent)) : X.occ.filter(x => X.chain(x.parent).some(c => c.op === opId))).map(x => x.i); }, now = mine(id);
-    const out = [{ op: 'move', id, index: j }], past = ops.slice(Math.min(j, k + 1), Math.max(j + 1, k)).flatMap(mine); // what it passes
-    if (now.length && past.length) { const ids = now.map(i => SQ_ARR(V.edges)[i].id);
+    const out = [{ op: 'move', id, index: mem.indexOf(rawOps[j]) }], past = ops.slice(Math.min(j, k + 1), Math.max(j + 1, k)).flatMap(mine); // what it passes
+    const es = SQ_ARR(V.edges);
+    if (now.length && past.length) { const ids = now.map(i => (typeof es[i] === 'string' ? es[i] : es[i].id));
       if (j < k) ids.forEach((x, p) => out.push({ op: 'move', id: x, view: V.id, index: past[0] + p }));
       else ids.forEach(x => out.push({ op: 'move', id: x, view: V.id, index: past[past.length - 1] })); }
     return sqGuard(model, V, out); }

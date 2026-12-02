@@ -147,7 +147,9 @@ function tmRun(model, view) {
   const edges = o.lines.map(l => { const m = X.byMsg.get(l.id), p = tmProps(m), t = tmMsgText(m), sort = tmSort(m);
     return { id: m.id, _id: m.id, type: 'uml.Message', from: m.from, to: m.to, s: byId[m.from], t: byId[m.to], pts: l.pts, end: TM_END[sort], sort,
       label: tmPrint(t, p.sentAt, p.receivedAt), ...(t ? { lbl: { ...l.lbl, text: t } } : {}), aria: tmMsgSaid(X, m) }; });
-  order.push(...[...edges].sort((a, b) => tmBy(tmProps(X.byMsg.get(a.id)).sentAt) - tmBy(tmProps(X.byMsg.get(b.id)).sentAt)).map(e => e.id), ...o.marks.map(mk => mk.id), TM_RULER);
+  for (const e of [...edges].sort((a, b) => tmBy(tmProps(X.byMsg.get(a.id)).sentAt) - tmBy(tmProps(X.byMsg.get(b.id)).sentAt))) order.push(e.id);
+  for (const mk of o.marks) order.push(mk.id);
+  order.push(TM_RULER);
   return { nodes, edges, groups: [], byId, bounds: o.bounds, map: false, order, slots: o.slots, problems: o.problems, tr: o, legend: tmLegend(X, o) };
 }
 

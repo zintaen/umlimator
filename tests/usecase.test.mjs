@@ -702,3 +702,37 @@ test('audit 83 [12]: use case validate() and describe() scale <= 8x for 4x subje
     assert.ok(ratio <= 8, `${label}: 1000=${bq.toFixed(2)}ms 4000=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
   }
 });
+
+test('audit 85 [10]: ucProblems skips extend-points on removed uml.Extend edges from diff() while still checking live edges', async () => {
+  await import('../src/uml/diff.js');
+  const { diff } = await import('../src/map/diff.js');
+  const ucA = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'u1', type: 'uml.UseCase', label: 'Base', members: [{ id: 'ep1', type: 'uml.ExtensionPoint', label: 'ext' }] },
+      { id: 'u2', type: 'uml.UseCase', label: 'Extra' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1'] } }],
+    views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: ['u1', 'u2'] }],
+  };
+  const ucB = apply(ucA, { op: 'delete', id: 'ep1' });
+  assert.deepEqual(validate(ucB), []);
+  const d = diff(ucA, ucB);
+  assert.deepEqual(validate(d.model), []);
+  assert.match(layout(d.model, 'v').edges[0].label, /\(ext\)/);
+
+  const inlineUc = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.use-case',
+      nodeIds: ['u1', 'u2'],
+      nodes: structuredClone(ucA.nodes),
+      edges: structuredClone(ucA.edges),
+    }],
+  };
+  const dInline = diff(inlineUc, apply(inlineUc, { op: 'delete', id: 'ep1' }));
+  assert.deepEqual(validate(dInline.model), []);
+});

@@ -929,3 +929,88 @@ test('tablesOf() scales near-linearly on uml.sequence with many messages (audit 
   assert.match(out[1].rows[0], /«sync» call0\(\)/);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });
+
+test('audit 85 [12]: sqMoveTo reorders operands when view.edges holds string edge IDs or mixed entries', () => {
+  const sqM = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'one', parent: 'o1', props: { sort: 'async' } },
+      { id: 'm2', type: 'uml.Message', from: 'a', to: 'b', label: 'two', parent: 'o2', props: { sort: 'async' } },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: ['m1', 'm2'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [
+        { id: 'o1', type: 'uml.InteractionOperand', label: 'x' },
+        { id: 'o2', type: 'uml.InteractionOperand', label: 'else' },
+      ] }],
+    }],
+  };
+  assert.deepEqual(validate(sqM), []);
+  const down = sqMoveTo(sqM, 'v', 'o1', { by: [0, 1] });
+  assert.ok(Array.isArray(down), JSON.stringify(down));
+  assert.deepEqual(down, [{ op: 'move', id: 'o1', index: 1 }, { op: 'move', id: 'm1', view: 'v', index: 1 }]);
+  const after = apply(sqM, down);
+  assert.deepEqual(after.views[0].fragments[0].members.map(o => o.id), ['o2', 'o1']);
+  assert.deepEqual(after.views[0].edges, ['m2', 'm1']);
+  assert.deepEqual(validate(after), []);
+
+  const up = sqMoveTo(after, 'v', 'o1', { by: [0, -1] });
+  assert.deepEqual(apply(after, up).views[0].edges, ['m1', 'm2']);
+  const byIndex = sqMoveTo(sqM, 'v', 'o1', { index: 1 });
+  assert.deepEqual(apply(sqM, byIndex).views[0].edges, ['m2', 'm1']);
+
+  const mixed = structuredClone(sqM);
+  mixed.edges.push({ id: 'm1b', type: 'uml.Message', from: 'b', to: 'a', label: 'ack', parent: 'o1', props: { sort: 'async' } });
+  mixed.views[0].edges = ['m1', 'm1b', { id: 'm2', type: 'uml.Message', from: 'a', to: 'b', label: 'two', parent: 'o2', props: { sort: 'async' } }];
+  mixed.edges = mixed.edges.filter(e => e.id !== 'm2');
+  const mvMixed = sqMoveTo(mixed, 'v', 'o1', { by: [0, 1] });
+  assert.ok(Array.isArray(mvMixed), JSON.stringify(mvMixed));
+  const afterMixed = apply(mixed, mvMixed);
+  assert.deepEqual(ids(afterMixed.views[0].edges), ['m2', 'm1', 'm1b']);
+  assert.deepEqual(validate(afterMixed), []);
+});
+
+test('audit 85 [13]: sqProblems empty warning reports real fragment.members index past non-object entries', () => {
+  for (const [badEntry, fragPad] of [[null, false], [[], false], ['str', true]]) {
+    const members = [badEntry, { id: 'o1', type: 'uml.InteractionOperand', label: 'a' }, { id: 'o2', type: 'uml.InteractionOperand', label: 'b' }];
+    const frag = { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members };
+    const m = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [],
+      views: [{
+        id: 'v',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', 'b'],
+        edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', parent: 'o1', props: { sort: 'async' } }],
+        fragments: fragPad ? [null, frag] : [frag],
+      }],
+    };
+    const fi = fragPad ? 1 : 0;
+    const empty = validate(m).filter(p => p.rule === 'empty');
+    assert.equal(empty.length, 1);
+    assert.equal(empty[0].path, `views[0].fragments[${fi}].members[2]`);
+    assert.deepEqual(empty[0].ids, ['o2', 'f1']);
+  }
+  const mid = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', parent: 'o1', props: { sort: 'async' } }],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [
+        { id: 'o1', type: 'uml.InteractionOperand', label: 'a' },
+        null,
+        { id: 'o2', type: 'uml.InteractionOperand', label: 'b' },
+      ] }],
+    }],
+  };
+  assert.equal(validate(mid).find(p => p.rule === 'empty').path, 'views[0].fragments[0].members[2]');
+});
