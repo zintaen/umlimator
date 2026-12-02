@@ -1,4 +1,4 @@
-import { countOf, registerDiagramType, idTable } from '../core/registry.js';
+import { countOf, registerDiagramType, idTable, ownNodes } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, portsOn, r2, sidePorts } from '../draw/shapes.js';
 import { goneLines, layoutTyped } from '../typed/layout.js';
@@ -268,6 +268,14 @@ const c4Gone = (view, nodes, edges, pic, L) => { const nm = id => (pic.nameOf ||
   const box = new Set(pic.boxes.map(b => b.id)), inside = (o, x) => box.has(o) && pic.I.holds(o, x); // a box and what it holds: no line (layoutTyped's)
   return goneLines(view, new Set([...nodes.map(n => n.id), ...box]), new Set(edges.map(e => e.id))).filter(x => !inside(x.from, x.to) && !inside(x.to, x.from)).map(x => ({ id: x.id, _id: x.id, type: 'c4.Relationship', from: x.from, to: x.to, implied: [], end: L.implied,
     aria: `Implied relationship from ${nm(x.from)} to ${nm(x.to)}`, cut: 280, ...(x.label ? { label: x.label } : {}) })); };
+function c4ImpliedProps(of, hasFn = C4_HAS) {
+  const flow = of.every(r => r.flow === 'dep') ? 'dep' : of.some(r => r.flow === 'main') ? 'main' : undefined;
+  return { label: [of[0].label, of.length > 1 ? `[+${of.length - 1}]` : ''].filter(hasFn).join(' ') || undefined, ...(flow && { flow }), ...(of.every(r => r.loop) && { loop: true }) };
+}
+function c4ImpliedEdges(model, view, picFn = c4Pic) {
+  const { model: m } = ownNodes(model, view), pic = picFn(m, view);
+  return c4Lines(m, view, pic).implied.map(e => ({ id: e.id, _id: e.id, type: 'c4.Relationship', from: e.from, to: e.to, implied: e.of.map(r => r.id), ...c4ImpliedProps(e.of) }));
+}
 /* ---- the view laid out (§7.5, §11) ---- */
 function c4Geo({ model, view, pos, memo }) {
   const pic = c4Pic(model, view), { own, implied } = c4Lines(model, view, pic), P = id => (C4_OBJ(pos) && Object.hasOwn(pos, id) ? pos[id] : [0, 0]);
@@ -280,7 +288,7 @@ function c4Geo({ model, view, pos, memo }) {
   const edges = [...own.map(e => { const note = e.type === 'uml.CommentLink', label = note ? '' : c4LineLabel(e);
     return { id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, label: label || undefined, end: c4LineLook(e, C4_LINE_LOOK), aria: c4LineName(e, pic), cut: 280 }; }),
   ...implied.map(e => ({ id: e.id, _id: e.id, type: 'c4.Relationship', from: e.from, to: e.to, implied: e.of.map(r => r.id), reads: e.via, end: C4_LINE_LOOK.implied, aria: c4LineName(e, pic), cut: 280,
-    label: [e.of[0].label, e.of.length > 1 ? `[+${e.of.length - 1}]` : ''].filter(C4_HAS).join(' ') || undefined }))];
+    ...c4ImpliedProps(e.of) }))];
   edges.push(...c4Gone(view, nodes, edges, pic, C4_LINE_LOOK));
   const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: view.direction === 'down' ? 'down' : 'right',
     gap: 48, rgap: 64, labelGaps: true, repair: false, reroute: false, shutBoxes: 2 }, memo);
@@ -547,6 +555,8 @@ const C4_DEF = {
     'c4.Container': C4_ELEMENT_PROPS, 'c4.Component': C4_ELEMENT_PROPS, 'c4.Relationship': [{ key: 'technology', label: 'Technology', kind: 'text' }], 'uml.CommentLink': [] },
   layout: c4Geo,
   boxes: (model, view) => c4Pic(model, view).boxes,
+  boxEdges: false,
+  impliedEdges: (model, view) => c4ImpliedEdges(model, view, c4Pic),
   // a line into a person is ranked as if it came from them, so people come first (C4 draws them at the top or left); in a view
   // laid out by flow its zones do that (c4ZoneOf), and no line turns round
   rankFlip: (e, model, view) => C4_OBJ(e) && !c4Arranged(view) && c4People(model).has(e.to) && !c4People(model).has(e.from),
@@ -570,4 +580,4 @@ const C4_DEF = {
 };
 const C4_TYPES = Object.keys(C4_KIND).map(name => registerDiagramType(name, C4_DEF));
 
-export { c4FlowRole, c4ZoneOf, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename };
+export { c4FlowRole, c4ZoneOf, c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename };

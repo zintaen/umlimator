@@ -375,3 +375,65 @@ test('storyFromFlow with view.nodes scales near-linearly and matches model.nodes
     assert.deepEqual(U.storyFromFlow(mk(true), 'v').steps, U.storyFromFlow(mk(false), 'v').steps);
   }
 });
+
+test('audit 87 [13]: storyFromFlow walks C4 implied relationships and matches drawn mainLine across stress views', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'shopper', type: 'c4.Person', label: 'Shopper', props: { description: 'Buyer' } },
+      { id: 'web', type: 'c4.SoftwareSystem', label: 'Web', props: { description: 'Web storefront' } },
+      { id: 'web_fe', type: 'c4.Container', parent: 'web', label: 'Frontend', props: { description: 'UI', technology: 'React' } },
+      { id: 'orders', type: 'c4.SoftwareSystem', label: 'Orders', props: { description: 'Order management' } },
+      { id: 'orders_api', type: 'c4.Container', parent: 'orders', label: 'Order API', props: { description: 'API', technology: 'Node' } },
+      { id: 'billing', type: 'c4.SoftwareSystem', label: 'Billing', props: { description: 'Payment ledger' } },
+      { id: 'billing_db', type: 'c4.Container', parent: 'billing', label: 'Ledger', props: { description: 'PG', technology: 'PG' } },
+      { id: 'notify', type: 'c4.SoftwareSystem', label: 'Notify', external: true, props: { description: 'Emailer' } },
+      { id: 'notify_mail', type: 'c4.Container', parent: 'notify', label: 'Mailer', props: { description: 'SMTP', technology: 'SMTP' } },
+      { id: 'audit', type: 'c4.SoftwareSystem', label: 'Audit', props: { description: 'Audit sink' } },
+      { id: 'audit_log', type: 'c4.Container', parent: 'audit', label: 'Audit Log', props: { description: 'Log', technology: 'S3' } },
+    ],
+    edges: [
+      { id: 'r1', type: 'c4.Relationship', from: 'shopper', to: 'web_fe', label: 'Visits' },
+      { id: 'r2', type: 'c4.Relationship', from: 'web_fe', to: 'orders_api', label: 'Calls' },
+      { id: 'r3', type: 'c4.Relationship', from: 'orders_api', to: 'billing_db', label: 'Charges' },
+      { id: 'r4', type: 'c4.Relationship', from: 'orders_api', to: 'notify_mail', label: 'Sends' },
+      { id: 'r5', type: 'c4.Relationship', from: 'orders_api', to: 'audit_log', label: 'Logs', flow: 'dep' },
+    ],
+    views: [
+      { id: 'land', title: 'Landscape', diagram: 'c4.landscape', direction: 'right', nodeIds: ['shopper', 'web', 'orders', 'billing', 'notify', 'audit'] },
+      { id: 'ctx', title: 'Context', diagram: 'c4.context', subject: 'web', direction: 'down', arrange: 'flow', nodeIds: ['shopper', 'web', 'orders', 'billing', 'notify', 'audit'] },
+    ],
+  };
+
+  for (const vid of ['land', 'ctx']) {
+    const s = U.storyFromFlow(m, vid);
+    assert.deepEqual(storyProblems(m, s), []);
+    assert.deepEqual(s.steps.map(x => x.select), ['shopper', 'web', 'orders', 'billing']);
+    const drawn = drawnPairs(m, vid);
+    const tours = s.steps.filter(x => x.tour);
+    assert.equal(tours.length, 3);
+    tours.forEach(t => assert.ok(drawn.has(t.tour.join('>')), `${vid}: ${t.tour} joined by drawn implied edge`));
+    assert.match(s.steps[2].caption, /Audit/i, `${vid}: dep implied relationship named on orders step`);
+    assert.equal(s.chapters.length, 1);
+    assert.deepEqual(s.chapters[0].steps.map(x => x.select), ['notify']);
+  }
+
+  const ctxMain = U.layout(m, 'ctx').edges.filter(e => e.mainLine).map(e => `${e.from}>${e.to}`).sort();
+  assert.deepEqual(ctxMain, ['orders>billing', 'shopper>web', 'web>orders']);
+
+  const stress = read('./c4-stress.json');
+  for (const [vid, expected] of [
+    ['ec-landscape', ['ec-user', 'ec-sys', 'ec-other']],
+    ['edge-cases', ['ec-user', 'ec-c0', 'ec-c1', 'ec-c2', 'ec-c3', 'ec-other']],
+  ]) {
+    const s = U.storyFromFlow(stress, vid);
+    assert.deepEqual(storyProblems(stress, s), []);
+    assert.deepEqual(s.steps.map(x => x.select), expected);
+
+    const arranged = { ...stress, views: stress.views.map(v => v.id === vid ? { ...v, arrange: 'flow' } : v) };
+    const sa = U.storyFromFlow(arranged, vid);
+    assert.deepEqual(sa.steps.map(x => x.select), expected);
+    const drawnMain = U.layout(arranged, vid).edges.filter(e => e.mainLine).map(e => [e.from, e.to]);
+    assert.deepEqual(sa.steps.filter(x => x.tour).map(x => x.tour), drawnMain);
+  }
+});

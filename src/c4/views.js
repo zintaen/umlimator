@@ -6,7 +6,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { ownersOn, readingOrder } from '../uml/owners.js';
 import { commentConnect } from '../uml/class.js';
 import { brLines } from '../typed/draw.js';
-import { c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Problems } from './c4.js';
+import { c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Problems } from './c4.js';
 
 /* ---------- C4's dynamic and deployment views, c4.dynamic and c4.deployment (work package M2.7, notes/milestone-2.md §7.5.2,
    §7.5.3, §5.1) ----------
@@ -195,6 +195,8 @@ const DYN_DEF = { ...C4_DEF,
   untypedLine: null, // a line of no notation is no step: not drawn, said by c4-steps (audit 30)
   title: 'C4 dynamic diagram',
   layout: dynGeo,
+  boxEdges: undefined,
+  impliedEdges: undefined,
   drawn: (model, view) => { const { steps, notes } = dynDrawn(model, view); return [...steps.map(s => s.e.id), ...notes.map(e => e.id)]; }, // its steps and notes' links (audit 38)
   drawnKeys: undefined, // diff() compares its drawn: a dynamic view draws no implied line
   validate: dynProblems,
@@ -251,7 +253,7 @@ function depGeo({ model, view, pos, memo }) {
   const edges = [...own.map(e => { const note = e.type === 'uml.CommentLink', label = note ? '' : c4LineLabel(e);
     return { id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, label: label || undefined, end: c4LineLook(e, V_LINE), aria: c4LineName(e, pic), cut: 280 }; }),
   ...implied.map(e => ({ id: e.id, _id: e.id, type: 'c4.Relationship', from: e.from, to: e.to, implied: e.of.map(r => r.id), reads: e.via, end: V_LINE.implied, aria: c4LineName(e, pic), cut: 280,
-    label: [e.of[0].label, e.of.length > 1 ? `[+${e.of.length - 1}]` : ''].filter(V_HAS).join(' ') || undefined }))];
+    ...c4ImpliedProps(e.of, V_HAS) }))];
   edges.push(...c4Gone(view, nodes, edges, pic, V_LINE)); // an implied line the model before a diff drew (audit 47)
   const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: view.direction === 'down' ? 'down' : 'right',
     gap: 48, rgap: 64, labelGaps: true, repair: false, reroute: false, shutBoxes: 2 }, memo);
@@ -338,6 +340,7 @@ const DEP_DEF = {
     'c4.ContainerInstance': [{ key: 'container', label: 'Container (id; T picks it)', kind: 'text' }], 'c4.Relationship': C4_DEF.props['c4.Relationship'], 'uml.CommentLink': [] },
   layout: depGeo,
   boxes: (model, view) => depPic(model, view).boxes,
+  impliedEdges: (model, view) => c4ImpliedEdges(model, view, depPic),
   owners: depOwners,
   ownerRequired: C4_DEF.ownerRequired,
   drawn: (model, view) => { const { own, implied } = c4Lines(model, view, depPic(model, view)); return [...own.map(e => e.id), ...implied.flatMap(l => l.of.map(r => r.id))]; }, // as C4_DEF's (audit 38)
