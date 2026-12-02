@@ -3,7 +3,7 @@ import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { ENDS, brLines } from '../typed/draw.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
-import { commentConnect, multBounds } from '../uml/class.js'; // SHAPE.note too, a comment's look
+import { commentConnect, multBounds, umlModelMemo } from '../uml/class.js'; // SHAPE.note too, a comment's look
 import { snKindName, snLineName } from '../uml/structure.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
 
@@ -55,12 +55,25 @@ function erTokens(s) { // split at spaces outside brackets and "quotes": "amount
 // a dot (sales.order, a schema's table): the pair is matched whole, so any dot can be the split, and must still name one
 // column; or the table "in quotes", \" and \\ inside (audit 36). Each column's labels compared once: no split tried in turn
 const erUnq = s => { const u = /^"((?:[^"\\]|\\.)*)"$/.exec(s); return u ? u[1].replace(/\\(.)/g, '$1') : s; };
+const ER_REF_AMBIG = Symbol('ambig'), ER_REF_MEMO = new WeakMap();
+function erRefIdx(col) {
+  let c = ER_REF_MEMO.get(col);
+  if (c && c.size === col.size) return c;
+  const pairs = new Map(), flat = new Map();
+  col.forEach(({ c: colObj, e }, id) => {
+    const a = erName(e), b = erName(colObj);
+    let m = pairs.get(a); if (!m) pairs.set(a, m = new Map());
+    m.set(b, m.has(b) ? ER_REF_AMBIG : id);
+    if (a !== '') { const k = `${a}.${b}`; flat.set(k, flat.has(k) ? ER_REF_AMBIG : id); }
+  });
+  ER_REF_MEMO.set(col, c = { size: col.size, pairs, flat });
+  return c;
+}
 function erRef(t, I, was) {
   if (t === was && I.col.has(t)) return t; // the id the row printed for its current target: kept, whatever labels it reads as
-  const q = /^("(?:[^"\\]|\\.)*")\.(.+)$/.exec(t), qa = q && erUnq(q[1]), qb = q && erUnq(q[2]), hit = [];
-  I.col.forEach(({ c, e }, id) => { const a = erName(e), b = erName(c);
-    if (q ? a === qa && b === qb : a !== '' && t.length === a.length + 1 + b.length && t.startsWith(a) && t[a.length] === '.' && t.endsWith(b)) hit.push(id); });
-  return hit.length === 1 ? hit[0] : I.col.has(t) ? t : null;
+  const q = /^("(?:[^"\\]|\\.)*")\.(.+)$/.exec(t), { pairs, flat } = erRefIdx(I.col);
+  const hit = q ? pairs.get(erUnq(q[1]))?.get(erUnq(q[2])) : flat.get(t);
+  return hit != null && hit !== ER_REF_AMBIG ? hit : I.col.has(t) ? t : null;
 }
 const erQuoted = t => /^"((?:[^"\\]|\\.)*)"$/.exec(t);
 // a type printed bare when the row reads it back as it is: its words split as written, none a flag, no NOT NULL, not one quoted token
@@ -217,21 +230,26 @@ const erRels = model => typedLines(model, v => v.diagram === 'er').map(([e]) => 
 // a relationship diff() brings back removed (a ghost, read in any letter case as a change mark is) makes no entity dependent: the
 // page draws the model after (audit 47)
 const erGone = e => typeof e.change === 'string' && e.change.toLowerCase() === 'removed';
-const erDependent = (R, id) => R.some(e => e.to === id && erIdentifying(e) && !erGone(e));
 function erGeo({ model, view, pos, memo }) {
-  const { I, ids } = erShown(model, view), idef = view.notation === 'idef1x', lines = erLines(view, I, ids), P = id => erPick(pos, id) || [0, 0], R = idef ? erRels(model) : [];
+  const { I, ids } = erShown(model, view), idef = view.notation === 'idef1x', lines = erLines(view, I, ids), P = id => erPick(pos, id) || [0, 0], byTo = new Map();
+  if (idef) for (const e of erRels(model)) {
+    let b = byTo.get(e.to); if (!b) byTo.set(e.to, b = { dep: false, list: [] });
+    if (erIdentifying(e) && !erGone(e)) b.dep = true;
+    if (typeof e.id === 'string') b.list.push(e);
+  }
   const nodes = ids.map(id => { const n = I.at.get(id), pr = ER_OBJ(erPick(view.present, id)) ? view.present[id] : {};
-    const d = n.type === 'uml.Comment' ? { shape: 'note' } : !erTable(n) ? { shape: 'classifier', compartments: [] } : { shape: 'entity', sections: erSections(n), collapsed: ER_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ...(idef && erDependent(R, id) ? { dep: true } : {}) };
+    const to = idef ? byTo.get(id) : null, dep = !!(to && to.dep);
+    const d = n.type === 'uml.Comment' ? { shape: 'note' } : !erTable(n) ? { shape: 'classifier', compartments: [] } : { shape: 'entity', sections: erSections(n), collapsed: ER_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ...(dep ? { dep: true } : {}) };
     // IDEF1X: it reads the relationships to it, which make it dependent or not (audit 46), the ones the view draws too (audit 47:
     // one removed is drawn back, and the entity it made dependent draws independent): diff() marks it only when it draws otherwise.
     // One diff() brought back removed is read only when it was identifying and the entity is dependent no more (audit 51: an
     // undrawn non-identifying one removed marked the child changed, though it draws as before)
-    const rd = idef ? R.filter(e => e.to === id && typeof e.id === 'string' && (!erGone(e) || erIdentifying(e) && !erDependent(R, id))).map(e => e.id) : [];
+    const rd = to ? to.list.filter(e => !erGone(e) || erIdentifying(e) && !dep).map(e => e.id) : [];
     const x = { id, label: erName(n), type: n.type || 'er.Entity', kind: 'file', ...d, ...(rd.length ? { reads: rd } : {}), aria: erFull(n, I), col: P(id)[0], row: P(id)[1] };
     return { ...x, ...SHAPE[x.shape].size(x) }; });
   const edges = lines.map(e => ({ id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, label: ER_HAS(e.label) ? String(e.label) : undefined, end: erLook(e, idef), aria: erLineName(e, I), cut: 280,
     ...(ER_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }));
-  const g = layoutTyped({ nodes, edges, direction: view.direction === 'down' ? 'down' : 'right', gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false }, memo);
+  const g = layoutTyped({ nodes, edges, direction: view.direction === 'down' ? 'down' : 'right', gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false, ...(nodes.length <= 30 ? { sideSwap: true, endSides: true } : {}) }, memo);
   return { ...g, legend: erLegend(g.edges, nodes.some(n => n.dep)), order: [...ids, ...lines.map(e => e.id)] }; // a new object: what layoutTyped returned is not edited
 }
 
@@ -248,8 +266,26 @@ const ER_RULES = {
   'relationship-tables': 'a relationship joins two tables',
   'notation': 'an er view\'s notation is crowsfoot or idef1x',
 };
-// the columns of entity b that reference a column of entity a
-const erFks = (I, a, b) => erCols(I.at.get(b) || {}).filter(c => { const r = I.col.get(erProps(c).references); return r && r.e.id === a; });
+// the columns of entity b that reference a column of entity a, indexed once per erIndex
+const ER_FK_MEMO = new WeakMap();
+function erFkMap(I) {
+  let byB = ER_FK_MEMO.get(I);
+  if (byB) return byB;
+  byB = new Map();
+  I.at.forEach((ent, b) => {
+    const byA = new Map();
+    for (const c of erCols(ent)) {
+      const r = I.col.get(erProps(c).references); if (!r) continue;
+      let rec = byA.get(r.e.id); if (!rec) byA.set(r.e.id, rec = { fks: [], nonPk: [] });
+      rec.fks.push(c);
+      if (erProps(c).primaryKey !== true) rec.nonPk.push(c);
+    }
+    if (byA.size) byB.set(b, byA);
+  });
+  ER_FK_MEMO.set(I, byB);
+  return byB;
+}
+const erFks = (I, a, b) => (erFkMap(I).get(b)?.get(a)?.fks) || [];
 function erProblems(model) {
   const out = [], I = erIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const q = id => JSON.stringify(I.at.has(id) ? erName(I.at.get(id)) : String(id)), qc = r => JSON.stringify(`${erName(r.e)}.${erName(r.c)}`);
@@ -277,14 +313,14 @@ function erProblems(model) {
     if (!ent(A) || !ent(B)) { const not = [A, B].filter(id => I.at.has(id) && !ent(id)); // a missing end is the core's to say
       if (not.length) say('error', 'relationship-tables', path, [e.id, ...not], `${e.id} joins ${erAnd(not.map(q))}, which ${not.length === 1 ? 'is not a table' : 'are not tables'}`);
       return; }
-    const fks = erFks(I, A, B);
+    const rec = erFkMap(I).get(B)?.get(A), fks = rec ? rec.fks : [];
     if (!fks.length) say('warning', 'relationship-fk', path, [e.id, A, B], `${e.id} runs from ${q(A)} to ${q(B)}, and no column of ${q(B)} references a column of ${q(A)}`);
     if (!erIdentifying(e)) return;
     const b = erBounds(erMult(e, 'from'));
     if (b && (b.lower !== 1 || b.upper !== 1)) say('error', 'identifying-parent', `${path}.props.ends.from.multiplicity`, [e.id, A], `${e.id} is identifying, so its parent end at ${q(A)} is 1, not ${jsonText(String(erMult(e, 'from')))}`);
     // a column out of the key may be another relationship's of the pair, a non-identifying one: then one in the key will do.
     // ponytail: the model does not say which columns are which relationship's; a relationship naming its columns would
-    const out2 = fks.filter(c => erProps(c).primaryKey !== true), shared = !!(loose.get(A) && loose.get(A).has(B));
+    const out2 = rec ? rec.nonPk : [], shared = !!(loose.get(A) && loose.get(A).has(B));
     if (out2.length && (!shared || out2.length === fks.length)) say('error', 'identifying-key', path, [e.id, B, ...out2.map(c => c.id)], `${e.id} is identifying, but ${erAnd(out2.map(erName))} of ${q(B)} ${out2.length === 1 ? 'is' : 'are'} not in its primary key`); });
   ER_ARR(model && model.views).forEach((v, i) => { if (ER_OBJ(v) && v.diagram === 'er' && v.notation != null && v.notation !== 'crowsfoot' && v.notation !== 'idef1x')
     say('warning', 'notation', `views[${i}].notation`, [v.id], `${jsonText(String(v.id))} has notation ${jsonText(String(v.notation))}, drawn as crowsfoot: write crowsfoot or idef1x`); });
@@ -329,6 +365,11 @@ function erConnect(model, view, from, to, at, line) {
 
 /* ---- the type ---- */
 const erMultField = w => ({ key: `ends.${w}.multiplicity`, path: ['ends', w, 'multiplicity'], label: `${w === 'from' ? 'Parent' : 'Child'} multiplicity`, kind: 'text' });
+const erPdfIdx = umlModelMemo(model => {
+  const I = erIndex(model), rel = new Map();
+  for (const e of erRels(model)) if (!rel.has(e.id)) rel.set(e.id, e);
+  return { I, rel };
+});
 const ER_TYPE = registerDiagramType('er', {
   untyped: 'Table', // an element of no type (or ""): a table, as named (audit 30)
   title: 'entity-relationship diagram',
@@ -349,10 +390,10 @@ const ER_TYPE = registerDiagramType('er', {
   rules: ER_RULES,
   describe: erDescribe,
   // the PDF's tables (§9): an entity's word and its columns as S9 prints them; a relationship's multiplicities
-  word: (model, id) => (erTable(erIndex(model).at.get(id)) ? 'Table' : null),
-  rows: (model, view, id) => { const I = erIndex(model), n = I.at.get(id); return erTable(n) ? erCols(n).map(c => printColumn(c, I)) : null; },
-  text: (model, view, id) => { const e = erRels(model).find(x => x.id === id); // inline relationships too
-    return e && e.type === 'er.Relationship' ? `${ER_HAS(e.label) ? e.label + ': ' : ''}${erMult(e, 'from') ?? '?'} to ${erMult(e, 'to') ?? '?'}, ${erIdentifying(e) ? 'identifying' : 'non-identifying'}` : null; },
+  word: (model, id) => (erTable(erPdfIdx(model).I.at.get(id)) ? 'Table' : null),
+  rows: (model, view, id) => { const { I } = erPdfIdx(model), n = I.at.get(id); return erTable(n) ? erCols(n).map(c => printColumn(c, I)) : null; },
+  text: (model, view, id) => { const e = erPdfIdx(model).rel.get(id); // inline relationships too
+    return e ? `${ER_HAS(e.label) ? e.label + ': ' : ''}${erMult(e, 'from') ?? '?'} to ${erMult(e, 'to') ?? '?'}, ${erIdentifying(e) ? 'identifying' : 'non-identifying'}` : null; },
   edits: { member: erMember, connect: erConnect },
 });
 

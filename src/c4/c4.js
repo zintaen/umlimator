@@ -2,7 +2,7 @@ import { countOf, registerDiagramType, idTable } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, portsOn, r2, sidePorts } from '../draw/shapes.js';
 import { goneLines, layoutTyped } from '../typed/layout.js';
-import { commentConnect } from '../uml/class.js'; // SHAPE.note, a comment's look too
+import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js';
 import { boxHead, ownersOn, readingOrder } from '../uml/owners.js';
 import { brLines, goneIn } from '../typed/draw.js';
@@ -80,10 +80,73 @@ SHAPE['c4-boundary'] = { titleLh: 16, frame: f => `<rect class="family-box" x="$
 function c4Index(model) {
   const at = new Map(); C4_ARR(model && model.nodes).forEach(n => { if (C4_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
   const E = C4_ARR(model && model.edges).filter(e => C4_OBJ(e) && typeof e.id === 'string'), rels = E.filter(e => e.type === 'c4.Relationship');
-  // the chain of owners, nearest first; a cycle (the core's error) stops it
+  // the chain of owners, nearest first; a cycle stops it. Euler tour (lazy, iterative) answers strict ancestry in O(1)
   const chain = id => { const out = [], seen = new Set([id]); for (let p = (at.get(id) || {}).parent; p != null && at.has(p) && !seen.has(p); p = at.get(p).parent) { seen.add(p); out.push(p); } return out; };
+  let tin = null, tout = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map();
+    const ch = new Map(), roots = [];
+    at.forEach((n, id) => {
+      const p = n.parent;
+      if (p != null && p !== id && at.has(p)) { let a = ch.get(p); if (!a) ch.set(p, a = []); a.push(id); }
+      else if (p == null || !at.has(p)) roots.push(id);
+    });
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); stI[k] = 0; continue; }
+        const ks = ch.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; const c = ks[i]; if (!tin.has(c)) { stN.push(c); stI.push(-1); } }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  const acyclic = id => (tour(), tin.has(id));
+  const holds = (a, b) => {
+    if (a == null || b == null || a === b || !at.has(a) || !at.has(b)) return false;
+    tour();
+    if (tin.has(b)) return tin.has(a) && tin.get(a) < tin.get(b) && tout.get(b) <= tout.get(a);
+    const seen = new Set([b]);
+    for (let p = at.get(b).parent; p != null && at.has(p) && !seen.has(p); p = at.get(p).parent) { if (p === a) return true; seen.add(p); }
+    return false;
+  };
+  const firstUp = (id, pred, self = false) => {
+    if (!at.has(id)) return null;
+    tour();
+    const seen = tin.has(id) ? null : new Set();
+    for (let p = self ? id : at.get(id).parent; p != null && at.has(p); p = at.get(p).parent) {
+      if (seen) { if (seen.has(p)) break; seen.add(p); }
+      if (pred(p)) return p;
+    }
+    return null;
+  };
   const kids = (id, type) => [...at.values()].filter(n => n.parent === id && n.type === type).map(n => n.id);
-  return { at, E, rels, chain, kids };
+  return { at, E, rels, chain, kids, holds, firstUp, acyclic };
+}
+function c4NearIn(I, set) {
+  const memo = new Map();
+  return (start, self = false) => {
+    if (!I.at.has(start)) return null;
+    if (self && set.has(start)) return start;
+    const path = []; let cur = self ? start : I.at.get(start).parent, hit = null;
+    const acyc = I.acyclic(start), seen = acyc ? null : new Set([start]);
+    for (; cur != null && I.at.has(cur); cur = I.at.get(cur).parent) {
+      if (acyc) {
+        if (memo.has(cur)) { hit = memo.get(cur); break; }
+        if (set.has(cur)) { hit = cur; break; }
+        path.push(cur);
+      } else {
+        if (seen.has(cur)) break;
+        if (set.has(cur)) { hit = cur; break; }
+        seen.add(cur);
+      }
+    }
+    if (acyc) for (const x of path) memo.set(x, hit);
+    return hit;
+  };
 }
 const C4_LOOK = { boxTypes: ['c4.SoftwareSystem', 'c4.Container'], qualify: false, shape: () => 'c4-boundary', word: c4Word };
 // the view's picture: its boxes, titled as C4 titles a boundary, each named by what it holds
@@ -104,8 +167,9 @@ function c4Pic(model, view) {
 // a relationship's end lifted to what the view shows of it: itself, else its nearest shown owner; null when the first shown
 // thing up its chain is a boundary (a boundary is no end) or nothing is shown
 function c4Lift(pic, id, shown = null) {
-  for (const x of [id, ...pic.I.chain(id)]) if ((shown ? shown.has(x) : pic.ids.includes(x)) && !(pic.ghost && pic.ghost(x))) return pic.open.has(x) ? null : x;
-  return null;
+  const hit = x => (shown ? shown.has(x) : pic.ids.includes(x)) && !(pic.ghost && pic.ghost(x));
+  const x = pic.I.firstUp(id, hit, true);
+  return x == null || pic.open.has(x) ? null : x;
 }
 function c4Lines(model, view, pic) {
   const shown = new Set(pic.ids), ends = new Set(pic.ids.filter(id => !pic.open.has(id))), byId = new Map(pic.I.E.map(e => [e.id, e]));
@@ -119,14 +183,23 @@ function c4Lines(model, view, pic) {
   const gone = isGone, live = pic.I.rels.filter(e => !gone(e));
   // and one with an end diff() draws back removed (pic.ghost) is lifted as the model after lifts it, beside its own ghost (audit 54)
   const lit = pic.ghost ? new Set([...ends].filter(id => !pic.ghost(id))) : ends;
+  const shownLive = pic.ghost ? new Set(pic.ids.filter(id => !pic.ghost(id))) : shown;
+  const nearShown = c4NearIn(pic.I, shownLive), lift = id => { const x = nearShown(id, true); return x == null || pic.open.has(x) ? null : x; };
   const joined = new Set([...own.filter(e => e.type === 'c4.Relationship' && !gone(e)), ...live].filter(e => lit.has(e.from) && lit.has(e.to)).map(e => e.from + '\n' + e.to)), implied = new Map(), viaSeen = new Map();
   live.forEach(r => { if (lit.has(r.from) && lit.has(r.to)) return; // shown as itself, or hidden from the view: never lifted
-    const a = c4Lift(pic, r.from, shown), b = c4Lift(pic, r.to, shown), k = a + '\n' + b;
+    const a = lift(r.from), b = lift(r.to), k = a + '\n' + b;
     if (a == null || b == null || a === b || joined.has(k)) return;
     if (!implied.has(k)) { const item = { id: `${a}->${b}`, from: a, to: b, of: [], via: [] }; implied.set(k, item); viaSeen.set(item, new Set()); }
     // the hidden elements it is lifted through, whose change (a move to another owner) moves it (audit 46)
-    const L = implied.get(k), seen = viaSeen.get(L), below = (id, top) => { const l = [id, ...pic.I.chain(id)]; return l.slice(0, Math.max(0, l.indexOf(top))); };
-    L.of.push(r); [...below(r.from, a), ...below(r.to, b)].forEach(x => { if (!seen.has(x)) { seen.add(x); L.via.push(x); } }); });
+    const L = implied.get(k), seen = viaSeen.get(L);
+    L.of.push(r);
+    for (const [end, top] of [[r.from, a], [r.to, b]]) {
+      const cyc = pic.I.acyclic(end) ? null : new Set();
+      for (let x = end; x != null && pic.I.at.has(x) && x !== top && !seen.has(x); x = pic.I.at.get(x).parent) {
+        if (cyc) { if (cyc.has(x)) break; cyc.add(x); }
+        seen.add(x); L.via.push(x);
+      }
+    } });
   return { own, implied: [...implied.values()] };
 }
 // the lines drawn as diff() compares them (audit 41): a relationship by its id, an implied line by its ends and what it stands for,
@@ -192,7 +265,7 @@ const C4_NOTE_LINE = '<path d="M2 8H26" stroke="var(--um-muted)" stroke-width="1
 // as diff() says in view.diffMarks, implied and removed, between two elements the view still draws, a card or a box (audit 54:
 // an instance put back into a deployment node drawn as a card before made it a box, and its old implied line went undrawn)
 const c4Gone = (view, nodes, edges, pic, L) => { const nm = id => (pic.nameOf || c4Name)(pic.at.get(id) || { id });
-  const box = new Set(pic.boxes.map(b => b.id)), inside = (o, x) => box.has(o) && pic.chain(x).includes(o); // a box and what it holds: no line (layoutTyped's)
+  const box = new Set(pic.boxes.map(b => b.id)), inside = (o, x) => box.has(o) && pic.I.holds(o, x); // a box and what it holds: no line (layoutTyped's)
   return goneLines(view, new Set([...nodes.map(n => n.id), ...box]), new Set(edges.map(e => e.id))).filter(x => !inside(x.from, x.to) && !inside(x.to, x.from)).map(x => ({ id: x.id, _id: x.id, type: 'c4.Relationship', from: x.from, to: x.to, implied: [], end: L.implied,
     aria: `Implied relationship from ${nm(x.from)} to ${nm(x.to)}`, cut: 280, ...(x.label ? { label: x.label } : {}) })); };
 /* ---- the view laid out (§7.5, §11) ---- */
@@ -268,10 +341,10 @@ function c4Problems(model, view) {
   [...mEdges, ...vEdges.filter(e => C4_OBJ(e) && !mAt.has(e))].forEach(e => { if (!C4_OBJ(e) || e.type !== 'c4.Relationship') return;
     const i = pathOf(e), a = I.at.get(e.from), b = I.at.get(e.to), st = x => x && C4_STATIC.includes(x.type), dp = x => x && C4_DEPLOY.includes(x.type);
     if (a && b && !(st(a) && st(b)) && !(dp(a) && dp(b))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)}, ${c4A(kind(e.from))}, and ${q(e.to)}, ${c4A(kind(e.to))}: ${(st(a) || dp(a)) && (st(b) || dp(b)) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`);
-    else if (a && b && (I.chain(e.from).includes(e.to) || I.chain(e.to).includes(e.from))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and its own owner or part ${q(e.to)}`); });
+    else if (a && b && (I.holds(e.to, e.from) || I.holds(e.from, e.to))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and its own owner or part ${q(e.to)}`); });
   if (!K) return out;
   // the view's rules (§5.1)
-  const ids = C4_ARR(view.nodeIds), idSet = new Set(ids), nAt = c4IdxMap(C4_ARR(model.nodes)), S = C4_SUBJECT[K], subj = view.subject != null ? I.at.get(view.subject) : null;
+  const ids = C4_ARR(view.nodeIds), idSet = new Set(ids), nearOwner = c4NearIn(I, idSet), nAt = c4IdxMap(C4_ARR(model.nodes)), S = C4_SUBJECT[K], subj = view.subject != null ? I.at.get(view.subject) : null;
   // none or not shown: a warning; one of the wrong kind, or naming no element: an error, as on a container or component view (audit 35)
   if (K === 'context' && !(subj && subj.type === S && idSet.has(view.subject)))
     say(view.subject == null || (subj && subj.type === S) ? 'warning' : 'error', 'c4-subject', `${at}.subject`, [view.subject], view.subject == null ? 'a context view names the software system it is about as its subject' : `${q(view.subject)} is ${!subj || subj.type !== S ? 'not a software system' : 'not shown'}: a context view shows its software system`);
@@ -283,7 +356,7 @@ function c4Problems(model, view) {
     // a component owned by nothing says so, not "of \"undefined\"" (audit 77)
     if (!ok) say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id], `${q(id)}, ${c4A(kind(id))}${x.type === 'c4.Component' && K === 'component' ? (x.parent != null ? ` of ${q(x.parent)}` : ' owned by nothing') : ''}, is not drawn in a ${K} view`);
     // §7.5.1: only the subject is a boundary; any other listed owner would box this element and drop the lines lifted onto it
-    const o = I.chain(id).find(y => idSet.has(y));
+    const o = nearOwner(id, false);
     if (ok && o != null && o !== view.subject) say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id, o], `${q(id)} is listed with its owner ${q(o)}, which is not the view's subject: only the subject is drawn as a boundary`);
     const P = C4_P(x), j = nAt.get(x) ?? -1;
     if (C4_STATIC.includes(x.type) && !C4_HAS(P.description)) say('warning', 'c4-description', `nodes[${j}].props.description`, [id], `${q(id)} has no description`);
@@ -333,12 +406,11 @@ function c4Zoom(model, view, ids) {
   const sys = x.type === 'c4.SoftwareSystem', kids = I.kids(x.id, sys ? 'c4.Container' : 'c4.Component').filter(y => !own.has(y)), inside = new Set(kids);
   // the far end of a relationship, at the new view's level: a person or a software system as it is, a container as it is (a
   // system's own are inside already), a component as its container, anything else not at all
-  const level = id => { for (const y of [id, ...I.chain(id)]) { const t = (I.at.get(y) || {}).type;
-    if (t === 'c4.Person' || t === 'c4.SoftwareSystem' || t === 'c4.Container') return y === x.id ? null : y; } return null; };
-  const reach = []; I.rels.forEach(r => [[r.from, r.to], [r.to, r.from]].forEach(([a, b]) => { const up = [a, ...I.chain(a)].find(y => inside.has(y));
-    const far = up && !inside.has(b) && !I.chain(b).some(y => inside.has(y)) ? level(b) : null; if (far && !reach.includes(far)) reach.push(far); }));
+  const level = id => I.firstUp(id, y => { const t = (I.at.get(y) || {}).type; return t === 'c4.Person' || t === 'c4.SoftwareSystem' || t === 'c4.Container'; }, true);
+  const reach = [], reachSet = new Set(); I.rels.forEach(r => [[r.from, r.to], [r.to, r.from]].forEach(([a, b]) => { const up = I.firstUp(a, y => inside.has(y), true);
+    const far = up && !inside.has(b) && !I.firstUp(b, y => inside.has(y), false) ? level(b) : null; const out = far === x.id ? null : far; if (out && !reachSet.has(out)) { reachSet.add(out); reach.push(out); } }));
   // an element reached with its owner is left to it, whose boundary the view would not draw (c4-level): its lines lift onto it
-  const far = reach.filter(y => !I.chain(y).some(o => reach.includes(o)) && !own.has(y)), left = reach.filter(y => own.has(y)).map(y => c4Name(I.at.get(y)));
+  const far = reach.filter(y => !I.firstUp(y, o => reachSet.has(o), false) && !own.has(y)), left = reach.filter(y => own.has(y)).map(y => c4Name(I.at.get(y)));
   const used = c4Used(model), id = c4Free(used, `${x.id}-${sys ? 'containers' : 'components'}`);
   const v = { id, diagram: sys ? 'c4.container' : 'c4.component', title: `${c4Name(x)}: ${sys ? 'containers' : 'components'}`, parent: view.id, subject: x.id, nodeIds: [x.id, ...kids, ...far] };
   return { commands: [{ op: 'addView', view: v }, { op: 'set', id: x.id, path: 'opensView', value: id }], say: `Made the view ${v.title}${left.length ? `; ${left.join(', ')} ${left.length > 1 ? 'live' : 'lives'} in this view only and ${left.length > 1 ? 'stay' : 'stays'} out` : ''}: Enter opens it` };
@@ -387,13 +459,13 @@ const c4LevelOf = (I, v) => (v.diagram !== 'c4.dynamic' ? C4_KIND[v.diagram] || 
 // not its subject's; the words to refuse it in, null where none (audit 77)
 function c4Levels(model, id) {
   const I = c4Index(model); if (!I.at.has(id)) return () => null;
-  const under = [...I.at.keys()].filter(y => y === id || I.chain(y).includes(id));
+  const under = [...I.at.keys()].filter(y => y === id || I.holds(id, y));
   const vs = C4_ARR(model && model.views).filter(C4_OBJ).map(v => { const K = c4LevelOf(I, v), ids = new Set(C4_ARR(v.nodeIds));
     return K ? { v, K, ids, ys: under.filter(y => ids.has(y) && I.at.get(y).type !== 'uml.Comment') } : null; }).filter(o => o && o.ys.length);
   const OFF = Symbol('not drawn'), said = ({ v, K, ids }, y, ch, par) => { const t = I.at.get(y).type;
     if (!C4_SHOWS[K].includes(t) || (K === 'component' && t === 'c4.Component' && par !== v.subject)) return OFF;
     const o = ch.find(z => ids.has(z)); return o != null && o !== v.subject ? o : null; };
-  return parent => { if (parent == null || !I.at.has(parent)) return null; const up = [parent, ...I.chain(parent)]; if (up.includes(id)) return null;
+  return parent => { if (parent == null || !I.at.has(parent) || parent === id || I.holds(id, parent)) return null; const up = [parent, ...I.chain(parent)];
     for (const s of vs) for (const y of s.ys) { const ch = I.chain(y), was = said(s, y, ch, I.at.get(y).parent);
       const now = said(s, y, y === id ? up : [...ch.slice(0, ch.indexOf(id) + 1), ...up], y === id ? parent : I.at.get(y).parent);
       if (now != null && now !== was) { const T = jsonText(labelOr(s.v.title, s.v.id)), Y = c4Name(I.at.get(y));
@@ -404,11 +476,11 @@ function c4Levels(model, id) {
 // what blocks a new owner for id: the first relationship (the model's, or any view's own: the owner is the model's) that joins
 // id, or what it holds, with the owner or one of its owners, which c4-relationship then calls an error; null where none does (audit 76)
 function c4Blocks(model, id) {
-  const I = c4Index(model), mine = x => x === id || I.chain(x).includes(id), rels = [...I.rels, ...C4_ARR(model && model.views).flatMap(v => (C4_OBJ(v) ? C4_ARR(v.edges) : []))
+  const I = c4Index(model), mine = x => x === id || I.holds(id, x), rels = [...I.rels, ...C4_ARR(model && model.views).flatMap(v => (C4_OBJ(v) ? C4_ARR(v.edges) : []))
     .filter(e => C4_OBJ(e) && e.type === 'c4.Relationship' && !I.rels.includes(e))];
-  const L = rels.filter(e => mine(e.from) !== mine(e.to) && I.at.has(e.from) && I.at.has(e.to) && !I.chain(e.from).includes(e.to) && !I.chain(e.to).includes(e.from));
-  return parent => { if (parent == null || !I.at.has(parent)) return null; const up = [parent, ...I.chain(parent)];
-    return up.includes(id) ? null : L.find(e => up.includes(mine(e.from) ? e.to : e.from)) || null; }; // inside itself: apply() refuses it
+  const L = rels.filter(e => mine(e.from) !== mine(e.to) && I.at.has(e.from) && I.at.has(e.to) && !I.holds(e.to, e.from) && !I.holds(e.from, e.to));
+  return parent => { if (parent == null || !I.at.has(parent) || parent === id || I.holds(id, parent)) return null;
+    return L.find(e => { const f = mine(e.from) ? e.to : e.from; return f === parent || I.holds(f, parent); }) || null; }; // inside itself: apply() refuses it
 }
 // owner: the Owner field's choice, a drop into a box (src/typed/edit.js) and MCP move_to_box, refused where c4-owner would call
 // the new owner wrong (none for a container, audit 77), where a relationship would join an element and its own owner, in
@@ -443,6 +515,24 @@ const C4_ELEMENT_PROPS = [{ key: 'description', label: 'Description', kind: 'tex
 // connect: a comment link from the comment, refused with no comment at either end (commentConnect, src/uml/class.js, audit 46);
 // any other line, the default
 const c4Connect = (model, view, from, to, at, line) => commentConnect(model, view, from, to, line);
+const c4PdfIdx = umlModelMemo(model => {
+  const at = new Map(), relById = new Map();
+  for (const n of C4_ARR(model && model.nodes)) if (C4_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n);
+  for (const e of C4_ARR(model && model.edges)) if (C4_OBJ(e) && e.type === 'c4.Relationship' && typeof e.id === 'string' && !relById.has(e.id)) relById.set(e.id, e);
+  return { at, relById };
+});
+const C4_VIEW_RELS = new WeakMap();
+function c4ViewRel(view, id) {
+  if (!C4_OBJ(view)) return undefined;
+  const ve = Array.isArray(view.edges) ? view.edges : null, vel = ve ? ve.length : 0;
+  let c = C4_VIEW_RELS.get(view);
+  if (!c || c.ve !== ve || c.vel !== vel) {
+    const relById = new Map();
+    if (ve) for (const r of ve) if (C4_OBJ(r) && r.type === 'c4.Relationship' && !relById.has(r.id)) relById.set(r.id, r);
+    C4_VIEW_RELS.set(view, c = { ve, vel, relById });
+  }
+  return c.relById.get(id);
+}
 const C4_DEF = {
   title: 'C4 diagram',
   elements: [...C4_STATIC.map(t => ({ type: t, label: C4_WORD[t] })), { type: 'uml.Comment', label: 'Comment' }],
@@ -466,12 +556,12 @@ const C4_DEF = {
   rules: C4_RULES,
   describe: c4Describe,
   // the PDF's tables (§9): an element's type; its technology and description; a relationship's text, with its technology
-  word: (model, id) => { const x = c4Index(model).at.get(id); return x && (Object.hasOwn(C4_WORD, x.type) || x.type == null) ? c4Word(x) : null; }, // none: "Element", as its tag (audit 27)
-  rows: (model, view, id) => { const x = c4Index(model).at.get(id); if (!x || !C4_STATIC.includes(x.type)) return null; const P = C4_P(x);
+  word: (model, id) => { const x = c4PdfIdx(model).at.get(id); return x && (Object.hasOwn(C4_WORD, x.type) || x.type == null) ? c4Word(x) : null; }, // none: "Element", as its tag (audit 27)
+  rows: (model, view, id) => { const x = c4PdfIdx(model).at.get(id); if (!x || !C4_STATIC.includes(x.type)) return null; const P = C4_P(x);
     return [...(C4_HAS(P.technology) ? [P.technology] : []), ...(C4_HAS(P.description) ? [P.description] : []), ...(c4Ext(x) ? ['external'] : [])]; },
-  text: (model, view, id) => { const e = c4Index(model).rels.find(r => r.id === id) || (C4_OBJ(view) ? C4_ARR(view.edges) : []).find(r => C4_OBJ(r) && r.id === id && r.type === 'c4.Relationship'); return e ? c4LineLabel(e) || null : null; },
+  text: (model, view, id) => { const e = c4PdfIdx(model).relById.get(id) || c4ViewRel(view, id); return e ? c4LineLabel(e) || null : null; },
   edits: { add: c4Add, key: c4Key, rename: c4Rename, connect: c4Connect, owner: c4Owner },
 };
 const C4_TYPES = Object.keys(C4_KIND).map(name => registerDiagramType(name, C4_DEF));
 
-export { c4FlowRole, c4ZoneOf, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename };
+export { c4FlowRole, c4ZoneOf, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename };

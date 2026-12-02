@@ -765,3 +765,36 @@ test('audit 83: dfd storyFlow, dfdFlowRole, and dfdZoneOf scale near-linearly wi
   assert.equal(T.flowRole(dup.edges[2], dup, dup.views[0]), 'dep');
   assert.equal(T.flowRole(F('e3', 'a', 'a', 'loop'), dup, dup.views[0]), 'branch');
 });
+
+test('audit 84 #17: planar 3-node DFD request/reply pairs across unequal node heights and widths lay out with zero crossings right, down, and in both notations', () => {
+  const E = (id, label) => ({ id, type: 'dfd.ExternalEntity', label });
+  const P = (id, label) => ({ id, type: 'dfd.Process', label });
+  const S = (id, label) => ({ id, type: 'dfd.DataStore', label });
+  const F = (id, from, to, label) => ({ id, type: 'dfd.DataFlow', from, to, label });
+  const cases = [
+    {
+      name: 'Customer -> Take <-> Pay via Orders',
+      nodes: [E('c', 'Customer'), P('p1', '1 Take'), S('st', 'Orders'), P('p2', '2 Pay')],
+      edges: [F('e0', 'c', 'p1', 'order'), F('f0', 'p1', 'st', 'write'), F('f1', 'st', 'p2', 'read'), F('f2', 'p1', 'p2', 'req'), F('f3', 'p2', 'p1', 'reply')],
+    },
+    {
+      name: 'Process <-> Process via ExternalEntity',
+      nodes: [P('p1', '1 Request Auth'), E('st', 'Gateway'), P('p2', '2 Authorize')],
+      edges: [F('f0', 'p1', 'st', 'send'), F('f1', 'st', 'p2', 'fwd'), F('f2', 'p1', 'p2', 'req'), F('f3', 'p2', 'p1', 'ack')],
+    },
+  ];
+  for (const c of cases) {
+    for (const notation of ['yourdon', 'gane-sarson']) {
+      for (const [dir, arrange] of [[undefined, undefined], ['right', undefined], ['down', undefined], [undefined, 'flow']]) {
+        const m = {
+          schemaVersion: 2,
+          nodes: c.nodes,
+          edges: c.edges,
+          views: [{ id: 'v', diagram: 'dfd', title: c.name, notation, nodeIds: c.nodes.map(x => x.id), ...(dir ? { direction: dir } : {}), ...(arrange ? { arrange } : {}) }],
+        };
+        const crosses = check(m, 'v').filter(p => / cross$/.test(p.message));
+        assert.deepEqual(crosses, [], `${c.name} notation=${notation} dir=${dir} arrange=${arrange}`);
+      }
+    }
+  }
+});
