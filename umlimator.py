@@ -84,6 +84,7 @@ def visual_cmd(tmp, *args, docs=None):
 
 # a GitHub login: letters, digits and single hyphens inside, at most 39 (audit 40)
 LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}")
+DATA_IMAGE = re.compile(r"data:image/[\w.+-]+[;,]", re.I | re.A)
 
 
 def avatars(embed, d):
@@ -95,8 +96,9 @@ def avatars(embed, d):
     who = d.get("authors")
     if not isinstance(who, dict):
         return 0
-    real = {k: x for k, x in who.items() if isinstance(k, str) and LOGIN.fullmatch(k)}
-    if all(not isinstance(x, dict) or str(x.get("avatar", "")).startswith("data:") for x in real.values()):
+    real = {k: x for k, x in who.items() if isinstance(k, str) and LOGIN.fullmatch(k)
+            and isinstance(x, dict) and not str(x.get("avatar", "")).lower().startswith("data:")}
+    if not real:
         return 0
     d["authors"] = real  # the same author objects, which embed fills in; then the whole table again, in its order
     try:
@@ -696,7 +698,7 @@ def written(orig, m):
     if "icons" in m:  # render's table from the manifest and packs; the model's own, which names addresses, is left out (own_media)
         note(["icons"], keep=False)
     for login, a in d(m.get("authors")).items():
-        if isinstance(a, dict) and not str(a.get("avatar", "")).startswith("data:"):  # visual.py's embed_avatars fills it
+        if isinstance(a, dict) and not str(a.get("avatar", "")).lower().startswith("data:"):  # visual.py's embed_avatars fills it
             note(["authors", login, "avatar"], keep=d(d(orig.get("authors")).get(login)).get("avatar") in (None, ""))
     for i, v in enumerate(lst(m.get("views"))):
         if isinstance(v, dict) and not v.get("layout"):  # one render's search bakes a layout over none (null, {}, absent)
@@ -735,7 +737,7 @@ def own_media(m, folder, said):
     own_logos(m, folder, said)
     if m.pop("icons", None):
         print(f"{said}: icons is built by render from the icon manifest and fetched packs; the model's own table is left out", file=sys.stderr)
-    image = lambda x: re.match(r"data:image/[\w.+-]+[;,]", x) is not None
+    image = lambda x: DATA_IMAGE.match(x) is not None
     d = lambda x: x if isinstance(x, dict) else {}
     lst = lambda x: x if isinstance(x, list) else []
     for login, a in d(m.get("authors")).items():
@@ -770,8 +772,8 @@ def own_logos(m, folder, said):
             logo = src.get("logo") if isinstance(src, dict) else None
             if not isinstance(logo, str) or not logo:
                 continue
-            if logo.startswith("data:"):
-                if re.match(r"data:image/[\w.+-]+[;,]", logo):
+            if logo.lower().startswith("data:"):
+                if DATA_IMAGE.match(logo):
                     continue
                 why = "a data URI that is not an image"
             else:

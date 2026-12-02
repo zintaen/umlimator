@@ -112,6 +112,8 @@ def ids_of(pack, row):
 def icon(pack, i, row=None):
     """One icon of a fetched, accepted pack as (bytes, white), after the row's aliases; None if the pack is not fetched or
     lacks it. Nothing is downloaded."""
+    if not isinstance(i, str) or not i:
+        return None
     row = row or rows().get(pack)
     ids = row and ids_of(pack, row)
     # a product the pack has no icon of draws its category's (Google's rule for its icons); its name stays its own
@@ -194,7 +196,7 @@ def check(model):
     seen = set()
     for n in cards(model):  # a view's own cards too, whose icons table() draws (audit 9)
         p, i = pick(n)
-        if p not in rs or not isinstance(i, str) or (p, i) in seen:
+        if p not in rs or not isinstance(i, str) or not i or (p, i) in seen:
             continue
         seen.add((p, i))
         ids = ids_of(p, rs[p])

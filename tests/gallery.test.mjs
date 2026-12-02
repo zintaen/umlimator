@@ -456,3 +456,40 @@ test('audit 80: node tools/gallery.mjs --docs-of with a model whose views is not
     const f = join(dir, 'obj.json'); assert.equal(docsOf(f), '../maps/model.html');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// audit 85 finding 27: --docs-of and docsOf() read paths via new URL(p, ROOT), truncating at '#' or '?' and percent-decoding '%20'
+test('audit 85: node tools/gallery.mjs --docs-of and docsOf() read literal filesystem paths containing #, ? and %20', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'umlimator-docs-of-85-'));
+  const script = fileURLToPath(new URL('tools/gallery.mjs', root));
+  try {
+    // Sibling shadows ensure '#' / '?' truncation or '%20' percent-decoding would silently read the wrong file and return '../types/uml-class.html'
+    writeFileSync(join(dir, 'model'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'model v1.json'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'missing'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'missing v1.json'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    const cases = [
+      ['model#1.json', '{"title":"Hash","views":[{"id":"v1"}]}', '../maps/model.html'],
+      ['model%20v1.json', '{"title":"Pct","views":[{"id":"v1"}]}', '../maps/model.html'],
+      ['model?v=1.json', '{"title":"Query","views":[{"id":"v1","diagram":"uml.sequence"}]}', '../types/uml-sequence.html'],
+    ];
+    for (const [name, body, want] of cases) {
+      const f = join(dir, name);
+      writeFileSync(f, body);
+      assert.equal(docsOf(f), want, `docsOf(${name})`);
+      for (const [arg, cwd] of [[f, fileURLToPath(root)], [name, dir]]) {
+        const r = spawnSync(process.execPath, [script, '--docs-of', arg], { cwd, encoding: 'utf8' });
+        assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${want}\n`, ''], `${name} (${cwd === dir ? 'relative' : 'absolute'})`);
+      }
+    }
+    for (const name of ['missing#1.json', 'missing%20v1.json', 'missing?v=1.json']) {
+      const f = join(dir, name);
+      const r = spawnSync(process.execPath, [script, '--docs-of', f], { cwd: fileURLToPath(root), encoding: 'utf8' });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [1, '', `tools/gallery.mjs: ${f}: no such file\n`], name);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

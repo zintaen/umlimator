@@ -18,12 +18,13 @@
 // this writes, and when a link, picture or frame names a file the site does not serve. `node tools/gallery.mjs --docs-of
 // <model>` prints the docs page a model's rendered page links back to (docsOf).
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { posix } from 'node:path';
+import { posix, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spec as typeSpec, model as typeModel, families } from './types.mjs';
 import { isMain } from './main.mjs';
 
-const ROOT = new URL('../', import.meta.url);
-const read = p => readFileSync(new URL(p, ROOT), 'utf8'), json = p => JSON.parse(read(p));
+const ROOT = new URL('../', import.meta.url), ROOT_DIR = fileURLToPath(ROOT);
+const read = p => readFileSync(resolve(ROOT_DIR, p), 'utf8'), json = p => JSON.parse(read(p));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const stop = msg => { throw new Error(`tools/gallery.mjs: ${msg}`); };
 // tools/types.json's text: plain, with `code` in backticks
@@ -72,7 +73,7 @@ export function docsOf(file) {
   const p = posix.normalize(String(file).replaceAll('\\', '/')), base = posix.basename(p, '.json');
   if (/(^|\/)examples\/types\/[^/]+\.json$/.test(p)) return `../../types/${base}.html`;
   const A = atlases().find(a => a.file === base); if (A) return `../atlas/${A.page}.html`;
-  const vs = json(p).views, v = (Array.isArray(vs) ? vs : []).find(x => x && typeof x.diagram === 'string' && x.diagram !== 'map');
+  const vs = json(file).views, v = (Array.isArray(vs) ? vs : []).find(x => x && typeof x.diagram === 'string' && x.diagram !== 'map');
   return v ? `../types/${groupOf(v)}.html` : '../maps/model.html';
 }
 
@@ -280,14 +281,15 @@ export function files() {
 // the folders whose every file this writes
 export const DIRS = ['docs/types/', 'docs/atlas/'];
 
-// --docs-of's model, read as docsOf reads it (from the repository's root): the path, or a stop naming what is wrong with it
+// --docs-of's model, resolved as a filesystem path from cwd: the resolved path, or a stop naming what is wrong with it
 const model = file => {
   if (!file) stop('--docs-of takes a model\'s path: node tools/gallery.mjs --docs-of examples/x.json');
+  const at = resolve(file);
   let m;
-  try { m = JSON.parse(read(file)); } catch (e) { stop(`${file}: ${e.code === 'ENOENT' ? 'no such file' : e.code === 'EISDIR' ? 'a folder, not a model' : e.code ? e.message : `not JSON (${e.message})`}`); }
+  try { m = JSON.parse(read(at)); } catch (e) { stop(`${file}: ${e.code === 'ENOENT' ? 'no such file' : e.code === 'EISDIR' ? 'a folder, not a model' : e.code ? e.message : `not JSON (${e.message})`}`); }
   if (!m || typeof m !== 'object' || Array.isArray(m)) stop(`${file}: not a model (a JSON object)`);
   if (m.views != null && !Array.isArray(m.views)) stop(`${file}: views is not a list`); // docsOf reads its views (audit 80: a stack trace)
-  return file;
+  return at;
 };
 
 if (isMain(import.meta.url)) {
