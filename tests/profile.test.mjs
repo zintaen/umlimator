@@ -883,3 +883,69 @@ test('audit 84 #5: uml.Profile is owned by packages/profiles across owners() and
     assert.deepEqual(validate(good).filter(p => p.rule === 'owner-kinds'), [], okParent);
   }
 });
+
+test('audit 86 [3]: uml.profile add, rename, and Name field refuse duplicate sibling uml.Package names and uml.Profile-vs-uml.Package clashes', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('pkg1', 'Package', 'Pkg'),
+      N('pkg2', 'Package', 'Other'),
+      N('prof1', 'Profile', 'Prof1'),
+      N('innerPkg', 'Package', 'InnerPkg', 'pkg1'),
+      N('inner2', 'Package', 'InnerTwo', 'pkg1'),
+      N('innerProf', 'Profile', 'InnerProf', 'pkg1'),
+      N('otherPkg', 'Package', 'InnerPkg', 'pkg2'),
+      N('stereo1', 'Stereotype', 'tag', 'prof1'),
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['pkg1', 'pkg2', 'prof1', 'innerPkg', 'inner2', 'innerProf', 'otherPkg', 'stereo1'] }],
+  };
+  const v = m.views[0];
+  const cl = diagramOf({ diagram: 'uml.class' });
+
+  // Direct edits.add on uml.profile matches package-names and stereotype-names across root and nested boxes
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Pkg', {}), { error: 'The model has a package named Pkg already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Prof1', {}), { error: 'The model has a package named Prof1 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerPkg', { box: 'pkg1' }), { error: 'Pkg has a package named InnerPkg already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerProf', { box: 'pkg1' }), { error: 'Pkg has a package named InnerProf already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'InnerProf', {}), { error: 'The model has a profile named InnerProf already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'InnerPkg', { box: 'pkg1' }), { error: 'Pkg has a package named InnerPkg already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerProf', { box: 'pkg2' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, '   ', {}), null);
+
+  // Direct edits.rename and edits.field refuse duplicate Package and Package-vs-Profile clashes while allowing same/unique names
+  for (const [id, next, expected] of [
+    ['pkg2', 'Pkg', 'The model has a package named Pkg already'],
+    ['pkg2', 'Prof1', 'The model has a package named Prof1 already'],
+    ['prof1', 'Pkg', 'The model has a package named Pkg already'],
+    ['inner2', 'InnerPkg', 'Pkg has a package named InnerPkg already'],
+    ['inner2', 'InnerProf', 'Pkg has a package named InnerProf already'],
+    ['innerProf', 'InnerPkg', 'Pkg has a package named InnerPkg already'],
+    ['innerProf', 'Prof1', 'The model has a profile named Prof1 already'],
+  ]) {
+    assert.deepEqual(T.edits.rename(m, v, id, next), { error: expected }, `rename ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, 'label', next), { error: expected }, `field string ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, ['label'], next), { error: expected }, `field path ${id} -> ${next}`);
+    assert.deepEqual(cl.edits.rename(m, v, id, next), { error: expected }, `class parity ${id} -> ${next}`);
+  }
+  assert.equal(T.edits.rename(m, v, 'pkg2', 'Other'), null);
+  assert.equal(T.edits.field(m, v, 'pkg2', 'label', 'FreshPkg'), null);
+  assert.equal(T.edits.field(m, v, 'prof1', 'label', 'FreshProf'), null);
+  assert.equal(T.edits.field(m, v, 'pkg2', 'stereotypes', ['entity']), null);
+
+  // umlimator_edit.mjs integration refuses palette add, F2 rename, and Name field edits with duplicate names
+  const edit = step => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Pkg' }).error, /The model has a package named Pkg already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Prof1' }).error, /The model has a package named Prof1 already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'InnerPkg', box: 'pkg1' }).error, /Pkg has a package named InnerPkg already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'InnerProf', box: 'pkg1' }).error, /Pkg has a package named InnerProf already/);
+  assert.match(edit({ tool: 'rename', view: 'vp', id: 'pkg2', label: 'Prof1' }).error, /The model has a package named Prof1 already/);
+  assert.match(edit({ tool: 'set_field', view: 'vp', id: 'prof1', path: 'label', value: 'Pkg' }).error, /The model has a package named Pkg already/);
+  const okStep = edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'FreshNested', box: 'pkg1' });
+  assert.equal(okStep.error, undefined);
+  assert.equal(validate(okStep.model).filter(p => p.rule === 'package-names').length, 0);
+});

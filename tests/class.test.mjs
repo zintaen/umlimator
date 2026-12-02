@@ -1012,3 +1012,85 @@ test('audit 85 #6: describe on uml.class scales near-linearly with classifiers, 
   console.log(`# class describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
   assert.ok(ratio < 6, `expected near-linear uml.class describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
 });
+
+test('audit 86 [4]: uml.class, uml.package, and sysml.block-definition refuse duplicate uml.Profile names on rename, Name field, add, and owner moves', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'profA', type: 'uml.Profile', label: 'ProfA' },
+      { id: 'pkg1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Pkg2' },
+      { id: 'sub1', type: 'uml.Package', label: 'Sub1', parent: 'pkg1' },
+      { id: 'profB1', type: 'uml.Profile', label: 'ProfB', parent: 'pkg1' },
+      { id: 'profC', type: 'uml.Profile', label: 'ProfC', parent: 'pkg2' },
+      { id: 'profSpare', type: 'uml.Profile', label: 'ProfSpare', parent: 'pkg2' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+      { id: 'vb', diagram: 'sysml.block-definition', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+    ],
+  };
+
+  for (const v of m.views) {
+    const T = diagramOf(v);
+    // Global profile clashes: cross-owner rename/field and root/nested add
+    assert.deepEqual(T.edits.rename(m, v, 'profB1', 'ProfC'), { error: 'The model has a profile named ProfC already' }, v.diagram);
+    assert.deepEqual(T.edits.rename(m, v, 'profB1', 'ProfA'), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.field(m, v, 'profB1', 'label', 'ProfC'), { error: 'The model has a profile named ProfC already' }, v.diagram);
+    assert.deepEqual(T.edits.field(m, v, 'profB1', ['label'], 'ProfA'), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfA', {}), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfB', {}), { error: 'The model has a profile named ProfB already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'Sub1', { box: 'pkg1' }), { error: 'Pkg1 has a package named Sub1 already' }, v.diagram);
+
+    // Allowed edits on profiles: unchanged trimmed label, unique name, or moving inside clean box
+    assert.equal(T.edits.rename(m, v, 'profB1', '  ProfB  '), null, v.diagram);
+    assert.equal(T.edits.rename(m, v, 'profB1', 'ProfUnique'), null, v.diagram);
+    assert.equal(T.edits.field(m, v, 'profB1', 'label', 'ProfUnique'), null, v.diagram);
+    assert.equal(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfUnique', { box: 'pkg1' }), null, v.diagram);
+  }
+
+  // Same-owner duplicate profile refusal on owner/owners while still permitting moves out to a clean owner
+  const dup = structuredClone(m);
+  dup.nodes.push({ id: 'profBRoot', type: 'uml.Profile', label: 'ProfB' });
+  dup.views.forEach(v => v.nodeIds.push('profBRoot'));
+  const profBRoot = dup.nodes.find(n => n.id === 'profBRoot');
+  for (const v of dup.views) {
+    const T = diagramOf(v);
+    assert.deepEqual(T.edits.owner(dup, v, 'profBRoot', 'pkg1'), { error: 'Pkg1 has a profile named ProfB already' }, v.diagram);
+    assert.equal(T.edits.owner(dup, v, 'profBRoot', 'pkg2'), null, v.diagram);
+    const choiceIds = T.owners(dup, profBRoot, v).map(o => o.id);
+    assert.ok(!choiceIds.includes('pkg1'), `${v.diagram}: owners should exclude pkg1`);
+    assert.ok(choiceIds.includes('pkg2'), `${v.diagram}: owners should keep clean pkg2`);
+  }
+
+  // Also test root collision for owner move when profB1 moves up to root alongside profBRoot
+  const mvDup = structuredClone(dup);
+  mvDup.nodes.push({ id: 'profB2', type: 'uml.Profile', label: 'ProfB', parent: 'pkg2' });
+  mvDup.views.forEach(v => v.nodeIds.push('profB2'));
+  const profB2 = mvDup.nodes.find(n => n.id === 'profB2');
+  for (const v of mvDup.views) {
+    const T = diagramOf(v);
+    assert.deepEqual(T.edits.owner(mvDup, v, 'profB2', null), { error: 'The model has a profile named ProfB already' }, v.diagram);
+    assert.ok(!T.owners(mvDup, profB2, v).some(o => o.id == null), `${v.diagram}: owners should exclude root`);
+  }
+
+  // umlimator_edit.mjs end-to-end across uml.class, uml.package, and sysml.block-definition
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  for (const v of dup.views) {
+    assert.match(edit(dup, { tool: 'rename', view: v.id, id: 'profB1', label: 'ProfC' }).error, /The model has a profile named ProfC already/, v.diagram);
+    assert.match(edit(dup, { tool: 'set_field', view: v.id, id: 'profB1', path: 'label', value: 'ProfA' }).error, /The model has a profile named ProfA already/, v.diagram);
+    assert.match(edit(dup, { tool: 'move_to_box', view: v.id, id: 'profBRoot', box: 'pkg1' }).error, /Pkg1 has a profile named ProfB already/, v.diagram);
+    assert.equal(edit(dup, { tool: 'move_to_box', view: v.id, id: 'profBRoot', box: 'pkg2' }).error, undefined, v.diagram);
+  }
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Package', label: 'ProfA' }).error, /The model has a package named ProfA already/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Package', label: 'ProfB', box: 'pkg1' }).error, /Pkg1 has a package named ProfB already/);
+  const okRen = edit(m, { tool: 'rename', view: 'vc', id: 'profB1', label: 'ProfFresh' });
+  assert.equal(okRen.error, undefined);
+  assert.equal(validate(okRen.model).filter(p => p.rule === 'stereotype-names' || p.rule === 'package-names').length, 0);
+});
