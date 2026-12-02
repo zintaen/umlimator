@@ -304,29 +304,31 @@ keep52 = (mcp.MODEL, mcp.page, dict(mcp.want))
 mcp.page = lambda: ("v", None)
 said52 = []
 with tempfile.TemporaryDirectory() as d52:
-    # two packages that hold classes, drawn as boxes on a package view, and a line between them; a second view draws it too
+    # two packages that hold classes, drawn as geo.families boxes on a package view, and a line between them: tour rides
+    # between drawn cards/boxes joined by a line; a box-to-child pair with no line and a self-pair with no self-line fail
     pk = {"schemaVersion": 2, "nodes": [{"id": "catalog", "type": "uml.Package", "label": "catalog"}, {"id": "book", "type": "uml.Class", "label": "Book", "parent": "catalog"},
                                         {"id": "shared", "type": "uml.Package", "label": "shared"}, {"id": "money", "type": "uml.DataType", "label": "Money", "parent": "shared"}],
           "edges": [{"id": "imports", "type": "uml.PackageImport", "from": "catalog", "to": "shared"}],
           "views": [{"id": "packages", "diagram": "uml.package", "nodeIds": ["catalog", "book", "shared", "money"]},
                     {"id": "packages-2", "diagram": "uml.package", "nodeIds": ["catalog", "book", "shared", "money"]}]}
-    for model, cards, kw in ((pk, ["catalog", "shared"], {"view": "packages"}), (pk, ["catalog", "shared"], {}),
+    for model, cards, kw in ((pk, ["catalog", "shared"], {"view": "packages"}), (pk, ["catalog", "shared"], {}), (pk, ["catalog", "book"], {"view": "packages"}),
                              ({"nodes": [{"id": "a"}, {"id": "b"}], "edges": [{"id": "ab", "from": "a", "to": "b"}], "views": [{"id": "v", "nodeIds": ["a", "b"]}]}, ["a", "a"], {})):
         (Path(d52) / "m.json").write_text(json.dumps(model), encoding="utf-8")
         mcp.MODEL = Path(d52) / "m.json"
         mcp.want.update(view=None, highlight=None, tour=None, story=None)
         try:
-            mcp.call("tour", {"cards": cards, **kw}); said52.append(None)
+            mcp.call("tour", {"cards": cards, **kw}); said52.append(("OK", mcp.want["view"]))
         except mcp.Fail as e:
-            said52.append(str(e))
+            said52.append(("FAIL", str(e)))
 mcp.MODEL, mcp.page = keep52[:2]
 mcp.want.clear(); mcp.want.update(keep52[2])
 desc52 = mcp.TOOL["tour"]["description"]
-ok("audit 52 · tour refuses a card the view draws as a box, and a card that follows itself with no line to itself, as the page's tour() rides neither; its description names the view shown now first",
-   said52[0] == "view 'packages' draws 'catalog' as a box that holds cards, and a tour stops only at cards; paths() gives a route of lines between two cards"
-   and said52[1] and "view 'packages' draws 'catalog' as a box" in said52[1] and "view 'packages-2' draws 'catalog' as a box" in said52[1]
-   and said52[2] == "'a' follows itself, and no line on view 'v' joins it to itself; paths() gives a route of lines between two cards"
-   and "the view shown now if it shows the cards and draws those lines, else the first view that does" in desc52, (said52, desc52))
+ok("audit 52 · tour rides lines joining cards or geo.families boxes, refuses unjoined pairs and a card following itself, and names the view shown now first",
+   said52[0] == ("OK", "packages")
+   and said52[1] == ("OK", "packages")
+   and said52[2] == ("FAIL", "no line joins 'catalog' and 'book' on view 'packages', so a tour cannot ride from one to the other; paths() gives a route of lines between two cards")
+   and said52[3] == ("FAIL", "'a' follows itself, and no line on view 'v' joins it to itself; paths() gives a route of lines between two cards")
+   and "the view shown now if it draws the stops and those lines, else the first view that does" in desc52, (said52, desc52))
 # audit 53: a tour or highlight with no view took the view asked for last (none on a fresh server) as the view shown now, so
 # it rode the first view and the page jumped off the root view it opens on, or off the view the reader moved to
 keep53 = (mcp.MODEL, mcp.page, dict(mcp.want), dict(mcp.pages), mcp.view_n)
@@ -1611,4 +1613,176 @@ ok("paths, reach, and tour · accept drawn member cards on composite-structure, 
    [mem84, multi_tour, multi_view, multi_gap, errs84, tour84_browser])
 
 mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep84
+
+# ---- audit 85 [11, 18, 19, 26]: MCP discovery, refs, view_for and family-box tour routing (fixtures + inline only)
+keep85 = (mcp.MODEL, mcp.page, dict(mcp.want))
+mcp.page = lambda: ("v", None)
+try:
+    with tempfile.TemporaryDirectory() as d85:
+        d85p = Path(d85)
+
+        def call_on(model_or_path, tool_name, args=None):
+            if isinstance(model_or_path, dict):
+                p = d85p / "m85.json"
+                p.write_text(json.dumps(model_or_path), encoding="utf-8")
+                mcp.MODEL = p
+            else:
+                mcp.MODEL = model_or_path
+            mcp.want.update(view=None, highlight=None, tour=None, story=None)
+            return mcp.call(tool_name, args or {})
+
+        # [11] sequence fragments, recursive operands, uml.InteractionUse, timing changes & constraints, and multi-view view_for
+        seq_m = json.loads((ROOT / "tests" / "fixtures" / "mcp-sequence.json").read_text(encoding="utf-8"))
+        k85, cards85, lines85 = mcp.known(seq_m)
+        r_seq = mcp.refs(seq_m, ["f-empty", "f-pay-ok", "u1"])
+        d_seq = call_on(seq_m, "describe_view", {"view": "checkout"})
+        call_on(seq_m, "highlight", {"refs": ["f-pay-ok", "u1"]})
+        hl_seq = dict(mcp.want.get("highlight") or {})
+        ok("audit 85 [11] · sequence fragments, operands and uml.InteractionUse act as node cards in known(), refs(), highlight() and describe_view()",
+           "u1" in cards85 and "u1" not in lines85 and {"f-empty", "f-pay-ok", "u1"} <= k85
+           and r_seq == [{"type": "node", "id": "f-empty"}, {"type": "node", "id": "f-pay-ok"}, {"type": "node", "id": "u1"}]
+           and "\nElement ids: " in d_seq and "u1 (" in d_seq and "f-pay-ok (" in d_seq
+           and hl_seq.get("view") == "checkout" and hl_seq.get("refs") == [{"type": "node", "id": "f-pay-ok"}, {"type": "node", "id": "u1"}],
+           (r_seq, d_seq[-200:], hl_seq))
+
+        seq_tm = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "c1", "type": "uml.Lifeline", "label": "Client"},
+                {"id": "s1", "type": "uml.Lifeline", "label": "Server"},
+                {"id": "tm1", "type": "uml.Lifeline", "label": "State"},
+            ],
+            "edges": [{"id": "iu-ext", "type": "uml.InteractionUse", "label": "RefLogin", "props": {"covers": ["c1", "s1"]}}],
+            "views": [
+                {"id": "seq-a", "diagram": "uml.sequence", "nodeIds": ["c1", "s1"], "edges": [{"id": "m1", "type": "uml.Message", "from": "c1", "to": "s1", "label": "hi"}]},
+                {"id": "seq-b", "diagram": "uml.sequence", "nodeIds": ["c1", "s1"], "edges": ["iu-ext", {"id": "m2", "type": "uml.Message", "from": "c1", "to": "s1", "label": "login", "parent": "op-in"}],
+                 "fragments": [
+                     {"id": "fr-outer", "type": "uml.CombinedFragment", "props": {"operator": "alt"},
+                      "members": [{"id": "op-outer", "type": "uml.InteractionOperand", "label": "ok",
+                                   "members": [{"id": "op-nested", "type": "uml.InteractionOperand", "label": "nested"}]}]},
+                     {"id": "fr-inner", "type": "uml.CombinedFragment", "parent": "op-outer", "props": {"operator": "opt"},
+                      "members": [{"id": "op-in", "type": "uml.InteractionOperand", "label": "retry"}]},
+                 ]},
+                {"id": "tm-v", "diagram": "uml.timing", "nodeIds": ["tm1"],
+                 "timeline": {"ruler": {"unit": "ms"}, "changes": [{"id": "chg0", "lifeline": "tm1", "at": 0, "state": "Idle"}, {"id": "chg1", "lifeline": "tm1", "at": 5, "state": "Busy"}],
+                              "constraints": [{"id": "cns1", "type": "uml.DurationConstraint", "from": "chg0", "to": "chg1", "label": "{<= 5ms}"}]}},
+            ],
+        }
+        r_tm = mcp.refs(seq_tm, ["fr-outer", "op-nested", "op-in", "iu-ext", "chg1", "cns1"])
+        vf_11 = [mcp.view_for(seq_tm, mcp.refs(seq_tm, [x]), "seq-a") for x in ("op-in", "op-nested", "iu-ext", "chg1", "cns1")]
+        d_tm = call_on(seq_tm, "describe_view", {"view": "tm-v"})
+        ok("audit 85 [11] · nested operands, model-edge InteractionUse refs, and timing changes/constraints route view_for() and appear in describe_view()",
+           all(r.get("type") == "node" for r in r_tm) and vf_11 == ["seq-b", "seq-b", "seq-b", "tm-v", "tm-v"]
+           and "\nElement ids: " in d_tm and "chg1 (" in d_tm and "cns1 (" in d_tm,
+           (r_tm, vf_11, d_tm[-200:]))
+
+        # [18] story_from_flow() -> tour() & highlight() over geo.families boxes (bpmn.SubProcess + containers)
+        bp_m = json.loads((ROOT / "tests" / "fixtures" / "bpmn-gallery.json").read_text(encoding="utf-8"))
+        fl18 = call_on(bp_m, "story_from_flow", {"view": "order-to-shipment-expanded"})
+        pick_step = next(s for s in fl18["steps"] if s.get("select") == "pick-pack")
+        next_step = next(s for s in fl18["steps"] if isinstance(s.get("tour"), list) and s["tour"][0] == "pick-pack")
+        t18_a = call_on(bp_m, "tour", {"cards": pick_step["tour"], "view": "order-to-shipment-expanded"})
+        t18_b = call_on(bp_m, "tour", {"cards": next_step["tour"], "view": "order-to-shipment-expanded"})
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "bpmn-gallery.json"
+        mcp.want.update(view="order-to-shipment-expanded", highlight=None, tour=None, story=None)
+        mcp.call("tour", {"cards": pick_step["tour"]})
+        t18_cur = mcp.want["view"]
+        mcp.want.update(view="order-to-shipment", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": [{"type": "container", "id": "pick-pack"}]})
+        hl18 = dict(mcp.want.get("highlight") or {})
+        ok("audit 85 [18] · story_from_flow() tour steps and container highlight accept expanded bpmn.SubProcess geo.families boxes",
+           pick_step["tour"] == ["fork", "pick-pack"] and next_step["tour"] == ["pick-pack", "bp-join"]
+           and t18_a.startswith("No page") and t18_b.startswith("No page") and t18_cur == "order-to-shipment-expanded"
+           and hl18.get("view") == "order-to-shipment-expanded",
+           (pick_step, next_step, t18_a, t18_b, t18_cur, hl18))
+
+        # [19] sysml.requirement containment & c4 implied derived edges in paths()/reach() -> refs()/highlight() & view_for()
+        rq_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-requirement.json").read_text(encoding="utf-8"))
+        rq_p = call_on(rq_m, "paths", {"view": "requirements", "from": "search-speed", "to": "ordering"})
+        rq_r = call_on(rq_m, "reach", {"view": "requirements", "card": "search-speed"})
+        rq_edges = [r["ids"][0] for r in rq_p if r.get("type") == "edge"]
+        call_on(rq_m, "highlight", {"refs": rq_p})
+        hl19_p = dict(mcp.want.get("highlight") or {})
+        call_on(rq_m, "highlight", {"refs": rq_edges})
+        hl19_bare = dict(mcp.want.get("highlight") or {})
+        rq_multi = {**rq_m, "views": [{"id": "notes", "diagram": "map", "nodeIds": ["ordering", "search"]}, *rq_m["views"]]}
+        vf19_rq = mcp.view_for(rq_multi, mcp.refs(rq_multi, [{"type": "edge", "ids": ["ordering->search"]}]), "notes")
+
+        c4_m = json.loads((ROOT / "tests" / "fixtures" / "c4-gallery.json").read_text(encoding="utf-8"))
+        c4_p = call_on(c4_m, "paths", {"view": "containers", "from": "api", "to": "mail"})
+        c4_r = call_on(c4_m, "reach", {"view": "containers", "card": "api"})
+        c4_r_refs = mcp.refs(c4_m, c4_r)
+        call_on(c4_m, "highlight", {"refs": ["api->mail"]})
+        hl19_c4 = dict(mcp.want.get("highlight") or {})
+        vf19_c4 = mcp.view_for(c4_m, [{"type": "edge", "ids": ["api->mail"]}], "placing-an-order")
+        ok("audit 85 [19] · derived sysml.requirement containment edges and c4 implied edges round-trip from paths()/reach() through refs()/highlight() and view_for()",
+           rq_edges == ["ordering->search", "search->search-speed"] and len(mcp.refs(rq_m, rq_r)) == len(rq_r)
+           and hl19_p.get("view") == "requirements" and hl19_bare.get("refs") == [{"type": "edge", "ids": ["ordering->search"]}, {"type": "edge", "ids": ["search->search-speed"]}]
+           and vf19_rq == "requirements" and len(c4_r_refs) == len(c4_r) and any(r.get("ids") == ["api->mail"] for r in c4_p)
+           and hl19_c4.get("view") == "containers" and vf19_c4 == "containers",
+           (rq_edges, hl19_bare, vf19_rq, hl19_c4, vf19_c4))
+
+        # [26] bare string ids of drawn member cards (part, sysml-constraint) & multi-view view_for routing to IBD/parametric/composite
+        ibd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-internal-block.json").read_text(encoding="utf-8"))
+        par_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json").read_text(encoding="utf-8"))
+        cmp_m = json.loads((ROOT / "tests" / "fixtures" / "uml-composite-structure.json").read_text(encoding="utf-8"))
+        call_on(ibd_m, "highlight", {"refs": ["ebike.battery", "ebike.controller"]})
+        hl26_ibd = dict(mcp.want.get("highlight") or {})
+        call_on(par_m, "highlight", {"refs": ["ebike.usable", "ebike.batteryCapacity"]})
+        hl26_par = dict(mcp.want.get("highlight") or {})
+        call_on(cmp_m, "highlight", {"refs": ["order-service.checkout", "order-service.pricing"]})
+        hl26_cmp = dict(mcp.want.get("highlight") or {})
+
+        combo_nodes = []
+        seen_nid = set()
+        for n in [*ibd_m["nodes"], *par_m["nodes"]]:
+            if n["id"] not in seen_nid:
+                seen_nid.add(n["id"]); combo_nodes.append(json.loads(json.dumps(n)))
+            elif n["id"] == "ebike":
+                # merge ebike members from parametric frame into ebike card so both part and constraint members belong to ebike
+                eb = next(x for x in combo_nodes if x["id"] == "ebike")
+                mems = {x["id"] for x in eb.get("members") or []}
+                eb["members"] = [*(eb.get("members") or []), *(x for x in n.get("members") or [] if x["id"] not in mems)]
+        combo_edges = []
+        seen_eid = set()
+        for e in [*(ibd_m.get("edges") or []), *(par_m.get("edges") or [])]:
+            if e["id"] not in seen_eid:
+                seen_eid.add(e["id"]); combo_edges.append(e)
+        combo_m = {
+            "schemaVersion": 2,
+            "nodes": combo_nodes,
+            "edges": combo_edges,
+            "views": [
+                {"id": "blocks", "diagram": "sysml.block-definition", "nodeIds": ["ebike", "battery"]},
+                ibd_m["views"][0],
+                par_m["views"][0],
+            ],
+        }
+        combo_p = d85p / "combo26.json"
+        combo_p.write_text(json.dumps(combo_m), encoding="utf-8")
+        vf26_ibd = mcp.view_for(combo_m, mcp.refs(combo_m, ["ebike.battery"]), "blocks")
+        vf26_par = mcp.view_for(combo_m, mcp.refs(combo_m, ["ebike.usable"]), "blocks")
+        vf26_dict = mcp.view_for(combo_m, [{"type": "node", "id": "ebike.battery"}], "blocks")
+        mcp.MODEL = combo_p
+        mcp.want.update(view="blocks", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["ebike.battery"]})
+        hl26_combo_ibd = dict(mcp.want.get("highlight") or {})
+        mcp.want.update(view="blocks", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["ebike.usable"]})
+        hl26_combo_par = dict(mcp.want.get("highlight") or {})
+        cmp_combo = {
+            **cmp_m,
+            "views": [{"id": "classes", "diagram": "uml.class", "nodeIds": ["order-service", "checkout-flow"]}, cmp_m["views"][0]],
+        }
+        vf26_cmp = mcp.view_for(cmp_combo, mcp.refs(cmp_combo, ["order-service.checkout"]), "classes")
+        ok("audit 85 [26] · bare string member card ids (part, sysml-constraint) highlight cleanly and view_for() routes to IBD/parametric/composite instead of BDD/class views",
+           hl26_ibd.get("refs") == [{"type": "node", "id": "ebike.battery"}, {"type": "node", "id": "ebike.controller"}]
+           and hl26_par.get("refs") == [{"type": "node", "id": "ebike.usable"}, {"type": "node", "id": "ebike.batteryCapacity"}]
+           and hl26_cmp.get("refs") == [{"type": "node", "id": "order-service.checkout"}, {"type": "node", "id": "order-service.pricing"}]
+           and vf26_ibd == "inside-ebike" and vf26_par == "range" and vf26_dict == "inside-ebike" and vf26_cmp == cmp_m["views"][0]["id"]
+           and hl26_combo_ibd.get("view") == "inside-ebike" and hl26_combo_par.get("view") == "range",
+           (hl26_ibd, hl26_par, hl26_cmp, vf26_ibd, vf26_par, vf26_dict, vf26_cmp, hl26_combo_ibd, hl26_combo_par))
+finally:
+    mcp.MODEL, mcp.page = keep85[:2]
+    mcp.want.clear(); mcp.want.update(keep85[2])
 sys.exit(1 if failed else 0)

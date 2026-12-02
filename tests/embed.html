@@ -471,6 +471,86 @@ try {
       !!got && !!want && Math.abs(got[0] - want[0]) < 1 && Math.abs(got[1] - want[1]) < 1, { got, want });
     hu.destroy(); hf.destroy(); d1.remove(); d2.remove();
   }
+  { // audit 85 #18: storyFromFlow(), tour(), highlight() and camera on geo.families boxes (expanded bpmn.SubProcess & uml.Package)
+    const all = await import('../lib/umlimator-all.js');
+    const bp = await (await fetch('fixtures/bpmn-gallery.json')).json();
+    const st = all.storyFromFlow(bp, 'order-to-shipment-expanded');
+    const k = st.steps.findIndex(s => s.select === 'pick-pack');
+    const eg = all.layout(bp, 'order-to-shipment-expanded');
+    const iPick = eg.edges.findIndex(e => e.id === 'f-pick'), iInv = eg.edges.findIndex(e => e.id === 'f-to-invoice');
+    const d3 = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'width:1000px;height:700px' }));
+    const hb = all.render(d3, { ...bp, stories: [st] }, { view: 'order-to-shipment-expanded', ease: false });
+    const sr3 = () => d3.querySelector('.umlimator').shadowRoot;
+    hb.play(st.id);
+    for (let i = 0; i < 6 && !sr3().querySelector('.um-story .um-scrub'); i++) await wait(20);
+    const scrub = sr3().querySelector('.um-story .um-scrub');
+    scrub.value = String(k + 1);
+    scrub.dispatchEvent(new Event('input', { bubbles: true }));
+    for (let i = 0; i < 8 && !sr3().querySelector('.family[data-family="pick-pack"].sel'); i++) await wait(25);
+    await wait(50);
+    const sr3r = sr3(), fam = sr3r.querySelector('.family[data-family="pick-pack"]');
+    const kidsLit = ['picking-starts', 'pick-books', 'pack-parcel', 'parcel-packed'].every(id => sr3r.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity') == null);
+    const outDim = sr3r.querySelector('.node[data-id="send-invoice"]')?.getAttribute('opacity') === '0.2';
+    const edgePickLit = iPick >= 0 && sr3r.querySelector(`.edge-g[data-i="${iPick}"]`)?.getAttribute('opacity') == null;
+    const edgeOutDim = iInv >= 0 && sr3r.querySelector(`.edge-g[data-i="${iInv}"]`)?.getAttribute('opacity') === '0.2';
+    const ringOk = sr3r.querySelectorAll('.um-rings .um-ring').length >= 1;
+    const tabOk = [...sr3r.querySelectorAll('.um-marks .um-tab text')].some(t => t.textContent === '2');
+    check('audit 85 [18]: storyFromFlow() step on expanded bpmn.SubProcess keeps pick-pack box, children and internal edges lit, outside dimmed, with ring/badge',
+      k >= 0 && !!fam && fam.classList.contains('sel') && fam.getAttribute('opacity') == null && kidsLit && outDim && edgePickLit && edgeOutDim && ringOk && tabOk,
+      { k, sel: fam && fam.classList.contains('sel'), famOp: fam && fam.getAttribute('opacity'), kidsLit, outDim, edgePickLit, edgeOutDim, ringOk, tabOk });
+
+    const tourOk = await hb.tour(['fork', 'pick-pack', 'bp-join']);
+    check('audit 85 [18]: tour() rides across expanded bpmn.SubProcess geo.families box and resolves true',
+      tourOk === true && sr3().querySelectorAll('.um-rings .um-ring').length >= 3, { tourOk });
+
+    hb.play(null);
+    hb.highlight([{ type: 'container', id: 'pick-pack' }]);
+    const sr3h = sr3(), famH = sr3h.querySelector('.family[data-family="pick-pack"]');
+    check('audit 85 [18]: direct highlight() on geo.families container lights the box and child cards while dimming outside cards',
+      famH.getAttribute('opacity') == null && sr3h.querySelector('.node[data-id="pick-books"]')?.getAttribute('opacity') == null
+      && sr3h.querySelector('.node[data-id="send-invoice"]')?.getAttribute('opacity') === '0.2',
+      { famOp: famH.getAttribute('opacity'), childOp: sr3h.querySelector('.node[data-id="pick-books"]')?.getAttribute('opacity'), outOp: sr3h.querySelector('.node[data-id="send-invoice"]')?.getAttribute('opacity') });
+
+    const fBox = eg.families.find(f => f.id === 'pick-pack');
+    const stCam = { id: 'cam-fam', title: 'cam', steps: [{ view: 'order-to-shipment-expanded', camera: { card: 'pick-pack', zoom: 1.5 }, caption: 'focus box' }] };
+    hb.destroy(); d3.remove();
+
+    const d4 = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'width:1000px;height:700px' }));
+    const hc = all.render(d4, { ...bp, stories: [stCam] }, { view: 'order-to-shipment-expanded', ease: false });
+    const cam0 = { ...hc.state.camera };
+    hc.play('cam-fam');
+    for (let i = 0; i < 8 && Math.abs(hc.state.camera.zoom - 1.5) > 0.05; i++) await wait(25);
+    const cam1 = hc.state.camera;
+    check('audit 85 [18]: story camera { card } focuses geo.families box center and zoom instead of resetting to startView()',
+      Math.abs(cam1.zoom - 1.5) < 0.05 && (cam0.zoom !== cam1.zoom || Math.abs(cam0.x - cam1.x) > 1 || Math.abs(cam0.y - cam1.y) > 1) && Number.isFinite(fBox.x),
+      { cam0, cam1 });
+    hc.destroy(); d4.remove();
+
+    const pk = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'catalog', type: 'uml.Package', label: 'catalog' },
+        { id: 'book', type: 'uml.Class', label: 'Book', parent: 'catalog' },
+        { id: 'shared', type: 'uml.Package', label: 'shared' },
+        { id: 'money', type: 'uml.DataType', label: 'Money', parent: 'shared' },
+      ],
+      edges: [{ id: 'imports', type: 'uml.PackageImport', from: 'catalog', to: 'shared' }],
+      views: [{ id: 'packages', diagram: 'uml.package', nodeIds: ['catalog', 'book', 'shared', 'money'] }],
+    };
+    const d5 = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'width:900px;height:600px' }));
+    const hp = all.render(d5, pk, { view: 'packages', ease: false });
+    const pkTour = await hp.tour(['catalog', 'shared']);
+    const sr5 = d5.querySelector('.umlimator').shadowRoot;
+    const pkRings = sr5.querySelectorAll('.um-rings .um-ring').length;
+    hp.tour(null);
+    hp.highlight([{ type: 'container', id: 'catalog' }]);
+    const catLit = sr5.querySelector('.family[data-family="catalog"]')?.getAttribute('opacity') == null
+      && sr5.querySelector('.node[data-id="book"]')?.getAttribute('opacity') == null
+      && sr5.querySelector('.family[data-family="shared"]')?.getAttribute('opacity') === '0.2';
+    check('audit 85 [18]: uml.package tour() rides between package geo.families boxes and container highlight dims unlit boxes',
+      pkTour === true && pkRings === 2 && catLit, { pkTour, pkRings, catLit });
+    hp.destroy(); d5.remove();
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>
