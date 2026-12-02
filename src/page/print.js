@@ -19,7 +19,7 @@ import { labelOr, elName } from '../core/model.js';
      runs out of room goes on in the next column, under its heading and header row again; a row is never cut, and a
      heading never ends a column.
    - The rules, when the model has any: each holding or broken in the views printed, and what breaks it. */
-function printDoc(X, model, Q) {
+function printDoc(X, model, Q, teardown) {
   const { D, views, V, N, chain, viewEdges, geoCache } = X.ctx();
   const only = (Q.get('views') || '').split(',').filter(Boolean).map(p => { try { return decodeURIComponent(p); } catch { return p; } }), ids = new Set(views.map(v => v.id)), want = v => !only.length || only.some(p => v.id === p || (p.endsWith('*') && !ids.has(p) && v.id.startsWith(p.slice(0, -1))));
   const shown = views.filter(want).map(v => [v, X.standalone(1, v.id)]).filter(([, s]) => s), on = new Set(shown.map(([v]) => v.id));
@@ -30,6 +30,7 @@ function printDoc(X, model, Q) {
   const boxes = v => handBoxes(v).filter(c => c && c.id); // as rules() reads a view
   // each view's tables, made once: the cover counts the cards and lines they list (a typed view's are those its type draws, audits 15, 85)
   const made = new Map(shown.map(([v]) => [v, tablesOf(X.ctx(), v, (geoCache[v.id] || {}).g || { nodes: [], edges: [] })]));
+  if (typeof teardown === 'function') teardown(); // tear down the interactive viewer before replacing document.body
   document.title = String(labelOr(D.title, 'Map')); document.body.removeAttribute('class');
   document.body.innerHTML = `<style>@page { size: ${pw}mm ${ph}mm; margin: 11mm 13mm 9mm; background: var(--um-bg); }
     html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: var(--um-bg); } body { margin: 0; background-image: none; }

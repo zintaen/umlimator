@@ -637,6 +637,148 @@ try {
       && r2.sum === '2 views · 3 cards · 0 lines' && r3.sum === '1 view · 2 cards · 0 lines',
       { r1, r2, r3 });
   }
+  { /* ---------- audit 86 [23]: mountPage() capture keydown uses composedPath()[0] on Shadow DOM inputs & controls ---------- */
+    await mount('#view=system');
+    pg.play('ride', { step: 1, auto: false });
+    await until(() => bar() && sr().querySelector('.um-scrub'));
+    const sc = sr().querySelector('.um-scrub');
+    sc.focus();
+    const camSc0 = JSON.stringify(pg.state.camera), treeSc0 = document.body.classList.contains('tree-open');
+    const scrubBad = [];
+    for (const k of ['/', '?', 'i', 'I', 'o', 'O', '[', ']', '>', '<', 'p', 'P', 'e', '0', '+', 'f', 'ArrowRight']) {
+      const ev = key(k, sc);
+      if (ev.defaultPrevented || !$('m-pal').hidden || !$('m-helpbox').hidden || !($('m-vpop')?.hidden ?? true) || document.body.classList.contains('tree-open') !== treeSc0 || sr().activeElement !== sc) {
+        scrubBad.push({ k, prev: ev.defaultPrevented, pal: $('m-pal').hidden, help: $('m-helpbox').hidden, vpop: $('m-vpop')?.hidden, tree: document.body.classList.contains('tree-open'), active: sr().activeElement?.className });
+      }
+    }
+    const camScSame = JSON.stringify(pg.state.camera) === camSc0 && pg.view === 'system';
+    const escEv = key('Escape', sc);
+    await until(() => !bar() && pg.state.story === null);
+    const escStopped = escEv.defaultPrevented && !bar() && pg.state.story === null;
+
+    await mount('#view=context');
+    pg.select({ type: 'node', id: 'mopedshare' }); await until(panel);
+    const host = document.createElement('div');
+    host.id = 'ext-host';
+    const extSr = host.attachShadow({ mode: 'open' });
+    extSr.innerHTML = '<input id="ext-in" type="text"><textarea id="ext-ta"></textarea><select id="ext-sel"><option>A</option><option>B</option></select><div id="ext-ce" contenteditable="true"><span id="ext-ce-in">edit</span></div><button id="ext-btn" type="button">Act</button>';
+    const lightCe = document.createElement('div');
+    lightCe.id = 'light-ce';
+    lightCe.setAttribute('contenteditable', 'true');
+    lightCe.innerHTML = '<span id="light-ce-in">edit</span>';
+    document.body.append(host, lightCe);
+    const camHost0 = JSON.stringify(pg.state.camera);
+    const fieldBad = [];
+    for (const [name, el] of [
+      ['shadow-input', extSr.getElementById('ext-in')],
+      ['shadow-textarea', extSr.getElementById('ext-ta')],
+      ['shadow-select', extSr.getElementById('ext-sel')],
+      ['shadow-contenteditable', extSr.getElementById('ext-ce-in')],
+      ['light-contenteditable', lightCe.querySelector('#light-ce-in')],
+    ]) {
+      el.focus();
+      for (const k of ['/', '?', 'i', 'o', 'e', '0', '+', 'f', 'Enter', 'Escape', 'Backspace', 'ArrowDown']) {
+        const ev = key(k, el);
+        if (ev.defaultPrevented || !$('m-pal').hidden || !$('m-helpbox').hidden || !($('m-vpop')?.hidden ?? true)
+          || pg.view !== 'context' || pg.selection?.id !== 'mopedshare' || JSON.stringify(pg.state.camera) !== camHost0) {
+          fieldBad.push({ name, k, prev: ev.defaultPrevented, pal: $('m-pal').hidden, help: $('m-helpbox').hidden, view: pg.view, sel: pg.selection?.id });
+        }
+      }
+    }
+    const btnBad = [];
+    const extBtn = extSr.getElementById('ext-btn');
+    extBtn.focus();
+    for (const k of ['Enter', ' ', 'ArrowDown', 'ArrowUp', 'PageDown', 'Home', 'End']) {
+      const ev = key(k, extBtn);
+      if (ev.defaultPrevented || pg.view !== 'context' || JSON.stringify(pg.state.camera) !== camHost0) {
+        btnBad.push({ k, prev: ev.defaultPrevented, view: pg.view });
+      }
+    }
+    host.remove(); lightCe.remove(); pg.destroy(); pg = null;
+    check('audit 86 [23]: mountPage() skips shortcuts on Shadow DOM .um-scrub and host Shadow DOM inputs/contenteditable/controls while keeping Esc on .um-scrub',
+      !scrubBad.length && camScSame && escStopped && !fieldBad.length && !btnBad.length,
+      { scrubBad, camScSame, escStopped, fieldBad, btnBad });
+  }
+  { /* ---------- audit 86 [24]: #pdf=1 printDoc() and #still= tear down mountPage()/render() without uncaught errors ---------- */
+    const libCore = new URL('../lib/umlimator.js', location.href).href;
+    const libAll = new URL('../lib/umlimator-all.js', location.href).href;
+    const cssHref = new URL('../lib/umlimator-theme.css', location.href).href;
+    const mountFrame = async (libUrl, model, optsExpr, readySel) => {
+      const htmlDoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><main id="app"></main>`
+        + `<script>window.__errs = []; window.addEventListener('error', e => window.__errs.push(String((e.error && e.error.message) || e.message)));`
+        + `window.addEventListener('unhandledrejection', e => window.__errs.push(String((e.reason && e.reason.message) || e.reason)));`
+        + `window.requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 16); window.cancelAnimationFrame = id => clearTimeout(id);<\/script>`
+        + `<script type="module">import { mountPage } from '${libUrl}'; window.__pg = mountPage(document.getElementById('app'), ${JSON.stringify(model).replace(/</g, '\\u003c')}, ${optsExpr});<\/script>`;
+      const blobUrl = URL.createObjectURL(new Blob([htmlDoc], { type: 'text/html' }));
+      const f = document.createElement('iframe');
+      f.style.cssText = 'width:1200px;height:700px;border:0';
+      f.src = blobUrl;
+      document.body.appendChild(f);
+      await until(() => (f.contentWindow?.__errs?.length) || (f.contentDocument && f.contentDocument.querySelector(readySel)), 8000);
+      await wait(80);
+      f._blob = blobUrl;
+      return f;
+    };
+    const dropFrame = f => { const u = f._blob; f.remove(); if (u) URL.revokeObjectURL(u); };
+    const poke = async f => {
+      const w = f.contentWindow, d = f.contentDocument;
+      f.style.width = '760px';
+      w.dispatchEvent(new w.Event('resize'));
+      for (const k of ['/', '?', 'i', 'Escape']) {
+        d.body.dispatchEvent(new w.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }));
+      }
+      d.body.click();
+      d.documentElement.dataset.theme = 'dark';
+      await wait(80);
+      d.documentElement.dataset.theme = 'light';
+      await wait(80);
+    };
+
+    const fPdf = await mountFrame(libCore, M, `{ instant: true, params: new URLSearchParams('pdf=1&reader=1&theme=light&paper=a4') }`, '#um-pdf');
+    await poke(fPdf);
+    const pdfOk = !fPdf.contentWindow.__errs.length && !!fPdf.contentDocument.getElementById('um-pdf') && fPdf.contentWindow.__pg?.destroyed === true;
+    const pdfInfo = { errs: fPdf.contentWindow.__errs, hasPdf: !!fPdf.contentDocument.getElementById('um-pdf'), destroyed: fPdf.contentWindow.__pg?.destroyed };
+    dropFrame(fPdf);
+
+    const fDef = await mountFrame(libAll, M, `{ params: new URLSearchParams('pdf=1') }`, '#um-pdf');
+    await poke(fDef);
+    const defOk = !fDef.contentWindow.__errs.length && !!fDef.contentDocument.getElementById('um-pdf') && fDef.contentWindow.__pg?.destroyed === true;
+    const defInfo = { errs: fDef.contentWindow.__errs, hasPdf: !!fDef.contentDocument.getElementById('um-pdf'), destroyed: fDef.contentWindow.__pg?.destroyed };
+    dropFrame(fDef);
+
+    const fStill = await mountFrame(libCore, M, `{ instant: true, params: new URLSearchParams('still=overview') }`, '#still svg');
+    await poke(fStill);
+    const stillOk = !fStill.contentWindow.__errs.length && !!fStill.contentDocument.querySelector('#still svg') && !!fStill.contentDocument.documentElement.getAttribute('data-still') && fStill.contentWindow.__pg?.destroyed === true;
+    const stillInfo = { errs: fStill.contentWindow.__errs, hasStill: !!fStill.contentDocument.querySelector('#still svg'), destroyed: fStill.contentWindow.__pg?.destroyed };
+    dropFrame(fStill);
+
+    const emptyModel = { title: 'NoViews', nodes: [{ id: 'a', label: 'A' }], edges: [], views: [] };
+    const fEmpty = await mountFrame(libCore, emptyModel, `{ instant: true, params: new URLSearchParams('pdf=1') }`, '#um-pdf');
+    await poke(fEmpty);
+    const emptyOk = !fEmpty.contentWindow.__errs.length && fEmpty.contentDocument.querySelector('#um-pdf .sum')?.textContent === '0 views · 0 cards · 0 lines' && fEmpty.contentWindow.__pg?.destroyed === true;
+    const emptyInfo = { errs: fEmpty.contentWindow.__errs, sum: fEmpty.contentDocument.querySelector('#um-pdf .sum')?.textContent, destroyed: fEmpty.contentWindow.__pg?.destroyed };
+    dropFrame(fEmpty);
+
+    const earlyDoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><main id="app"></main>`
+      + `<script>window.__errs = []; window.addEventListener('error', e => window.__errs.push(String((e.error && e.error.message) || e.message)));`
+      + `window.addEventListener('unhandledrejection', e => window.__errs.push(String((e.reason && e.reason.message) || e.reason)));`
+      + `window.requestAnimationFrame = cb => setTimeout(() => cb(performance.now()), 16); window.cancelAnimationFrame = id => clearTimeout(id);<\/script>`
+      + `<script type="module">import { mountPage } from '${libCore}'; window.__pg = mountPage(document.getElementById('app'), ${JSON.stringify(M).replace(/</g, '\\u003c')}, { params: new URLSearchParams('pdf=1') }); window.__pg.destroy(); window.__done = true;<\/script>`;
+    const earlyBlob = URL.createObjectURL(new Blob([earlyDoc], { type: 'text/html' }));
+    const fEarly = document.createElement('iframe');
+    fEarly.style.cssText = 'width:1200px;height:700px;border:0';
+    fEarly.src = earlyBlob;
+    document.body.appendChild(fEarly);
+    await until(() => fEarly.contentWindow?.__done, 4000);
+    await wait(100);
+    const earlyOk = !fEarly.contentWindow.__errs.length && !fEarly.contentDocument.getElementById('um-pdf') && !!fEarly.contentDocument.getElementById('app') && fEarly.contentWindow.__pg?.destroyed === true;
+    const earlyInfo = { errs: fEarly.contentWindow.__errs, hasPdf: !!fEarly.contentDocument.getElementById('um-pdf'), hasApp: !!fEarly.contentDocument.getElementById('app') };
+    fEarly.remove(); URL.revokeObjectURL(earlyBlob);
+
+    check('audit 86 [24]: #pdf=1 (instant, non-instant, 0-view) and #still= tear down viewer cleanly with zero errors across rAF/keys/clicks/theme/resize',
+      pdfOk && defOk && stillOk && emptyOk && earlyOk,
+      { pdfInfo, defInfo, stillInfo, emptyInfo, earlyInfo });
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>
