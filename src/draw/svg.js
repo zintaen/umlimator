@@ -53,7 +53,29 @@ function svgOf(geo, opts = {}) {
   const marked = markShape; // a typed shape's or box's change (src/draw/shapes.js)
   // how many boxes a box sits in, each counted once: a container that names itself, or another in a cycle, as its parent
   // (validate()'s "ends up inside itself") draws, as BPMN draws an owner cycle (audit 48: the recursion overflowed the stack)
-  const families = geo.families || [], familyDepth = f => { let d = 0; for (let p = f, seen = new Set([f]); p && p.parent != null && (p = families.find(q => q.id === p.parent)) && !seen.has(p); d++) seen.add(p); return d; };
+  const families = geo.families || [], famById = new Map(), depthMap = new Map();
+  for (const q of families) if (q && !famById.has(q.id)) famById.set(q.id, q);
+  const familyDepth = f => {
+    if (!f) return 0;
+    const hit = depthMap.get(f);
+    if (hit !== undefined) return hit;
+    const path = [], pos = new Map();
+    let p = f;
+    while (p && !depthMap.has(p)) {
+      if (pos.has(p)) {
+        const k = pos.get(p), L = path.length - k;
+        for (let i = k; i < path.length; i++) depthMap.set(path[i], L - 1);
+        for (let i = k - 1, v = L; i >= 0; i--, v++) depthMap.set(path[i], v);
+        return depthMap.get(f);
+      }
+      pos.set(p, path.length);
+      path.push(p);
+      p = p.parent != null ? famById.get(p.parent) : null;
+    }
+    let base = p ? depthMap.get(p) + 1 : 0;
+    for (let i = path.length - 1; i >= 0; i--, base++) depthMap.set(path[i], base);
+    return depthMap.get(f);
+  };
   families.slice().sort((a,b) => familyDepth(a)-familyDepth(b)).forEach(f => {
     // a typed view's box whose shape draws a frame (notes/stage-2.md §5): the shape's markup, in the group the canvas selects. It keeps
     // .family-title (the audit, the canvas's "Box …, selected") and draws its border with class family-box: the canvas outlines a

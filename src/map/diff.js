@@ -146,7 +146,7 @@ export function diff(before, after, options = {}) {
   // a line's ends as cards: each end, an end through a part, and the elements that hold them (a port by its card, audit 55: a
   // listed line between ports was drawn live with its far card taken out of the view). onCard(e, S): an end on a card in S
   let upOf = null; const onCard = (e, S) => { if (!upOf) { upOf = new Map();
-      const seen = new Set(); [...arr(A.nodes), ...arr(out.nodes)].forEach(n => { for (const s = [[n, null]]; s.length;) { const [y, u] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || seen.has(y)) continue;
+      const seen = new Set(); [...arr(A.nodes), ...arr(A.views).flatMap(v => arr(v && v.nodes)), ...arr(out.nodes), ...arr(out.views).flatMap(v => arr(v && v.nodes))].forEach(n => { for (const s = [[n, null]]; s.length;) { const [y, u] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || seen.has(y)) continue;
         seen.add(y); if (u != null && !upOf.has(y.id)) upOf.set(y.id, u); arr(y.members).forEach(z => s.push([z, y.id])); } }); }
     const p = (e.props && e.props.ends) || {};
     return [e.from, e.to, (p.from || {}).part, (p.to || {}).part].some(id => { for (const seen = new Set(); id != null && !seen.has(id); id = upOf.get(id)) { if (S.has(id)) return true; seen.add(id); } return false; }); };
@@ -361,7 +361,7 @@ export function diff(before, after, options = {}) {
   const at0 = new Map(), have = new Map(), ownIn = (x, to, up, i) => { // id -> [the object, where it sits]
     for (const s = [[x, up, i]]; s.length;) { const [y, u, j] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || to.has(y.id)) continue;
       to.set(y.id, [y, u, j]); arr(y.members).forEach((z, k) => s.push([z, y.id, k])); } };
-  arr(A.nodes).forEach(n => ownIn(n, at0)); arr(A.views).forEach(v => v && arr(v.fragments).forEach((f, i) => ownIn(f, at0, { view: v.id }, i)));
+  arr(A.nodes).forEach(n => ownIn(n, at0)); arr(A.views).forEach(v => v && (arr(v.nodes).forEach(n => ownIn(n, at0)), arr(v.fragments).forEach((f, i) => ownIn(f, at0, { view: v.id }, i))));
   out.nodes.forEach(n => ownIn(n, have)); views.forEach(v => v && [...arr(v.nodes), ...arr(v.fragments)].forEach(n => ownIn(n, have)));
   // a member that left an element that stayed: the summary says it went, not that its owner's members changed; one a removed
   // line ends on (a part, a port) comes back, removed, in its place, so the line's ends hold and it is drawn
