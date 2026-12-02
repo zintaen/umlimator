@@ -67,6 +67,7 @@ const hasId = (xs, id) => {
   for (const s = [...arr(xs)]; s.length;) { const x = s.pop(); if (!isObj(x)) continue; if (x.id === id) return true; s.push(...arr(x.members)); }
   return false;
 };
+const viewHasBox = (v, id) => typeof id === 'string' && arr(v.containers).some(c => isObj(c) && typeof c.id === 'string' && c.id === id);
 const drawnGeo = (geo, id, fam = false) => isObj(geo) && typeof id === 'string' && id.includes('->')
   && ((isObj(geo.byId) && Object.hasOwn(geo.byId, id))
     || arr(geo.edges).some(e => isObj(e) && arr(e.ids).includes(id))
@@ -74,13 +75,13 @@ const drawnGeo = (geo, id, fam = false) => isObj(geo) && typeof id === 'string' 
 
 /* the views that show an element: those that list it, then those that hold it as their own, then those that draw it */
 function viewsShowing(m, id) {
-  const vs = arr(m.views).filter(isObj), hasBox = v => !typedView(m, v) && arr(v.containers).some(c => isObj(c) && c.id === id);
+  const vs = arr(m.views).filter(isObj), hasBox = v => !typedView(m, v) && viewHasBox(v, id);
   const lists = v => arr(v.nodeIds).includes(id) || arr(v.edges).some(e => e === id || (isObj(e) && e.id === id))
     || hasId(v.nodes, id) || hasId(v.fragments, id) || hasBox(v)
     || (isObj(v.timeline) && (hasId(v.timeline.changes, id) || hasId(v.timeline.constraints, id)));
   const at = elements(m), top = x => { let e = at.get(x); while (e && e.owner) e = at.get(e.owner.id); return e ? e.x.id : x; };
   const line = at.get(id) && at.get(id).kind === 'edge' ? at.get(id).x : null;
-  const onEnd = (v, x) => arr(v.nodeIds).includes(x) || (!typedView(m, v) && arr(v.containers).some(c => isObj(c) && c.id === x));
+  const onEnd = (v, x) => arr(v.nodeIds).includes(x) || (!typedView(m, v) && viewHasBox(v, x));
   const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && onEnd(v, top(line.from)) && onEnd(v, top(line.to)) && !Array.isArray(v.edges))))];
   if (shown.length || at.has(id) || typeof id !== 'string' || !id.includes('->')) return shown;
   return vs.filter(v => typedView(m, v) && drawnGeo(safe(() => u.layout(m, v.id), null), id, true));
@@ -291,7 +292,7 @@ const STEPS = {
           if (ports.length === 1) return ports[0];
           if (ports.length > 1) throw new Refused(`connect: ${nameOf(m, raw) === raw ? text(raw) : `${nameOf(m, raw)} (${raw})`} is drawn on more than one part on view ${text(v.id)}; give one of: ${ports.join(', ')}`);
         }
-        if (!at.has(raw) && !arr(v.containers).some(c => isObj(c) && c.id === raw)) throw new Refused(`connect: ${text(raw)} is not an element`);
+        if (!at.has(raw) && !viewHasBox(v, raw)) throw new Refused(`connect: ${text(raw)} is not an element`);
         // the page draws a line from a card to a card it draws on the view: a box (a package that holds cards) is neither end
         throw new Refused(`connect: ${nameOf(m, raw) === raw ? text(raw) : `${nameOf(m, raw)} (${raw})`} is not drawn as a card on view ${text(v.id)}${arr(ed.geo.families).some(f => isObj(f) && f.id === raw) ? ' but as a box that holds cards' : ''}: the page draws a line between two of its cards`);
       };
@@ -307,9 +308,9 @@ const STEPS = {
       await chosen(ed, a.choose, 'connect');
       out = gave(ed, 'connect');
     } else {
-      for (const k of ['from', 'to']) if (!at.has(a[k]) && !arr(v.containers).some(c => isObj(c) && c.id === a[k])) throw new Refused(`connect: ${text(a[k])} is not an element`);
+      for (const k of ['from', 'to']) if (!at.has(a[k]) && !viewHasBox(v, a[k])) throw new Refused(`connect: ${text(a[k])} is not an element`);
       if (a.type != null) throw new Refused(`connect: type is a typed view's; on map view ${text(v.id)} give kind`);
-      for (const k of ['from', 'to']) if (!arr(v.nodeIds).includes(a[k])) throw new Refused(`connect: ${text(a[k])} is not a card on view ${text(v.id)}`);
+      for (const k of ['from', 'to']) if (!arr(v.nodeIds).includes(a[k]) && !viewHasBox(v, a[k])) throw new Refused(`connect: ${text(a[k])} is not a card or box on view ${text(v.id)}`);
       out = { commands: [{ op: 'add', element: { id: newId(m, 'line'), from: a.from, to: a.to, ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
     }
     const line = added(m, out.commands).find(e => e.from != null || e.to != null);
@@ -321,7 +322,7 @@ const STEPS = {
   async rename(m, a) {
     if (typeof a.label !== 'string') throw new Refused('rename: label is text');
     const at = elements(m), vid = a.view ?? viewsShowing(m, a.id).map(v => v.id)[0], v = vid != null ? viewOf(m, vid) : null;
-    if (v && !typedView(m, v) && !at.has(a.id) && arr(v.containers).some(c => isObj(c) && c.id === a.id)) { // a map view's box
+    if (v && !typedView(m, v) && !at.has(a.id) && viewHasBox(v, a.id)) { // a map view's box
       if (!a.label.trim()) throw new Refused('rename: a name is not empty');
       return { commands: [{ op: 'set', view: v.id, path: 'containers', value: arr(v.containers).map(c => (isObj(c) && c.id === a.id ? { ...c, label: a.label.trim() } : c)) }], said: [] };
     }

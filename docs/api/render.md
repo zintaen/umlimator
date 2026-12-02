@@ -285,7 +285,7 @@ has no lens `id`.
 tour(path: string[] | null, options?: { speed?: number }): Promise<boolean>;
 ```
 
-A dot rides the lines between each pair of cards in `path` in turn, flashing each card it reaches. `speed` is in map
+A dot rides the lines between each pair of cards or boxes in `path` in turn, flashing each card it reaches. `speed` is in map
 units a second at 1x (default 240), and the map's [`speed`](#properties) multiplies it as the dot rides, so a change mid-ride goes on from where the dot is. Resolves `true` at the end, and `false` when cut short: a new tour or replay,
 `tour(null)`, Esc on the map, a new picture of the view, or `destroy()`. Under reduced motion no dot rides: the path is
 lit at rest and the promise resolves at once.

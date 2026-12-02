@@ -647,3 +647,186 @@ print(json.dumps({
   assert.deepEqual(ridesFn({ layout }, [pyCheck.bp_model, ['order-to-shipment-expanded'], ['fork', 'pick-pack']]), { 'order-to-shipment-expanded': null });
   assert.deepEqual(ridesFn({ layout }, [pyCheck.map_box, ['v'], ['a', 'box1']]), { v: null });
 });
+
+test('audit 87 [29]: render.md, stories-lenses-live.md, and lib/umlimator.d.ts document cards or boxes for Handle.tour(), while MapView.tour and StoryStep.tour stay cards-only per validate()', async () => {
+  const { render, validate, layout } = await import('../lib/umlimator-all.js');
+  const { svgOf } = await import('../src/draw/svg.js');
+  const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
+
+  // Minimal DOM shim (reduced motion) to drive real render().tour() on boxes and drawn member parts
+  const saved = Object.fromEntries(['CSSStyleSheet', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'matchMedia', 'innerWidth']
+    .map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const parseHTML = (h, doc, Elem) => {
+    const root = new Elem('div', doc), st = [root], VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'i', 'use']);
+    const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+    let last = 0;
+    for (const m of String(h).matchAll(/<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>/g)) {
+      if (m.index > last && st.length) st.at(-1)._text += unesc(String(h).slice(last, m.index));
+      last = m.index + m[0].length;
+      if (m[0].startsWith('</')) { if (st.length > 1) st.pop(); continue; }
+      const el = new Elem(m[1], doc);
+      for (const a of m[2].matchAll(/([A-Za-z0-9:-]+)\s*=\s*"([^"]*)"/g)) el.setAttribute(a[1], unesc(a[2]));
+      st.at(-1).appendChild(el);
+      if (!m[3] && !VOID.has(m[1].toLowerCase())) st.push(el);
+    }
+    return root.children;
+  };
+  class ClassList { constructor() { this.s = new Set(); } add(...xs) { xs.forEach(x => this.s.add(x)); } remove(...xs) { xs.forEach(x => this.s.delete(x)); }
+    toggle(x, f) { const on = f !== undefined ? !!f : !this.s.has(x); on ? this.s.add(x) : this.s.delete(x); return on; } contains(x) { return this.s.has(x); } }
+  class Elem {
+    constructor(t, doc) {
+      this.tagName = String(t).toUpperCase(); this.ownerDocument = doc; this.attrs = new Map(); this.children = [];
+      this.parentNode = null; this.classList = new ClassList(); this.dataset = {}; this.shadowRoot = null;
+      this.clientWidth = 900; this.clientHeight = 600; this._text = ''; this._html = '';
+      this.style = { cssText: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '' };
+    }
+    getContext() { return null; }
+    addEventListener() {}
+    removeEventListener() {}
+    attachShadow() { const s = new Elem('#shadow', this.ownerDocument); s.host = this; s.activeElement = null; return (this.shadowRoot = s); }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.classList.s = new Set(String(v).split(/\s+/).filter(Boolean));
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') || ''; }
+    set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+    set innerHTML(h) { this._html = String(h); this.children = []; parseHTML(h, this.ownerDocument, Elem).forEach(c => this.appendChild(c)); }
+    get innerHTML() { return this._html; }
+    get firstChild() { return this.children[0] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    appendChild(c) { if (c && typeof c !== 'string') { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); } return c; }
+    insertAdjacentHTML(pos, h) {
+      const kids = parseHTML(h, this.ownerDocument, Elem);
+      if (pos === 'afterbegin') { kids.forEach(c => { c.parentNode = this; }); this.children.unshift(...kids); }
+      else if (pos === 'beforeend') kids.forEach(c => this.appendChild(c));
+      else if ((pos === 'beforebegin' || pos === 'afterend') && this.parentNode) {
+        const i = this.parentNode.children.indexOf(this) + (pos === 'afterend' ? 1 : 0);
+        kids.forEach(c => { c.parentNode = this.parentNode; });
+        this.parentNode.children.splice(i, 0, ...kids);
+      }
+    }
+    remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; } }
+    closest(sel) { for (let p = this; p; p = p.parentNode) if (p.matches(sel)) return p; return null; }
+    contains(el) { return el === this || this.children.some(c => c.contains?.(el)); }
+    getRootNode() { let p = this; while (p.parentNode) p = p.parentNode; return p; }
+    focus() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 900, height: 600, right: 900, bottom: 600 }; }
+    matches(sel) {
+      return sel.split(',').some(p => {
+        const parts = p.trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return false;
+        const one = (el, s) => {
+          const cls = [...s.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]), attrs = [...s.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+          const tag = s.match(/^[A-Za-z][A-Za-z0-9-]*/)?.[0], id = s.match(/#([A-Za-z0-9_-]+)/)?.[1];
+          return (!tag || el.tagName === tag.toUpperCase()) && (!id || el.id === id)
+            && cls.every(c => el.classList.contains(c)) && attrs.every(([, k, v]) => v !== undefined ? el.getAttribute(k) === v : el.attrs.has(k));
+        };
+        if (!one(this, parts.at(-1))) return false;
+        let cur = this.parentNode;
+        for (let i = parts.length - 2; i >= 0; i--) {
+          while (cur && !one(cur, parts[i])) cur = cur.parentNode;
+          if (!cur) return false;
+          cur = cur.parentNode;
+        }
+        return true;
+      });
+    }
+    querySelectorAll(sel) { const out = []; const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } }; walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  try {
+    const doc = { body: null, documentElement: null, activeElement: null, addEventListener() {}, removeEventListener() {}, createElement: t => new Elem(t, doc), createElementNS: (_, t) => new Elem(t, doc) };
+    doc.body = new Elem('body', doc); doc.documentElement = new Elem('html', doc);
+    Object.assign(globalThis, {
+      CSSStyleSheet: class { replaceSync() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      document: doc, window: globalThis, HTMLElement: Elem, getComputedStyle: () => ({ backgroundColor: '#fff', fontFamily: 'sans-serif', getPropertyValue: () => '' }),
+      matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1200,
+    });
+
+    const atlas = JSON.parse(read('./fixtures/atlas-overview.json'));
+    const bpmn = JSON.parse(read('./fixtures/bpmn-gallery.json'));
+    const comp = JSON.parse(read('./fixtures/uml-composite-structure.json'));
+    const ibd = JSON.parse(read('./fixtures/sysml-internal-block.json'));
+
+    const host = doc.createElement('div'); doc.body.appendChild(host);
+    // 1. Handle.tour() drives map container box ('handle'), BPMN SubProcess box ('pick-pack'), and drawn member parts
+    const hMap = render(host, atlas, { view: 'machines' });
+    assert.equal(await hMap.tour(['page', 'handle', 'mapstate']), true);
+    const srMap = host.firstElementChild.shadowRoot;
+    assert.ok(srMap.querySelectorAll('.um-rings .um-ring').length >= 3, 'all 3 tour stops ringed (2 cards + 1 box)');
+    assert.deepEqual(srMap.querySelectorAll('.um-marks .um-tab text').map(t => t.textContent).sort(), ['1', '2', '3']);
+    assert.match(srMap.querySelector('.um-live').textContent, /render\(\)'s handle/);
+    hMap.destroy();
+
+    const hBpmn = render(host, bpmn, { view: 'order-to-shipment-expanded' });
+    assert.equal(await hBpmn.tour(['fork', 'pick-pack', 'bp-join']), true);
+    hBpmn.destroy();
+
+    const hComp = render(host, comp, { view: 'inside' });
+    assert.equal(await hComp.tour(['order-service.checkout', 'order-service.orders']), true);
+    hComp.destroy();
+
+    const hIbd = render(host, ibd, { view: 'inside-ebike' });
+    assert.equal(await hIbd.tour(['ebike.battery', 'ebike.controller']), true);
+    hIbd.destroy();
+
+    // 2. MapView.tour and StoryStep.tour validate() strictly against view.nodeIds cards (not container boxes or un-listed parts), and svgOf() marks only .node
+    const atlasBad = structuredClone(atlas);
+    const mvIdx = atlasBad.views.findIndex(v => v.id === 'machines');
+    atlasBad.views[mvIdx].tour = ['page', 'handle', 'mapstate'];
+    atlasBad.stories = [{ id: 's', steps: [{ view: 'machines', tour: ['page', 'handle', 'mapstate'] }] }];
+    const atlasMsgs = validate(atlasBad).map(p => `${p.path}: ${p.message}`);
+    assert.ok(atlasMsgs.includes(`views[${mvIdx}].tour[1]: "handle" is not one of the view's cards`), atlasMsgs.join('\n'));
+    assert.ok(atlasMsgs.includes('stories[0].steps[0].tour[1]: "handle" is not one of the view\'s cards'), atlasMsgs.join('\n'));
+    assert.doesNotMatch(svgOf(layout(atlasBad, 'machines')), /class="family[^"]*tour-stop/);
+
+    const compBad = structuredClone(comp);
+    compBad.stories = [{ id: 's', steps: [{ view: 'inside', tour: ['order-service.checkout', 'order-service.orders'] }] }];
+    assert.ok(validate(compBad).some(p => p.path === 'stories[0].steps[0].tour[0]' && /not one of the view's cards/.test(p.message)));
+
+    const ibdBad = structuredClone(ibd);
+    ibdBad.stories = [{ id: 's', steps: [{ view: 'inside-ebike', tour: ['ebike.battery', 'ebike.controller'] }] }];
+    assert.ok(validate(ibdBad).some(p => p.path === 'stories[0].steps[0].tour[0]' && /not one of the view's cards/.test(p.message)));
+  } finally {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+
+  // 3. Docs, TS types, and JSON Schema match runtime Handle.tour() (cards or boxes) vs MapView.tour / StoryStep.tour (cards only)
+  const renderMd = read('../docs/api/render.md');
+  const renderTourSec = renderMd.slice(renderMd.indexOf('### tour'), renderMd.indexOf('### replay'));
+  assert.doesNotMatch(renderTourSec, /pair of cards(?! or boxes)/);
+  assert.match(renderTourSec, /each pair of cards or boxes in `path` in turn, flashing each card it reaches/);
+
+  const storiesMd = read('../docs/maps/stories-lenses-live.md');
+  const storiesTourBullet = storiesMd.split('\n').find(l => l.includes('`map.tour(path)`'));
+  assert.ok(storiesTourBullet);
+  assert.doesNotMatch(storiesTourBullet, /pair of cards(?! or boxes)/);
+  assert.match(storiesTourBullet, /between each pair of cards or boxes in turn/);
+  const storiesStepTourRow = storiesMd.split('\n').find(l => l.startsWith('| `tour` |'));
+  assert.match(storiesStepTourRow, /card ids/);
+
+  const dts = read('../lib/umlimator.d.ts');
+  const handleTourDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf('tour(path:')), dts.indexOf('tour(path:'));
+  assert.doesNotMatch(handleTourDoc, /pair of cards(?! or boxes)|its cards ringed/);
+  assert.match(handleTourDoc, /between each pair of cards or boxes in turn/);
+  assert.match(handleTourDoc, /its cards or boxes ringed and numbered in turn/);
+  const storyStepDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf('export interface StoryStep')), dts.indexOf('export interface StoryStep'));
+  assert.match(storyStepDoc, /tour: card ids, the dot's path\./);
+
+  const schema = JSON.parse(read('../lib/umlimator.schema.json'));
+  assert.equal(schema.$defs.view.properties.tour.description, 'Cards a dot rides through, in order.');
+  assert.equal(schema.$defs.storyStep.properties.tour.description, 'Card ids: the path a dot rides, once the step is shown.');
+  const modelMd = read('../docs/api/model-and-schema.md');
+  assert.match(modelMd.split('\n').find(l => l.startsWith('| `tour` |')), /Card ids: the path the tour dot rides once the step shows\./);
+
+  const mcpMd = read('../docs/use/mcp.md');
+  assert.match(mcpMd.split('\n').find(l => l.startsWith('| `connect(')), /on a map view, either end may be a card or a box/);
+});
