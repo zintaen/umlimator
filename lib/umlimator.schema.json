@@ -1760,7 +1760,29 @@
           "type": "object",
           "properties": {
            "collapsed": {
-            "description": "Compartments not drawn, divider and all: ['attributes', 'operations'] (an enumeration's: 'literals'); a state's: 'activities' (its entry, do and exit and internal transitions, 0.21.0)."
+            "description": "Compartments or sections not drawn, divider and all: ['attributes', 'operations'] (an enumeration's: 'literals'); an instance's: 'slots' (0.19.0); a state's: 'activities' (its entry, do and exit and internal transitions, 0.21.0); a profiled element's: 'members' and applied stereotype tag compartments '«name»' (0.23.0); an ER entity's: 'keys', 'columns' (0.24.0); a SysML requirement's: 'requirement', and a SysML block's: 'quantity', 'parts', 'references', 'values', 'constraints', 'operations', 'ports', 'flow properties', 'parameters', 'other members' (0.25.0).",
+            "items": {
+             "examples": [
+              "attributes",
+              "operations",
+              "literals",
+              "activities",
+              "keys",
+              "columns",
+              "slots",
+              "requirement",
+              "quantity",
+              "parts",
+              "references",
+              "values",
+              "constraints",
+              "ports",
+              "flow properties",
+              "parameters",
+              "other members",
+              "members"
+             ]
+            }
            },
            "rows": {
             "description": "At most this many rows in each compartment, then \"+k more\"."

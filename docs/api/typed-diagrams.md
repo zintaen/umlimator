@@ -90,11 +90,21 @@ A view whose `diagram` is a type the release does not draw shows its nodes as pl
 ## UmlPresent
 
 ```ts
-interface UmlPresent { collapsed?: ('attributes' | 'operations' | 'literals' | 'activities')[]; rows?: number }
+interface UmlPresent {
+  collapsed?: ('attributes' | 'operations' | 'literals' | 'activities' | 'keys' | 'columns' | 'slots' | 'requirement'
+    | 'quantity' | 'parts' | 'references' | 'values' | 'constraints' | 'ports' | 'flow properties' | 'parameters'
+    | 'other members' | 'members' | `«${string}»`)[];
+  rows?: number;
+}
 ```
 
-What a typed view shows of one element, in its `present` by the element's id: compartments not drawn, and at most
-`rows` rows in each, then "+k more".
+What a typed view shows of one element, in its `present` by the element's id: compartments (or ER entity sections) not
+drawn, and at most `rows` rows in each, then "+k more". `collapsed` takes the compartment or section names of the
+element's diagram type: class, package and object classifiers (`'attributes'`, `'operations'`, `'literals'`), instances
+(`'slots'`), states (`'activities'`), profiled elements (`'members'` and applied stereotype tag compartments `'«name»'`),
+ER entities (`'keys'`, `'columns'`), SysML requirements (`'requirement'`), and SysML blocks (`'quantity'`, `'parts'`,
+`'references'`, `'values'`, `'constraints'`, `'operations'`, `'ports'`, `'flow properties'`, `'parameters'`,
+`'other members'`).
 
 ```json
 "present": { "order": { "collapsed": ["operations"], "rows": 5 } }

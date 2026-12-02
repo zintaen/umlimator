@@ -110,9 +110,18 @@ export type UmlPackageElementType = 'uml.Package' | 'uml.Class' | 'uml.Interface
 export type UmlPackageLineType = 'uml.PackageImport' | 'uml.PackageMerge' | 'uml.Dependency' | 'uml.CommentLink';
 /** A package import's props: public (the default) is drawn «import», private «access». */
 export interface UmlPackageImportProps { visibility?: 'public' | 'private'; stereotypes?: string[]; [key: string]: unknown }
-/** What a typed view shows of one element, in its `present` by the element's id: compartments not drawn, divider and
- *  all, and at most `rows` rows in each, then "+k more". */
-export interface UmlPresent { collapsed?: ('attributes' | 'operations' | 'literals' | 'activities')[]; rows?: number }
+/** What a typed view shows of one element, in its `present` by the element's id: compartments (or ER entity sections)
+ *  not drawn, divider and all, and at most `rows` rows in each, then "+k more". `collapsed` names the compartments or
+ *  sections by diagram type: class, package and object classifiers ('attributes', 'operations', 'literals'), instances
+ *  ('slots'), states ('activities'), profiled elements ('members' and applied stereotype tag compartments `'«name»'`),
+ *  ER entities ('keys', 'columns'), SysML requirements ('requirement'), and SysML blocks ('quantity', 'parts',
+ *  'references', 'values', 'constraints', 'operations', 'ports', 'flow properties', 'parameters', 'other members'). */
+export interface UmlPresent {
+  collapsed?: ('attributes' | 'operations' | 'literals' | 'activities' | 'keys' | 'columns' | 'slots' | 'requirement'
+    | 'quantity' | 'parts' | 'references' | 'values' | 'constraints' | 'ports' | 'flow properties' | 'parameters'
+    | 'other members' | 'members' | `«${string}»`)[];
+  rows?: number;
+}
 /** The sequence diagram's vocabulary (a view with `diagram: 'uml.sequence'`, umlimator/all from 0.20.0;
  *  docs/diagrams/conformance/uml-sequence.md). Lifelines are model nodes the view lists in `nodeIds`, left to right. Messages and
  *  interaction uses are inline in the view's `edges`, in time order; a fragment's content is one run there, operand by
