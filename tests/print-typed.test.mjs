@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { registerDiagramType } from '../src/core/registry.js';
 import '../src/map/typed.js';
 import '../src/uml/class.js';
@@ -293,7 +294,151 @@ test('tablesOf includes inline view.edges whose endpoints are ports or members a
     assert.equal(t1.lineIds.length, 2);
     assert.ok(t1.lineIds.some(id => id.startsWith('v1\0')), `${diagram}: inline v.edge must be view-scoped with v1\\0`);
     assert.ok(t1.lineIds.includes('shared-edge'), `${diagram}: D.edges string ref must stay unprefixed`);
-    assert.ok(t2.lineIds.some(id => id.startsWith('v2\0')), `${diagram}: v2 inline edge must be view-scoped with v2\\0`);
+    assert.ok(t2.lineIds.some(id => id.startsWith('v2\0')), `${diagram}: inline v.edge must be view-scoped with v2\\0`);
     assert.notEqual(t1.lineIds.find(id => id.startsWith('v1\0')), t2.lineIds.find(id => id.startsWith('v2\0')));
+  }
+});
+
+test('audit 84 #12: M2 tablesOf renders expected Element kinds, member rows, and line text across er, flowchart, dfd, uml.information-flow, and c4.* (including inline edges and view.nodes)', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 't1', type: 'er.Entity', label: 'Orders', members: [{ id: 't1.id', type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: true } }] },
+      { id: 't2', type: 'er.Entity', label: 'Items', members: [{ id: 't2.oid', type: 'er.Column', label: 'oid', props: { dataType: 'int', foreignKey: true, references: 't1.id' } }] },
+      { id: 'fc1', type: 'flow.Decision', label: 'Ok?' },
+      { id: 'fc2', type: 'flow.Process', label: 'Run' },
+      { id: 'dp1', type: 'dfd.Process', label: 'Intake', props: { number: '1' }, opensView: 'dfd_v' },
+      { id: 'ds1', type: 'dfd.DataStore', label: 'Ledger', props: { number: 'D1' } },
+      { id: 'if1', type: 'uml.Class', label: 'Sender' },
+      { id: 'if2', type: 'uml.Class', label: 'Receiver' },
+      { id: 'item1', type: 'uml.InformationItem', label: 'Payload' },
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Store' } },
+      { id: 'c1', type: 'c4.Container', parent: 'sys', label: 'API', props: { technology: 'Node', description: 'HTTP API' } },
+      { id: 'c2', type: 'c4.Container', parent: 'sys', label: 'DB', props: { technology: 'PG', description: 'Data' } },
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'Web Host', props: { technology: 'Linux', description: 'VM' } },
+      { id: 'ci1', type: 'c4.ContainerInstance', parent: 'dn1', label: 'API', props: { container: 'c1' } },
+    ],
+    edges: [
+      { id: 'er_r', type: 'er.Relationship', from: 't1', to: 't2', label: 'has', props: { identifying: false, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'fc_e', type: 'flow.Flow', from: 'fc1', to: 'fc2' },
+      { id: 'dfd_e', type: 'dfd.DataFlow', from: 'dp1', to: 'ds1', label: 'save' },
+      { id: 'if_e', type: 'uml.InformationFlow', from: 'if1', to: 'if2', label: 'send', props: { conveyed: ['item1'] } },
+      { id: 'c4_r', type: 'c4.Relationship', from: 'c1', to: 'c2', label: 'reads', props: { technology: 'SQL' } },
+    ],
+    views: [
+      { id: 'er_v', diagram: 'er', title: 'ER', nodeIds: ['t1', 't2'], edges: ['er_r'] },
+      { id: 'fc_v', diagram: 'flowchart', title: 'FC', nodeIds: ['fc1', 'fc2'], edges: [{ id: 'fc_inline', type: 'flow.Flow', from: 'fc1', to: 'fc2' }] },
+      { id: 'dfd_v', diagram: 'dfd', title: 'Level 1', nodeIds: ['dp1', 'ds1'], edges: ['dfd_e'] },
+      { id: 'if_v', diagram: 'uml.information-flow', title: 'IF', nodeIds: ['if1', 'if2', 'item1'], edges: ['if_e'] },
+      { id: 'c4c_v', diagram: 'c4.container', title: 'C4C', subject: 'sys', nodeIds: ['sys', 'c1', 'c2'], edges: ['c4_r'] },
+      { id: 'c4dyn_v', diagram: 'c4.dynamic', title: 'C4D', subject: 'sys', nodeIds: ['c1', 'c2', 'c3'], edges: ['c4_r'], nodes: [{ id: 'c3', type: 'c4.Container', parent: 'sys', label: 'Edge Worker', props: { technology: 'Deno', description: 'Edge' } }] },
+      { id: 'c4dep_v', diagram: 'c4.deployment', title: 'C4Dep', nodeIds: ['dn1', 'ci1'], edges: [] },
+    ],
+  };
+  const ctx = mapContext(m);
+  const txt = vid => {
+    const v = ctx.V[vid], g = layout(m, vid);
+    const [els, lines] = tablesOf(ctx, v, g);
+    return { els: els.rows.map(cells).map(cs => cs.map(c => c.replace(/<[^>]+>/g, ''))), lines: lines.rows.map(cells).map(cs => cs.map(c => c.replace(/<[^>]+>/g, ''))) };
+  };
+  const erT = txt('er_v');
+  assert.ok(erT.els.some(r => r[1] === 'Table' && r[2].includes('FK Orders.id')));
+  assert.ok(erT.lines.some(r => r[1].includes('has: 1 to 0..*, non-identifying')));
+  const fcT = txt('fc_v');
+  assert.ok(fcT.els.some(r => r[1] === 'Decision'));
+  assert.ok(fcT.lines.some(r => r[1].includes('an exit of Ok? with no label')));
+  const dfdT = txt('dfd_v');
+  assert.ok(dfdT.els.some(r => r[1] === 'Process' && r[2].includes('number 1') && r[2].includes('opens level Level 1')));
+  assert.ok(dfdT.els.some(r => r[1] === 'Data store' && r[2].includes('number D1')));
+  const ifT = txt('if_v');
+  assert.ok(ifT.els.some(r => r[1] === 'Information item' && r[2].includes('Sender → Receiver')));
+  assert.ok(ifT.lines.some(r => r[1].includes('send: Payload')));
+  const c4cT = txt('c4c_v');
+  assert.ok(c4cT.els.some(r => r[1] === 'Container' && r[2].includes('HTTP API')));
+  assert.ok(c4cT.lines.some(r => r[1].includes('reads [SQL]')));
+  const c4dT = txt('c4dyn_v');
+  assert.ok(c4dT.els.some(r => r[0].includes('Edge Worker') && r[2].includes('Edge')));
+  assert.ok(c4dT.lines.some(r => r[1].includes('1 · reads [SQL]')));
+  const c4depT = txt('c4dep_v');
+  assert.ok(c4depT.els.some(r => r[1] === 'Container instance' && r[2].includes('Instance of API')));
+});
+
+test('audit 84 #12: M2 tablesOf scales sub-quadratically across er, flowchart, dfd, uml.information-flow, c4.container, c4.dynamic, and c4.deployment (timed)', () => {
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  const mkG = m => ({
+    nodes: m.nodes.map((x, i) => ({ id: x.id, label: x.label, x: i * 10, y: 0, w: 60, h: 40 })),
+    edges: m.edges.map(e => ({ _id: e.id, from: e.from, to: e.to })),
+    families: [],
+    bands: [],
+  });
+  const builders = {
+    er(n) {
+      const nodes = [], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `e${i}`, type: 'er.Entity', label: `E${i}`, members: [{ id: `k${i}`, type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: true } }] });
+        if (i > 0) edges.push({ id: `r${i}`, type: 'er.Relationship', from: `e${i - 1}`, to: `e${i}`, props: { ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'er', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    flowchart(n) {
+      const nodes = [], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `n${i}`, type: i % 2 ? 'flow.Decision' : 'flow.Process', label: `P${i}` });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'flow.Flow', from: `n${i - 1}`, to: `n${i}`, label: i % 2 ? 'go' : '' });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'flowchart', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    dfd(n) {
+      const nodes = [], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `n${i}`, type: 'dfd.Process', label: `P${i}`, props: { number: String(i + 1) } });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'dfd.DataFlow', from: `n${i - 1}`, to: `n${i}`, label: 'd' });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'dfd', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    'uml.information-flow'(n) {
+      const nodes = [], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `n${i}`, type: 'uml.Class', label: `C${i}` });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'uml.InformationFlow', from: `n${i - 1}`, to: `n${i}`, props: { conveyed: [] } });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.information-flow', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    'c4.container'(n) {
+      const nodes = [{ id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys', props: { description: 'd' } }], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `n${i}`, type: 'c4.Container', parent: 'sys', label: `C${i}`, props: { technology: 'JS', description: 'd' } });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'c4.Relationship', from: `n${i - 1}`, to: `n${i}`, label: 'calls' });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.container', subject: 'sys', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    'c4.dynamic'(n) {
+      const nodes = [], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `n${i}`, type: 'c4.Container', label: `C${i}`, props: { technology: 'JS', description: 'd' } });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'c4.Relationship', from: `n${i - 1}`, to: `n${i}`, label: 'calls' });
+      }
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.dynamic', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+    },
+    'c4.deployment'(n) {
+      const nodes = [{ id: 'dn', type: 'c4.DeploymentNode', label: 'Node' }], edges = [];
+      for (let i = 0; i < n; i++) {
+        nodes.push({ id: `c${i}`, type: 'c4.Container', label: `C${i}`, props: { technology: 'JS', description: 'd' } });
+        nodes.push({ id: `i${i}`, type: 'c4.ContainerInstance', parent: 'dn', label: `C${i}`, props: { container: `c${i}` } });
+        if (i > 0) edges.push({ id: `e${i}`, type: 'c4.Relationship', from: `i${i - 1}`, to: `i${i}`, label: 'calls' });
+      }
+      const nodeIds = ['dn', ...Array.from({ length: n }, (_, i) => `i${i}`)];
+      return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', nodeIds, edges: edges.map(x => x.id) }] };
+    },
+  };
+  for (const [mode, q] of [['er', 400], ['flowchart', 1500], ['dfd', 400], ['uml.information-flow', 450], ['c4.container', 500], ['c4.dynamic', 500], ['c4.deployment', 400]]) {
+    const w = builders[mode](40); tablesOf(mapContext(w), w.views[0], mkG(w));
+    const m1 = builders[mode](q), m2 = builders[mode](4 * q);
+    const c1 = mapContext(m1), c2 = mapContext(m2), g1 = mkG(m1), g2 = mkG(m2);
+    const [tq] = best(() => tablesOf(c1, m1.views[0], g1), 3);
+    const [tf, out] = best(() => tablesOf(c2, m2.views[0], g2), 2);
+    assert.equal(out[1].rows.length, 4 * q - 1, mode);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${mode}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
   }
 });

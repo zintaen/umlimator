@@ -2,7 +2,7 @@ import { registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
-import { commentConnect } from '../uml/class.js'; // SHAPE.note, a comment's look too
+import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js'; // and SHAPE.diamond, SHAPE.initial's circle, read only
 import { snKindName, snLineName } from '../uml/structure.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
@@ -272,6 +272,24 @@ function fcStoryOn(model, view) {
 }
 
 /* ---- the type ---- */
+const fcPdfIdx = umlModelMemo(model => {
+  const N = new Map(), E = new Map();
+  for (const n of FC_ARR(model && model.nodes)) if (FC_OBJ(n) && !N.has(n.id)) N.set(n.id, n);
+  for (const e of FC_ARR(model && model.edges)) if (FC_OBJ(e) && !E.has(e.id)) E.set(e.id, e);
+  return { N, E };
+});
+const FC_VIEW_EDGES = new WeakMap();
+function fcViewEdge(view, id) {
+  if (!FC_OBJ(view)) return undefined;
+  const ve = Array.isArray(view.edges) ? view.edges : null, vel = ve ? ve.length : 0;
+  let c = FC_VIEW_EDGES.get(view);
+  if (!c || c.ve !== ve || c.vel !== vel) {
+    const E = new Map();
+    if (ve) for (const y of ve) if (FC_OBJ(y) && !E.has(y.id)) E.set(y.id, y);
+    FC_VIEW_EDGES.set(view, c = { ve, vel, E });
+  }
+  return c.E.get(id);
+}
 const FC_TYPE = registerDiagramType('flowchart', {
   untyped: 'Node', // an element of no type (or ""): a node, as named (audit 30)
   title: 'flowchart',
@@ -287,8 +305,8 @@ const FC_TYPE = registerDiagramType('flowchart', {
   // F2 on a node or a flow sets its label: the default
   edits: { connect: fcConnect, moveTo: fcMoveTo },
   // the PDF's tables: a node's symbol; a line's text, which flags a decision's exit with no label (milestone 2 §9)
-  word: (model, id) => { const x = FC_ARR(model && model.nodes).find(n => FC_OBJ(n) && n.id === id); return x && (Object.hasOwn(FC_LOOK, x.type) || x.type == null) ? fcLook(x)[1] : null; }, // none: "Node", as named (audit 27)
-  text: (model, view, id) => { const by = x => FC_ARR(x).find(y => FC_OBJ(y) && y.id === id), e = by(model && model.edges) || by(FC_OBJ(view) && view.edges), d = e && e.type === 'flow.Flow' && FC_ARR(model.nodes).find(n => FC_OBJ(n) && n.id === e.from);
+  word: (model, id) => { const x = fcPdfIdx(model).N.get(id); return x && (Object.hasOwn(FC_LOOK, x.type) || x.type == null) ? fcLook(x)[1] : null; }, // none: "Node", as named (audit 27)
+  text: (model, view, id) => { const { N, E } = fcPdfIdx(model), e = E.get(id) || fcViewEdge(view, id), d = e && e.type === 'flow.Flow' && N.get(e.from);
     return e && !FC_TXT(e.label) && d && d.type === 'flow.Decision' ? `an exit of ${fcCalled(d)} with no label` : null; },
 });
 

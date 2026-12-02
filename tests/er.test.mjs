@@ -8,6 +8,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { readMermaidEr } from '../src/readers/mermaid-er.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -546,4 +548,117 @@ test('audit 69: every row round trips for every flag combination, a type, name o
   assert.equal(n, 4 * 11 * 3 * 16);
   assert.equal(printColumn({ id: 'e.c', type: 'er.Column', label: 'c', props: { dataType: 'int not' } }, I), 'c int not', 'no NULL after it: the type prints bare');
   assert.equal(printColumn({ id: 'e.c', type: 'er.Column', label: 'c', props: { dataType: 'int not', nullable: true } }, I), 'c "int not" NULL');
+});
+
+test('audit 84 #13: erRef dot-ambiguity, validate(), and describe() scale sub-quadratically on wide ER models (timed)', () => {
+  // Dot-split ambiguity ("foo.bar"."id" vs "foo"."bar.id")
+  const ent = (id, label, cols) => ({ id, type: 'er.Entity', label, members: cols });
+  const amb = {
+    nodes: [
+      ent('a', 'foo.bar', [C('a.id', 'id', { primaryKey: true })]),
+      ent('b', 'foo', [C('b.id', 'bar.id', { primaryKey: true })]),
+    ],
+  };
+  const Iamb = { col: new Map([['a.id', { c: amb.nodes[0].members[0], e: amb.nodes[0] }], ['b.id', { c: amb.nodes[1].members[0], e: amb.nodes[1] }]]) };
+  assert.match(parseColumn('r int FK foo.bar.id', Iamb).error || '', /names no column/, 'ambiguous unquoted dotted pair falls back unless col id matches');
+  assert.equal(parseColumn('r int FK "foo.bar".id', Iamb).props.references, 'a.id', 'quoted table disambiguates dotted name');
+
+  const mkDescribeFk = n => {
+    const t0Cols = [C('t0.id', 'id', { dataType: 'int', primaryKey: true })];
+    const t1Cols = [C('t1.id', 'id', { dataType: 'int', primaryKey: true })];
+    for (let i = 0; i < n; i++) t1Cols.push(C(`t1.c${i}`, `fk_${i}`, { dataType: 'int', foreignKey: true, references: 't0.id' }));
+    return {
+      schemaVersion: 2,
+      nodes: [ent('t0', 'T0', t0Cols), ent('t1', 'T1', t1Cols)],
+      edges: [R('r', 't0', 't1', '1', '0..*')],
+      views: [{ id: 'v', diagram: 'er', title: 'V', nodeIds: ['t0', 't1'], edges: ['r'] }],
+    };
+  };
+  const mkValidateFks = n => {
+    const tCols = [C('t.id', 'id', { dataType: 'int', primaryKey: true })];
+    const nodes = [], edges = [], nodeIds = ['t'];
+    for (let i = 0; i < n; i++) {
+      const colId = `c.fk${i}`;
+      nodes.push(ent(`p${i}`, `P${i}`, [C(`p${i}.id`, 'id', { dataType: 'int', primaryKey: true })]));
+      tCols.push(C(colId, `fk_${i}`, { dataType: 'int', primaryKey: true, foreignKey: true, references: `p${i}.id` }));
+      edges.push(R(`r${i}`, `p${i}`, 't', '1', '1..*', { identifying: true }));
+      nodeIds.push(`p${i}`);
+    }
+    nodes.unshift(ent('t', 'T', tCols));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'er', title: 'V', nodeIds, edges: edges.map(e => e.id) }] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  describe(mkDescribeFk(40), 'v');
+  validate(mkValidateFks(40));
+  for (const [name, mk, q, run] of [
+    ['ER describe FK columns', mkDescribeFk, 1000, m => describe(m, 'v')],
+    ['ER validate erFks', mkValidateFks, 900, m => validate(m)],
+  ]) {
+    const [tq] = best(() => run(mk(q)), 3);
+    const [tf, out] = best(() => run(mk(4 * q)), 2);
+    if (Array.isArray(out)) assert.equal(out.length, 0, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 84 #18: planar ER cycles with a back edge lay out with zero crossings right, down, flow, and from Mermaid ER', () => {
+  const mkCycle = (n, dir, arrange) => {
+    const nodes = Array.from({ length: n }, (_, i) => ({
+      id: `t${i}`,
+      type: 'er.Entity',
+      label: `T${i}`,
+      members: [
+        C(`t${i}.id`, 'id', { dataType: 'int', primaryKey: true }),
+        C(`t${i}.name`, 'name', { dataType: 'text' }),
+        ...(i > 0 ? [C(`t${i}.parent_id`, 'parent_id', { dataType: 'int', foreignKey: true, references: `t${i - 1}.id` })] : []),
+      ],
+    }));
+    nodes[0].members.push(C('t0.tlast_id', 'tlast_id', { dataType: 'int', foreignKey: true, references: `t${n - 1}.id` }));
+    const edges = [];
+    for (let i = 0; i < n - 1; i++) edges.push(R(`r${i}`, `t${i}`, `t${i + 1}`, '1', '0..*'));
+    edges.push(R(`r${n - 1}`, `t${n - 1}`, 't0', '1', '0..*'));
+    const view = { id: 'v', diagram: 'er', title: 'Cycle', nodeIds: nodes.map(x => x.id), ...(dir ? { direction: dir } : {}), ...(arrange ? { arrange } : {}) };
+    return { schemaVersion: 2, nodes, edges, views: [view] };
+  };
+  for (const n of [4, 5, 6, 7, 8]) {
+    for (const [dir, arrange] of [[undefined, undefined], ['down', undefined], [undefined, 'flow']]) {
+      const m = mkCycle(n, dir, arrange);
+      const crosses = check(m, 'v').filter(p => / cross$/.test(p.message));
+      assert.deepEqual(crosses, [], `n=${n} dir=${dir} arrange=${arrange}`);
+    }
+  }
+  const { model: mm } = readMermaidEr('erDiagram\n  T0 ||--o{ T1 : r0\n  T1 ||--o{ T2 : r1\n  T2 ||--o{ T3 : r2\n  T3 ||--o{ T4 : r3\n  T4 ||--o{ T5 : r4\n  T5 ||--o{ T0 : r5');
+  for (const dir of ['right', 'down']) {
+    mm.views[0].direction = dir;
+    assert.deepEqual(check(mm, mm.views[0].id).filter(p => / cross$/.test(p.message)), [], `mermaid ${dir}`);
+  }
+  const mkBranch = (dir, arrange) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 't0', type: 'er.Entity', label: 'T0', members: [C('t0.id', 'id', { dataType: 'int', primaryKey: true }), C('t0.t4', 't4_id', { dataType: 'int', foreignKey: true, references: 't4.id' })] },
+      { id: 't1', type: 'er.Entity', label: 'T1', members: [C('t1.id', 'id', { dataType: 'int', primaryKey: true }), C('t1.t0', 't0_id', { dataType: 'int', foreignKey: true, references: 't0.id' })] },
+      { id: 't2', type: 'er.Entity', label: 'T2', members: [C('t2.id', 'id', { dataType: 'int', primaryKey: true }), C('t2.t0', 't0_id', { dataType: 'int', foreignKey: true, references: 't0.id' })] },
+      { id: 't3', type: 'er.Entity', label: 'T3', members: [C('t3.id', 'id', { dataType: 'int', primaryKey: true }), C('t3.t2', 't2_id', { dataType: 'int', foreignKey: true, references: 't2.id' })] },
+      { id: 't4', type: 'er.Entity', label: 'T4', members: [C('t4.id', 'id', { dataType: 'int', primaryKey: true }), C('t4.t2', 't2_id', { dataType: 'int', foreignKey: true, references: 't2.id' })] },
+      { id: 't5', type: 'er.Entity', label: 'T5', members: [C('t5.id', 'id', { dataType: 'int', primaryKey: true }), C('t5.t3', 't3_id', { dataType: 'int', foreignKey: true, references: 't3.id' })] },
+    ],
+    edges: [
+      R('r0', 't0', 't1', '1', '0..*'),
+      R('r1', 't0', 't2', '1', '0..*'),
+      R('r2', 't2', 't3', '1', '0..*'),
+      R('r3', 't2', 't4', '1', '0..*'),
+      R('r4', 't3', 't5', '1', '0..*'),
+      R('r5', 't4', 't0', '1', '0..*'),
+    ],
+    views: [{ id: 'v', diagram: 'er', title: 'Branch', nodeIds: ['t0', 't1', 't2', 't3', 't4', 't5'], ...(dir ? { direction: dir } : {}), ...(arrange ? { arrange } : {}) }],
+  });
+  for (const [dir, arrange] of [[undefined, undefined], ['down', undefined], [undefined, 'flow']]) {
+    assert.deepEqual(check(mkBranch(dir, arrange), 'v').filter(p => / cross$/.test(p.message)), [], `branch dir=${dir} arrange=${arrange}`);
+  }
+  const { model: mb } = readMermaidEr('erDiagram\n  T0 ||--o{ T1 : r0\n  T0 ||--o{ T2 : r1\n  T2 ||--o{ T3 : r2\n  T2 ||--o{ T4 : r3\n  T3 ||--o{ T5 : r4\n  T4 ||--o{ T0 : r5');
+  for (const dir of ['right', 'down']) {
+    mb.views[0].direction = dir;
+    assert.deepEqual(check(mb, mb.views[0].id).filter(p => / cross$/.test(p.message)), [], `mermaid branch ${dir}`);
+  }
 });

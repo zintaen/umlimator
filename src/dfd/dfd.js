@@ -2,7 +2,7 @@ import { registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, portsOn, r2 } from '../draw/shapes.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
-import { commentConnect } from '../uml/class.js'; // SHAPE.note, a comment's look too
+import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js';
 import '../uml/usecase.js'; // SHAPE.ellipse, Yourdon's process
 import { snKindName } from '../uml/structure.js';
@@ -412,6 +412,12 @@ function dfdZoneOf(x, model, view) {
 }
 
 const DFD_NUMBER = { key: 'number', label: 'Number', kind: 'text' };
+const dfdPdfIdx = umlModelMemo(model => {
+  const at = new Map(), views = new Map();
+  for (const x of DFD_ARR(model && model.nodes)) if (DFD_OBJ(x) && typeof x.id === 'string' && !at.has(x.id)) at.set(x.id, x);
+  for (const v of DFD_ARR(model && model.views)) if (DFD_OBJ(v) && typeof v.id === 'string' && !views.has(v.id)) views.set(v.id, v);
+  return { at, views };
+});
 const DFD_TYPE = registerDiagramType('dfd', {
   untypedLine: 'Data flow', // a line of no notation is drawn, named and counted as a data flow (audits 9, 30)
   title: 'data flow diagram',
@@ -428,8 +434,8 @@ const DFD_TYPE = registerDiagramType('dfd', {
   // the model lines the view draws (validate()'s stories read it, audit 38): a level leaves out its parent level's flows
   drawn: (model, view) => dfdLines(model, view).map(e => e.id),
   // the PDF's tables (§9): an element's kind; a process's number and the level it opens, a store's number
-  word: (model, id) => { const x = dfdIndex(model).at.get(id); return x && (Object.hasOwn(DFD_WORD, x.type) || dfdKeyword(x.type) === 'element') ? dfdWord(x.type) : null; }, // none or an unknown dfd kind: "Element", as named (audits 27, 45)
-  rows: (model, view, id) => { const I = dfdIndex(model), x = I.at.get(id); if (!x || !['dfd.Process', 'dfd.DataStore'].includes(x.type)) return null;
+  word: (model, id) => { const x = dfdPdfIdx(model).at.get(id); return x && (Object.hasOwn(DFD_WORD, x.type) || dfdKeyword(x.type) === 'element') ? dfdWord(x.type) : null; }, // none or an unknown dfd kind: "Element", as named (audits 27, 45)
+  rows: (model, view, id) => { const I = dfdPdfIdx(model), x = I.at.get(id); if (!x || !['dfd.Process', 'dfd.DataStore'].includes(x.type)) return null;
     const v = x.type === 'dfd.Process' && I.views.get(x.opensView); return [...(dfdNum(x) ? [`number ${dfdNum(x)}`] : []), ...(v ? [`opens level ${labelOr(v.title, v.id)}`] : [])]; },
 });
 

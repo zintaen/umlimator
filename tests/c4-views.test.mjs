@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -771,4 +772,63 @@ test('audit 83: c4.dynamic validate() and dynProblems() scale near-linearly for 
     assert.equal(out.length, wantLen, name);
     assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
   }
+});
+
+test('audit 84 #14: deep C4 DeploymentNode chains scale sub-quadratically across validate, depProblems, describe, and owner edits (timed)', async () => {
+  const { c4Index, c4Lines } = await import('../src/c4/c4.js');
+  const { depPic, depProblems, depOwners } = await import('../src/c4/views.js');
+  const mkChain = d => {
+    const nodes = [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } },
+      { id: 'c', type: 'c4.Container', label: 'C', parent: 'sys', props: { technology: 'Node', description: 'd' } },
+    ];
+    for (let i = 0; i < d; i++) nodes.push({ id: `n${i}`, type: 'c4.DeploymentNode', label: `N${i}`, ...(i ? { parent: `n${i - 1}` } : {}), props: { description: 'd' } });
+    for (let i = 0; i < d; i++) nodes.push({ id: `inst${i}`, type: 'c4.ContainerInstance', label: 'C', parent: `n${i}`, props: { container: 'c' } });
+    const edges = [];
+    for (let i = 1; i < d; i++) edges.push({ id: `r${i}`, type: 'c4.Relationship', from: `inst${i - 1}`, to: `inst${i}`, label: 'calls' });
+    return {
+      schemaVersion: 2,
+      nodes,
+      edges,
+      views: [{ id: 'v', title: 'Dep', diagram: 'c4.deployment', subject: 'sys', nodeIds: ['n0', `inst${d - 1}`, 'n1', 'inst1'] }],
+    };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  validate(mkChain(40));
+  describe(mkChain(40), 'v');
+  depOwners(mkChain(40), mkChain(40).nodes[2]);
+  for (const [name, q, run, wantLen] of [
+    ['validate deep chain', 500, m => validate(m), 0],
+    ['depProblems deep chain', 500, m => depProblems(m, m.views[0]), 0],
+    ['describe deep chain', 400, m => describe(m, 'v'), null],
+    ['c4Lines deep lifted', 400, m => c4Lines(m, m.views[0], depPic(m, m.views[0])), null],
+  ]) {
+    const [tq] = best(() => run(mkChain(q)), 3);
+    const [tf, out] = best(() => run(mkChain(4 * q)), 2);
+    if (wantLen != null) assert.equal(out.length, wantLen, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+
+  // Correctness on cyclic parent pair + deep chain c4-relationship/c4-box-line checks
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } },
+      { id: 'c', type: 'c4.Container', label: 'C', parent: 'sys', props: { technology: 'JS', description: 'd' } },
+      { id: 'da', type: 'c4.DeploymentNode', label: 'A', parent: 'db', props: { description: 'd' } },
+      { id: 'db', type: 'c4.DeploymentNode', label: 'B', parent: 'da', props: { description: 'd' } },
+      { id: 'dc', type: 'c4.DeploymentNode', label: 'C', props: { description: 'd' } },
+      { id: 'ia', type: 'c4.ContainerInstance', label: 'C', parent: 'da', props: { container: 'c' } },
+    ],
+    edges: [
+      { id: 'rc', type: 'c4.Relationship', from: 'da', to: 'ia', label: 'hosts' },
+      { id: 'rbox', type: 'c4.Relationship', from: 'dc', to: 'da', label: 'calls' },
+    ],
+    views: [{ id: 'v', title: 'Cyc', diagram: 'c4.deployment', nodeIds: ['da', 'dc', 'ia'], edges: ['rc', 'rbox'] }],
+  };
+  assert.ok(validate(cyc).some(p => p.rule === 'c4-relationship'), 'cycle ancestor relationship must still report c4-relationship');
+  assert.ok(depProblems(cyc, cyc.views[0]).some(p => p.rule === 'c4-box-line'), 'box-line warning still fires on cycle-backed box');
+  assert.equal(c4Index(cyc).holds('db', 'ia'), true);
+  assert.equal(c4Index(cyc).holds('ia', 'da'), false);
 });
