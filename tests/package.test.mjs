@@ -461,3 +461,40 @@ test('package view rename, Name field and add refuse duplicate classifier or pac
   assert.deepEqual(okBox.commands[1], { op: 'reparent', id: 'package1', parent: 'p1' });
   assert.deepEqual(validate(okBox.model).filter(p => p.level === 'error'), []);
 });
+
+test('audit 84 [4, 19]: uml.package add_card with box succeeds when root holds a same-named class or package', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.package' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'subRoot', type: 'uml.Package', label: 'Sub' },
+      { id: 'topOrder', type: 'uml.Class', label: 'Order' },
+      { id: 'inSub', type: 'uml.Package', label: 'Inner', parent: 'p1' },
+      { id: 'inOrder', type: 'uml.Class', label: 'Local', parent: 'p1' },
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'subRoot', 'topOrder', 'inSub', 'inOrder'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { sel: ['p1'] }), { error: 'The model has a classifier named Order already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { box: 'p1' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'p1' }), null);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Inner', { box: 'p1' }), { error: 'Sales has a package named Inner already' });
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  for (const [type, label] of [['Class', 'Order'], ['Package', 'Sub']]) {
+    const res = step({ tool: 'add_card', view: 'vp', type, label, box: 'p1' });
+    assert.equal(res.error, undefined, `${type} ${label}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent']);
+    assert.equal(res.commands[1].parent, 'p1');
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), []);
+  }
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Inner', box: 'p1' }).error, /Sales has a package named Inner already/);
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'Class', label: 'Local', box: 'p1' }).error, /Sales has a classifier named Local already/);
+});

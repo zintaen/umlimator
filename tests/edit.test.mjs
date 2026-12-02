@@ -552,3 +552,88 @@ test('audit 83 [28]: add_card with box handles member owners, sel-scoped types, 
   assert.deepEqual(clsAdd.commands.map(c => c.op), ['add', 'reparent']);
   assert.equal(clsAdd.commands[1].parent, 'sales');
 });
+
+test('audit 84 [4, 19]: add_card with box succeeds when root holds a same-named classifier or package', async () => {
+  const { layout, validate } = await import('../lib/umlimator-all.js');
+  for (const [diagram, type, label, umlType] of [
+    ['uml.class', 'Class', 'Order', 'uml.Class'],
+    ['uml.class', 'Package', 'Sub', 'uml.Package'],
+    ['uml.package', 'Class', 'Order', 'uml.Class'],
+    ['uml.package', 'Package', 'Sub', 'uml.Package'],
+    ['sysml.block-definition', 'Package', 'Sub', 'uml.Package'],
+  ]) {
+    const model = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sales', type: 'uml.Package', label: 'sales' },
+        { id: 'nested', type: 'uml.Package', label: 'Nested', parent: 'sales' },
+        { id: 'root_item', type: umlType, label },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram, nodeIds: ['sales', 'nested', 'root_item'] }],
+    };
+    const res = runEdit(model, [{ tool: 'add_card', view: 'v', type, label, box: 'sales' }]);
+    assert.equal(res.error, undefined, `${diagram} ${type} ${label}: ${res.error}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent'], `${diagram} ${type}`);
+    assert.equal(res.commands[1].parent, 'sales');
+    assert.deepEqual(validate(res.model), []);
+    assert.ok(layout(res.model, 'v').nodes.length >= 1);
+
+    // nested 2-level box + custom id also works when root holds same name
+    const deep = runEdit(model, [{ tool: 'add_card', view: 'v', type, label, box: 'nested', id: 'deep-item' }]);
+    assert.equal(deep.error, undefined, `${diagram} nested`);
+    assert.equal(deep.steps[0].id, 'deep-item');
+    assert.equal(deep.model.nodes.find(n => n.id === 'deep-item')?.parent, 'nested');
+
+    // same name already inside target box is still refused
+    const clash = runEdit(res.model, [{ tool: 'add_card', view: 'v', type, label, box: 'sales' }]);
+    assert.match(clash.error, /sales has a .* already/);
+  }
+
+  // missing box matching generated id refuses cleanly rather than self-parenting
+  const mMissing = {
+    schemaVersion: 2,
+    nodes: [{ id: 'top', type: 'uml.Class', label: 'Order' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['top'] }],
+  };
+  const missing = runEdit(mMissing, [{ tool: 'add_card', view: 'v', type: 'Class', label: 'Order', box: 'class1' }]);
+  assert.equal(missing.error, 'move_to_box: "class1" is not an element');
+});
+
+test('audit 84 [34]: pin and unpin drawn member cards on composite-structure, internal-block, and parametric views', async () => {
+  const { layout, validate } = await import('../lib/umlimator-all.js');
+  for (const [file, vid, memberId, col, row] of [
+    ['uml-composite-structure.json', 'inside', 'order-service.checkout', 1, 2],
+    ['uml-composite-structure.json', 'inside', 'publish-subscribe.publisher', 4, 2],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike.battery', 1, 2],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike.batteryCapacity', 1, 2],
+    ['sysml-parametric-frame.json', 'range', 'ebike.usable', 2, 3.5],
+    ['sysml-parametric-frame.json', 'range', 'ebike.batteryCapacity', 2, 3.5],
+  ]) {
+    const m = fixture(file);
+    {
+      const pinned = runEdit(m, [{ tool: 'pin', view: vid, id: memberId, col, row }]);
+      assert.equal(pinned.error, undefined, `${file} ${memberId} pin: ${pinned.error}`);
+      assert.deepEqual(pinned.commands, [{ op: 'set', view: vid, path: ['layout', memberId], value: [col, row] }]);
+      assert.deepEqual(pinned.model.views.find(v => v.id === vid).layout[memberId], [col, row]);
+      assert.deepEqual(validate(pinned.model).filter(p => p.level === 'error'), []);
+      const gPinned = layout(pinned.model, vid);
+      assert.deepEqual([gPinned.byId[memberId].col, gPinned.byId[memberId].row], [col, row], `${file} ${memberId} pinned cell`);
+
+      const unpinned = runEdit(pinned.model, [{ tool: 'pin', view: vid, id: memberId }]);
+      assert.equal(unpinned.error, undefined, `${file} ${memberId} unpin: ${unpinned.error}`);
+      assert.deepEqual(unpinned.commands, [{ op: 'set', view: vid, path: ['layout', memberId] }]);
+      assert.equal(Object.hasOwn(unpinned.model.views.find(v => v.id === vid).layout || {}, memberId), false);
+    }
+  }
+
+  // ports, parameters, communication message rows, and unknown ids remain refused
+  const ibd = fixture('sysml-internal-block.json');
+  assert.match(runEdit(ibd, [{ tool: 'pin', view: 'inside-ebike', id: 'ebike.battery->battery.power', col: 1, row: 1 }]).error, /is not a card on view/);
+  const par = fixture('sysml-parametric-frame.json');
+  assert.match(runEdit(par, [{ tool: 'pin', view: 'range', id: 'ebike.usable->usable-energy.capacity', col: 1, row: 1 }]).error, /is not a card on view/);
+  const comm = fixture('uml-communication.json');
+  assert.match(runEdit(comm, [{ tool: 'pin', view: 'checkout', id: 'cm1', col: 1, row: 1 }]).error, /is not a card on view/);
+  assert.match(runEdit(ibd, [{ tool: 'pin', view: 'inside-ebike', id: 'ebike.battery' }]).error, /has no pin on view/);
+});

@@ -378,10 +378,30 @@ def view(m, vid):
     return vs[vid]
 
 
-def on(v, card):
-    if card not in (v.get("nodeIds") or []):
-        raise Fail(f"no card {card!r} on view {v['id']!r}; its cards: {', '.join(v.get('nodeIds') or [])}")
+def on(v, card, extra=()):
+    listed = v.get("nodeIds") or []
+    if card not in listed and card not in extra:
+        cards = [*listed, *(i for i in extra if i not in listed)]
+        raise Fail(f"no card {card!r} on view {v['id']!r}; its cards: {', '.join(cards)}")
     return card
+
+
+def is_typed(m, v):
+    return m.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map")
+
+
+def drawn_members(m, vids):
+    """Drawn member cards (parts, constraint properties) on typed views: what the view's layout draws as cards."""
+    typed_vids = [vid for vid in vids if isinstance(vid, str) and is_typed(m, views(m).get(vid) or {})]
+    if not typed_vids or not cli.shutil.which("node"):
+        return {}
+    return script(
+        "const [m, vids] = a, out = {}; "
+        "for (const vid of vids) { try { const g = u.layout(m, vid); "
+        "out[vid] = (g.nodes || []).filter(n => n && typeof n.id === 'string' && (n.shape === 'part' || n.shape === 'sysml-constraint')).map(n => n.id); "
+        "} catch { out[vid] = []; } } return out;",
+        m, typed_vids,
+    )
 
 
 counted = [None, {}]  # the model's version last counted, and each typed view's element count in it
@@ -772,11 +792,11 @@ def call(name, a):
     if name == "describe_view":
         v, label = view(m, a["view"]), {n["id"]: cli.label_of(n.get("label"), n["id"]) for n in every(m, "nodes")}  # 0 is a label (audit 34)
         cards = ", ".join(f"{i} ({label.get(i, i)})" for i in v.get("nodeIds") or [])
-        if m.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map"):
+        if is_typed(m, v):
             seen = set(v.get("nodeIds") or [])
             res = script(
                 "const [m, vid] = a; const text = u.describe(m, vid); let extra = []; "
-                "try { const g = u.layout(m, vid); extra = (g.nodes || []).filter(n => n && typeof n.id === 'string' && (n.shape === 'port' || n.shape === 'part'))"
+                "try { const g = u.layout(m, vid); extra = (g.nodes || []).filter(n => n && typeof n.id === 'string' && (n.shape === 'port' || n.shape === 'part' || n.shape === 'sysml-constraint'))"
                 ".map(n => [n.id, n.label != null && n.label !== '' ? String(n.label) : n.id, n.shape === 'port' ? n.owner : null]); } catch {} "
                 "return { text, extra };",
                 m, v["id"],
@@ -786,10 +806,14 @@ def call(name, a):
         return node("describe", m, v["id"]) + "\nCard ids: " + cards
     if name == "paths":
         v = view(m, a["view"])
-        return node("paths", m, v["id"], on(v, a["from"]), on(v, a["to"]))
+        listed = set(v.get("nodeIds") or [])
+        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and (a["from"] not in listed or a["to"] not in listed) else ()
+        return node("paths", m, v["id"], on(v, a["from"], extra), on(v, a["to"], extra))
     if name == "reach":
         v = view(m, a["view"])
-        return node("reach", m, v["id"], on(v, a["card"]), {"backward": bool(a.get("backward")), "depth": a.get("depth")})
+        listed = set(v.get("nodeIds") or [])
+        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and a["card"] not in listed else ()
+        return node("reach", m, v["id"], on(v, a["card"], extra), {"backward": bool(a.get("backward")), "depth": a.get("depth")})
     if name == "story_from_flow":  # the module's own storyFromFlow(), nothing written
         v, o = view(m, a["view"]), {k: a[k] for k in ("id", "title", "chapters", "audience") if k in a}
         return node("storyFromFlow", m, v["id"], o)
@@ -833,12 +857,26 @@ def call(name, a):
             w.update(view=at or w["view"], highlight={"refs": lit, "view": at or w["view"]}, story=None)
     elif name == "tour":
         cards = a["cards"] if isinstance(a["cards"], list) else [a["cards"]]
-        onview = set(views(m)[asked].get("nodeIds") or []) if asked else {n["id"] for n in every(m, "nodes")}
-        if bad := [c for c in cards if c not in onview]:
-            raise Fail(f"no card {', '.join(map(repr, bad))}" + (f" on view {asked!r}" if asked else " in the model"))
-        # a tour with no line to ride drew nothing, yet said "Shown" (audit 47); no view shows them all: said as that (audit 48);
-        # with no view asked, the first view that shows them all and rides them, not the first that shows them (audit 51)
-        at = rides(m, cards, [asked] if asked else view_for(m, [{"type": "node", "id": c} for c in cards], shown_view(m), every_view=True))
+        vs = views(m)
+        if asked:
+            listed = set(vs[asked].get("nodeIds") or [])
+            extra = drawn_members(m, [asked]).get(asked, []) if is_typed(m, vs[asked]) and any(c not in listed for c in cards) else ()
+            onview = listed | set(extra)
+            if bad := [c for c in cards if c not in onview]:
+                raise Fail(f"no card {', '.join(map(repr, bad))} on view {asked!r}")
+            at = rides(m, cards, [asked])
+        else:
+            top = {n["id"] for n in every(m, "nodes")}
+            if all(c in top for c in cards):
+                cand = view_for(m, [{"type": "node", "id": c} for c in cards], shown_view(m), every_view=True)
+            else:
+                mem = drawn_members(m, list(vs))
+                onview = top | {i for ids in mem.values() for i in ids}
+                if bad := [c for c in cards if c not in onview]:
+                    raise Fail(f"no card {', '.join(map(repr, bad))} in the model")
+                order = list(dict.fromkeys([shown_view(m), *vs]))
+                cand = [vid for vid in order if vid in vs and set(cards) <= (set(vs[vid].get("nodeIds") or []) | set(mem.get(vid, ())))]
+            at = rides(m, cards, cand)
         def fold(w, n):
             w.update(view=at or w["view"], tour={"n": n, "cards": cards}, story=None)
     elif name == "play_story":
