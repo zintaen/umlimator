@@ -86,7 +86,7 @@ def index(row, zs):
             if m:
                 i = m.group(1).replace(" ", "-")
                 if i in ids:
-                    dup.setdefault(i, []).append(name)
+                    dup.setdefault(i, []).append((z, name))
                 else:
                     ids[i] = (z, name)
     return ids, dup
@@ -112,6 +112,8 @@ def ids_of(pack, row):
 def icon(pack, i, row=None):
     """One icon of a fetched, accepted pack as (bytes, white), after the row's aliases; None if the pack is not fetched or
     lacks it. Nothing is downloaded."""
+    if not isinstance(i, str) or not i:
+        return None
     row = row or rows().get(pack)
     ids = row and ids_of(pack, row)
     # a product the pack has no icon of draws its category's (Google's rule for its icons); its name stays its own
@@ -176,12 +178,16 @@ def lists(x):
 
 def cards(m):
     """A model's cards and each view's own."""
+    if not isinstance(m, dict):
+        return []
     return [*lists(m.get("nodes")), *(n for v in lists(m.get("views")) if isinstance(v, dict) for n in lists(v.get("nodes")))]
 
 
 def check(model):
     """What only the cached pack knows, for `umlimator.py check` (§5.5): an id the pack lacks with the three nearest, an
     id an alias moved, and a model's iconPacks label other than the pin. Lines on stderr; nothing fails on them."""
+    if not isinstance(model, dict):
+        return
     rs = rows()
     asked = model.get("iconPacks")
     for p, label in (asked.items() if isinstance(asked, dict) else ()):
@@ -190,7 +196,7 @@ def check(model):
     seen = set()
     for n in cards(model):  # a view's own cards too, whose icons table() draws (audit 9)
         p, i = pick(n)
-        if p not in rs or not isinstance(i, str) or (p, i) in seen:
+        if p not in rs or not isinstance(i, str) or not i or (p, i) in seen:
             continue
         seen.add((p, i))
         ids = ids_of(p, rs[p])
@@ -294,7 +300,8 @@ def fetch(pack, accept=None):
             tmp.unlink(missing_ok=True)
     ids, dup = index(row, zips(pack, row))
     if dup:
-        differ = sorted(i for i, ns in dup.items() if any(sha(ids[i][0].read(ids[i][1])) != sha(ids[i][0].read(n)) for n in ns))
+        differ = sorted(i for i, h, ms in ((i, sha(ids[i][0].read(ids[i][1])), ms) for i, ms in dup.items())
+                        if any(h != sha(z.read(n)) for z, n in ms))
         print(f"{len(dup)} ids are filed more than once, the first in the zip used: {', '.join(sorted(dup))}"
               + (f"; these differ, an alias row picks one at the next pin: {', '.join(differ)}" if differ else ""))
     print(f"fetched the {row['vendor']} pack {row['label']}: {len(ids)} icons in {d}"

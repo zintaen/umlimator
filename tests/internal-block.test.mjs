@@ -19,7 +19,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { tablesOf } from '../src/page/print.js';
 import { SYS_AS_UML } from '../src/sysml/sysml.js';
-import { SYS_IB_SPOT } from '../src/sysml/internal.js';
+import { SYS_IB_GEO, SYS_IB_SPOT } from '../src/sysml/internal.js';
 
 const M18 = JSON.parse(readFileSync(new URL('sysml-targets.json', import.meta.url)))['18-internal-block'];
 const T = diagramOf({ diagram: 'sysml.internal-block' }), VID = 'inside-ebike';
@@ -559,4 +559,147 @@ test('audit 78: a port with no line on the frame\'s top sits right of the SysML 
     for (const p of g0.nodes.filter(x => x.owner === 'ec-bare')) { const r = T.edits.moveTo(m0, v0, p.id, { by: [0, -1], geo: g0 }), c = r && (Array.isArray(r) ? r : r.commands); if (!c || !c.length) continue;
       seen += topClear78(layout(apply(m0, c), v0.id), 'ec-bare', `ec-ports-only ${dir}: ${p.id}`); } }
   assert.ok(seen >= 2 * 2 * 6 + 4, String(seen));
+});
+
+test('internal connectors stay inside the SysML internal-block frame including stress edge-cases', () => {
+  const m = { schemaVersion: 2, root: 'v',
+    nodes: [
+      { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+        { id: 'sub.v0', type: 'sysml.PartProperty', label: 'v0', props: { valueType: 'V0' } },
+        { id: 'sub.v1', type: 'sysml.PartProperty', label: 'v1', props: { valueType: 'V1' } },
+        { id: 'sub.c0', type: 'sysml.PartProperty', label: 'c0', props: { valueType: 'Eq0' } },
+        { id: 'sub.c1', type: 'sysml.PartProperty', label: 'c1', props: { valueType: 'Eq1' } },
+      ] },
+      { id: 'v0', type: 'sysml.Block', label: 'V0', members: [{ id: 'v0.p', type: 'sysml.Port', label: 'p' }] },
+      { id: 'v1', type: 'sysml.Block', label: 'V1', members: [{ id: 'v1.p', type: 'sysml.Port', label: 'p' }] },
+      { id: 'eq0', type: 'sysml.Block', label: 'Eq0', members: [
+        { id: 'eq0.x', type: 'sysml.Port', label: 'x' },
+        { id: 'eq0.y', type: 'sysml.Port', label: 'y' },
+      ] },
+      { id: 'eq1', type: 'sysml.Block', label: 'Eq1', members: [
+        { id: 'eq1.w', type: 'sysml.Port', label: 'w' },
+        { id: 'eq1.z', type: 'sysml.Port', label: 'z' },
+      ] },
+    ],
+    edges: [
+      { id: 'b0', type: 'sysml.Connector', from: 'v1.p', to: 'eq1.w', props: { ends: { from: { part: 'sub.v1' }, to: { part: 'sub.c1' } } } },
+      { id: 'b1', type: 'sysml.Connector', from: 'eq1.w', to: 'eq0.x', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b2', type: 'sysml.Connector', from: 'eq1.z', to: 'eq0.y', props: { ends: { from: { part: 'sub.c1' }, to: { part: 'sub.c0' } } } },
+      { id: 'b3', type: 'sysml.Connector', from: 'v0.p', to: 'eq1.z', props: { ends: { from: { part: 'sub.v0' }, to: { part: 'sub.c1' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'sysml.internal-block', title: 'IBD', subject: 'sub', nodeIds: ['sub'] }] };
+  for (const dir of ['down', 'right']) {
+    const c = structuredClone(m); c.views[0].direction = dir;
+    const g = layout(c, 'v'), f = g.families.find(x => x.shape === 'sysml-frame');
+    const bad = g.edges.filter(e => e.pts.some(p => p[0] < f.x - 0.5 || p[0] > f.x + f.w + 0.5 || p[1] < f.y - 0.5 || p[1] > f.y + f.h + 0.5));
+    assert.deepEqual(bad.map(e => [e.id, e.pts]), [], `${dir}: frame=[${f.x},${f.y},${f.w},${f.h}]`);
+  }
+  const S = JSON.parse(readFileSync(new URL('internal-block-stress.json', import.meta.url)));
+  for (const dir of ['down', 'right']) {
+    const s = structuredClone(S), v = s.views.find(x => x.id === 'edge-cases'); v.direction = dir;
+    const g = layout(s, 'edge-cases'), f = g.families.find(x => x.id === v.subject);
+    const bad = g.edges.filter(e => e.pts.some(p => p[0] < f.x - 0.5 || p[0] > f.x + f.w + 0.5 || p[1] < f.y - 0.5 || p[1] > f.y + f.h + 0.5));
+    assert.deepEqual(bad.map(e => [e.id, e.pts]), [], `stress edge-cases ${dir}`);
+  }
+});
+
+test('portless value property wired to two ports on one part routes with zero crossings, right and down', () => {
+  for (const dir of ['right', 'down']) {
+    const m = { schemaVersion: 2, root: 'v',
+      nodes: [
+        { id: 'sub', type: 'sysml.Block', label: 'Sub', members: [
+          { id: 'sub.v1', type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'V1' } },
+          { id: 'sub.b', type: 'sysml.PartProperty', label: 'b', props: { valueType: 'B' } },
+        ] },
+        { id: 'b', type: 'sysml.Block', label: 'B', members: [
+          { id: 'b.x', type: 'sysml.Port', label: 'x' },
+          { id: 'b.y', type: 'sysml.Port', label: 'y' },
+        ] },
+      ],
+      edges: [
+        { id: 'c1', type: 'sysml.Connector', from: 'sub.v1', to: 'b.y', props: { ends: { to: { part: 'sub.b' } } } },
+        { id: 'c2', type: 'sysml.Connector', from: 'sub.v1', to: 'b.x', props: { ends: { to: { part: 'sub.b' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'sysml.internal-block', title: 'IBD', direction: dir, subject: 'sub', nodeIds: ['sub', 'sub.v1', 'sub.b'] }] };
+    assert.deepEqual(check(m, 'v').map(p => p.message), [], dir);
+  }
+});
+
+test('audit 83 [18]: IBD describe() matches layout aria order across partless subjects, extra blocks, comments, and diffMarks', () => {
+  const fromGeo = (m, vid) => {
+    const v = m.views.find(x => x.id === vid), g = SYS_IB_GEO({ model: m, view: v, pos: v.layout || {}, memo: {} });
+    const lines = new Set(g.edges.map(e => e.id)), said = new Map([...g.families, ...g.nodes, ...g.edges].map(x => [x.id, x.aria]));
+    const ids = g.order.filter(id => said.has(id));
+    return [`${v.title || v.id}: an internal block diagram of ${ids.filter(id => !lines.has(id)).length} ${ids.filter(id => !lines.has(id)).length === 1 ? 'element' : 'elements'} and ${ids.filter(id => lines.has(id)).length} ${ids.filter(id => lines.has(id)).length === 1 ? 'line' : 'lines'}.`,
+      ...ids.map(id => said.get(id) + '.')].join('\n');
+  };
+  assert.equal(describe(RICH, VID), fromGeo(RICH, VID));
+  const bare = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'sysml.Block', label: 'Bare', members: [{ id: 's.p', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: 'I' } }] },
+      { id: 'I', type: 'sysml.InterfaceBlock', label: 'I', members: [{ id: 'I.f', type: 'sysml.FlowProperty', label: 'f', props: { direction: 'in' } }] },
+      { id: 'other', type: 'sysml.Block', label: 'Other' },
+      { id: 'note', type: 'uml.Comment', label: 'check' },
+    ],
+    edges: [{ id: 'cl', type: 'uml.CommentLink', from: 'note', to: 'other' }],
+    views: [{ id: 'v', title: 'Bare', diagram: 'sysml.internal-block', subject: 's', nodeIds: ['s', 'other', 'note'] }],
+  };
+  assert.equal(describe(bare, 'v'), fromGeo(bare, 'v'));
+  const dm = structuredClone(RICH);
+  dm.views[0].diffMarks = { marks: { 'ebike.battery->dock.charge': 'removed' } };
+  assert.equal(T.describe(dm, VID), fromGeo(dm, VID));
+  assert.equal(describe(dm, VID), fromGeo(RICH, VID));
+});
+
+test('audit 83 [18]: IBD describe(), layout(), validate(), and tablesOf() scale near-linearly on port-bearing models (timed)', () => {
+  const mkIbd = (n, withPorts = true, withEdges = true) => ({
+    schemaVersion: 2,
+    id: 'm',
+    title: 'm',
+    nodes: [
+      { id: 's', type: 'sysml.Block', label: 'S', members: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, type: 'sysml.PartProperty', label: `p${i}`, props: { valueType: 'B' } })) },
+      { id: 'b', type: 'sysml.Block', label: 'B', members: withPorts ? [{ id: 'pa', type: 'sysml.Port', label: 'a', props: { kind: 'proxy', valueType: 'Sig' } }, { id: 'pb', type: 'sysml.Port', label: 'b', props: { kind: 'proxy', valueType: '~Sig' } }] : [] },
+      { id: 'sig', type: 'sysml.InterfaceBlock', label: 'Sig', members: [{ id: 'sf', type: 'sysml.FlowProperty', label: 'f', props: { direction: 'out' } }] },
+    ],
+    edges: withEdges ? Array.from({ length: n - 1 }, (_, i) => ({
+      id: `c${i}`, type: 'sysml.Connector', from: withPorts ? 'pa' : `p${i}`, to: withPorts ? 'pb' : `p${i + 1}`,
+      ...(withPorts ? { props: { ends: { from: { part: `p${i}` }, to: { part: `p${i + 1}` } }, itemFlow: { item: 'Sig', direction: 'from-to' } } } : {}),
+    })) : [],
+    views: [{ id: 'v', title: 'V', diagram: 'sysml.internal-block', subject: 's', nodeIds: ['s'] }],
+  });
+  const interleavedMed = (mkQ, mkF, fn, runs = 3) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    const tq = [], tf = [];
+    let outF;
+    for (let i = 0; i < runs; i++) {
+      let t = performance.now(); outF = fn(f); tf.push(performance.now() - t);
+      t = performance.now(); fn(q); tq.push(performance.now() - t);
+    }
+    const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+    const mq = med(tq), mf = med(tf);
+    return [mq, mf, mf / Math.max(mq, 0.5), outF];
+  };
+  const [dq, df, dRatio, dOut] = interleavedMed(() => mkIbd(300), () => mkIbd(1200), m => describe(m, 'v'), 5);
+  assert.ok(dOut.split('\n').length > 3600);
+  assert.ok(dRatio <= 8, `IBD describe 300->1200: ${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms (${dRatio.toFixed(2)}x)`);
+
+  const [vq, vf, vRatio, vOut] = interleavedMed(() => mkIbd(1000), () => mkIbd(4000), m => validate(m), 5);
+  assert.deepEqual(vOut, []);
+  assert.ok(vRatio <= 8, `IBD validate 1000->4000: ${vq.toFixed(2)}ms -> ${vf.toFixed(2)}ms (${vRatio.toFixed(2)}x)`);
+
+  const [lq, lf, lRatio, lOut] = interleavedMed(() => mkIbd(400, true, false), () => mkIbd(1600, true, false), m => layout(m, 'v'), 3);
+  assert.equal(lOut.nodes.filter(n => n.shape === 'port').length, 3200);
+  assert.ok(lRatio <= 8, `IBD layout noEdge withPorts 400->1600: ${lq.toFixed(2)}ms -> ${lf.toFixed(2)}ms (${lRatio.toFixed(2)}x)`);
+  assert.equal(layout(mkIbd(200, true, true), 'v').edges.length, 199);
+
+  const runTables = m => {
+    const ctx = mapContext(m), v = ctx.V.v;
+    const es = m.edges.map(e => ({ _id: e.id, id: e.id, from: e.props.ends.from.part, to: e.props.ends.to.part, wk: 'calls' }));
+    return tablesOf(ctx, v, { nodes: [{ id: 's', label: 'S' }], edges: es });
+  };
+  const [tq, tf, tRatio, tOut] = interleavedMed(() => mkIbd(300), () => mkIbd(1200), runTables, 3);
+  assert.equal(tOut[1].rows.length, 1199);
+  assert.ok(tRatio <= 8, `IBD tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
 });

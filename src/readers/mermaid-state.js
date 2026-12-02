@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 import { parseTransition, printTransition, trScan } from '../uml/transition.js';
 /* ---------- Mermaid stateDiagram: a reader and a writer (notes/stage-4.md §13, S12, S22; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's state diagram page (docs/syntax/stateDiagram.md, read 13 Nov 2026) and its lexer, as
@@ -84,7 +84,7 @@ function readMermaidState(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MT_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MT_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.replace(/^\uFEFF/, '').split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -112,8 +112,9 @@ function readMermaidState(text) {
   let viewId, direction = 'down', started = false, hint = {}, block = false, note = null, flat = 0;
   const cur = () => (stack.length ? stack[stack.length - 1].cur : top);
   const up = s => s.owner.body || top;
+  const depthOf = s => { let d = 0; for (; s !== top && d <= MT_DEEP + 1; d++) s = up(s); return d; };
   const inside = (s, a) => { for (let n = 0; n < MT_WALK; n++) { if (s === a) return true; if (s === top) return false; s = up(s); } return false; }; // a holds s
-  const under = (s, rec) => { for (let n = 0; n < MT_WALK; n++) { if (s === top) return false; if (s.owner === rec) return true; s = up(s); } return true; }; // s is in rec's body
+  const under = (s, rec) => { if (!rec.parts) return false; for (let n = 0; n < MT_WALK; n++) { if (s === top) return false; if (s.owner === rec) return true; s = up(s); } return true; }; // s is in rec's body
   const mention = (name, no) => {
     let rec = states.get(name);
     if (!rec) { rec = { name, no, node: { type: 'uml.State', label: name }, body: null, parts: null, internal: 0, acts: [] }; states.set(name, rec); order.push(rec); }
@@ -138,9 +139,12 @@ function readMermaidState(text) {
     return s && !/[\s"{}]/.test(s) ? s : null;
   };
   const open = (rec, no) => {
-    if (stack.length >= MT_DEEP) {
+    const where = rec.body || cur(), dw = depthOf(where);
+    if (stack.length >= MT_DEEP || dw >= MT_DEEP || depthOf(cur()) >= MT_DEEP) {
+      let target = dw >= MT_DEEP ? where : cur(), dt = depthOf(target);
+      while (dt > MT_DEEP && target !== top) { target = up(target); dt--; }
       if (!flat++) say(no, 'approximated', `state ${rec.name} is nested over ${MT_DEEP} deep: what it holds is read flat from there`);
-      stack.push({ flat: true, cur: cur(), no, rec });
+      stack.push({ flat: true, cur: target, no, rec });
       return;
     }
     if (rec.parts) say(no, 'approximated', `state ${rec.name} { is opened again: what it holds is read into its last region`);
@@ -282,6 +286,67 @@ function readMermaidState(text) {
   if (!started) { say(1, 'skipped', 'not a Mermaid stateDiagram: nothing read'); return empty(); }
   if (note) { say(note.no, 'approximated', 'a note with no end note: read to the end'); items.push(note); }
   for (const o of stack) if (!o.flat) say(o.no, 'approximated', `state ${o.rec.name} { is never closed: read to the end`);
+  // reverse-grafting (a composite opened before being placed in a deep state) can push its subtree past MT_DEEP: cap once in linear time
+  const dp = new Map([[top, 0]]);
+  const sDepth = s0 => {
+    if (!s0) return 0;
+    if (dp.has(s0)) return dp.get(s0);
+    const path = [], on = new Set();
+    let s = s0;
+    while (!dp.has(s)) { if (on.has(s)) { dp.set(s, Infinity); break; } on.add(s); path.push(s); s = up(s); }
+    let d = dp.get(s);
+    for (let k = path.length - 1; k >= 0; k--) dp.set(path[k], d = d + 1);
+    return dp.get(s0);
+  };
+  let needCap = false;
+  for (const rec of order) if ((rec.body && sDepth(rec.body) > MT_DEEP) || (rec.parts && rec.parts.some(p => sDepth(p) > MT_DEEP))) { needCap = true; break; }
+  if (needCap) {
+    const capped = new Map([[top, top]]);
+    const capScope = s0 => {
+      if (!s0 || s0 === top) return top;
+      if (sDepth(s0) <= MT_DEEP) return s0;
+      if (capped.has(s0)) return capped.get(s0);
+      const path = [], on = new Set();
+      let s = s0;
+      while (s !== top && sDepth(s) > MT_DEEP && !capped.has(s) && !on.has(s)) { on.add(s); path.push(s); s = up(s); }
+      const target = on.has(s) ? top : sDepth(s) <= MT_DEEP ? s : capped.get(s);
+      for (const x of path) capped.set(x, target);
+      return target;
+    };
+    for (const rec of order) {
+      if (rec.parts && rec.parts.some(p => sDepth(p) > MT_DEEP)) {
+        if (!flat++) say(rec.no, 'approximated', `state ${rec.name} is nested over ${MT_DEEP} deep: what it holds is read flat from there`);
+        rec.parts = null;
+        rec.opened = 0;
+      }
+      if (rec.body && sDepth(rec.body) > MT_DEEP) rec.body = capScope(rec.body);
+    }
+    const seenStar = { start: new Map(), end: new Map() }, starMap = new Map(), kept = [];
+    for (const x of items) {
+      if (x.kind === 'region') {
+        if (sDepth(x.part) <= MT_DEEP) kept.push(x);
+        continue;
+      }
+      if (x.kind === 'start' || x.kind === 'end') {
+        if (sDepth(x.scope) > MT_DEEP) x.scope = capScope(x.scope);
+        const bucket = seenStar[x.kind], prev = bucket.get(x.scope);
+        if (prev) { starMap.set(x, prev); continue; }
+        bucket.set(x.scope, x);
+      }
+      kept.push(x);
+    }
+    if (starMap.size) {
+      const nodeMap = new Map([...starMap].map(([a, b]) => [a.node, b]));
+      for (const x of kept) if (x.kind === 'trans') {
+        if (starMap.has(x.from)) x.from = starMap.get(x.from);
+        else if (nodeMap.has(x.from.node)) x.from = nodeMap.get(x.from.node);
+        if (starMap.has(x.to)) x.to = starMap.get(x.to);
+        else if (nodeMap.has(x.to.node)) x.to = nodeMap.get(x.to.node);
+      }
+    }
+    items.length = 0;
+    items.push(...kept);
+  }
   // only a state holds activities, internal transitions and a body: on a pseudostate or a final state they are reported,
   // and what its body holds is read into the scope around it
   const isState = rec => rec.node.type === 'uml.State', what = rec => (rec.node.type === 'uml.FinalState' ? 'a final state' : `${/^[aeiou]/.test(rec.node.props.kind) ? 'an' : 'a'} ${rec.node.props.kind} pseudostate`);
@@ -370,7 +435,7 @@ function writeMermaidState(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), has = x => x != null && x !== '', str = x => typeof x === 'string';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.state-machine');
@@ -381,14 +446,14 @@ function writeMermaidState(model, viewId) {
   // reader's trim keeps, and the space after "direction", which Mermaid's lexer takes anywhere in a line
   const ent = c => `#${c.codePointAt(0)};`;
   const enc = s => String(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
-  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id); // a hint keeps it
+  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
-  if (view.id !== MT_VIEW) { if (/[\r\n]/.test(view.id)) lose(view.id, "the view's id, which has a line break"); else out.push(`%% id: ${view.id}`); }
+  if (view.id !== MT_VIEW) { if (!okId(view.id)) lose(view.id, "the view's id, which a hint cannot carry"); else out.push(`%% id: ${view.id}`); }
   out.push('stateDiagram-v2', view.direction === 'down' ? '  direction TB' : '  direction LR');
 
   // what is written: the view's states, pseudostates, final states and comments
@@ -443,12 +508,24 @@ function writeMermaidState(model, viewId) {
 
   // the transitions; each initial pseudostate and final state that can be its scope's [*]
   const edgeById = new Map(), trans = [], links = new Map(), inView = new Set(arr(view.nodeIds));
-  for (const x of arr(m.edges)) if (isObj(x) && !edgeById.has(x.id)) edgeById.set(x.id, x);
+  for (const x of arr(m.edges)) if (isObj(x) && str(x.id) && !edgeById.has(x.id)) edgeById.set(x.id, x);
   // the lines the view draws (stLines): those it lists, a model one by id and one of its own as itself, each id once; with
   // no list, the model's (audit 22: a list was not read, so a line it hid was written and one of its own was lost)
-  const listed = new Map();
-  if (Array.isArray(view.edges)) for (const e of view.edges) { const x = typeof e === 'string' ? edgeById.get(e) : e; if (isObj(x) && !listed.has(x.id)) listed.set(x.id, x); }
-  for (const x of (Array.isArray(view.edges) ? listed : edgeById).values()) {
+  const hasList = Array.isArray(view.edges), seenObjs = new Set(), seenIds = new Set();
+  const rawEdges = hasList ? view.edges.map(e => (typeof e === 'string' ? edgeById.get(e) : e)) : arr(m.edges);
+  for (const x of rawEdges) {
+    if (!isObj(x)) continue;
+    if (hasList) {
+      if (seenObjs.has(x)) continue;
+      seenObjs.add(x);
+    }
+    if (str(x.id)) {
+      if (seenIds.has(x.id)) {
+        if (inView.has(x.from) || inView.has(x.to)) skip(x);
+        continue;
+      }
+      seenIds.add(x.id);
+    }
     if (x.type === 'uml.CommentLink' && shown.has(x.from) && shown.has(x.to)) { if (!links.has(x.from)) links.set(x.from, []); links.get(x.from).push(x); continue; }
     if (!(inView.has(x.from) || inView.has(x.to))) continue; // a line between two skipped nodes is still the view's, and reported
     if (x.type === 'uml.Transition' && isNode.has(x.from) && isNode.has(x.to) && okId(x.id)) trans.push(x); else skip(x);

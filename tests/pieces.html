@@ -224,6 +224,337 @@ try {
     check('a model\'s icon glyph draws as inert shapes on the card and in the panel: its image and event attributes are dropped, no handler runs (audit 18)',
       window.__hit === undefined && !sr.querySelector('.stage image:not([href^="data:"]), .panel .big image') && !/\son\w+=/.test(marks) && marks.includes('<path d="M2 2h20"></path>') && !!circle,
       [window.__hit, marks.slice(0, 200)]); h.destroy(); }
+  { const { render: renderAll, mountPage: mountAll } = await import('../lib/umlimator-all.js');
+    const ov = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const LONG_KINDS = {
+      title: 'Desktop legend overlap check',
+      kinds: {
+        gw: { label: 'Microservice API Gateway Edge' }, db: { label: 'Primary PostgreSQL Cluster' },
+        idp: { label: 'External Identity Provider' }, q: { label: 'Background Worker Message Queue' },
+        cache: { label: 'Distributed Session Cache' }, cdn: { label: 'Global Content Delivery Network' },
+      },
+      nodes: [
+        { id: 'n1', label: 'Gateway', kind: 'gw', line: 1 }, { id: 'n2', label: 'Users DB', kind: 'db', line: 2 },
+        { id: 'n3', label: 'SSO', kind: 'idp', line: 3 }, { id: 'n4', label: 'Jobs', kind: 'q', line: 4 },
+        { id: 'n5', label: 'Redis', kind: 'cache', line: 5 }, { id: 'n6', label: 'Edge', kind: 'cdn', line: 6 },
+      ],
+      edges: [{ from: 'n1', to: 'n2', label: 'queries' }, { from: 'n1', to: 'n3', label: 'auth' }, { from: 'n4', to: 'n2', kind: 'async', label: 'writes' }],
+      views: [{ id: 'v', title: 'Overview', nodeIds: ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'] }],
+    };
+    const host = document.createElement('div'); host.style.cssText = 'width:760px;height:640px'; document.body.appendChild(host);
+    const h = render(host, LONG_KINDS, { editable: true, legend: true, minimap: true, instant: true });
+    await until(() => { const lg = host.querySelector('.umlimator')?.shadowRoot.querySelector('.m-legend'); return lg && lg.offsetWidth > 0; });
+    const sr = host.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage').getBoundingClientRect();
+    const lgR = sr.querySelector('.m-legend').getBoundingClientRect(), cR = sr.querySelector('.ctl').getBoundingClientRect();
+    check('audit 83 #30: editable map at 760x640 keeps .m-legend inside .stage and clear of .ctl (even with +)',
+      !ov(lgR, cR) && lgR.left >= st.left - 1 && lgR.right <= st.right + 1, { lgR, cR, st });
+    h.destroy(); host.remove();
+
+    const COMP = {
+      schemaVersion: 2,
+      title: 'Component legend check',
+      nodes: [
+        { id: 'c1', label: 'Order Entry Gateway Service', type: 'uml.Component', members: [{ id: 'p1', label: 'orders-out', type: 'uml.Port' }], line: 1 },
+        { id: 'c2', label: 'Billing Ledger Microservice', type: 'uml.Component', members: [{ id: 'p2', label: 'orders-in', type: 'uml.Port' }, { id: 'p3', label: 'events', type: 'uml.Port' }], line: 2 },
+        { id: 'c3', label: 'Payment Adapter Subcomponent', type: 'uml.Component', parent: 'c2', members: [{ id: 'p4', label: 'pay-out', type: 'uml.Port' }], line: 3 },
+        { id: 'i1', label: 'OrderPlacementContract', type: 'uml.Interface', line: 4 },
+        { id: 'i2', label: 'AuditEventContract', type: 'uml.Interface', line: 5 },
+        { id: 'a1', label: 'LedgerArtifact.jar', type: 'uml.Artifact', line: 6 },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Connector', from: 'p1', to: 'p2', props: { kind: 'assembly' }, label: 'placeOrder' },
+        { id: 'e2', type: 'uml.Connector', from: 'p4', to: 'p3', props: { kind: 'delegation' }, label: 'delegate' },
+        { id: 'e3', type: 'uml.InterfaceRealization', from: 'c1', to: 'i1', label: 'provides' },
+        { id: 'e4', type: 'uml.Usage', from: 'c2', to: 'i1', label: 'requires' },
+        { id: 'e5', type: 'uml.Dependency', from: 'c1', to: 'i2', label: 'depends' },
+        { id: 'e6', type: 'uml.Manifestation', from: 'a1', to: 'c2', label: 'manifests' },
+        { id: 'e7', type: 'uml.ComponentRealization', from: 'c3', to: 'c2', label: 'realizes' },
+      ],
+      views: [
+        { id: 'comp', title: 'Components', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3', 'i1', 'i2', 'a1'], present: { i1: { as: 'ball' } } },
+        { id: 'comp2', title: 'Summary', diagram: 'uml.component', nodeIds: ['c1', 'c2'] },
+      ],
+    };
+    const tplCss = (await (await fetch('../engine/assets/template.html')).text()).match(/<style>([\s\S]*?)<\/style>/)[1];
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, allHref = new URL('../lib/umlimator-all.js', location.href).href;
+    for (const [vw, vh, withOutline] of [[1024, 768, false], [1024, 768, true], [1280, 800, true]]) {
+      const f = document.createElement('iframe'); f.style.cssText = `width:${vw}px;height:${vh}px;border:0`;
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><style>${tplCss}</style><main id="app"></main>`
+        + `<script type="module">import { mountPage } from '${allHref}'; window.pg = mountPage(document.getElementById('app'), ${JSON.stringify(COMP).replace(/</g, '\\u003c')}, { instant: true });`
+        + `const um = document.querySelector('.umlimator'); if (um) document.adoptedStyleSheets = [um.shadowRoot.adoptedStyleSheets[0]];<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentDocument && f.contentDocument.querySelector('#m-legend') && f.contentDocument.querySelector('.umlimator')?.shadowRoot.querySelector('.ctl'), 6000);
+      const fd = f.contentDocument;
+      if (withOutline !== fd.body.classList.contains('tree-open')) fd.getElementById('m-outline').click();
+      await wait(300);
+      const st = fd.getElementById('m-stage').getBoundingClientRect();
+      const lg = fd.getElementById('m-legend'), lgOn = !!(lg && !lg.hidden && lg.offsetWidth > 0 && lg.offsetHeight > 0);
+      const lgR = lgOn ? lg.getBoundingClientRect() : null, cR = fd.querySelector('.umlimator').shadowRoot.querySelector('.ctl').getBoundingClientRect();
+      check(`audit 83 #30: standalone typed uml.component at ${vw}x${vh} (outline=${withOutline}) keeps .m-legend visible and clear of .ctl`,
+        lgOn && !ov(lgR, cR) && lgR.left >= st.left - 1 && lgR.right <= st.right + 1, { lgOn, lgR, cR, st });
+      f.remove();
+    }
+  }
+  { const M = { nodes: [{ id: 'a', label: 'A', author: 'constructor' }, { id: 'b', label: 'B', author: 'toString' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    const [h, sr, q] = make({ details: true }, M);
+    const titleA = (q('.node[data-id="a"] .ntag title') || {}).textContent || '';
+    const ariaA = q('.node[data-id="a"]')?.getAttribute('aria-label') || '';
+    h.select({ type: 'node', id: 'a' });
+    const panelA = (q('.panel .author') || {}).textContent || '';
+    h.select({ type: 'node', id: 'b' });
+    const panelB = (q('.panel .author') || {}).textContent || '';
+    check('author named constructor or toString without an authors map does not read Object.prototype in SVG or details panel',
+      titleA === '@constructor' && !/by Object/.test(ariaA) && panelA === 'COconstructor @constructor' && panelB === 'TOtoString @toString',
+      [titleA, ariaA, panelA, panelB]);
+    h.destroy(); }
+  { // audit 84 #1 & #37: editable + nav/details/legend/hints/minimap mounts .um-editor in .um-stage without overlapping UI pieces
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, allHref = new URL('../lib/umlimator-all.js', location.href).href;
+    const ED_M = {
+      schemaVersion: 2, title: 'Classes', root: 'v1',
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'OrderService' }, { id: 'c2', type: 'uml.Class', label: 'InventoryService' }],
+      edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2', label: 'checks' }],
+      views: [
+        { id: 'v1', diagram: 'uml.class', title: 'Main View', parent: null, nodeIds: ['c1', 'c2'] },
+        { id: 'v2', diagram: 'uml.class', title: 'Child View', parent: 'v1', nodeIds: ['c1', 'c2'] },
+      ],
+    };
+    const SINGLE_M = { ...ED_M, views: [ED_M.views[0]] };
+    const ov = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const visRect = (sr, sel) => {
+      const el = sr.querySelector(sel);
+      if (!el || el.hidden) return null;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? r : null;
+    };
+    for (const [label, vw, vh, modData, opts, closeTree, appW = vw, appH = vh] of [
+      ['desktop-all-open 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
+      ['desktop-all-closed 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
+      ['desktop-nav-editable 1100x680', 1100, 680, ED_M, { view: 'v1', nav: true, editable: true, ease: false }, false],
+      ['desktop-single-view 1100x680', 1100, 680, SINGLE_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false }, false],
+      ['desktop-stage-550x340', 960, 500, ED_M, { view: 'v1', editable: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false, 550, 340],
+      ['desktop-framed-824x400', 824, 400, ED_M, { view: 'v1', nav: true, editable: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false, 824, 400],
+      ['phone-all-open 375x680', 375, 680, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
+      ['phone-closed 375x812', 375, 812, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
+    ]) {
+      const f = document.createElement('iframe');
+      f.style.cssText = `position:fixed;left:0;top:0;width:${vw}px;height:${vh}px;border:0`;
+      f.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"></head>`
+        + `<body style="margin:0"><div id="app" style="width:${appW}px;height:${appH}px"></div>`
+        + `<script type="module">import { render } from '${allHref}';`
+        + `window.__h = render(document.getElementById('app'), ${JSON.stringify(modData).replace(/</g, '\\u003c')}, ${JSON.stringify(opts).replace(/</g, '\\u003c')}); window.__ready = true;</scr` + `ipt></body></html>`;
+      document.body.appendChild(f);
+      await new Promise(r => { const tick = () => f.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-editor') && f.contentWindow?.__ready ? r() : setTimeout(tick, 15); tick(); });
+      const sr = f.contentDocument.querySelector('#app .umlimator').shadowRoot;
+      if (closeTree) { sr.querySelector('.um-frame')?.classList.remove('tree-open'); await wait(40); }
+      await wait(40);
+      const ed = sr.querySelector('.um-editor'), ol = sr.querySelector('.outline'), nb = sr.querySelector('.um-navbtn'), mini = sr.querySelector('.minimap');
+      const edR = visRect(sr, '.um-editor'), olR = visRect(sr, '.outline'), nbR = visRect(sr, '.um-navbtn'), panR = visRect(sr, '.panel');
+      const hintR = visRect(sr, '.hint'), legR = visRect(sr, '.m-legend'), mctlR = visRect(sr, '.mctl'), miniR = visRect(sr, '.minimap'), itR = visRect(sr, '.outline [data-v]');
+      const topNav = nbR ? sr.elementFromPoint(nbR.left + nbR.width / 2, nbR.top + nbR.height / 2) : null;
+      const topItem = !closeTree && itR ? sr.elementFromPoint(itR.left + 20, itR.top + itR.height / 2) : null;
+      const topMini = miniR ? sr.elementFromPoint(miniR.left + miniR.width / 2, miniR.top + 4) : null;
+      const problems = [];
+      if (!ed || !ed.parentElement?.classList.contains('um-stage')) problems.push('editor-not-in-um-stage');
+      if (ov(edR, olR)) problems.push('overlap-outline');
+      if (ov(edR, nbR)) problems.push('overlap-navbtn');
+      if (ov(edR, panR)) problems.push('overlap-panel');
+      if (ov(edR, hintR)) problems.push('overlap-hint');
+      if (ov(edR, legR)) problems.push('overlap-legend');
+      if (ov(edR, mctlR)) problems.push('overlap-mctl');
+      if (ov(edR, miniR)) problems.push('overlap-minimap');
+      if (miniR && (!topMini || !mini.contains(topMini))) problems.push('minimap-covered');
+      if (nbR && (!topNav || !nb.contains(topNav))) problems.push('navbtn-covered');
+      if (topItem && !ol.contains(topItem)) problems.push('outline-item-covered');
+      const a = a11y(sr);
+      if (a.length) problems.push('a11y:' + a.join(','));
+      check(`audit 84 #1/#37 (${label}): .um-editor stays in .um-stage clear of framed chrome`, problems.length === 0, { problems, edR, olR, nbR, panR, hintR, legR, mctlR, miniR });
+      f.contentWindow.__h?.destroy(); f.remove();
+    }
+    const bareHost = document.createElement('div'); bareHost.style.cssText = 'width:760px;height:640px'; document.body.appendChild(bareHost);
+    const { render: renderAll } = await import('../lib/umlimator-all.js');
+    const bareH = renderAll(bareHost, ED_M, { view: 'v1', editable: true, ease: false });
+    const bareEd = bareHost.firstElementChild.shadowRoot.querySelector('.um-editor');
+    check('audit 84 #1/#37 (bare editable): .um-editor still mounts when no framed pieces requested', !!bareEd && !bareEd.parentElement?.classList.contains('um-stage'));
+    bareH.destroy(); bareHost.remove();
+  }
+
+  { // audit 85 #30: state events fire on [data-z="speed"] click and handle.speed
+    const evs = [];
+    const [h, sr, q] = make({ nav: true, details: true, on: { state: e => evs.push(e) } });
+    q('[data-z="speed"]').click();
+    await until(() => evs.length > 0, 500);
+    const c1 = evs.shift();
+    h.speed = 2;
+    await until(() => evs.length > 0, 500);
+    const c2 = evs.shift();
+    check('audit 85 #30: [data-z="speed"] click and handle.speed emit state events naming speed',
+      !!c1 && c1.changed.includes('speed') && c1.state.speed !== 1 && !!c2 && c2.changed.includes('speed') && c2.state.speed === 2,
+      { c1: c1 && { changed: c1.changed, speed: c1.state.speed }, c2: c2 && { changed: c2.changed, speed: c2.state.speed } });
+    h.destroy();
+  }
+
+  { // audit 85 #32: framed render() leaves arrow/Page/Home/End keys on focused chrome controls (outline, tabs, navbtn, legend)
+    const [h, sr, q] = make({ view: 'system', nav: true, details: true, legend: true, hints: true, ease: false });
+    await wait(100);
+    const st = h.play('ride', { auto: false });
+    await wait(50);
+    const pickId = (q('.node[data-id="trips"]') || q('.node[data-id="api"]') || q('.node')).dataset.id;
+    h.select({ type: 'node', id: pickId });
+    const navEl = q('.outline .mit[data-v]'), tabEl = q('.panel [role="tab"]'), navBtn = q('.um-navbtn'), foldBtn = q('#m-lfold');
+    const bad = [];
+    const controls = [
+      ['nav', () => navEl],
+      ['tab', () => q('.panel [role="tab"][aria-selected="true"]')],
+      ['navBtn', () => navBtn],
+      ['foldBtn', () => foldBtn]
+    ];
+    for (const [name, getEl] of controls) {
+      getEl()?.focus();
+      for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) {
+        const elNow = getEl();
+        if (!elNow) { bad.push(`${name}:${k}:missing`); continue; }
+        const camBefore = JSON.stringify(h.state.camera), stepBefore = h.state.story.step;
+        const ev = key(k, elNow);
+        if (JSON.stringify(h.state.camera) !== camBefore) bad.push(`${name}:${k}:cam`);
+        if (h.state.story.step !== stepBefore) bad.push(`${name}:${k}:step`);
+        if ((name !== 'tab' || /^(ArrowUp|ArrowDown|Page)/.test(k)) && ev.defaultPrevented) bad.push(`${name}:${k}:prevented`);
+      }
+    }
+    st.stop();
+    navBtn.focus(); key('o', navBtn);
+    const treeToggled = !q('.um-frame').classList.contains('tree-open');
+    if (treeToggled) key('o', navBtn);
+    const tabBeforeStep = q('[role="tab"][aria-selected="true"]')?.dataset.tab;
+    navEl.focus(); key(']', navEl);
+    const tabStepped = !!tabBeforeStep && q('[role="tab"][aria-selected="true"]')?.dataset.tab !== tabBeforeStep;
+    key('Escape', q('[data-close]')); await wait(0);
+    const escClosed = q('.panel').hidden && h.selection === null;
+    q('.stage').focus();
+    const camBeforeStage = JSON.stringify(h.state.camera);
+    key('ArrowRight', q('.stage'));
+    const stagePanned = JSON.stringify(h.state.camera) !== camBeforeStage;
+    check('audit 85 #32: Arrow/Page/Home/End on framed UI controls do not pan camera or step story, while o, ], Esc, and stage keys still work',
+      !!navEl && !!tabEl && !!navBtn && !!foldBtn
+      && bad.length === 0
+      && treeToggled && tabStepped && escClosed && stagePanned,
+      { bad, treeToggled, tabStepped, escClosed, stagePanned });
+    h.destroy();
+  }
+
+  { // audit 85 #33: framed render(nav) starts closed on phone widths, opens as an unclipped drawer overlay, closes on item pick, and closes on desktop->narrow resize
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, coreHref = new URL('../lib/umlimator.js', location.href).href;
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;left:0;top:0;width:375px;height:812px;border:0';
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="app" style="width:375px;height:812px"></div>`
+      + `<script type="module">import { render } from '${coreHref}';`
+      + `window.__h = render(document.getElementById('app'), ${JSON.stringify(FIX).replace(/</g, '\\u003c')}, { view: 'trips', nav: true, details: true, ease: false }); window.__ready = true;</scr` + `ipt></body>`;
+    document.body.appendChild(f);
+    await until(() => f.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-navbtn') && f.contentWindow?.__ready, 6000);
+    await wait(60);
+    const sr = f.contentDocument.querySelector('#app .umlimator').shadowRoot;
+    const frame = sr.querySelector('.um-frame'), btn = sr.querySelector('.um-navbtn'), ol = sr.querySelector('.outline');
+    const startClosed = !frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'false' && sr.querySelectorAll('.node').length > 0;
+    btn.click();
+    await wait(280);
+    const opened = frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'true';
+    const olR = ol.getBoundingClientRect(), btnR = btn.getBoundingClientRect();
+    const cols = [...sr.querySelectorAll('.mcol')], lastCol = cols[cols.length - 1], lcR = lastCol?.getBoundingClientRect();
+    const minColW = cols.length ? Math.min(...cols.map(c => Math.round(c.getBoundingClientRect().width))) : 0;
+    const activeFit = !!lcR && lcR.left >= olR.left - 1 && lcR.right <= olR.right + 1;
+    const topBtn = sr.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+    const pickIt = [...sr.querySelectorAll('.outline .mit[data-v]')].find(el => {
+      const r = el.getBoundingClientRect();
+      return !el.classList.contains('on') && r.left >= olR.left && r.right <= olR.right;
+    });
+    const itR = pickIt?.getBoundingClientRect();
+    const topIt = itR ? sr.elementFromPoint(itR.left + 16, itR.top + itR.height / 2) : null;
+    const btnOk = !!(topBtn && btn.contains(topBtn)), itOk = !!(topIt && ol.contains(topIt));
+    const wantView = pickIt?.dataset.v;
+    pickIt?.click();
+    await wait(120);
+    const pickedAndClosed = !!wantView && f.contentWindow.__h.view === wantView && !frame.classList.contains('tree-open');
+    const a = a11y(sr);
+    check('audit 85 #33: framed render(nav) at 375x812 starts closed, opens unclipped drawer overlay, closes on pick',
+      startClosed && opened && olR.width >= 224 && minColW >= 224 && activeFit && btnOk && itOk && pickedAndClosed && !a.length,
+      { startClosed, opened, olW: Math.round(olR.width), minColW, activeFit, btnOk, itOk, wantView, view: f.contentWindow.__h.view, pickedAndClosed, a });
+    f.contentWindow.__h?.destroy(); f.remove();
+
+    const rzf = document.createElement('iframe');
+    rzf.style.cssText = 'position:fixed;left:0;top:0;width:1000px;height:700px;border:0';
+    rzf.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="app" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${coreHref}';`
+      + `window.__h = render(document.getElementById('app'), ${JSON.stringify(FIX).replace(/</g, '\\u003c')}, { view: 'overview', nav: true, ease: false }); window.__ready = true;</scr` + `ipt></body>`;
+    document.body.appendChild(rzf);
+    await until(() => rzf.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-frame') && rzf.contentWindow?.__ready, 6000);
+    await wait(60);
+    const rFrame = rzf.contentDocument.querySelector('#app .umlimator').shadowRoot.querySelector('.um-frame');
+    const openWide = rFrame.classList.contains('tree-open');
+    rzf.style.width = '760px';
+    rzf.contentWindow.dispatchEvent(new rzf.contentWindow.Event('resize'));
+    const closedNarrow = await until(() => !rFrame.classList.contains('tree-open'), 1500);
+    check('audit 85 #33: resizing framed render(nav) across 820px auto-closes open outline', openWide && closedNarrow, { openWide, closedNarrow });
+    rzf.contentWindow.__h?.destroy(); rzf.remove();
+  }
+
+  { // audit 85 #34: arrow/Home/End keys navigate [role="tablist"] tabs and focus, while ArrowDown is left alone (render & page)
+    const [h, sr, q] = make({ view: 'system', details: true, nav: true, ease: false });
+    h.select({ type: 'node', id: 'trips' });
+    const cam0 = JSON.stringify(h.state.camera);
+    const tabs = [...sr.querySelectorAll('[role="tab"]')].map(b => b.dataset.tab);
+    q(`[data-tab="${tabs[0]}"]`).focus();
+    const eRight = key('ArrowRight', sr.activeElement);
+    const afterRight = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eRight.defaultPrevented];
+    const eEnd = key('End', sr.activeElement);
+    const afterEnd = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eEnd.defaultPrevented];
+    const eWrapFwd = key('ArrowRight', sr.activeElement);
+    const afterWrapFwd = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab];
+    const eWrapBack = key('ArrowLeft', sr.activeElement);
+    const afterWrapBack = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab];
+    const eHome = key('Home', sr.activeElement);
+    const afterHome = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eHome.defaultPrevented];
+    const eDown = key('ArrowDown', sr.activeElement);
+    const afterDown = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eDown.defaultPrevented];
+    check('audit 85 #34: [role="tablist"] handles ArrowRight/ArrowLeft/Home/End with focus & wrap, leaves ArrowDown & camera untouched (render)',
+      tabs.length >= 3
+      && afterRight[0] === tabs[1] && afterRight[1] === tabs[1] && afterRight[2]
+      && afterEnd[0] === tabs[tabs.length - 1] && afterEnd[1] === tabs[tabs.length - 1] && afterEnd[2]
+      && afterWrapFwd[0] === tabs[0] && afterWrapFwd[1] === tabs[0]
+      && afterWrapBack[0] === tabs[tabs.length - 1] && afterWrapBack[1] === tabs[tabs.length - 1]
+      && afterHome[0] === tabs[0] && afterHome[1] === tabs[0] && afterHome[2]
+      && afterDown[0] === tabs[0] && afterDown[1] === tabs[0] && !afterDown[2]
+      && JSON.stringify(h.state.camera) === cam0,
+      { tabs, afterRight, afterEnd, afterWrapFwd, afterWrapBack, afterHome, afterDown });
+    h.destroy();
+
+    const pf = Object.assign(document.createElement('iframe'), { src: 'fixtures/integration.html#view=system&node=trips&shot=1' });
+    pf.style.cssText = 'position:fixed;left:0;top:0;width:1200px;height:800px;border:0';
+    const pfLoaded = new Promise(r => pf.addEventListener('load', r, { once: true }));
+    document.body.appendChild(pf);
+    await pfLoaded;
+    const win = pf.contentWindow;
+    await until(() => win.umlimatorMap?.view && win.document.querySelector('#m-panel [role="tab"]'), 20000);
+    const doc = win.document, pTabs = [...doc.querySelectorAll('#m-panel [role="tab"]')].map(b => b.dataset.tab);
+    if (pTabs.length < 3) {
+      check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
+        false, { pTabs, ready: !!win.umlimatorMap?.view });
+    } else {
+      const pKey = (k, at) => { const e = new win.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }); at.dispatchEvent(e); return e; };
+      pf.focus();
+      doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).click();
+      doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).focus();
+      pKey('ArrowRight', doc.activeElement);
+      const pr = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+      pKey('ArrowLeft', doc.activeElement); pKey('ArrowLeft', doc.activeElement);
+      const pl = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+      const pDown = pKey('ArrowDown', doc.activeElement);
+      check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
+        pr[0] === pTabs[1] && pr[1] === pTabs[1] && pl[0] === pTabs[pTabs.length - 1] && pl[1] === pTabs[pTabs.length - 1] && !pDown.defaultPrevented,
+        { pTabs, pr, pl, downPrevented: pDown.defaultPrevented });
+    }
+    pf.remove();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

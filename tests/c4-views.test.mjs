@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -658,4 +659,176 @@ test('audit 46: validate() asks the deployment description\'s drawn hook only of
     said.forEach(p => { const i = +/nodes\[(\d+)\]/.exec(p.path)[1]; assert.match(p.message, i % 10 ? /: drawn as / : /: not drawn, and the panel shows it as /, p.path); });
     assert.ok(!svgOf(layout(m, 'd0')).includes('track.example/p.gif"/>'), 'the hostile text stays text');
   } finally { field.drawn = real; }
+});
+
+test('audit 82: c4.deployment validate() scales near-linearly for 4x size (<= 16x), across unshown and shown-box relationships (timed)', () => {
+  const mkUnshown = n => {
+    const nodes = Array.from({ length: n + 2 }, (_, i) => ({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i }));
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'c' + n, to: 'c' + (n + 1), label: 'uses' }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: nodes.slice(0, n).map(e => e.id) }] };
+  };
+  const mkBoxLine = n => {
+    const nodes = [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys' },
+      { id: 'con', type: 'c4.Container', label: 'App', parent: 'sys', props: { description: 'd', technology: 't' } },
+      { id: 'box', type: 'c4.DeploymentNode', label: 'Box' },
+      { id: 'ci', type: 'c4.ContainerInstance', parent: 'box', props: { container: 'con' } },
+    ];
+    for (let i = 0; i < n; i++) nodes.push({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i });
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'box', to: 'c' + i }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: ['box', 'ci', ...Array.from({ length: n }, (_, i) => 'c' + i)] }] };
+  };
+  const mkDeepChain = n => {
+    const nodes = Array.from({ length: n }, (_, i) => ({ id: 'c' + i, type: 'c4.DeploymentNode', label: 'Node ' + i }));
+    for (let k = 0; k < 50; k++) nodes.push({ id: 'u' + k, type: 'c4.DeploymentNode', label: 'U' + k, ...(k ? { parent: 'u' + (k - 1) } : {}) });
+    nodes.push({ id: 'uEnd', type: 'c4.DeploymentNode', label: 'UEnd', parent: 'u49' });
+    const edges = Array.from({ length: n }, (_, i) => ({ id: 'r' + i, type: 'c4.Relationship', from: 'u49', to: 'uEnd', label: 'uses' }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'c4.deployment', title: 'V', nodeIds: Array.from({ length: n }, (_, i) => 'c' + i) }] };
+  };
+  const best = (m, k) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = validate(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  validate(mkUnshown(300)); validate(mkBoxLine(300)); validate(mkDeepChain(300));
+  for (const [name, mk, q, wantBox] of [['unshown', mkUnshown, 2000, 0], ['boxLine', mkBoxLine, 2000, 8000], ['deepChain', mkDeepChain, 2000, 0]]) {
+    const [tq] = best(mk(q), 3), [tf, out] = best(mk(4 * q), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(out.filter(p => p.rule === 'c4-box-line').length, wantBox, name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: depPic().ids behaves as an array while c4-box-line, c4-label, c4-note-box, and inline view.edges keep exact paths and messages', async () => {
+  const { depPic } = await import('../src/c4/views.js');
+  const m = { schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys' },
+      { id: 'con', type: 'c4.Container', label: 'App', parent: 'sys', props: { description: 'd', technology: 't' } },
+      { id: 'box', type: 'c4.DeploymentNode', label: 'Box' },
+      { id: 'ci', type: 'c4.ContainerInstance', parent: 'box', props: { container: 'con' } },
+      { id: 'leaf', type: 'c4.DeploymentNode', label: 'Leaf' },
+      { id: 'note', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [Rel('r0', 'ci', 'leaf'), Rel('r1', 'box', 'leaf')],
+    views: [{ id: 'v', diagram: 'c4.deployment', title: 'Dep', nodeIds: ['box', 'ci', 'leaf', 'note'],
+      edges: ['r0', 'r1', Rel('inl', 'box', 'leaf'), Rel('inl2', 'ci', 'leaf'), { id: 'nl', type: 'uml.CommentLink', from: 'note', to: 'box' }] }] };
+  const dp = depPic(m, m.views[0]);
+  assert.ok(Array.isArray(dp.ids));
+  assert.equal(dp.ids.includes('box'), true);
+  assert.equal(dp.ids.includes('box', 1), false);
+  assert.equal(dp.ids.includes('leaf', 1), true);
+  assert.deepEqual(Object.keys(dp.ids), ['0', '1', '2', '3']);
+  assert.equal(JSON.stringify(dp.ids), '["box","ci","leaf","note"]');
+  const probs = ours(m).map(p => `${p.rule}:${p.path}`);
+  assert.deepEqual(probs.sort(), ['c4-box-line:edges[1]', 'c4-box-line:views[0].edges[2]', 'c4-label:edges[0].label', 'c4-label:views[0].edges[3].label', 'c4-note-box:views[0].edges[4]']);
+});
+
+test('audit 83: c4.dynamic rankFlip respects c4.Person in view.nodes', () => {
+  const base = {
+    schemaVersion: 2,
+    nodes: [{ id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main app' } }],
+    edges: [],
+    views: [{ id: 'v', title: 'Dynamic', diagram: 'c4.dynamic', direction: 'right', nodeIds: ['sys'], edges: [] }],
+  };
+  const m = apply(base, [
+    { op: 'add', element: { id: 'user', type: 'c4.Person', label: 'User', props: { description: 'Reader' } }, view: 'v', in: 'view' },
+    { op: 'add', element: { id: 'r1', type: 'c4.Relationship', label: 'notifies', from: 'sys', to: 'user' }, view: 'v' },
+  ]);
+  assert.deepEqual(validate(m), []);
+  assert.equal(DYN.rankFlip(m.edges[0], m, m.views[0]), true);
+  const g = layout(m, 'v');
+  assert.equal(g.byId.user.col, 0);
+  assert.ok(g.byId.user.col < g.byId.sys.col);
+});
+
+test('audit 83: c4.dynamic validate() and dynProblems() scale near-linearly for 4x size across relationships and comment links (timed)', async () => {
+  const { dynProblems } = await import('../src/c4/views.js');
+  const makeDyn = n => {
+    const nodes = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } }));
+    const edges = [], ve = [];
+    for (let i = 0; i < n; i++) {
+      const id = `r${i}`;
+      edges.push({ id, type: 'c4.Relationship', label: 'g', from: `s${i % 20}`, to: `s${(i + 1) % 20}` });
+      ve.push(id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'T', diagram: 'c4.dynamic', nodeIds: nodes.map(x => x.id), edges: ve }] };
+  };
+  const makeNotes = (n, diffMarked) => {
+    const nodes = [{ id: 's0', type: 'c4.SoftwareSystem', label: 'S0', props: { description: 'd' } }, { id: 'c0', type: 'uml.Comment', label: 'N' }];
+    const edges = [{ id: 'r0', type: 'c4.Relationship', label: 'g', from: 's0', to: 's0' }], ve = ['r0'];
+    for (let i = 0; i < n; i++) {
+      const id = `nl${i}`;
+      edges.push({ id, type: 'uml.CommentLink', from: 'c0', to: 's0' });
+      ve.push(diffMarked ? { id, change: 'removed' } : id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'T', diagram: 'c4.dynamic', nodeIds: ['s0', 'c0'], edges: ve }] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeDyn(300)), []);
+  dynProblems(makeNotes(200, true), makeNotes(200, true).views[0]);
+  for (const [name, mk, q, run, wantLen] of [
+    ['dyn validate rels', makeDyn, 3000, m => validate(m), 0],
+    ['dynProblems rels', makeDyn, 3000, m => dynProblems(m, m.views[0]), 0],
+    ['dynProblems notes', n => makeNotes(n, false), 1500, m => dynProblems(m, m.views[0]), 0],
+    ['dynProblems diff notes', n => makeNotes(n, true), 1500, m => dynProblems(m, m.views[0]), 0],
+  ]) {
+    const [tq] = best(() => run(mk(q)), 3), [tf, out] = best(() => run(mk(4 * q)), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(out.length, wantLen, name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 84 #14: deep C4 DeploymentNode chains scale sub-quadratically across validate, depProblems, describe, and owner edits (timed)', async () => {
+  const { c4Index, c4Lines } = await import('../src/c4/c4.js');
+  const { depPic, depProblems, depOwners } = await import('../src/c4/views.js');
+  const mkChain = d => {
+    const nodes = [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } },
+      { id: 'c', type: 'c4.Container', label: 'C', parent: 'sys', props: { technology: 'Node', description: 'd' } },
+    ];
+    for (let i = 0; i < d; i++) nodes.push({ id: `n${i}`, type: 'c4.DeploymentNode', label: `N${i}`, ...(i ? { parent: `n${i - 1}` } : {}), props: { description: 'd' } });
+    for (let i = 0; i < d; i++) nodes.push({ id: `inst${i}`, type: 'c4.ContainerInstance', label: 'C', parent: `n${i}`, props: { container: 'c' } });
+    const edges = [];
+    for (let i = 1; i < d; i++) edges.push({ id: `r${i}`, type: 'c4.Relationship', from: `inst${i - 1}`, to: `inst${i}`, label: 'calls' });
+    return {
+      schemaVersion: 2,
+      nodes,
+      edges,
+      views: [{ id: 'v', title: 'Dep', diagram: 'c4.deployment', subject: 'sys', nodeIds: ['n0', `inst${d - 1}`, 'n1', 'inst1'] }],
+    };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  validate(mkChain(40));
+  describe(mkChain(40), 'v');
+  depOwners(mkChain(40), mkChain(40).nodes[2]);
+  for (const [name, q, run, wantLen] of [
+    ['validate deep chain', 500, m => validate(m), 0],
+    ['depProblems deep chain', 500, m => depProblems(m, m.views[0]), 0],
+    ['describe deep chain', 400, m => describe(m, 'v'), null],
+    ['c4Lines deep lifted', 400, m => c4Lines(m, m.views[0], depPic(m, m.views[0])), null],
+  ]) {
+    const [tq] = best(() => run(mkChain(q)), 3);
+    const [tf, out] = best(() => run(mkChain(4 * q)), 2);
+    if (wantLen != null) assert.equal(out.length, wantLen, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+
+  // Correctness on cyclic parent pair + deep chain c4-relationship/c4-box-line checks
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } },
+      { id: 'c', type: 'c4.Container', label: 'C', parent: 'sys', props: { technology: 'JS', description: 'd' } },
+      { id: 'da', type: 'c4.DeploymentNode', label: 'A', parent: 'db', props: { description: 'd' } },
+      { id: 'db', type: 'c4.DeploymentNode', label: 'B', parent: 'da', props: { description: 'd' } },
+      { id: 'dc', type: 'c4.DeploymentNode', label: 'C', props: { description: 'd' } },
+      { id: 'ia', type: 'c4.ContainerInstance', label: 'C', parent: 'da', props: { container: 'c' } },
+    ],
+    edges: [
+      { id: 'rc', type: 'c4.Relationship', from: 'da', to: 'ia', label: 'hosts' },
+      { id: 'rbox', type: 'c4.Relationship', from: 'dc', to: 'da', label: 'calls' },
+    ],
+    views: [{ id: 'v', title: 'Cyc', diagram: 'c4.deployment', nodeIds: ['da', 'dc', 'ia'], edges: ['rc', 'rbox'] }],
+  };
+  assert.ok(validate(cyc).some(p => p.rule === 'c4-relationship'), 'cycle ancestor relationship must still report c4-relationship');
+  assert.ok(depProblems(cyc, cyc.views[0]).some(p => p.rule === 'c4-box-line'), 'box-line warning still fires on cycle-backed box');
+  assert.equal(c4Index(cyc).holds('db', 'ia'), true);
+  assert.equal(c4Index(cyc).holds('ia', 'da'), false);
 });

@@ -529,3 +529,55 @@ test('audit 64: module-api.md\'s section after 0.45.0 names round 63\'s changes 
     ['the PDF Members rows (audit 64)', /PDF's Members column prints an operation as its box draws it/], ['the BPMN said-once line (audit 64)', /moves to the next element read with that attribute/]])
     assert.match(after, re, what);
 });
+
+// audit 82 finding 35: Accessibility section in docs/module-api.md must reflect keyboard-reachable chips when listening for click
+test('audit 82: module-api.md Accessibility section does not claim chips are pointer-only', () => {
+  const doc = readFileSync(new URL('../docs/module-api.md', import.meta.url), 'utf8');
+  const from = doc.indexOf('\n## Accessibility (added after step 6)'), end = doc.indexOf('\n## State', from);
+  assert.ok(from > 0 && end > from, 'Accessibility section present');
+  const sec = doc.slice(from, end);
+  assert.doesNotMatch(sec, /and so are chips/);
+  assert.match(sec, /chips/);
+});
+
+test('audit 83 [35]: docs/api/typed-diagrams.md arrange/zones support list matches types defining flowRole or zoneOf', async () => {
+  const { diagramOf } = await import('../src/core/registry.js');
+  await import('../src/map/typed.js');
+  await import('../src/uml/overview.js');
+  await import('../src/c4/c4.js');
+  await import('../src/c4/views.js');
+  const { validate } = await import('../src/map/validate.js');
+  const ov = diagramOf({ diagram: 'uml.interaction-overview' }), dep = diagramOf({ diagram: 'c4.deployment' });
+  assert.equal(typeof ov.flowRole, 'function');
+  assert.equal(typeof ov.zoneOf, 'function');
+  assert.equal(dep.flowRole, undefined);
+  assert.equal(dep.zoneOf, undefined);
+  assert.ok(!validate({ schemaVersion: 2, nodes: [{ id: 'a', type: 'uml.InitialNode' }], views: [{ id: 'v', diagram: 'uml.interaction-overview', arrange: 'flow', nodeIds: ['a'] }] }).some(p => /arrange/.test(p.message)));
+  assert.ok(validate({ schemaVersion: 2, nodes: [{ id: 'a', type: 'c4.DeploymentNode', label: 'A' }], views: [{ id: 'v', diagram: 'c4.deployment', arrange: 'flow', nodeIds: ['a'] }] }).some(p => /c4\.deployment draws structure/.test(p.message)));
+  const row = readFileSync(new URL('../docs/api/typed-diagrams.md', import.meta.url), 'utf8').split('\n').find(l => l.startsWith('| `arrange`, `zones` |'));
+  assert.ok(row, 'arrange/zones row present');
+  assert.match(row, /C4 except deployment/);
+  assert.match(row, /interaction overview/);
+});
+
+test('audit 83 [36]: examples/README.md has no stale "Diagram types to come" section pointing to docs/diagrams/examples/', () => {
+  const readme = readFileSync(new URL('../examples/README.md', import.meta.url), 'utf8');
+  assert.doesNotMatch(readme, /^## Diagram types to come$/m);
+  assert.doesNotMatch(readme, /when its stage ships/i);
+  assert.doesNotMatch(readme, /One target model per type is in \[`docs\/diagrams\/examples\/`\]/);
+  assert.deepEqual(readdirSync(new URL('../docs/diagrams/examples/', import.meta.url)), ['check.mjs']);
+  assert.match(readme.replace(/\s+/g, ' '), /28 diagram types\W[^.]*information flow/);
+});
+
+test('audit 83 [38]: docs/use/embedding.md matches UmlimatorMap attribute redraw behavior', async () => {
+  const { UmlimatorMap } = await import('../lib/umlimator-element.js');
+  const elSrc = readFileSync(new URL('../lib/umlimator-element.js', import.meta.url), 'utf8');
+  assert.deepEqual(UmlimatorMap.observedAttributes, ['src', 'view', 'minimap', 'controls', 'wheel', 'images', 'height']);
+  assert.match(elSrc, /if \(name === 'height'\) this\.style\.height =/);
+  const emb = readFileSync(new URL('../docs/use/embedding.md', import.meta.url), 'utf8');
+  const row = emb.split('\n').find(l => l.startsWith('| **Attributes** |'));
+  assert.ok(row, 'Attributes row present');
+  assert.doesNotMatch(row, /`height`[^|]*and `theme`[^|]*\. Changing one draws the map again/);
+  assert.match(row, /Changing `src`, `view`, `minimap`, `controls`, `wheel` or `images` draws the map again/);
+  assert.match(row, /without redrawing/);
+});

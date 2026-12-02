@@ -610,3 +610,129 @@ test('audit 79: two level actors, one reaching an including use case, do not cro
     assert.deepEqual(check(m, 'v').map(p => p.message), [], `${k}, ${direction}`);
     assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${k}, ${direction}: the same picture twice`); }
 });
+
+test('use case default and flow views lay out planar 3-actor trees without crossings, right and down', () => {
+  const primaryTree = { schemaVersion: 2,
+    nodes: [{ id: 'sub', label: 'System', type: 'uml.Subject' }, { id: 'ac0', label: 'A0', type: 'uml.Actor' },
+      { id: 'ac1', label: 'A1', type: 'uml.Actor' }, { id: 'ac2', label: 'A2', type: 'uml.Actor' },
+      { id: 'u0', label: 'U0', type: 'uml.UseCase', parent: 'sub' }, { id: 'u1', label: 'U1', type: 'uml.UseCase', parent: 'sub' }, { id: 'u2', label: 'U2', type: 'uml.UseCase', parent: 'sub' }],
+    edges: [{ id: 'e0', from: 'u0', to: 'u2', type: 'uml.Include' }, { id: 'e1', from: 'u0', to: 'u1', type: 'uml.Include' },
+      { id: 'a0', from: 'ac0', to: 'u2', type: 'uml.Association' }, { id: 'a1', from: 'ac1', to: 'u2', type: 'uml.Association' }, { id: 'a2', from: 'ac2', to: 'u1', type: 'uml.Association' }],
+    views: [{ id: 'v', label: 'Primary Tree', diagram: 'uml.use-case', nodeIds: ['sub', 'ac0', 'ac1', 'ac2', 'u0', 'u1', 'u2'] }] };
+  for (const dir of [undefined, 'right', 'down']) {
+    const m = structuredClone(primaryTree); if (dir) m.views[0].direction = dir;
+    assert.deepEqual(check(m, 'v').map(i => i.message), [], `primaryTree ${dir ?? 'default'}`);
+  }
+  const secTree = { schemaVersion: 2,
+    nodes: [{ id: 'sub', label: 'System', type: 'uml.Subject' }, { id: 'ac1', label: 'Buyer', type: 'uml.Actor' },
+      { id: 'ac2', label: 'Auditor', type: 'uml.Actor' }, { id: 'ac3', label: 'Gateway', type: 'uml.Actor' },
+      { id: 'u1', label: 'Pay', type: 'uml.UseCase', parent: 'sub' }, { id: 'u2', label: 'Verify Card', type: 'uml.UseCase', parent: 'sub' },
+      { id: 'u3', label: 'Log Audit', type: 'uml.UseCase', parent: 'sub', members: [{ id: 'ep1', label: 'after pay', type: 'uml.ExtensionPoint' }] }],
+    edges: [{ id: 'e1', from: 'ac1', to: 'u1', type: 'uml.Association' }, { id: 'e2', from: 'u1', to: 'u2', type: 'uml.Include' },
+      { id: 'e3', from: 'u1', to: 'u3', type: 'uml.Extend', props: { extensionPoints: ['ep1'] } },
+      { id: 'e4', from: 'ac2', to: 'u3', type: 'uml.Association' }, { id: 'e5', from: 'u2', to: 'ac3', type: 'uml.Association' }],
+    views: [{ id: 'v', label: 'Secondary Tree', diagram: 'uml.use-case', nodeIds: ['sub', 'ac1', 'ac2', 'ac3', 'u1', 'u2', 'u3'] }] };
+  for (const dir of ['right', 'down']) for (const arrange of [undefined, 'flow']) {
+    const m = structuredClone(secTree); m.views[0].direction = dir; if (arrange) m.views[0].arrange = arrange;
+    assert.deepEqual(check(m, 'v').map(i => i.message), [], `secTree ${arrange ?? 'default'} ${dir}`);
+  }
+});
+
+test('audit 83 [12]: ucProblems duplicate extension points path, pointNames, and ucNodeName with boxes', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 's', type: 'uml.Subject', label: 'Shop' },
+      { id: 'u1', type: 'uml.UseCase', label: 'Base', parent: 's', members: [
+        { id: 'ep1', type: 'uml.ExtensionPoint', label: 'pay' },
+        { id: 'ep2', type: 'uml.ExtensionPoint', label: 'pay' },
+      ] },
+      { id: 'u2', type: 'uml.UseCase', label: 'Extra', parent: 's' },
+    ],
+    edges: [{ id: 'ex', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1', 'gone'] }, pointNames: { gone: 'was-gone' } }],
+    views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: ['s', 'u1', 'u2'], edges: ['ex'] }],
+  };
+  const probs = validate(m);
+  assert.deepEqual(probs.filter(p => p.rule === 'point-names').map(p => p.path), ['nodes[1].members[1]']);
+  assert.deepEqual(probs.filter(p => p.rule === 'extend-points').map(p => p.path), ['edges[0].props.extensionPoints']);
+  const d = describe(m, 'v');
+  assert.ok(d.includes('Subject Shop, holding 2 use cases.'), d);
+  assert.ok(d.includes('at pay, was-gone.'), d);
+});
+
+test('audit 83 [12]: use case validate() and describe() scale <= 8x for 4x subjects and extension points/extends (1000 -> 4000) (timed)', () => {
+  const makeSubjects = n => {
+    const nodes = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: 's' + i, type: 'uml.Subject', label: 'S' + i });
+      nodes.push({ id: 'u' + i, type: 'uml.UseCase', label: 'U' + i, parent: 's' + i });
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: nodes.map(x => x.id), edges: [] }] };
+  };
+  const makeExtends = n => {
+    const nodes = [
+      { id: 'a', type: 'uml.Actor', label: 'A' },
+      { id: 'u0', type: 'uml.UseCase', label: 'U0', members: Array.from({ length: n }, (_, i) => ({ id: 'ep' + i, type: 'uml.ExtensionPoint', label: 'p' + i })) },
+    ];
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: 'u' + (i + 1), type: 'uml.UseCase', label: 'U' + (i + 1) });
+      edges.push({ id: 'ex' + i, type: 'uml.Extend', from: 'u' + (i + 1), to: 'u0', props: { extensionPoints: ['ep' + i] } });
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges, views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: nodes.map(x => x.id), edges: edges.map(x => x.id) }] };
+  };
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < 3; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5), outF];
+  };
+  for (const [label, mk, fn, checkOut] of [
+    ['subjects describe', makeSubjects, m => describe(m, 'v'), s => assert.equal(s.split('\n').length, 1 + 8000)],
+    ['extends validate', makeExtends, m => validate(m), p => assert.deepEqual(p, [])],
+    ['extends describe', makeExtends, m => describe(m, 'v'), s => assert.equal(s.split('\n').length, 1 + 4002 + 4000)],
+  ]) {
+    const [bq, bf, ratio, outF] = interleavedBest(() => mk(1000), () => mk(4000), fn);
+    checkOut(outF);
+    assert.ok(ratio <= 8, `${label}: 1000=${bq.toFixed(2)}ms 4000=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 85 [10]: ucProblems skips extend-points on removed uml.Extend edges from diff() while still checking live edges', async () => {
+  await import('../src/uml/diff.js');
+  const { diff } = await import('../src/map/diff.js');
+  const ucA = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'u1', type: 'uml.UseCase', label: 'Base', members: [{ id: 'ep1', type: 'uml.ExtensionPoint', label: 'ext' }] },
+      { id: 'u2', type: 'uml.UseCase', label: 'Extra' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1'] } }],
+    views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: ['u1', 'u2'] }],
+  };
+  const ucB = apply(ucA, { op: 'delete', id: 'ep1' });
+  assert.deepEqual(validate(ucB), []);
+  const d = diff(ucA, ucB);
+  assert.deepEqual(validate(d.model), []);
+  assert.match(layout(d.model, 'v').edges[0].label, /\(ext\)/);
+
+  const inlineUc = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.use-case',
+      nodeIds: ['u1', 'u2'],
+      nodes: structuredClone(ucA.nodes),
+      edges: structuredClone(ucA.edges),
+    }],
+  };
+  const dInline = diff(inlineUc, apply(inlineUc, { op: 'delete', id: 'ep1' }));
+  assert.deepEqual(validate(dInline.model), []);
+});

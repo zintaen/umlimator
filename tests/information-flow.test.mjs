@@ -153,7 +153,8 @@ test('the PDF (§9, S17): each element\'s kind; an item\'s rows, the flows that 
   const v = IF.views[0];
   assert.deepEqual(['shopper', 'shop-api', 'order-info', 'nowhere'].map(id => T.word(IF, id)), ['Actor', 'Component', 'Information item', null]);
   assert.deepEqual(T.rows(IF, v, 'card-details'), ['Shopper → Storefront', 'Storefront → Payment provider']);
-  assert.equal(T.rows(IF, v, 'shop-api'), null);
+  assert.deepEqual(T.rows(IF, v, 'shop-api'), []);
+  assert.equal(T.rows(IF, v, 'nowhere'), null);
   const cv = structuredClone(IF); flow(cv, 'api-email').props.conveyed.push('warehouse');
   assert.deepEqual(T.rows(cv, v, 'warehouse'), ['Shop API → Email service'], 'a conveyed component: the flows that convey it');
   assert.equal(T.text(IF, v, 'api-email'), 'Order, Receipt');
@@ -507,4 +508,133 @@ test('audit 57: a model flow the view\'s edges list gains is counted once on the
     for (const [a, b] of [[before, after], [after, before]]) { const d = diff(a, b).model;
       for (const id of items) { assert.equal(name(d, id), name(b, id), `${f}: ${id}`); assert.equal(said(d, id), said(b, id), `${f}: ${id}, describe()`);
         assert.deepEqual(T.rows(d, d.views[0], id), T.rows(b, b.views[0], id), `${f}: ${id}, the PDF row`); } } }
+});
+
+test('audit 82: information flow describe() and validate() scale near-linearly for 4x size (<= 16x) (timed)', () => {
+  const mkItems = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push(N('i' + i, 'InformationItem', 'Item' + i));
+    nodes.push(N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2'));
+    for (let i = 0; i < n; i++) edges.push(F('f' + i, 'c1', 'c2', ['i' + i]));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'uml.information-flow', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const mkOneFlow = n => {
+    const nodes = [N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2')], conveyed = [];
+    for (let i = 0; i < n; i++) { nodes.push(N('i' + i, 'InformationItem', 'Item' + i)); conveyed.push('i' + i); }
+    return { schemaVersion: 2, nodes, edges: [F('f0', 'c1', 'c2', conveyed)], views: [{ id: 'v0', diagram: 'uml.information-flow', title: 'V', nodeIds: nodes.map(e => e.id) }] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  describe(mkItems(100), 'v0'); validate(mkOneFlow(100)); describe(mkOneFlow(100), 'v0');
+  {
+    const q = mkItems(2500), f = mkItems(10000);
+    const [tq] = best(() => describe(q, 'v0'), 3), [tf, s] = best(() => describe(f, 'v0'), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(s.split('\n').length, 1 + 10002 + 10000);
+    assert.ok(ratio <= 8, `items describe: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+  {
+    const q = mkOneFlow(2500), f = mkOneFlow(10000);
+    const [dq] = best(() => describe(q, 'v0'), 3), [df, s] = best(() => describe(f, 'v0'), 2), dr = df / Math.max(dq, 1);
+    assert.equal(s.split('\n').length, 1 + 10002 + 1);
+    assert.ok(dr <= 8, `conveyed describe: expected <= 8x for 4x size, got ${dr.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+    const [vq] = best(() => validate(q), 3), [vf, probs] = best(() => validate(f), 2), vr = vf / Math.max(vq, 1);
+    assert.deepEqual(probs, []);
+    assert.ok(vr <= 8, `conveyed validate: expected <= 8x for 4x size, got ${vr.toFixed(2)}x (${vq.toFixed(1)}ms -> ${vf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 82: information flow describe(), layout(), and rows() handle duplicate conveyed entries, inline flows, and diff models identically', () => {
+  const m = { schemaVersion: 2, nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B'), N('i0', 'InformationItem', 'Order')],
+    edges: [F('f1', 'a', 'b', ['i0', 'i0'])], views: [{ id: 'v', diagram: 'uml.information-flow', title: 'Dup', nodeIds: ['a', 'b', 'i0'] }] };
+  assert.equal(layout(m, 'v').byId.i0.aria, 'Information item Order, conveyed by 1 flow');
+  assert.match(describe(m, 'v'), /Information item Order, conveyed by 1 flow\./);
+  assert.deepEqual(T.rows(m, m.views[0], 'i0'), ['A → B']);
+  assert.deepEqual(validate(m).map(p => p.rule), ['conveyed-once']);
+  const inl = { schemaVersion: 2, nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B'), N('i0', 'InformationItem', 'Order')],
+    edges: [], views: [{ id: 'v', diagram: 'uml.information-flow', title: 'Inl', nodeIds: ['a', 'b', 'i0'], edges: [F('f1', 'a', 'b', ['i0'])] }] };
+  assert.match(describe(inl, 'v'), /Information item Order, conveyed by 1 flow\./);
+  assert.deepEqual(T.rows(inl, inl.views[0], 'i0'), ['A → B']);
+});
+
+test('audit 84 #16: IF_TYPE.rows returns [] (not null) for unconveyed elements in shared multi-view models', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'p1', type: 'uml.Property', label: 'total' }, { id: 'o1', type: 'uml.Operation', label: 'submit' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'Mailer', members: [{ id: 'o2', type: 'uml.Operation', label: 'send' }] },
+      { id: 'k1', type: 'uml.Component', label: 'Gateway', members: [{ id: 'pt1', type: 'uml.Port', label: 'api' }] },
+      { id: 'x1', type: 'uml.Class', label: 'Invoice' },
+    ],
+    edges: [{ id: 'f1', type: 'uml.InformationFlow', from: 'c1', to: 'i1', props: { conveyed: ['x1'] } }],
+    views: [
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['c1', 'i1', 'k1'] },
+      { id: 'ifv', diagram: 'uml.information-flow', nodeIds: ['c1', 'i1', 'k1', 'x1'] },
+    ],
+  };
+  const v = m.views[1];
+  for (const id of ['c1', 'i1', 'k1']) assert.deepEqual(T.rows(m, v, id), [], id);
+  assert.deepEqual(T.rows(m, v, 'x1'), ['Order → Mailer']);
+  assert.equal(T.rows(m, v, 'missing'), null);
+  assert.equal(T.rows(m, v, 'f1'), null);
+});
+
+test('audit 85 #15: IF_TYPE.rows, IF_TYPE.text, and tablesOf resolve cross-view view.nodes labels without canvas bleed', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('r1', 'Class', 'RootSender'),
+      N('r2', 'Class', 'RootReceiver'),
+      N('iRoot', 'InformationItem', 'RootItem'),
+    ],
+    edges: [
+      F('fMixed', 'r1', 'vnB', ['iRoot'], 'cross'),
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.information-flow', title: 'Main', nodeIds: ['r1', 'r2', 'iRoot'] },
+      {
+        id: 'v2',
+        diagram: 'uml.information-flow',
+        title: 'Local',
+        nodes: [
+          N('vnA', 'Class', 'LocalAlpha'),
+          N('vnB', 'Actor', 'LocalBeta'),
+          N('vnItem', 'InformationItem', 'LocalPayload'),
+          N('r1', 'Class', 'ShadowedOtherName'),
+        ],
+        nodeIds: ['vnA', 'vnB', 'vnItem', 'r1'],
+        edges: [
+          F('fLocal', 'vnA', 'vnB', ['vnItem'], 'sync'),
+          F('fRootToLocal', 'r1', 'vnA', ['iRoot']),
+        ],
+      },
+    ],
+  };
+
+  const [v1, v2] = m.views;
+  // rows() on v1 must resolve LocalAlpha and LocalBeta from v2.nodes instead of raw ids
+  assert.deepEqual(T.rows(m, v1, 'iRoot'), ['RootSender → LocalBeta', 'RootSender → LocalAlpha']);
+  assert.deepEqual(T.rows(m, v2, 'vnItem'), ['LocalAlpha → LocalBeta']);
+
+  // text() must resolve LocalPayload from v2.nodes across views without leaking 'vnItem'
+  assert.equal(T.text(m, v1, 'fLocal'), 'sync: LocalPayload');
+  assert.equal(T.text(m, v2, 'fLocal'), 'sync: LocalPayload');
+  assert.equal(T.text(m, v1, 'fMixed'), 'cross: RootItem');
+  assert.equal(T.text(m, v2, 'fRootToLocal'), 'RootItem');
+
+  // tablesOf must display human labels, never raw ids vnA / vnB / vnItem
+  const ctx = mapContext(m), cells = r => [...r.matchAll(/<td>(.*?)<\/td>/g)].map(x => x[1]);
+  const [e1] = tablesOf(ctx, ctx.V.v1, ctx.buildGeo('v1'));
+  const iRow = e1.rows.map(cells).find(c => c[0] === '<b>RootItem</b>');
+  assert.ok(iRow[2].includes('RootSender → LocalBeta'), iRow[2]);
+  assert.ok(iRow[2].includes('RootSender → LocalAlpha'), iRow[2]);
+  assert.ok(!iRow[2].includes('vnB') && !iRow[2].includes('vnA'), iRow[2]);
+  const [e2, l2] = tablesOf(ctx, ctx.V.v2, ctx.buildGeo('v2'));
+  const vnRow = e2.rows.map(cells).find(c => c[0] === '<b>LocalPayload</b>');
+  assert.equal(vnRow[2], '<p>LocalAlpha → LocalBeta</p>');
+  const fLocalRow = l2.rows.map(cells).find(c => c[0].includes('LocalAlpha → LocalBeta'));
+  assert.equal(fLocalRow[1], 'sync: LocalPayload');
+
+  // Canvas isolation: v1 layout must NOT bleed v2.nodes onto v1, and root node label wins on v1
+  const g1 = layout(m, 'v1');
+  assert.deepEqual(g1.nodes.map(n => n.id), ['r1', 'r2', 'iRoot']);
+  assert.equal(g1.byId.r1.label, 'RootSender');
 });

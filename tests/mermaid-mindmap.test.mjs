@@ -336,3 +336,114 @@ test('(- opens a topic Mermaid draws with no border, as does -) opening a line: 
   const back = read(out);
   assert.deepEqual(back.model.nodes.map(n => [n.id, n.label, n.ext?.mermaid?.shape]), m.nodes.map(n => [n.id, n.label, n.ext?.mermaid?.shape]));
 });
+
+test('audit 82 [22]: unclosed brackets and quotes before a long closer line scan in linear time (timed)', () => {
+  const cases = [
+    (n, w) => `mindmap\n  root\n${'    node[text\n'.repeat(n)}${' '.repeat(w)})`,
+    (n, w) => `mindmap\n  root\n${'    node{{text\n'.repeat(n)}${' '.repeat(w)}}`,
+    (n, w) => `mindmap\n  root\n${'    node["text\n'.repeat(n)}${' '.repeat(w)}"`,
+  ];
+  const measure = (n, w) => {
+    const texts = cases.map(fn => fn(n, w));
+    let best = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const t0 = performance.now();
+      for (const s of texts) {
+        const r = read(s);
+        assert.ok(r.model.nodes.length >= n, 'every unclosed line still read');
+      }
+      best = Math.min(best, performance.now() - t0);
+    }
+    return best;
+  };
+  measure(40, 1000);
+  const quarter = measure(300, 16000), full = measure(1200, 64000);
+  assert.ok(full < 10 * Math.max(quarter, 2), `four times lines and width took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)} ms vs ${full.toFixed(1)} ms)`);
+  // valid multi-line closers still close cleanly
+  const multi = read('mindmap\n  root\n    a["line 1\n    line 2"]\n    b{{hex 1\n    hex 2}}\n');
+  assert.deepEqual(multi.model.nodes.map(n => n.label), ['root', 'line 1\n    line 2', 'hex 1\n    hex 2']);
+  assert.deepEqual(multi.report, [{ line: 5, status: 'approximated', message: 'a hexagon {{ }} is kept, drawn as a rounded box' }]);
+});
+
+test('audit 82 [25]: writeMermaidMindmap warns on empty, whitespace, padded, or non-string view.id and skips omitted view.id', () => {
+  const base = id => ({ schemaVersion: 2, nodes: [{ id: 'root', type: 'mindmap.Topic', label: 'Root' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'mindmap', nodeIds: ['root'] }] });
+  for (const id of ['', '  ', ' pad ', 42]) {
+    const out = write(base(id));
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  const omitted = write(base(undefined));
+  assert.doesNotMatch(omitted, /^%% id:/m);
+  assert.doesNotMatch(omitted, /%% not written:/);
+});
+
+test('audit 83 [24]: writeMermaidMindmap refuses view.id and topic.id holding -> while keeping opensView', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: 'mindmap.Topic', label: 'Root', opensView: 'other->view' },
+      { id: 't->1', type: 'mindmap.Topic', label: 'Bad', parent: 'root' },
+    ],
+    edges: [],
+    views: [{ id: 'v->1', diagram: 'mindmap', nodeIds: ['root', 't->1'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /^\s*t->1\[/m);
+  assert.doesNotMatch(out, /^\s*%% id: t->1/m);
+  assert.match(out, /%% opens: other->view/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: t->1 \(mindmap\.Topic\)/);
+  assert.deepEqual(read(out).report, []);
+});
+
+test('audit 85 [23]: writeMermaidMindmap normalizes CR and escapes %% lines in markdown topics', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: 'mindmap.Topic', label: 'Root' },
+      { id: 'cr_topic', type: 'mindmap.Topic', parent: 'root', label: 'line1\rline2', ext: { mermaid: { markdown: true } } },
+      { id: 'crlf_topic', type: 'mindmap.Topic', parent: 'root', label: 'line1\r\nline2', ext: { mermaid: { markdown: true } } },
+      { id: 'pct_topic', type: 'mindmap.Topic', parent: 'root', label: 'first\n%% secret line\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'indent_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n  \t%% indented\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'blank_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n\n%% after blank\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'end_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n%%', ext: { mermaid: { markdown: true } } },
+      { id: 'consec_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n%%\n%%\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'cr_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\r%% after cr\rlast', ext: { mermaid: { markdown: true } } },
+      { id: 'lit_ent', type: 'mindmap.Topic', parent: 'root', label: 'first\n#37;% literal', ext: { mermaid: { markdown: true } } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'cr_topic', 'crlf_topic', 'pct_topic', 'indent_pct', 'blank_pct', 'end_pct', 'consec_pct', 'cr_pct', 'lit_ent'] }],
+  };
+  const out = write(m);
+  assert.equal(/\r/.test(out), false, 'writeMermaidMindmap must emit no raw CR');
+  assert.match(out, /%% not written: cr_topic: a carriage return in its label, written as a line break/);
+  assert.match(out, /%% not written: crlf_topic: a carriage return in its label, written as a line break/);
+  assert.match(out, /%% not written: cr_pct: a carriage return in its label, written as a line break/);
+  assert.doesNotMatch(out, /%% not written: pct_topic/);
+
+  const back = read(out);
+  assert.deepEqual(back.report, [{ line: 4, status: 'approximated', message: 'a Markdown string is kept, drawn as plain text' }], out);
+  const byId = Object.fromEntries(back.model.nodes.map(n => [n.id, n.label]));
+  assert.equal(byId.cr_topic, 'line1\nline2');
+  assert.equal(byId.crlf_topic, 'line1\nline2');
+  assert.equal(byId.pct_topic, 'first\n%% secret line\nlast');
+  assert.equal(byId.indent_pct, 'first\n  \t%% indented\nlast');
+  assert.equal(byId.blank_pct, 'first\n\n%% after blank\nlast');
+  assert.equal(byId.end_pct, 'first\n%%');
+  assert.equal(byId.consec_pct, 'first\n%%\n%%\nlast');
+  assert.equal(byId.cr_pct, 'first\n%% after cr\nlast');
+  assert.equal(byId.lit_ent, 'first\n#37;% literal');
+});
+
+test('audit 85 [25]: readMermaidMindmap handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Mind CR\n---\nmindmap\n  root\n    child\n    multi["line 1\n    line 2"]\n    md["`a\n    b`"]';
+  const cr = lf.replaceAll('\n', '\r');
+  const mixed = '---\r\ntitle: Mind CR\r---\rmindmap\r\n  root\r    child\n    multi["line 1\r    line 2"]\r\n    md["`a\r    b`"]\r';
+  const base = read(lf);
+  for (const input of [cr, mixed]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

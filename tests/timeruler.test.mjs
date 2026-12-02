@@ -250,3 +250,33 @@ test('the stress fixture\'s size: 400 changes, 100 messages, 40 constraints laid
   assert.ok(best < 1000, `${best} ms`);
   console.log(`# P1 target 100 ms: the time ruler on 12 lifelines, 400 changes, 100 messages, 40 constraints ${best} ms`);
 });
+
+test('audit 85 [8]: layoutTimeRuler handles 130,000 changes, 65,000 constraints, 130,000 value lanes, and 130,000-line unit without RangeError stack overflow', () => {
+  const manyChanges = {
+    lanes: [lane('a', 'states', ['S0', 'S1'], Array.from({ length: 130000 }, (_, i) => [`c${i}`, i, i % 2 ? 'S1' : 'S0']))],
+  };
+  const oc = layoutTimeRuler(manyChanges);
+  assert.equal(oc.changes.length, 130000);
+  assert.equal(oc.lanes.length, 1);
+
+  const manyConsLanes = Array.from({ length: 650 }, (_, j) =>
+    lane(`l${j}`, 'states', ['S0'], Array.from({ length: 100 }, (_, i) => [`l${j}c${i}`, i * 10, 'S0']))
+  );
+  const manyCons = Array.from({ length: 65000 }, (_, k) => {
+    const j = Math.floor(k / 100), i = k % 100;
+    return tim(`t${k}`, `l${j}c${i}`, 't');
+  });
+  const ok = layoutTimeRuler({ lanes: manyConsLanes, constraints: manyCons });
+  assert.equal(ok.marks.length, 65000);
+
+  const manyLanes = {
+    lanes: Array.from({ length: 130000 }, (_, j) => lane(`v${j}`, 'values', [], [[`vc${j}`, 0, 'ok']])),
+  };
+  assert.equal(layoutTimeRuler(manyLanes).lanes.length, 130000);
+
+  const longUnit = {
+    unit: 'ms\n'.repeat(130000),
+    lanes: [lane('a', 'states', ['S0'], [['c0', 0, 'S0']])],
+  };
+  assert.equal(layoutTimeRuler(longUnit).lanes.length, 1);
+});

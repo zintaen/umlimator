@@ -11,8 +11,8 @@ import { brLines, goneIn, liveOf } from '../typed/draw.js'; // SHAPE.classifier,
 
 const OWN_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), OWN_ARR = x => (Array.isArray(x) ? x : []);
 const OWN_BOXES = ['uml.Package', 'uml.Profile']; // the node types that may be a box (§4.1, 1); a profile is a package (notes/stage-6.md §4.1)
-// the types of rows 1 to 3 whose owner is a package (rule owner-kinds); comments are not checked
-const OWNED = ['uml.Class', 'uml.Interface', 'uml.Enumeration', 'uml.DataType', 'uml.PrimitiveType', 'uml.Package', 'uml.InstanceSpecification'];
+// the types of rows 1 to 3 and 7 (a profile is a package) whose owner is a package (rule owner-kinds); comments are not checked
+const OWNED = ['uml.Class', 'uml.Interface', 'uml.Enumeration', 'uml.DataType', 'uml.PrimitiveType', 'uml.Package', 'uml.Profile', 'uml.InstanceSpecification'];
 // a box whose title the author broke (a Mermaid <br>): its header room grown by a line for each past the first, as tall as its
 // shape draws them (its titleLh: the package's, the component's, the boundary's), so the lines sit over what it holds; a shape
 // with none draws its title as it did (audit 23)
@@ -84,8 +84,12 @@ function ownIndex(model, members = []) {
 function ownersOn(model, view, look = {}) {
   const { boxTypes = OWN_BOXES, qualify = true, qualifyBy = null, members = [], shape = () => 'package', word = x => (x.type === 'uml.Profile' ? 'Profile' : 'Package'), kind = x => x.type } = look;
   const { at, chain, walk, firstUp, up, mems } = ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
-  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => OWN_ARR(at.get(up.get(m)).members).indexOf(at.get(m)); // members holding something shown
-  const many = m => OWN_ARR(at.get(up.get(m)).members).filter(x => OWN_OBJ(x) && members.includes(x.type)).length > 1; // §6.1, 2: two or more in the model
+  // an owner's members read once: how many are of the member types, and each one's place (audit 81: a filter and an indexOf for
+  // every member cost a state of n regions n * n)
+  const memo = new Map(), memOf = o => { let r = memo.get(o); if (r) return r; const ms = OWN_ARR(at.get(o).members), pos = new Map();
+    ms.forEach((x, i) => { if (!pos.has(x)) pos.set(x, i); }); r = { n: ms.filter(x => OWN_OBJ(x) && members.includes(x.type)).length, at: pos }; memo.set(o, r); return r; };
+  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
+  const many = m => memOf(up.get(m)).n > 1; // §6.1, 2: two or more in the model
   const kept = [...live].filter(many).sort((a, b) => place(a) - place(b)), all = [...ids, ...kept], shown = new Set(all);
   const boxy = p => shown.has(p) && (mems.has(p) || boxTypes.includes(kind(at.get(p)))), gh = typeof look.ghost === 'function' ? id => look.ghost(id, at.get(id)) : null, boxUp = firstUp(boxy);
   const ow = new Map(all.filter(id => !gh || !gh(id)).map(id => [id, boxUp(id) ?? null])), owner = id => ow.get(id) ?? null;
@@ -213,15 +217,29 @@ SHAPE.package = {
 const TABBED = new WeakSet();
 function placeTabs(g) {
   if (TABBED.has(g)) return g; TABBED.add(g);
-  g.nodes.filter(n => n.shape === 'package').forEach(n => {
-    const ends = g.edges.flatMap(e => [[e, 0, e.from], [e, e.pts.length - 1, e.to]]).filter(([e, k, id]) => id === n.id && e.pts[k][1] === n.y), tw = pkTabW(n);
-    if (!ends.length) return;
-    const xs = ends.map(([e, k]) => e.pts[k][0]), over = t => xs.filter(p => p >= t && p <= t + tw).length, near = t => xs.filter(p => p > t - 6 && p < t + tw + 6).length - over(t);
-    const [tx] = [n.x, ...xs.flatMap(p => [p + 7, p - 7 - tw])].filter(t => t >= n.x && t <= n.x + n.w - tw)
-      .sort((a, b) => near(a) - near(b) || over(a) - over(b) || a - b);
-    if (tx !== n.x) n.tabX = tx;
-    ends.forEach(([e, k]) => { const p = e.pts[k][0]; if (p >= tx && p <= tx + tw) e.pts[k] = [p, n.y - PK.tab]; });
-  });
+  const byNode = new Map(), pushEnd = (id, e, k) => { let a = byNode.get(id); if (!a) byNode.set(id, a = []); a.push([e, k]); };
+  for (const e of g.edges) { if (!e.pts || !e.pts.length) continue; pushEnd(e.from, e, 0); pushEnd(e.to, e, e.pts.length - 1); }
+  const count = (arr, v, eq) => { let lo = 0, hi = arr.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (eq ? arr[mid] >= v : arr[mid] > v) hi = mid; else lo = mid + 1; }
+    return lo; };
+  for (const n of g.nodes) {
+    if (n.shape !== 'package') continue;
+    const allEnds = byNode.get(n.id); if (!allEnds) continue;
+    const ends = allEnds.filter(([e, k]) => e.pts[k][1] === n.y), tw = pkTabW(n);
+    if (!ends.length) continue;
+    const xs = ends.map(([e, k]) => e.pts[k][0]), sxs = [...xs].sort((a, b) => a - b);
+    const minX = n.x, maxX = n.x + n.w - tw, cands = new Set();
+    if (minX <= maxX) cands.add(minX);
+    for (const p of xs) for (const t of [p + 7, p - 7 - tw]) if (t >= minX && t <= maxX) cands.add(t);
+    let tx, bestNear = Infinity, bestOver = Infinity;
+    for (const t of cands) {
+      const ov = count(sxs, t + tw, false) - count(sxs, t, true);
+      const nr = count(sxs, t + tw + 6, true) - count(sxs, t - 6, false) - ov;
+      if (nr < bestNear || (nr === bestNear && (ov < bestOver || (ov === bestOver && t < tx)))) { tx = t; bestNear = nr; bestOver = ov; }
+    }
+    if (tx !== undefined && tx !== n.x) n.tabX = tx;
+    for (const [e, k] of ends) { const p = e.pts[k][0]; if (p >= tx && p <= tx + tw) e.pts[k] = [p, n.y - PK.tab]; }
+  }
   return g;
 }
 

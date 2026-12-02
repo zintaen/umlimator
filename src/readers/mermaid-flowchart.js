@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid flowchart: a reader and a writer (notes/milestone-2.md §8, §8.2, M2.9; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's flowchart page (docs/syntax/flowchart.md) and its shapes' names and aliases
    (rendering-elements/shapes.ts), both read on Mermaid's repository 14 Nov 2026, and ported from the map
@@ -123,16 +123,18 @@ function mfLink(s, i) {
 function mfFields(s, i) {
   const out = new Map();
   // full: val holds a character that is not blank, kept as it grows: a val.trim() at each quote cost val's length (audit 65)
-  let k = i + 2, key = '', val = '', inKey = true, q = null, quoted = false, full = false;
-  const put = () => { if (key.trim()) out.set(key.trim(), quoted ? val : val.trim()); key = ''; val = ''; inKey = true; quoted = false; full = false; };
+  let k = i + 2, key = '', val = '', inKey = true, q = null, quoted = false, full = false, closed = false, wsFrom = -1;
+  const put = () => { if (key.trim()) out.set(key.trim(), quoted ? val : val.trim()); key = ''; val = ''; inKey = true; quoted = false; full = false; closed = false; wsFrom = -1; };
   const add = c => { val += c; if (!full && /\S/.test(c)) full = true; };
   for (; k < s.length; k++) {
     const c = s[k];
-    if (q) { if (c === '\\' && k + 1 < s.length) add(s[++k]); else if (c === q) q = null; else add(c); continue; }
+    if (q) { if (c === '\\' && k + 1 < s.length) add(s[++k]); else if (c === q) { q = null; closed = true; wsFrom = -1; } else add(c); continue; }
     if (c === '}') { put(); return { fields: out, end: k + 1 }; }
     if (inKey) { if (c === ':') inKey = false; else if (c === ',') put(); else key += c; continue; }
     if (c === ',') put();
-    else if ((c === '"' || c === "'") && !full) { q = c; quoted = true; val = ''; } else add(c);
+    else if ((c === '"' || c === "'") && !full) { q = c; quoted = true; closed = false; wsFrom = -1; val = ''; }
+    else if (closed && /\s/.test(c)) { if (wsFrom < 0) wsFrom = k; }
+    else { if (wsFrom >= 0) { val += s.slice(wsFrom, k); wsFrom = -1; } closed = false; add(c); }
   }
   return null;
 }
@@ -220,7 +222,7 @@ function readMermaidFlowchart(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MF_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MF_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.replace(/^﻿/, '').split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -409,7 +411,7 @@ function writeMermaidFlowchart(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), has = x => x != null && x !== '', str = x => typeof x === 'string';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'flowchart');
@@ -420,14 +422,14 @@ function writeMermaidFlowchart(model, viewId) {
   // entity, which the reader's trim keeps; # first, so no other text reads as a code
   const ent = c => `#${c.codePointAt(0)};`;
   const enc = s => `"${String(s).replace(/[#"|;<>\\`\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent)}"`; // \r too, so it reads back
-  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id); // a hint keeps it
+  const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
-  if (has(view.id) && view.id !== MF_VIEW) { if (/[\r\n]/.test(view.id)) lose(view.id, "the view's id, which has a line break"); else out.push(`%% id: ${view.id}`); }
+  if (view.id != null && view.id !== MF_VIEW) { if (!okId(view.id)) lose(view.id, "the view's id, which a hint cannot carry"); else out.push(`%% id: ${view.id}`); }
   out.push(`flowchart ${view.direction == null || view.direction === 'down' ? 'TD' : 'LR'}`); // the layout's rule: else drawn right
 
   const byId = new Map();
@@ -461,14 +463,24 @@ function writeMermaidFlowchart(model, viewId) {
     for (const k of Object.keys(n)) if (!['id', 'type', 'label'].includes(k)) lose(n.id, k === 'props' || k === 'ext' ? `its ${k}` : `property ${k}`);
   }
   // the flows, each with its id when the reader would derive another (it derives them in this order, after the nodes)
-  const isNode = new Set(nodes.map(n => n.id)), used = new Set(isNode), next = new Map(), seen = new Set();
+  const isNode = new Set(nodes.map(n => n.id)), used = new Set(isNode), next = new Map();
   // the flows the view draws: its own list (ids, or flows written inline), else every flow (as fcIndex chooses them)
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x);
-  const flows = Array.isArray(view.edges) ? view.edges.map(x => (typeof x === 'string' ? byEdge.get(x) : x)) : arr(m.edges);
+  for (const x of arr(m.edges)) if (isObj(x) && str(x.id) && !byEdge.has(x.id)) byEdge.set(x.id, x);
+  const listed = Array.isArray(view.edges);
+  const flows = listed ? view.edges.map(x => (typeof x === 'string' ? byEdge.get(x) : x)) : arr(m.edges);
+  const seenObjs = new Set(), seenIds = new Set();
   for (const e of flows) {
-    if (!isObj(e) || seen.has(e.id) || !(shown.has(e.from) || shown.has(e.to))) continue;
-    seen.add(e.id);
+    if (!isObj(e)) continue;
+    if (listed) {
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+    }
+    if (!(shown.has(e.from) || shown.has(e.to))) { if (!listed && str(e.id)) seenIds.add(e.id); continue; }
+    if (!listed && str(e.id)) {
+      if (seenIds.has(e.id)) { skip(e); continue; }
+      seenIds.add(e.id);
+    }
     if (e.type !== 'flow.Flow' || !isNode.has(e.from) || !isNode.has(e.to) || !okId(e.id) || used.has(e.id)) { skip(e); continue; }
     const d = mfFree(used, next, mfId(`${e.from}-${e.to}`));
     used.add(e.id);

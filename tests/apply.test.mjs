@@ -558,3 +558,175 @@ test('audit 37: validate() says a story step names a model line the view\'s edge
   const own = structuredClone(m); own.views[0].edges.push('ab', 'ring'); own.views[1].nodeIds.push('c');
   assert.deepEqual(errors(own), []);
 });
+
+test('hide clears positional edge refs on omitted view.edges, and validate() flags dangling positional step refs', async () => {
+  const { validate: validateAll, apply: applyAll } = await import('../lib/umlimator-all.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { from: 'a', to: 'b', label: 'call' },
+      { from: 'b', to: 'c', label: 'keep' },
+    ],
+    views: [
+      { id: 'v', nodeIds: ['a', 'b', 'c'], present: { 'a->b#0': { color: 'green' }, 'b->c#0': { color: 'amber' } } },
+      { id: 'w', nodeIds: ['a', 'b', 'c'], present: { 'a->b#0': { color: 'slate' } } },
+    ],
+    stories: [{
+      id: 's',
+      title: 'S',
+      steps: [
+        { view: 'v', title: '1', select: 'a->b#0', highlight: ['a->b#0', 'b->c#0'] },
+        { view: 'v', title: '2', select: { type: 'edge', ids: ['a->b#0'], view: 'v' }, highlight: [{ type: 'edge', ids: ['a->b#0'], view: 'v' }] },
+        { view: 'w', title: '3', select: 'a->b#0', highlight: ['a->b#0'] },
+      ],
+    }],
+  };
+  assert.deepEqual(errors(m), []);
+  const h = run(m, [{ op: 'hide', id: 'a', view: 'v' }]);
+  assert.deepEqual(h.edges, m.edges);
+  assert.deepEqual(h.views[0].present, { 'b->c#0': { color: 'amber' } });
+  assert.deepEqual(h.views[1].present, { 'a->b#0': { color: 'slate' } });
+  assert.deepEqual(h.stories[0].steps, [
+    { view: 'v', title: '1', highlight: ['b->c#0'] },
+    { view: 'v', title: '2', highlight: [] },
+    { view: 'w', title: '3', select: 'a->b#0', highlight: ['a->b#0'] },
+  ]);
+  assert.deepEqual(validate(h), []);
+
+  // pre-hide model with "a" missing from view "v": validate() rejects dangling positional refs
+  const left = structuredClone(m); left.views[0].nodeIds = ['b', 'c'];
+  assert.deepEqual(errors(left).map(p => `${p.path} ${p.message}`), [
+    'stories[0].steps[0].select "a->b#0" is no line of view "v": its end "a" is not one of the view\'s cards',
+    'stories[0].steps[0].highlight[0] "a->b#0" is no line of view "v": its end "a" is not one of the view\'s cards',
+    'stories[0].steps[1].select "a->b#0" is no line of view "v": its end "a" is not one of the view\'s cards',
+    'stories[0].steps[1].highlight[0] "a->b#0" is no line of view "v": its end "a" is not one of the view\'s cards',
+  ]);
+
+  // cascading line-to-line edge (typed comment link to an id-ed association, unnamed positional link)
+  const tc = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }, { id: 'b', type: 'uml.Class', label: 'B' }, { id: 'n', type: 'uml.Comment', label: 'Note' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'a', to: 'b' }, { type: 'uml.CommentLink', from: 'n', to: 'e1' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a', 'b', 'n'], present: { 'n->e1#0': { rows: 1 } } }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v', select: 'n->e1#0', highlight: ['n->e1#0'] }] }],
+  };
+  const th = applyAll(tc, { op: 'hide', id: 'a', view: 'v' });
+  assert.deepEqual(th.views[0].present, {});
+  assert.deepEqual(th.stories[0].steps, [{ view: 'v', highlight: [] }]);
+  const tLeft = structuredClone(tc); tLeft.views[0].nodeIds = ['b', 'n'];
+  assert.deepEqual(errors(tLeft).filter(p => p.path.startsWith('stories')).map(p => `${p.path} ${p.message}`), [
+    'stories[0].steps[0].select "n->e1#0" is no line of view "v": its end "e1" is no line of the view',
+    'stories[0].steps[0].highlight[0] "n->e1#0" is no line of view "v": its end "e1" is no line of the view',
+  ]);
+  assert.deepEqual(validateAll(tLeft).filter(p => p.path.startsWith('stories')).map(p => `${p.level} ${p.path}`), [
+    'error stories[0].steps[0].select',
+    'error stories[0].steps[0].highlight[0]',
+  ]);
+
+  // nonexistent positional name still warns; inline un-ided edge whose endpoint card is not in view errors
+  const wModel = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [],
+    views: [{ id: 'v', nodeIds: ['b', 'c'], edges: [{ from: 'a', to: 'b' }] }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v', select: 'b->c#0', highlight: ['a->b#0'] }] }],
+  };
+  assert.deepEqual(validate(wModel).filter(p => p.path.startsWith('stories')).map(p => `${p.level} ${p.path}`), [
+    'warning stories[0].steps[0].select',
+    'error stories[0].steps[0].highlight[0]',
+  ]);
+
+  // typed view omitting edges with an un-ided untyped edge it does not draw: validate() errors rather than returning []
+  const tv = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }, { id: 'b', type: 'uml.Class', label: 'B' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a', 'b'] }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v', select: 'a->b#0' }] }],
+  };
+  assert.ok(validateAll(tv).some(p => p.level === 'error' && p.path === 'stories[0].steps[0].select' && /does not draw it/.test(p.message)));
+
+  // hostile: node sharing a positional-looking id stays in nodeIds/layout/tour/camera, and a self-cycle on a->b#0 terminates
+  const hostile = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'a->b#0', label: 'Node' }],
+    edges: [null, { from: {}, to: 'a' }, { from: 'a', to: 'b' }, { from: 'a->b#0', to: 'a->b#0' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b', 'a->b#0'], layout: { 'a->b#0': [0, 0] }, tour: ['a->b#0'], present: { 'a->b#0': { color: 'green' } } }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v', select: 'a->b#0', tour: ['a->b#0'], camera: { card: 'a->b#0' } }] }],
+  };
+  const hr = run(hostile, [{ op: 'hide', id: 'a', view: 'v' }]);
+  assert.deepEqual(hr.views[0].nodeIds, ['b', 'a->b#0']);
+  assert.deepEqual(hr.views[0].layout, { 'a->b#0': [0, 0] });
+  assert.deepEqual(hr.views[0].present, {});
+  assert.deepEqual(hr.stories[0].steps[0], { view: 'v', tour: ['a->b#0'], camera: { card: 'a->b#0' } });
+});
+
+test('references(), delete and hide walk stories[].chapters[].steps[] including Ref objects and positional edge names', async () => {
+  const { apply: applyAll, validate: validateAll, references: refsAll } = await import('../lib/umlimator-all.js');
+  const mkMap = () => ({
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', label: 'first' },
+      { from: 'a', to: 'b', label: 'second' },
+      { from: 'a', to: 'b', label: 'third' },
+      { from: 'b', to: 'c', label: 'link' },
+    ],
+    views: [{ id: 'v1', title: 'V1', nodeIds: ['a', 'b', 'c'] }],
+    stories: [{
+      id: 's1',
+      title: 'Main',
+      steps: [{ view: 'v1', select: 'a->b#1', tour: ['a', 'c'], camera: { card: 'c' } }],
+      chapters: [{
+        id: 'ch1',
+        title: 'Branch',
+        at: 0,
+        steps: [
+          { view: 'v1', select: 'a->b#1', highlight: ['b->c#0', { type: 'edge', ids: ['a->b#1', 'b->c#0'] }], tour: ['a', 'c'], camera: { card: 'c' } },
+          { view: 'v1', select: 'c', highlight: [{ type: 'node', id: 'c' }, { type: 'edge', ids: ['a->b#1'] }, 'b'] },
+        ],
+      }],
+    }],
+  });
+
+  for (const [ap, val, rf] of [[apply, validate, references], [applyAll, validateAll, refsAll]]) {
+    const m = mkMap();
+    assert.deepEqual(val(m), []);
+    const cPaths = rf(m, 'c').map(r => r.path.join('.'));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.0.tour.1'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.0.camera'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.1.select'), cPaths.join(', '));
+    assert.ok(cPaths.includes('stories.0.chapters.0.steps.1.highlight.0'), cPaths.join(', '));
+
+    const delC = ap(m, { op: 'delete', id: 'c' });
+    assert.deepEqual(val(delC), []);
+    assert.deepEqual(delC.stories[0].chapters[0].steps[0], { view: 'v1', select: 'a->b#1', highlight: [], tour: ['a'] });
+    assert.deepEqual(delC.stories[0].chapters[0].steps[1], { view: 'v1', highlight: [{ type: 'edge', ids: ['a->b#1'] }, 'b'] });
+
+    const hideC = ap(m, { op: 'hide', id: 'c', view: 'v1' });
+    assert.deepEqual(val(hideC), []);
+    assert.deepEqual(hideC.stories[0].chapters[0].steps[0], { view: 'v1', select: 'a->b#1', highlight: [], tour: ['a'] });
+    assert.deepEqual(hideC.stories[0].chapters[0].steps[1], { view: 'v1', highlight: [{ type: 'edge', ids: ['a->b#1'] }, 'b'] });
+
+    const delE1 = ap(m, { op: 'delete', id: 'e1' });
+    assert.deepEqual(val(delE1), []);
+    assert.equal(delE1.stories[0].steps[0].select, 'a->b#0');
+    assert.equal(delE1.stories[0].chapters[0].steps[0].select, 'a->b#0');
+    assert.deepEqual(delE1.stories[0].chapters[0].steps[0].highlight[1].ids, ['a->b#0', 'b->c#0']);
+    assert.deepEqual(delE1.stories[0].chapters[0].steps[1].highlight[1].ids, ['a->b#0']);
+  }
+
+  const typed = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }, { id: 'b', type: 'uml.Class', label: 'B' }, { id: 'c', type: 'uml.Class', label: 'C' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'a', to: 'b' }, { id: 'e2', type: 'uml.Association', from: 'b', to: 'c' }],
+    views: [{ id: 'v1', diagram: 'uml.class', title: 'V1', nodeIds: ['a', 'b', 'c'] }],
+    stories: [{
+      id: 's1',
+      steps: [{ view: 'v1', select: 'a', tour: ['a', 'b'] }],
+      chapters: [{ id: 'ch1', at: 0, steps: [{ view: 'v1', select: 'c', highlight: [{ type: 'edge', ids: ['e1', 'e2'] }, { type: 'node', id: 'a' }], camera: { card: 'c' } }] }],
+    }],
+  };
+  assert.deepEqual(validateAll(typed), []);
+  const th = applyAll(typed, { op: 'hide', id: 'c', view: 'v1' });
+  assert.deepEqual(validateAll(th), []);
+  assert.deepEqual(th.stories[0].chapters[0].steps[0], { view: 'v1', highlight: [{ type: 'node', id: 'a' }] });
+});

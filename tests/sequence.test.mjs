@@ -12,6 +12,7 @@ import { layout } from '../src/map/api.js';
 import { validate } from '../src/map/validate.js';
 import { describe as describeView } from '../src/map/insight.js';
 import { mapContext } from '../src/map/context.js';
+import { tablesOf } from '../src/page/print.js';
 import { tagSize, guardSize } from '../src/uml/frame.js';
 import { SEQ_TYPE, SQ_RULES, sqProblems, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove } from '../src/uml/sequence.js';
 import { check } from '../docs/diagrams/examples/check.mjs';
@@ -758,4 +759,258 @@ test('hiding a lifeline takes a reply the view holds with its call, as a delete 
   assert.deepEqual(h.views[0].edges.map(e => e.id), ['m3']);
   assert.deepEqual(h.views[0].edges, apply(m, [{ op: 'delete', id: 'b' }]).views[0].edges);
   assert.deepEqual(validate(h).filter(p => p.level === 'error'), []);
+});
+
+test('audit 82 [10]: sequence validate(), layout(), and describe() handle deeply nested fragments, multi-operand par, and removed messages cleanly', () => {
+  // 400 nested opt fragments + 1 async message in the deepest operand
+  const D = 400;
+  const nestedFrags = Array.from({ length: D }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+  const nestedM = seq([M('m0', 'A', 'B', 'async', { parent: `o${D - 1}` })], nestedFrags);
+  assert.deepEqual(validate(nestedM), []);
+  const ng = layout(nestedM, 'v');
+  assert.equal(ng.ta.frames.length, D);
+  assert.match(describeView(nestedM, 'v'), /1\. A sends to B: m0\./);
+
+  // 200-operand par fragment with removed and live messages
+  const ops = Array.from({ length: 200 }, (_, i) => `p${i}`);
+  const parEdges = ops.map((op, i) => ({ ...M(`e${i}`, 'A', 'B', 'async', { parent: op }), ...(i === 0 ? { change: 'removed' } : {}) }));
+  const parM = seq(parEdges, [FR('par1', 'par', null, ...ops)]);
+  assert.deepEqual(validate(parM), []);
+  const pg = layout(parM, 'v');
+  assert.equal(pg.byId.p0.aria, 'Operand p0 of par, 0 occurrences');
+  assert.equal(pg.byId.p1.aria, 'Operand p1 of par, 1 occurrence');
+});
+
+test('audit 82 [9]: sequence layout() grows <= 9x (<= 16x) for 4x plain call message count (timed)', () => {
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', 'call')),
+    }],
+  });
+  const [bq, bf, ratio, , g] = interleavedBest(() => mk(2500), () => mk(10000), m => layout(m, 'v'));
+  assert.deepEqual([g.edges.length, g.ta.bars.length, g.problems], [10000, 10000, []]);
+  assert.ok(bf < 60 || (ratio <= 9 && ratio <= 16), `sequence calls layout: 2500=${bq.toFixed(1)}ms 10000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+});
+
+test('audit 82 [10]: sequence validate() and layout() grow <= 9x (<= 16x) for 4x combined fragment count (timed)', () => {
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mk = (n, sort = 'async') => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: Array.from({ length: n }, (_, i) => M(`m${i}`, 'a', 'b', sort, { parent: `o${i}` })),
+      fragments: Array.from({ length: n }, (_, i) => FR(`f${i}`, 'opt', null, `o${i}`)),
+    }],
+  });
+  for (const sort of ['async', 'call']) {
+    const [vq, vf, vRatio, , vOut] = interleavedBest(() => mk(2500, sort), () => mk(10000, sort), m => validate(m));
+    assert.deepEqual(vOut, []);
+    assert.ok(vf < 60 || (vRatio <= 9 && vRatio <= 16), `validate (${sort}): 2500=${vq.toFixed(1)}ms 10000=${vf.toFixed(1)}ms (${vRatio.toFixed(2)}x)`);
+
+    const [lq, lf, lRatio, , g] = interleavedBest(() => mk(2500, sort), () => mk(10000, sort), m => layout(m, 'v'));
+    assert.deepEqual([g.edges.length, g.ta.frames.length, g.problems], [10000, 10000, []]);
+    assert.ok(lf < 60 || (lRatio <= 9 && lRatio <= 16), `layout (${sort}): 2500=${lq.toFixed(1)}ms 10000=${lf.toFixed(1)}ms (${lRatio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 83 [10]: deeply nested fragments (1000 deep) validate, describe, and lay out cleanly', () => {
+  const N = 1000;
+  const nodes = Array.from({ length: 10 }, (_, i) => ({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i }));
+  const fragments = Array.from({ length: N }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+  const edges = Array.from({ length: N }, (_, i) => M(`m${i}`, `l${i % 9}`, `l${(i + 1) % 10}`, 'call', { parent: `o${i}` }));
+  const m = { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: nodes.map(x => x.id), fragments, edges }] };
+  assert.deepEqual(validate(m), []);
+  const g = layout(m, 'v');
+  assert.deepEqual([g.ta.frames.length, g.edges.length, g.problems.length], [N, N, 0]);
+  const lines = describeView(m, 'v').split('\n');
+  assert.equal(lines.length, 2 + 2 * N);
+  assert.ok(lines.at(-1).startsWith('  '.repeat(N) + `${N}. `), 'deepest message indented to depth N');
+
+  // invalid edge cases on nested fragments: split, wrong operand order, empty nested, and lasso cycle
+  const bad = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o1' }), M('e2', 'A', 'B', 'async'), M('e3', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('f0', 'alt', null, 'o0', 'o0b'), FR('f1', 'opt', 'o0b', 'o1'), FR('f2', 'opt', 'o0b', 'o2')]
+  );
+  assert.deepEqual(rules(bad, 'error'), [['contiguous', ['f0', 'e1', 'e3']]]);
+  assert.deepEqual(rules(bad, 'warning').map(r => r[0]), ['empty']);
+
+  const back = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o1' }), M('e2', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('f0', 'alt', null, 'o0', 'o0b'), FR('f1', 'opt', 'o0b', 'o1')]
+  );
+  assert.deepEqual(rules(back, 'error'), [['contiguous', ['f0', 'e1', 'e2']]]);
+
+  const lasso = seq(
+    [M('e1', 'A', 'B', 'async', { parent: 'o0' })],
+    [FR('g0', 'opt', 'o1', 'o0'), FR('g1', 'opt', 'o2', 'o1'), FR('g2', 'opt', 'o1', 'o2')]
+  );
+  assert.deepEqual(rules(lasso, 'error'), [['parent-operand', ['g1', 'o2']], ['parent-operand', ['g2', 'o1']]]);
+});
+
+test('audit 83 [10]: sequence validate(), describe(), and layout() scale <= 9x for 4x nested fragment depth (250 -> 1000) (timed)', () => {
+  const makeNested = n => {
+    const nodes = Array.from({ length: 10 }, (_, i) => ({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i }));
+    const fragments = Array.from({ length: n }, (_, i) => FR(`f${i}`, 'opt', i ? `o${i - 1}` : null, `o${i}`));
+    const edges = Array.from({ length: n }, (_, i) => M(`m${i}`, `l${i % 9}`, `l${(i + 1) % 10}`, 'call', { parent: `o${i}` }));
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: nodes.map(x => x.id), fragments, edges }] };
+  };
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < 3; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5), outF];
+  };
+  const [vq, vf, vRatio, vOut] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => validate(m));
+  assert.deepEqual(vOut, []);
+  assert.ok(vRatio <= 9, `nested validate: 250=${vq.toFixed(2)}ms 1000=${vf.toFixed(2)}ms (${vRatio.toFixed(2)}x)`);
+
+  const [dq, df, dRatio, dOut] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => describeView(m, 'v'));
+  assert.equal(dOut.split('\n').length, 2002);
+  assert.ok(dRatio <= 9, `nested describe: 250=${dq.toFixed(2)}ms 1000=${df.toFixed(2)}ms (${dRatio.toFixed(2)}x)`);
+
+  const [lq, lf, lRatio, g] = interleavedBest(() => makeNested(250), () => makeNested(1000), m => layout(m, 'v'));
+  assert.deepEqual([g.edges.length, g.ta.frames.length, g.problems], [1000, 1000, []]);
+  assert.ok(lRatio <= 9, `nested layout: 250=${lq.toFixed(2)}ms 1000=${lf.toFixed(2)}ms (${lRatio.toFixed(2)}x)`);
+});
+
+test('tablesOf() scales near-linearly on uml.sequence with many messages (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'l1', type: 'uml.Lifeline', label: 'Caller' }, { id: 'l2', type: 'uml.Lifeline', label: 'Callee' }], edges = [];
+    for (let i = 0; i < n; i++) edges.push({ id: `m${i}`, type: 'uml.Message', from: 'l1', to: 'l2', label: `call${i}()`, props: i === 0 ? { stereotypes: ['sync'] } : undefined });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['l1', 'l2'], edges: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(1000), f = prep(4000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[1].rows.length, 4000);
+  assert.match(out[1].rows[0], /«sync» call0\(\)/);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+test('audit 85 [12]: sqMoveTo reorders operands when view.edges holds string edge IDs or mixed entries', () => {
+  const sqM = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'one', parent: 'o1', props: { sort: 'async' } },
+      { id: 'm2', type: 'uml.Message', from: 'a', to: 'b', label: 'two', parent: 'o2', props: { sort: 'async' } },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: ['m1', 'm2'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [
+        { id: 'o1', type: 'uml.InteractionOperand', label: 'x' },
+        { id: 'o2', type: 'uml.InteractionOperand', label: 'else' },
+      ] }],
+    }],
+  };
+  assert.deepEqual(validate(sqM), []);
+  const down = sqMoveTo(sqM, 'v', 'o1', { by: [0, 1] });
+  assert.ok(Array.isArray(down), JSON.stringify(down));
+  assert.deepEqual(down, [{ op: 'move', id: 'o1', index: 1 }, { op: 'move', id: 'm1', view: 'v', index: 1 }]);
+  const after = apply(sqM, down);
+  assert.deepEqual(after.views[0].fragments[0].members.map(o => o.id), ['o2', 'o1']);
+  assert.deepEqual(after.views[0].edges, ['m2', 'm1']);
+  assert.deepEqual(validate(after), []);
+
+  const up = sqMoveTo(after, 'v', 'o1', { by: [0, -1] });
+  assert.deepEqual(apply(after, up).views[0].edges, ['m1', 'm2']);
+  const byIndex = sqMoveTo(sqM, 'v', 'o1', { index: 1 });
+  assert.deepEqual(apply(sqM, byIndex).views[0].edges, ['m2', 'm1']);
+
+  const mixed = structuredClone(sqM);
+  mixed.edges.push({ id: 'm1b', type: 'uml.Message', from: 'b', to: 'a', label: 'ack', parent: 'o1', props: { sort: 'async' } });
+  mixed.views[0].edges = ['m1', 'm1b', { id: 'm2', type: 'uml.Message', from: 'a', to: 'b', label: 'two', parent: 'o2', props: { sort: 'async' } }];
+  mixed.edges = mixed.edges.filter(e => e.id !== 'm2');
+  const mvMixed = sqMoveTo(mixed, 'v', 'o1', { by: [0, 1] });
+  assert.ok(Array.isArray(mvMixed), JSON.stringify(mvMixed));
+  const afterMixed = apply(mixed, mvMixed);
+  assert.deepEqual(ids(afterMixed.views[0].edges), ['m2', 'm1', 'm1b']);
+  assert.deepEqual(validate(afterMixed), []);
+});
+
+test('audit 85 [13]: sqProblems empty warning reports real fragment.members index past non-object entries', () => {
+  for (const [badEntry, fragPad] of [[null, false], [[], false], ['str', true]]) {
+    const members = [badEntry, { id: 'o1', type: 'uml.InteractionOperand', label: 'a' }, { id: 'o2', type: 'uml.InteractionOperand', label: 'b' }];
+    const frag = { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members };
+    const m = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [],
+      views: [{
+        id: 'v',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', 'b'],
+        edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', parent: 'o1', props: { sort: 'async' } }],
+        fragments: fragPad ? [null, frag] : [frag],
+      }],
+    };
+    const fi = fragPad ? 1 : 0;
+    const empty = validate(m).filter(p => p.rule === 'empty');
+    assert.equal(empty.length, 1);
+    assert.equal(empty[0].path, `views[0].fragments[${fi}].members[2]`);
+    assert.deepEqual(empty[0].ids, ['o2', 'f1']);
+  }
+  const mid = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['a', 'b'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', parent: 'o1', props: { sort: 'async' } }],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [
+        { id: 'o1', type: 'uml.InteractionOperand', label: 'a' },
+        null,
+        { id: 'o2', type: 'uml.InteractionOperand', label: 'b' },
+      ] }],
+    }],
+  };
+  assert.equal(validate(mid).find(p => p.rule === 'empty').path, 'views[0].fragments[0].members[2]');
 });

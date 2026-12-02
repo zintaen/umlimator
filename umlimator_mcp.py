@@ -34,7 +34,7 @@ PAGE = (" It answers once a page has shown it, or says why none did (a hidden ta
         " with no page open, it gives the URL to open, and a page that opens later shows it.")
 TOOLS = [
     tool("list_views", "The model's views (id, title, parent view, number of cards) and stories (id, title, number of steps)."),
-    tool("describe_view", "A view in plain sentences: its cards and their kinds, its boxes, what each card's lines do; then each card's id.",
+    tool("describe_view", "A view in plain sentences: its cards and their kinds, its boxes, what each card's lines do; then each card's id (and drawn part, port, parameter or element ids).",
          {"view": VIEW}, "view"),
     tool("paths", "Every card and line on a path from one card to another on a view, following lines forward, as Refs that highlight "
          "takes ([] when no path joins them).", {"view": VIEW, "from": CARD, "to": CARD}, "view", "from", "to"),
@@ -67,10 +67,10 @@ TOOLS = [
     tool("highlight", "Lights cards and lines on the map's page and dims the rest. view: the view to show first." + PAGE,
          {"refs": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
                    "description": "card or line ids, or the Refs paths and reach give"}, "view": VIEW}, "refs"),
-    tool("tour", "A dot rides the lines through these cards in turn, on the map's page: each card must share a line with the next "
-         "on the view, and each must be drawn as a card there, not as a box that holds cards. view: the view to show first; with none, "
-         "the view shown now if it shows the cards and draws those lines, else the first view that does." + PAGE,
-         {"cards": {"type": "array", "items": {"type": "string"}, "description": "card ids, in order"}, "view": VIEW}, "cards"),
+    tool("tour", "A dot rides the lines through these cards or boxes in turn, on the map's page: each stop must share a line with the next "
+         "on the view, and each must be drawn on it. view: the view to show first; with none, "
+         "the view shown now if it draws the stops and those lines, else the first view that does." + PAGE,
+         {"cards": {"type": "array", "items": {"type": "string"}, "description": "card or box ids, in order"}, "view": VIEW}, "cards"),
     tool("play_story", "Plays a story on the map's page, step by step, with its captions: one of the model's, by its id, or one given "
          "as it is (story), such as story_from_flow's, which is played and not saved (the model file is not written). A story's "
          "chapters are offered in the page's caption bar at their steps. Give id or story." + PAGE,
@@ -101,7 +101,8 @@ EDITS = [
           "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view", "label"),
     tool("connect", "Draws a line from one element to another on a view, as the page's L does: on a typed view, of `type` (needed "
          "when the view draws more than one kind), by the type's own rules (a reply pairs with its call, a flow into a gateway); "
-         "on a map view, a line of `kind`. label: its text." + WRITES,
+         "on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property "
+         "is `<part>-><port>` (or the member id when only one part draws it); on a map view, a line of `kind`. label: its text." + WRITES,
          {"view": VIEW, "from": CARD, "to": CARD, "label": {"type": "string"}, "type": {"type": "string", "description": "a typed view's line type (uml.Association) or its name in the palette (Reply)"},
           "kind": {"type": "string", "description": "a map line's kind"}, "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view", "from", "to"),
     tool("rename", "Renames an element, as F2 does: on a typed view by the type's own rules (a message's text, a transition's trigger); "
@@ -377,10 +378,120 @@ def view(m, vid):
     return vs[vid]
 
 
-def on(v, card):
-    if card not in (v.get("nodeIds") or []):
-        raise Fail(f"no card {card!r} on view {v['id']!r}; its cards: {', '.join(v.get('nodeIds') or [])}")
+def on(v, card, extra=()):
+    listed = v.get("nodeIds") or []
+    if card not in listed and card not in extra:
+        cards = [*listed, *(i for i in extra if i not in listed)]
+        raise Fail(f"no card {card!r} on view {v['id']!r}; its cards: {', '.join(cards)}")
     return card
+
+
+def is_typed(m, v):
+    return m.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map")
+
+
+typed_cache = [None, {}]  # sha256(m) -> per-typed-view layout inventory (members, nodes, boxes, drawn edges)
+
+
+def typed_drawn(m):
+    """Per-typed-view layout inventory: drawn members, node ids, family box ids and drawn edges."""
+    vs = views(m)
+    typed_vids = [i for i, v in vs.items() if isinstance(i, str) and is_typed(m, v)]
+    if not typed_vids or not cli.shutil.which("node"):
+        return {}
+    at = hashlib.sha256(json.dumps(m, sort_keys=True).encode()).hexdigest()
+    if typed_cache[0] == at:
+        return typed_cache[1]
+    try:
+        got = script(
+            "const [m, vids] = a, out = {}; "
+            "for (const vid of vids) { try { const g = u.layout(m, vid), mem = [], nodes = [], boxes = [], "
+            "edges = Object.create(null), seen = Object.create(null); "
+            "for (const n of g.nodes || []) { if (n && typeof n.id === 'string') { "
+            "if (n.shape === 'part' || n.shape === 'sysml-constraint') mem.push(n.id); nodes.push(n.id); } } "
+            "for (const f of g.families || []) { if (f && typeof f.id === 'string') boxes.push(f.id); } "
+            "for (const e of g.edges || []) { if (!e || typeof e !== 'object') continue; "
+            "const k = String(e.from ?? '') + '->' + String(e.to ?? ''); "
+            "const idx = seen[k] = (seen[k] === undefined ? -1 : seen[k]) + 1; "
+            "const rec = { from: typeof e.from === 'string' ? e.from : null, to: typeof e.to === 'string' ? e.to : null }; "
+            "const ids = []; if (typeof e._id === 'string') ids.push(e._id); "
+            "if (typeof e.id === 'string' && !ids.includes(e.id)) ids.push(e.id); "
+            "for (const x of e.all || []) { if (x && typeof x._id === 'string' && !ids.includes(x._id)) ids.push(x._id); "
+            "if (x && typeof x.id === 'string' && !ids.includes(x.id)) ids.push(x.id); } "
+            "if (!ids.length) ids.push(k + '#' + idx); "
+            "for (const id of ids) if (edges[id] === undefined) edges[id] = rec; } "
+            "out[vid] = { ok: true, members: mem, nodes, boxes, edges }; } "
+            "catch { out[vid] = { ok: false, members: [], nodes: [], boxes: [], edges: {} }; } } return out;",
+            m, typed_vids,
+        )
+    except Fail:
+        got = {}
+    if not isinstance(got, dict):
+        got = {}
+    typed_cache[:] = [at, got]
+    return got
+
+
+def drawn_members(m, vids):
+    """Drawn member cards (parts, constraint properties) on typed views: what the view's layout draws as cards."""
+    td = typed_drawn(m)
+    return {vid: td[vid]["members"] for vid in vids if isinstance(vid, str) and vid in td}
+
+
+def local_items(v, edge_by_id=None):
+    """Sequence/timing local item ids on one view (fragments, recursive operands/members, changes, constraints, InteractionUse)."""
+    nodes, uses = set(), set()
+
+    def walk_frags(fs):
+        for f in fs if isinstance(fs, list) else ():
+            if isinstance(f, dict):
+                if isinstance(f.get("id"), str):
+                    if f.get("type") == "uml.InteractionUse":
+                        uses.add(f["id"])
+                    nodes.add(f["id"])
+                for key in ("members", "operands"):
+                    walk_frags(f.get(key))
+            elif isinstance(f, str) and edge_by_id and isinstance(edge_by_id.get(f), dict):
+                if edge_by_id[f].get("type") == "uml.InteractionUse":
+                    uses.add(f)
+                    nodes.add(f)
+
+    walk_frags(v.get("fragments"))
+    tl = v.get("timeline")
+    if isinstance(tl, dict):
+        for key in ("changes", "constraints"):
+            for item in tl.get(key) or []:
+                if isinstance(item, dict) and isinstance(item.get("id"), str):
+                    nodes.add(item["id"])
+    for e in v.get("edges") or []:
+        if isinstance(e, dict) and e.get("type") == "uml.InteractionUse" and isinstance(e.get("id"), str):
+            uses.add(e["id"])
+            nodes.add(e["id"])
+        elif isinstance(e, str) and edge_by_id and isinstance(edge_by_id.get(e), dict) and edge_by_id[e].get("type") == "uml.InteractionUse":
+            uses.add(e)
+            nodes.add(e)
+    return nodes, uses
+
+
+def view_inventory(m):
+    """Per-view sets of drawn nodes/boxes and raw edges, shared by known(), view_for(), and tour()."""
+    vs = views(m)
+    by_id = {e["id"]: e for e in m.get("edges") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    raw_lines = {}
+    for es in [m.get("edges"), *(v.get("edges") for v in vs.values())]:
+        seen = {}
+        for e in es if isinstance(es, list) else []:
+            if isinstance(e, dict) and e.get("type") != "uml.InteractionUse":
+                k = f"{e.get('from')}->{e.get('to')}"; seen[k] = seen.get(k, -1) + 1
+                raw_lines.setdefault(str(e["id"]) if e.get("id") is not None else f"{k}#{seen[k]}", e)
+    td = typed_drawn(m)
+    v_nodes, v_boxes = {}, {}
+    for vid, v in vs.items():
+        lnodes, _ = local_items(v, by_id)
+        d = td.get(vid) or {}
+        v_nodes[vid] = set(v.get("nodeIds") or []) | lnodes | set(d.get("nodes") or ())
+        v_boxes[vid] = {c.get("id") for c in v.get("containers") or [] if isinstance(c, dict) and isinstance(c.get("id"), str)} | set(d.get("boxes") or ())
+    return vs, by_id, raw_lines, td, v_nodes, v_boxes
 
 
 counted = [None, {}]  # the model's version last counted, and each typed view's element count in it
@@ -428,21 +539,38 @@ def node(fn, *args):
 
 
 def known(m):
-    """The ids a Ref may name: cards, lines (those with no id as "<from>-><to>#<n>"), boxes and members at any depth; and
-    the cards and lines apart (the lines by those names, each to its line)."""
-    cards, lines = {n["id"] for n in every(m, "nodes")}, {e["id"]: e for e in every(m, "edges")}
-    for es in [m.get("edges"), *(v.get("edges") for v in views(m).values())]:  # "<from>-><to>#<n>": a line without an id, as Refs name it
-        seen = {}
-        for e in es if isinstance(es, list) else []:
-            if isinstance(e, dict):
-                k = f"{e.get('from')}->{e.get('to')}"; seen[k] = seen.get(k, -1) + 1
-                lines.setdefault(str(e["id"]) if e.get("id") is not None else f"{k}#{seen[k]}", e)
-    boxes = {c.get("id") for v in views(m).values() for c in v.get("containers") or [] if isinstance(c, dict)}
+    """The ids a Ref may name: cards (including local sequence/timing items and drawn members), lines (excluding
+    uml.InteractionUse, including derived typed edges, and those with no id as "<from>-><to>#<n>"), boxes and
+    members at any depth; and the cards and lines apart."""
+    vs, by_id, raw_lines, td, _, v_boxes = view_inventory(m)
+    cards = {n["id"] for n in every(m, "nodes")}
+    lines = dict(raw_lines)
+    for e in every(m, "edges"):
+        if e.get("type") == "uml.InteractionUse":
+            cards.add(e["id"])
+        else:
+            lines.setdefault(e["id"], e)
+    for vid, v in vs.items():
+        cards.update(local_items(v, by_id)[0])
+        d = td.get(vid) or {}
+        if d.get("ok"):
+            cards.update(d.get("nodes") or ())
+            for eid, erec in (d.get("edges") or {}).items():
+                lines.setdefault(eid, erec)
+        elif v.get("diagram") == "sysml.requirement":  # offline/no-Node fallback for derived requirement containment edges
+            listed = set(v.get("nodeIds") or [])
+            for n in every(m, "nodes"):
+                nid, par = n.get("id"), n.get("parent")
+                if isinstance(nid, str) and isinstance(par, str) and (not listed or (nid in listed and par in listed)):
+                    lines.setdefault(f"{par}->{nid}", {"from": nid, "to": par})
+    boxes = {b for bs in v_boxes.values() for b in bs}
     members, todo = set(), [x for n in every(m, "nodes") for x in n.get("members") or []]
     while todo:  # a member (a port, a constraint property) at any depth: a Ref may name one
         x = todo.pop()
         if isinstance(x, dict):
-            members.add(x.get("id")); todo += x.get("members") or []
+            if isinstance(x.get("id"), str):
+                members.add(x["id"])
+            todo += x.get("members") or []
     return cards | set(lines) | boxes | members, cards, lines
 
 
@@ -657,6 +785,9 @@ def said_of(out, written=None):
     """What a change answers: its commands, diff()'s summary, what it adds (problems, rule breaks, layout issues), what
     the type said, the ids it adds; and whether it was written, and what the pages did."""
     added = [c["element"]["id"] for c in out["commands"] if isinstance(c, dict) and c.get("op") == "add" and isinstance(c.get("element"), dict) and "id" in c["element"]]
+    for st in out.get("steps") or ():
+        if st.get("step") in ("add_card", "connect") and isinstance(st.get("id"), str) and st["id"] not in added:
+            added.append(st["id"])
     return {**({"written": written} if written is not None else {}), "commands": out["commands"], "summary": out["summary"], "views": out["views"],
             "problems": out["problems"], "rules": out["rules"], "layout": out["layout"],
             **({"said": s} if (s := [x for st in out["steps"] for x in st.get("said") or []]) else {}), **({"added": added} if added else {})}
@@ -767,13 +898,35 @@ def call(name, a):
                 "stories": [{"id": s.get("id"), "title": s.get("title"), "steps": len(s.get("steps") or [])} for s in m.get("stories") or [] if isinstance(s, dict)]}
     if name == "describe_view":
         v, label = view(m, a["view"]), {n["id"]: cli.label_of(n.get("label"), n["id"]) for n in every(m, "nodes")}  # 0 is a label (audit 34)
-        return node("describe", m, v["id"]) + "\nCard ids: " + ", ".join(f"{i} ({label.get(i, i)})" for i in v.get("nodeIds") or [])
+        cards = ", ".join(f"{i} ({label.get(i, i)})" for i in v.get("nodeIds") or [])
+        if is_typed(m, v):
+            seen = set(v.get("nodeIds") or [])
+            res = script(
+                "const [m, vid] = a; const text = u.describe(m, vid); let mem = [], el = []; "
+                "try { const g = u.layout(m, vid), ns = (g.nodes || []).filter(n => n && typeof n.id === 'string'); "
+                "mem = ns.filter(n => n.shape === 'port' || n.shape === 'part' || n.shape === 'sysml-constraint')"
+                ".map(n => [n.id, n.label != null && n.label !== '' ? String(n.label) : n.id, n.shape === 'port' ? n.owner : null]); "
+                "el = ns.filter(n => n.shape === 'frame' || n.shape === 'operand' || n.shape === 'use' || n.shape === 'tm-change' || n.shape === 'tm-mark')"
+                ".map(n => [n.id, n.label != null && n.label !== '' ? String(n.label) : n.id]); } catch {} "
+                "return { text, mem, el };",
+                m, v["id"],
+            )
+            extra = [f"{i} ({lbl + ' of ' + own if own else lbl})" for i, lbl, own in res["mem"] if i not in seen]
+            elems = [f"{i} ({lbl})" for i, lbl in res["el"] if i not in seen]
+            return (res["text"] + "\nCard ids: " + cards
+                    + ("\nMember, port and parameter ids: " + ", ".join(extra) if extra else "")
+                    + ("\nElement ids: " + ", ".join(elems) if elems else ""))
+        return node("describe", m, v["id"]) + "\nCard ids: " + cards
     if name == "paths":
         v = view(m, a["view"])
-        return node("paths", m, v["id"], on(v, a["from"]), on(v, a["to"]))
+        listed = set(v.get("nodeIds") or [])
+        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and (a["from"] not in listed or a["to"] not in listed) else ()
+        return node("paths", m, v["id"], on(v, a["from"], extra), on(v, a["to"], extra))
     if name == "reach":
         v = view(m, a["view"])
-        return node("reach", m, v["id"], on(v, a["card"]), {"backward": bool(a.get("backward")), "depth": a.get("depth")})
+        listed = set(v.get("nodeIds") or [])
+        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and a["card"] not in listed else ()
+        return node("reach", m, v["id"], on(v, a["card"], extra), {"backward": bool(a.get("backward")), "depth": a.get("depth")})
     if name == "story_from_flow":  # the module's own storyFromFlow(), nothing written
         v, o = view(m, a["view"]), {k: a[k] for k in ("id", "title", "chapters", "audience") if k in a}
         return node("storyFromFlow", m, v["id"], o)
@@ -817,12 +970,19 @@ def call(name, a):
             w.update(view=at or w["view"], highlight={"refs": lit, "view": at or w["view"]}, story=None)
     elif name == "tour":
         cards = a["cards"] if isinstance(a["cards"], list) else [a["cards"]]
-        onview = set(views(m)[asked].get("nodeIds") or []) if asked else {n["id"] for n in every(m, "nodes")}
-        if bad := [c for c in cards if c not in onview]:
-            raise Fail(f"no card {', '.join(map(repr, bad))}" + (f" on view {asked!r}" if asked else " in the model"))
-        # a tour with no line to ride drew nothing, yet said "Shown" (audit 47); no view shows them all: said as that (audit 48);
-        # with no view asked, the first view that shows them all and rides them, not the first that shows them (audit 51)
-        at = rides(m, cards, [asked] if asked else view_for(m, [{"type": "node", "id": c} for c in cards], shown_view(m), every_view=True))
+        vs, _, _, _, v_nodes, v_boxes = view_inventory(m)
+        if asked:
+            onview = v_nodes[asked] | v_boxes[asked]
+            if bad := [c for c in cards if c not in onview]:
+                raise Fail(f"no card {', '.join(map(repr, bad))} on view {asked!r}")
+            at = rides(m, cards, [asked])
+        else:
+            all_onview = {n["id"] for n in every(m, "nodes")} | {x for vid in vs for x in (v_nodes[vid] | v_boxes[vid])}
+            if bad := [c for c in cards if c not in all_onview]:
+                raise Fail(f"no card {', '.join(map(repr, bad))} in the model")
+            order = list(dict.fromkeys([shown_view(m), *vs]))
+            cand = [vid for vid in order if vid in vs and set(cards) <= (v_nodes[vid] | v_boxes[vid])]
+            at = rides(m, cards, cand)
         def fold(w, n):
             w.update(view=at or w["view"], tour={"n": n, "cards": cards}, story=None)
     elif name == "play_story":
@@ -862,17 +1022,18 @@ def given_story(m, s):
 # view out and rides geo.edges between cards geo.byId has, so the view is laid out here as the page does: a card the view
 # draws as a box (a package that holds cards, a deployment node with its instances) is no stop, and two cards in turn
 # ride only a line drawn between them, either way, a card and itself only its own self-line (audit 52)
-RIDES = ("const [m, vs, cards] = a, out = {}; for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(); "
+RIDES = ("const [m, vs, cards] = a, out = {}; for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
+         "fam = new Set((geo.families || []).map(f => f && f.id).filter(Boolean)); "
          "const key = (x, y) => JSON.stringify([x, y]); for (const e of geo.edges || []) { near.add(key(e.from, e.to)); near.add(key(e.to, e.from)); } "
-         "const box = cards.find(c => !by[c]); out[v] = box != null ? { box } : null; "
+         "const miss = cards.find(c => !Object.hasOwn(by, c) && !fam.has(c)); out[v] = miss != null ? { miss } : null; "
          "for (let k = 0; !out[v] && k + 1 < cards.length; k++) { const x = cards[k], y = cards[k + 1]; "
          "if (!near.has(key(x, y))) out[v] = { gap: [x, y] }; } if (!out[v]) break; } return out;")
 
 
 def unridden(v, g, alone):
     """Why the page would not ride a tour on view v, from RIDES; alone: the only view tried, said as before (audit 47)."""
-    if "box" in g:
-        return f"view {v!r} draws {g['box']!r} as a box that holds cards, and a tour stops only at cards" if alone else f"view {v!r} draws {g['box']!r} as a box"
+    if "miss" in g:
+        return f"view {v!r} does not draw {g['miss']!r}"
     x, y = g["gap"]
     if x == y:
         return f"{x!r} follows itself, and no line on view {v!r} joins it to itself" if alone else f"on view {v!r} no line joins {x!r} to itself"
@@ -945,23 +1106,38 @@ def view_for(m, lit, current, every_view=False):
     named = [r["view"] for r in lit if isinstance(r, dict) and isinstance(r.get("view"), str)]
     if named:
         return named[:1] if every_view else named[0]
-    lines = known(m)[2]  # a line without an id too, by its "<from>-><to>#<n>" (audit 11)
-    need = {r.get("id") for r in lit if r.get("type") == "node"} | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and r.get("node")} | {
-        x for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] for x in map(lambda k: end(lines.get(i, {}), k), ("from", "to")) if x}
-    boxes = {r.get("id") or r.get("container") for r in lit if r.get("type") == "container"} - {None}
-    vs, owner = views(m), {}
+    vs, _, raw_lines, td, v_nodes, v_boxes = view_inventory(m)
+    lines = known(m)[2]  # local/derived typed edges and "<from>-><to>#<n>" too
+    drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
+    owner = {}
     todo = [(x, n["id"]) for n in every(m, "nodes") for x in n.get("members") or []]
-    while todo:  # a port or part at any depth stands for its card (audit 12)
+    while todo:  # a port or part not drawn directly as a card stands for its card (audit 12)
         x, card = todo.pop()
         if isinstance(x, dict):
-            owner.setdefault(x.get("id"), card); todo += [(y, card) for y in x.get("members") or []]
-    need = {owner.get(x, x) for x in need}
-    cards = {n["id"] for n in every(m, "nodes")}
-    allboxes = {c.get("id") for v in vs.values() for c in v.get("containers") or [] if isinstance(c, dict)}
-    boxes |= {x for x in need if x in allboxes and x not in cards}  # a line that ends on a box needs the box (audit 12)
-    need -= boxes
-    fit = [v for v in dict.fromkeys([current, *vs]) if v in vs and need <= set(vs[v].get("nodeIds") or [])
-           and boxes <= {c.get("id") for c in vs[v].get("containers") or [] if isinstance(c, dict)}]
+            if isinstance(x.get("id"), str):
+                owner.setdefault(x["id"], card)
+            todo += [(y, card) for y in x.get("members") or []]
+    raw_cards = {n["id"] for n in every(m, "nodes")}
+    allboxes = {b for bs in v_boxes.values() for b in bs}
+    node_need = {r.get("id") for r in lit if r.get("type") == "node"} | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and r.get("node")}
+    edge_need = {x for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] for x in map(lambda k: end(lines.get(i, {}), k), ("from", "to")) if x}
+    node_need = {x if x in drawn_anywhere else owner.get(x, x) for x in node_need} - {None}
+    edge_need = {x if x in drawn_anywhere else owner.get(x, x) for x in edge_need} - {None}
+    boxes = ({r.get("id") or r.get("container") for r in lit if r.get("type") == "container"} - {None}) | {
+        x for x in (node_need | edge_need) if x in allboxes and x not in raw_cards and x not in drawn_anywhere}
+    node_need -= boxes
+    edge_need -= boxes
+    req_edges = {i for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] if isinstance(i, str)}
+
+    def ok_edges(vid):
+        if not req_edges:
+            return True
+        if td.get(vid, {}).get("ok"):
+            return req_edges <= set(td[vid].get("edges") or {})
+        return all(i in raw_lines for i in req_edges)
+
+    fit = [v for v in dict.fromkeys([current, *vs]) if v in vs and node_need <= v_nodes[v]
+           and edge_need <= (v_nodes[v] | v_boxes[v]) and boxes <= v_boxes[v] and ok_edges(v)]
     return fit if every_view else next(iter(fit), None)
 
 
@@ -1365,7 +1541,8 @@ def result(method, p):
     if method == "tools/list":
         return {"tools": TOOLS, **CACHED}
     if method == "tools/call":
-        t, a = TOOL.get(p.get("name")) if isinstance(p.get("name"), str) else None, p.get("arguments") or {}  # a list is no name (audit 18)
+        t = TOOL.get(p.get("name")) if isinstance(p.get("name"), str) else None  # a list is no name (audit 18)
+        a = {} if p.get("arguments") is None else p.get("arguments")
         if not t or not isinstance(a, dict):
             raise RpcError(-32602, f"Unknown tool: {p.get('name')}" if not t else "Invalid params: arguments is an object")
         try:
@@ -1441,7 +1618,8 @@ def reply(msg):
     try:
         if here.call is not None and here.call["cancelled"]:  # cancelled while it waited: never run
             return None
-        said = {"jsonrpc": "2.0", "id": msg["id"], "result": {**result(msg["method"], msg.get("params") or {}), "resultType": "complete",
+        raw_p = msg.get("params")
+        said = {"jsonrpc": "2.0", "id": msg["id"], "result": {**result(msg["method"], {} if raw_p is None else raw_p), "resultType": "complete",
                                                               "_meta": {"io.modelcontextprotocol/serverInfo": SERVER}}}
     except RpcError as e:
         said = failure(msg["id"], *e.args)

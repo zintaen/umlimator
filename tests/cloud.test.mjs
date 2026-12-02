@@ -19,6 +19,7 @@ import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
+import { tablesOf } from '../src/page/print.js';
 import { CL_NAMES, CLOUD_AWS, CLOUD_DEFS, GCP_LEGAL, AWS_LEGAL } from '../src/cloud/cloud.js';
 
 const read = f => JSON.parse(readFileSync(new URL(f, import.meta.url)));
@@ -796,4 +797,151 @@ test('audit 71: check() names a line through a box that holds neither of its end
   assert.deepEqual(boxThroughIssues(geo([toPort], [outer]), 'v'), [], 'a box round the card a port is on');
   const toBox = { ...line(A, B, [[40, 15], [300, 15]]), t: { id: 'g' }, to: 'g' };
   assert.deepEqual(boxThroughIssues(geo([toBox], [box('g', 120)]), 'v'), [], 'the box is an end');
+});
+
+// audit 80 finding 4: the owner hook let a move into a service (or a user) through, which the Owner field never offers and
+// group-nesting then warns of ("sits in ..., which is no group"); and a refusal called the holder "the group" when it was a
+// service a hand-edited model has another in. The hook refuses an owner that is no group in group-nesting's words, and names
+// a holder by its kind (Owner field, a drop and MCP move_to_box, through the page's editor). Reads tests/fixtures only
+test('audit 80: a cloud element is not moved into a service (Owner field, drop, move_to_box), in group-nesting\'s words, and a refusal names a service holder by its kind', async () => {
+  const F = read('./fixtures/bookshop-aws.json'), V = 'aws-on-aws', Vw = F.views.find(v => v.id === V), D = CLOUD_DEFS.aws, G = D.elements[0].type;
+  const lab = id => F.nodes.find(n => n.id === id).label ?? id, noGroup = (o, x) => ({ error: `${lab(o)} is no group: ${x.type === G ? 'a group' : 'a service'} sits in a group or in none` });
+  // every element into every element that is no group: refused, and each such move is one group-nesting warns of
+  const warns = m => new Set(validate(m).filter(p => p.rule === 'group-nesting').map(p => p.message));
+  const base = warns(F); let n = 0;
+  for (const x of F.nodes) for (const o of F.nodes) { if (o.type === G || o.id === x.id || (x.parent ?? null) === o.id) continue;
+    assert.deepEqual(D.edits.owner(F, Vw, x.id, o.id), noGroup(o.id, x), `${x.id} -> ${o.id}`); n++;
+    let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o.id }]); } catch { continue; } // inside itself: apply() refuses it
+    assert.ok([...warns(after)].some(s => !base.has(s) && s.endsWith(`sits in ${JSON.stringify(lab(o.id))}, which is no group`)), `${x.id} -> ${o.id}: group-nesting`); }
+  assert.ok(n > 300, String(n));
+  // a group, and none, still go through as before; the Owner field offers groups only
+  assert.equal(D.edits.owner(F, Vw, 'aws-worker', 'aws-private-a'), null); assert.equal(D.edits.owner(F, Vw, 'aws-worker', null), null);
+  assert.ok(D.owners(F, F.nodes.find(x => x.id === 'aws-worker')).every(o => F.nodes.find(x => x.id === o.id).type === G));
+  // a service a hand-edited model put in another: a line between them is refused naming the service, not "the group"
+  const H = structuredClone(F); H.nodes.find(x => x.id === 'aws-worker').parent = 'aws-queue';
+  assert.deepEqual(D.edits.connect(H, H.views[0], 'aws-queue', 'aws-worker'), { error: `A line cannot join the service ${lab('aws-queue')} and what it holds` });
+  assert.deepEqual(D.edits.connect(F, Vw, 'aws-vpc', 'aws-alb'), { error: 'A line cannot join the VPC and what it holds' }, 'a group: its kind, as before');
+  // the Owner field and a drop, through the page's editor
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const ed = () => { const got = [], status = [];
+    const I = typedEditor({ root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s), emit: c => got.push(...c), view: () => V, model: () => F,
+      picked: () => [], sel: () => null, geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {} });
+    return { I, got, status }; };
+  const nest = noGroup('aws-alb', F.nodes.find(x => x.id === 'aws-public-b')).error;
+  const d = ed(); assert.equal(d.I.drop({ id: 'aws-public-b', x: 0, y: 0, w: 100, h: 40, col: 0, row: 0 }, { x: 50, y: 20, col: 0, row: 0 }, 'aws-alb', null), false);
+  assert.deepEqual(d.got, []); assert.deepEqual(d.status, [nest]);
+  const f = ed(); f.I.owner('aws-public-b', 'aws-alb'); assert.deepEqual(f.got, []); assert.deepEqual(f.status, [nest]);
+  const g = ed(); g.I.owner('aws-worker', 'aws-private-a'); assert.deepEqual(g.got.filter(c => c.op === 'reparent'), [{ op: 'reparent', id: 'aws-worker', parent: 'aws-private-a' }]);
+  // MCP move_to_box (umlimator_edit.mjs, the page's editor)
+  const { spawnSync } = await import('node:child_process');
+  const mcp = steps => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: F, steps }), encoding: 'utf8' }).stdout);
+  assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-public-b', box: 'aws-alb' }]).error, `move_to_box: ${nest}`);
+  assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-queue' }]).error, `move_to_box: ${noGroup('aws-queue', { type: 'aws.Service' }).error}`);
+  assert.deepEqual(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-private-a' }]).commands, [{ op: 'reparent', id: 'aws-worker', parent: 'aws-private-a' }]);
+});
+
+test('audit 84 #20: cloud zoneOf, flowRole, tablesOf, deep-group validate and describe scale near-linearly (timed)', () => {
+  const best = (mk, q, f, fn, k = 3) => {
+    fn(mk(Math.min(30, q)));
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < k; i++) {
+      const mq = mk(q); const t0 = performance.now(); outQ = fn(mq); bq = Math.min(bq, performance.now() - t0);
+      const mf = mk(f); const t1 = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t1);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outQ, outF];
+  };
+  const D = CLOUD_DEFS.aws;
+  const mkFlow = n => {
+    const nodes = [
+      { id: 'u', type: 'aws.Service', label: 'User', props: { icon: 'users' } },
+      { id: 'g0', type: 'aws.Group', label: 'VPC', props: { groupType: 'vpc' } },
+      { id: 'db', type: 'aws.Service', label: 'DB', props: { icon: 'database' } },
+    ];
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const inG = i % 3 === 0;
+      nodes.push({ id: `s${i}`, type: 'aws.Service', label: `Svc${i}`, props: { icon: 'lambda' }, ...(inG ? { parent: 'g0' } : {}) });
+      edges.push({ id: `e${i}`, type: 'aws.Connection', from: i === 0 ? 'u' : `s${i - 1}`, to: i % 4 === 0 ? 'db' : `s${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'aws', arrange: 'flow', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const mkFlatTable = (n, own = false) => {
+    const nodes = [{ id: 'g0', type: 'gcp.Zone', label: 'Main', props: { zoneType: 'project' } }];
+    const nodeIds = ['g0'];
+    for (let i = 1; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'gcp.Product', label: `Svc${i}`, parent: 'g0', props: { icon: 'cloud-run' } });
+      nodeIds.push(`s${i}`);
+    }
+    return own
+      ? { schemaVersion: 2, nodes: [], edges: [], views: [{ id: 'v', diagram: 'gcp', nodeIds, nodes }] }
+      : { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'gcp', nodeIds }] };
+  };
+  const mkDeepValid = depth => {
+    const nodes = [];
+    for (let i = 0; i < depth; i++) nodes.push({ id: `g${i}`, type: 'aws.Group', label: `G${i}`, props: { groupType: 'generic' }, ...(i > 0 ? { parent: `g${i - 1}` } : {}) });
+    const leaf = `g${depth - 1}`, sCount = depth;
+    const edges = [];
+    for (let i = 0; i < sCount; i++) {
+      nodes.push({ id: `s${i}`, type: 'aws.Service', label: `S${i}`, parent: leaf, props: { icon: 'lambda' } });
+      nodes.push({ id: `x${i}`, type: 'aws.Service', label: `X${i}`, props: { icon: 'sqs' } });
+      edges.push({ id: `c${i}`, type: 'aws.Connection', from: `s${i}`, to: `x${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'aws', nodeIds: nodes.map(n => n.id) }] };
+  };
+
+  const [zq, zf, zRatio] = best(mkFlow, 300, 1200, m => {
+    const v = m.views[0], zones = m.nodes.map(n => D.zoneOf(n, m, v)), roles = m.edges.map(e => D.flowRole(e, m, v));
+    return { zones, roles };
+  });
+  const [tq, tf, tRatio, , tOut] = best(n => mkFlatTable(n, false), 500, 2000, m => {
+    const ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: [] };
+    return tablesOf(ctx, v, g);
+  });
+  const [vq, vf, vRatio, , vOut] = best(mkDeepValid, 200, 800, m => validate(m));
+  const [dq, df, dRatio, , dOut] = best(mkDeepValid, 150, 600, m => describe(m, 'v'));
+  console.log(`# cloud zone+flow=${zq.toFixed(1)}->${zf.toFixed(1)}ms(${zRatio.toFixed(2)}x) tablesOf=${tq.toFixed(1)}->${tf.toFixed(1)}ms(${tRatio.toFixed(2)}x) deep-val=${vq.toFixed(1)}->${vf.toFixed(1)}ms(${vRatio.toFixed(2)}x) deep-desc=${dq.toFixed(1)}->${df.toFixed(1)}ms(${dRatio.toFixed(2)}x)`);
+
+  assert.equal(tOut[0].rows.length, 2000);
+  assert.ok(tOut[0].rows[1].includes('in Main [Project]') && tOut[0].rows[1].includes('icon cloud-run'));
+  assert.deepEqual(vOut, []);
+  assert.ok(dOut.split('\n').length > 1800);
+  assert.ok(zRatio < 6, `zone+flow ratio ${zRatio.toFixed(2)}x`);
+  assert.ok(tRatio < 6, `tablesOf ratio ${tRatio.toFixed(2)}x`);
+  assert.ok(vRatio < 6, `deep validate ratio ${vRatio.toFixed(2)}x`);
+  assert.ok(dRatio < 6, `deep describe ratio ${dRatio.toFixed(2)}x`);
+
+  // Correctness & cache invalidation: view.nodes own-node cloning + in-place mutation + view.nodeIds mutation + cycle fallback
+  const mOwn = mkFlatTable(4, true), cOwn = mapContext(mOwn), vOwn = cOwn.V.v;
+  const gOwn0 = { nodes: vOwn.nodeIds.map(id => ({ id, label: cOwn.N[id].label })), edges: [] };
+  assert.ok(tablesOf(cOwn, vOwn, gOwn0)[0].rows[1].includes('in Main [Project]'));
+  const extraProd = { id: 'extraProd', type: 'gcp.Product', label: 'Extra', parent: 'g0', props: { icon: 'cloud-sql' } };
+  vOwn.nodes.push(extraProd); vOwn.nodeIds.push('extraProd'); cOwn.N.extraProd = extraProd;
+  const gOwn1 = { nodes: vOwn.nodeIds.map(id => ({ id, label: cOwn.N[id].label })), edges: [] };
+  assert.ok(tablesOf(cOwn, vOwn, gOwn1)[0].rows[4].includes('icon cloud-sql'));
+
+  // Correctness & cache invalidation: view.nodeIds mutation, view.nodes cloning, and cyclic parent fallback
+  const mFlow = mkFlow(6), vFlow = mFlow.views[0];
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 'u'), mFlow, vFlow), 'first');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 'db'), mFlow, vFlow), 'under');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's0'), mFlow, vFlow), null); // in g0
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's1'), mFlow, vFlow), 'last'); // outside g0 while g0 shown
+  vFlow.nodeIds = vFlow.nodeIds.filter(id => id !== 'g0');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's1'), mFlow, vFlow), null); // g0 no longer shown
+  assert.equal(D.flowRole(mFlow.edges[0], mFlow, vFlow), 'dep');
+  assert.equal(D.flowRole(mFlow.edges[1], mFlow, vFlow), 'branch');
+
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'ga', type: 'aws.Group', label: 'GA', props: { groupType: 'vpc' }, parent: 'gb' },
+      { id: 'gb', type: 'aws.Group', label: 'GB', props: { groupType: 'vpc' }, parent: 'ga' },
+      { id: 'sa', type: 'aws.Service', label: 'SA', parent: 'ga', props: { icon: 'lambda' } },
+    ],
+    edges: [{ id: 'e_cyc', type: 'aws.Connection', from: 'ga', to: 'sa' }],
+    views: [{ id: 'v', diagram: 'aws', nodeIds: ['ga', 'gb', 'sa'] }],
+  };
+  assert.ok(validate(cyc).some(p => p.rule === 'line-inside'));
+  assert.equal(D.zoneOf(cyc.nodes[0], cyc, cyc.views[0]), null); // cycle: gb is shown group ancestor of ga
 });

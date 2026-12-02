@@ -1,0 +1,725 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { written } from '../umlimator_edit.mjs';
+
+const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+const EDIT_URL = new URL('../umlimator_edit.mjs', import.meta.url).href;
+const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
+
+function runEdit(model, steps, source) {
+  const payload = source === undefined ? { model, steps } : { model, steps, source };
+  const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000 });
+  assert.equal(r.status, 0, r.stderr || r.error?.message);
+  return JSON.parse(r.stdout);
+}
+
+test('audit 82 [27]: written() falls back cleanly without hanging on unclosed JSON or crashing on empty/non-JSON source', () => {
+  const before = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] };
+  const after = { nodes: [{ id: 'a', label: 'B' }], views: [{ id: 'v', nodeIds: ['a'] }] };
+  const fallback = JSON.stringify(after, null, 2) + '\n';
+
+  for (const bad of ['', '   ', '\n\t', 'not json', '{} extra', 'true false']) {
+    assert.equal(written(bad, before, after), fallback, JSON.stringify(bad));
+  }
+
+  for (const unclosed of ['{"a": 1', '{"a": "unclosed', '[1', '{1}', '"unclosed\\', '['.repeat(2000)]) {
+    const r = spawnSync(process.execPath, [
+      '--input-type=module', '-e',
+      `import { written } from ${JSON.stringify(EDIT_URL)}; const [src, b, a] = JSON.parse(process.argv[1]); process.stdout.write(written(src, b, a));`,
+      JSON.stringify([unclosed, before, after]),
+    ], { encoding: 'utf8', timeout: 2000 });
+    assert.equal(r.status, 0, `written(${JSON.stringify(unclosed.slice(0, 20))}) failed: signal=${r.signal} stderr=${r.stderr}`);
+    assert.equal(r.stdout, fallback);
+
+    const cli = spawnSync(process.execPath, [EDIT], {
+      input: JSON.stringify({ model: before, steps: [{ op: 'set', id: 'a', path: 'label', value: 'B' }], source: unclosed }),
+      encoding: 'utf8',
+      timeout: 2000,
+    });
+    assert.equal(cli.status, 0, `stdin written(${JSON.stringify(unclosed.slice(0, 20))}) failed: signal=${cli.signal} stderr=${cli.stderr}`);
+    assert.equal(JSON.parse(cli.stdout).text, fallback);
+  }
+
+  const kept = JSON.stringify(before, null, 2) + '\n';
+  assert.equal(written(kept, before, before), kept);
+  assert.equal(JSON.parse(written(kept, before, after)).nodes[0].label, 'B');
+});
+
+test('audit 82 [28]: renamed() preserves element.label, command keys, and present sides when custom id matches auto-generated id', () => {
+  const mm = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: 'mindmap.Topic', label: 'Plan' },
+      { id: 'hosting', type: 'mindmap.Topic', label: 'Hosting', parent: 'root' },
+      { id: 'staff', type: 'mindmap.Topic', label: 'Staff', parent: 'root' },
+    ],
+    views: [{ id: 'plan', diagram: 'mindmap', nodeIds: ['root', 'hosting', 'staff'] }],
+  };
+  const mmWorker = runEdit(mm, [{ tool: 'add_card', view: 'plan', label: 'worker', id: 'worker-node', box: 'root' }]);
+  assert.equal(mmWorker.error, undefined);
+  assert.deepEqual(mmWorker.model.nodes.find(n => n.id === 'worker-node')?.label, 'worker');
+
+  const mmRight = runEdit(mm, [{ tool: 'add_card', view: 'plan', label: 'right', id: 'mm-right', box: 'root' }]);
+  assert.equal(mmRight.error, undefined);
+  assert.equal(mmRight.model.nodes.find(n => n.id === 'mm-right')?.label, 'right');
+  assert.equal(mmRight.model.views[0].present.hosting.side, 'right');
+  assert.equal(mmRight.model.views[0].present.staff.side, 'left');
+
+  for (const kw of ['view', 'parent', 'label', 'op', 'element', 'id']) {
+    const res = runEdit(mm, [{ tool: 'add_card', view: 'plan', label: kw, id: `mm-${kw}`, box: 'root' }]);
+    assert.equal(res.error, undefined, kw);
+    const added = res.model.nodes.find(n => n.id === `mm-${kw}`);
+    assert.equal(added?.label, kw, kw);
+    assert.equal(res.commands.at(-1).op, 'add', kw);
+  }
+
+  for (const [file, view, type] of [
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'Task'],
+    ['uml-communication.json', 'checkout', 'Lifeline'],
+    ['fulfil-activity.json', 'fulfil', 'Action'],
+    ['buy-book-overview.json', 'buy-book', 'Decision'],
+  ]) {
+    const res = runEdit(fixture(file), [{ tool: 'add_card', view, label: 'worker', ...(type ? { type } : {}), id: 'worker-node' }]);
+    assert.equal(res.error, undefined, file);
+    assert.equal(res.model.nodes.find(n => n.id === 'worker-node')?.label, 'worker', file);
+  }
+
+  const commMsg = runEdit(fixture('uml-communication.json'), [
+    { tool: 'connect', view: 'checkout', from: 'shopper', to: 'storefront', type: 'Call', label: 'm1', id: 'my-msg' },
+  ]);
+  assert.equal(commMsg.error, undefined);
+  assert.equal(commMsg.model.edges.find(e => e.id === 'my-msg')?.label, 'm1');
+
+  const mapModel = { nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+  const mapCard = runEdit(mapModel, [{ tool: 'add_card', view: 'v', label: 'card1', id: 'my-card' }]);
+  assert.equal(mapCard.error, undefined);
+  assert.equal(mapCard.model.nodes.find(n => n.id === 'my-card')?.label, 'card1');
+  const mapEdge = runEdit(mapModel, [{ tool: 'connect', view: 'v', from: 'a', to: 'b', label: 'line1', id: 'my-edge' }]);
+  assert.equal(mapEdge.error, undefined);
+  assert.equal(mapEdge.model.edges.find(e => e.id === 'my-edge')?.label, 'line1');
+
+  const compRes = runEdit(fixture('uml-component.json'), [
+    { tool: 'add_card', view: 'components', type: 'Interface', label: 'interface1', choose: 'Ball', id: 'my-ball' },
+  ]);
+  assert.equal(compRes.error, undefined);
+  assert.equal(compRes.model.nodes.find(n => n.id === 'my-ball')?.label, 'interface1');
+  assert.equal(compRes.model.views[0].present['my-ball']?.as, 'ball');
+
+  const seqModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'll1', type: 'uml.Lifeline', label: 'A' },
+      { id: 'll2', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 's',
+      diagram: 'uml.sequence',
+      nodeIds: ['ll1', 'll2'],
+      fragments: [{ id: 'ref1', type: 'uml.InteractionUse', label: 'sub', props: { covers: ['ll1', 'll2'] } }],
+    }],
+  };
+  const seqAdd = runEdit(seqModel, [
+    { tool: 'add_card', view: 's', type: 'Lifeline', label: 'lifeline1', id: 'll-custom' },
+  ]);
+  assert.equal(seqAdd.error, undefined);
+  assert.equal(seqAdd.model.nodes.find(n => n.id === 'll-custom')?.label, 'lifeline1');
+});
+
+test('audit 82 [13]: connect() forwards choose to the type picker after choosing line kind (uml.InformationFlow and uml.RoleBinding)', () => {
+  const ifModel = fixture('order-information-flow.json');
+
+  const ask = runEdit(ifModel, [{ tool: 'connect', view: 'order-flows', from: 'shopper', to: 'payment-provider-component', type: 'Information flow' }]);
+  assert.match(ask.error, /^connect asks which: "Order", /);
+
+  const byLabel = runEdit(ifModel, [{ tool: 'connect', view: 'order-flows', from: 'shopper', to: 'payment-provider-component', type: 'Information flow', choose: 'Order', id: 'shopper-pays' }]);
+  assert.equal(byLabel.error, undefined);
+  assert.deepEqual(byLabel.model.edges.find(e => e.id === 'shopper-pays'), {
+    id: 'shopper-pays',
+    type: 'uml.InformationFlow',
+    from: 'shopper',
+    to: 'payment-provider-component',
+    props: { conveyed: ['order-info'] },
+  });
+
+  const byIndex = runEdit(ifModel, [{ tool: 'connect', view: 'order-flows', from: 'shopper', to: 'payment-provider-component', type: 'uml.InformationFlow', choose: 1 }]);
+  assert.equal(byIndex.error, undefined);
+  const created = byIndex.commands.find(c => c.op === 'add')?.element;
+  assert.equal(created?.type, 'uml.InformationFlow');
+  assert.deepEqual(created?.props, { conveyed: ['card-details'] });
+
+  const badEnd = runEdit(ifModel, [{ tool: 'connect', view: 'order-flows', from: 'shopper', to: 'order-info', type: 'Information flow', choose: 'Order' }]);
+  assert.equal(badEnd.error, 'connect: An information flow joins two classes, interfaces, components or actors');
+
+  const csModel = fixture('uml-composite-structure.json');
+  const rbByLabel = runEdit(csModel, [{ tool: 'connect', view: 'inside', from: 'order-service.orders', to: 'order-events', type: 'Role binding', choose: 'publisher' }]);
+  assert.equal(rbByLabel.error, undefined);
+  const rb = rbByLabel.commands.find(c => c.op === 'add')?.element;
+  assert.equal(rb?.type, 'uml.RoleBinding');
+  assert.equal(rb?.label, 'publisher');
+});
+
+test('audit 82 [19]: connect() binds SysML constraint parameters and connects SysML/composite part ports', () => {
+  const par = fixture('sysml-parametric-frame.json');
+
+  const valToParam = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.emptyConsumption', to: 'ebike.empty->range-equation.consumption',
+    type: 'sysml.BindingConnector',
+  }]);
+  assert.equal(valToParam.error, undefined);
+  const e1 = valToParam.commands.find(c => c.op === 'add')?.element;
+  assert.deepEqual(e1, {
+    id: e1.id,
+    type: 'sysml.BindingConnector',
+    from: 'ebike.emptyConsumption',
+    to: 'range-equation.consumption',
+    props: { ends: { to: { part: 'ebike.empty' } } },
+  });
+
+  const paramToVal = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.empty->range-equation.consumption', to: 'ebike.emptyConsumption',
+    type: 'Binding',
+  }]);
+  assert.equal(paramToVal.error, undefined);
+  const e2 = paramToVal.commands.find(c => c.op === 'add')?.element;
+  assert.equal(e2.from, 'ebike.emptyConsumption');
+  assert.equal(e2.to, 'range-equation.consumption');
+  assert.deepEqual(e2.props, { ends: { to: { part: 'ebike.empty' } } });
+
+  const paramToParam = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.usable->usable-energy.usable', to: 'ebike.empty->range-equation.energy',
+    type: 'Binding',
+  }]);
+  assert.equal(paramToParam.error, undefined);
+  assert.deepEqual(paramToParam.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { from: { part: 'ebike.usable' }, to: { part: 'ebike.empty' } },
+  });
+
+  const uniqueParam = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.batteryCapacity', to: 'usable-energy.capacity',
+    type: 'Binding',
+  }]);
+  assert.equal(uniqueParam.error, undefined);
+  assert.deepEqual(uniqueParam.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { to: { part: 'ebike.usable' } },
+  });
+
+  const ambigParam = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.emptyConsumption', to: 'range-equation.consumption',
+    type: 'Binding',
+  }]);
+  assert.match(ambigParam.error, /more than one part/);
+  assert.match(ambigParam.error, /ebike\.empty->range-equation\.consumption/);
+  assert.match(ambigParam.error, /ebike\.laden->range-equation\.consumption/);
+
+  const boxRefusal = runEdit(par, [{
+    tool: 'connect', view: 'range',
+    from: 'ebike.emptyConsumption', to: 'ebike.empty',
+    type: 'Binding',
+  }]);
+  assert.equal(boxRefusal.error, 'connect: A binding joins values and parameters: pick a parameter of empty');
+
+  const frameParam = runEdit(par, [{
+    tool: 'connect', view: 'delivery-frame',
+    from: 'delivery-range.consumption', to: 'delivery-range.round->range-equation.consumption',
+    type: 'Binding',
+  }]);
+  assert.equal(frameParam.error, undefined);
+  assert.deepEqual(frameParam.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { to: { part: 'delivery-range.round' } },
+  });
+
+  const ibd = fixture('sysml-internal-block.json');
+
+  const portToPort = runEdit(ibd, [{
+    tool: 'connect', view: 'inside-ebike',
+    from: 'ebike.battery->battery.power', to: 'ebike.motor->motor.phases',
+    type: 'sysml.Connector',
+  }]);
+  assert.equal(portToPort.error, undefined);
+  assert.deepEqual(portToPort.commands.find(c => c.op === 'add')?.element, {
+    id: portToPort.commands.find(c => c.op === 'add').element.id,
+    type: 'sysml.Connector',
+    from: 'battery.power',
+    to: 'motor.phases',
+    props: { ends: { from: { part: 'ebike.battery' }, to: { part: 'ebike.motor' } } },
+  });
+
+  const uniquePorts = runEdit(ibd, [{
+    tool: 'connect', view: 'inside-ebike',
+    from: 'battery.power', to: 'motor.phases',
+    type: 'Connector',
+  }]);
+  assert.equal(uniquePorts.error, undefined);
+  assert.deepEqual(uniquePorts.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { from: { part: 'ebike.battery' }, to: { part: 'ebike.motor' } },
+  });
+
+  const framePort = runEdit(ibd, [{
+    tool: 'connect', view: 'inside-ebike',
+    from: 'ebike.chargeSocket', to: 'ebike.dock->dock.charge',
+    type: 'Connector',
+  }]);
+  assert.equal(framePort.error, undefined);
+  assert.deepEqual(framePort.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { to: { part: 'ebike.dock' } },
+  });
+
+  const ambigPort = runEdit(ibd, [{
+    tool: 'connect', view: 'inside-ebike',
+    from: 'ebike.battery->battery.power', to: 'light.power',
+    type: 'Connector',
+  }]);
+  assert.match(ambigPort.error, /more than one part/);
+  assert.match(ambigPort.error, /ebike\.frontLight->light\.power/);
+  assert.match(ambigPort.error, /ebike\.rearLight->light\.power/);
+
+  const cs = fixture('uml-composite-structure.json');
+  const csPorts = runEdit(cs, [{
+    tool: 'connect', view: 'inside',
+    from: 'order-service.checkout->checkout-flow.charges', to: 'order-service.payments',
+    type: 'Connector',
+  }]);
+  assert.equal(csPorts.error, undefined);
+  assert.deepEqual(csPorts.commands.find(c => c.op === 'add')?.element.props, {
+    ends: { from: { part: 'order-service.checkout' } },
+  });
+});
+
+test('audit 83 [7, 8, 26]: timing changes/constraints, c4.dynamic reuse, and sequence operand remove', () => {
+  const integ = fixture('integration.json');
+  const tmVid = 'dock-latch';
+
+  // [7, 26] add_card Change & Time constraint with custom id; connect Duration constraint bare, with id, and with label
+  const addChg = runEdit(integ, [{ tool: 'add_card', view: tmVid, type: 'Change', label: 'Paused @ 50', id: 'w-paused' }]);
+  assert.equal(addChg.error, undefined);
+  assert.equal(addChg.steps[0].id, 'w-paused');
+  const tmAfterChg = addChg.model.views.find(v => v.id === tmVid).timeline;
+  assert.equal(tmAfterChg.changes.at(-1).id, 'w-paused');
+  assert.equal(tmAfterChg.changes.at(-1).state, 'Paused @ 50');
+
+  const addTc = runEdit(addChg.model, [{ tool: 'add_card', view: tmVid, type: 'Time constraint', label: '{at 50}', box: 'w-paused', id: 'tc-paused' }]);
+  assert.equal(addTc.error, undefined);
+  assert.equal(addTc.steps[0].id, 'tc-paused');
+  assert.equal(addTc.model.views.find(v => v.id === tmVid).timeline.constraints.at(-1).from, 'w-paused');
+
+  const bareDc = runEdit(integ, [{ tool: 'connect', view: tmVid, from: 'w-idle', to: 'w-done', type: 'Duration constraint' }]);
+  assert.equal(bareDc.error, undefined);
+  assert.ok(typeof bareDc.steps[0].id === 'string' && bareDc.steps[0].id.length > 0);
+  assert.equal(bareDc.model.views.find(v => v.id === tmVid).timeline.constraints.at(-1).id, bareDc.steps[0].id);
+
+  const idDc = runEdit(integ, [{ tool: 'connect', view: tmVid, from: 'w-idle', to: 'w-done', type: 'Duration constraint', id: 'dc-total' }]);
+  assert.equal(idDc.error, undefined);
+  assert.equal(idDc.steps[0].id, 'dc-total');
+  assert.equal(idDc.model.views.find(v => v.id === tmVid).timeline.constraints.at(-1).id, 'dc-total');
+
+  const lblDc = runEdit(integ, [{ tool: 'connect', view: tmVid, from: 'w-idle', to: 'w-done', type: 'Duration constraint', label: '{<= 900 ms}', id: 'dc-lbl' }]);
+  assert.equal(lblDc.error, undefined);
+  assert.equal(lblDc.steps[0].id, 'dc-lbl');
+  const dcObj = lblDc.model.views.find(v => v.id === tmVid).timeline.constraints.at(-1);
+  assert.equal(dcObj.id, 'dc-lbl');
+  assert.equal(dcObj.label, '{<= 900 ms}');
+
+  // [8, 26] rename, remove, set_field on timing changes and constraints (with and without view)
+  const renChg = runEdit(integ, [{ tool: 'rename', view: tmVid, id: 'w-idle', label: 'Ready @ 5' }]);
+  assert.equal(renChg.error, undefined);
+  assert.equal(renChg.model.views.find(v => v.id === tmVid).timeline.changes.find(c => c.id === 'w-idle').state, 'Ready');
+  assert.equal(renChg.model.views.find(v => v.id === tmVid).timeline.changes.find(c => c.id === 'w-idle').at, 5);
+
+  const renCon = runEdit(integ, [{ tool: 'rename', id: 'c-wait', label: '{<= 900 ms}' }]);
+  assert.equal(renCon.error, undefined);
+  assert.equal(renCon.model.views.find(v => v.id === tmVid).timeline.constraints.find(c => c.id === 'c-wait').label, '{<= 900 ms}');
+
+  const sfChg = runEdit(integ, [{ tool: 'set_field', id: 'w-idle', path: 'at', value: 12 }]);
+  assert.equal(sfChg.error, undefined);
+  assert.equal(sfChg.model.views.find(v => v.id === tmVid).timeline.changes.find(c => c.id === 'w-idle').at, 12);
+
+  const rmChg = runEdit(integ, [{ tool: 'remove', ids: ['w-waiting'], from_model: true }]);
+  assert.equal(rmChg.error, undefined);
+  assert.equal(rmChg.model.views.find(v => v.id === tmVid).timeline.changes.some(c => c.id === 'w-waiting'), false);
+
+  const rmCon = runEdit(integ, [{ tool: 'remove', view: tmVid, ids: ['c-wait'] }]);
+  assert.equal(rmCon.error, undefined);
+  assert.equal(rmCon.model.views.find(v => v.id === tmVid).timeline.constraints.some(c => c.id === 'c-wait'), false);
+
+  // [26] c4.dynamic relationship reuse with custom id (and clean refusal with label)
+  const c4 = fixture('bookshop-c4.json');
+  const dyn = c4.views.find(v => v.diagram === 'c4.dynamic');
+  const rel = c4.edges.find(e => e.type === 'c4.Relationship' && dyn.nodeIds.includes(e.from) && dyn.nodeIds.includes(e.to) && dyn.edges.includes(e.id));
+  dyn.edges = dyn.edges.filter(x => x !== rel.id);
+  const c4Reuse = runEdit(c4, [{ tool: 'connect', view: dyn.id, type: 'c4.Relationship', from: rel.from, to: rel.to, id: 'custom-step-id' }]);
+  assert.equal(c4Reuse.error, undefined);
+  assert.equal(c4Reuse.steps[0].id, undefined);
+  assert.equal(c4Reuse.commands[0].id, undefined);
+  assert.ok(c4Reuse.model.views.find(v => v.id === dyn.id).edges.includes(rel.id));
+  const c4Lbl = runEdit(c4, [{ tool: 'connect', view: dyn.id, type: 'c4.Relationship', from: rel.from, to: rel.to, label: 'nope' }]);
+  assert.equal(c4Lbl.error, 'connect: the change adds no line to label');
+
+  // [26] uml.sequence operand in view.fragments[].members resolved by viewsShowing when view omitted
+  const seqMulti = {
+    schemaVersion: 2,
+    title: 'Seq',
+    root: 'seq',
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'go' }],
+    views: [
+      { id: 'overview', diagram: 'map', title: 'Overview', parent: null, nodeIds: [] },
+      { id: 'seq', diagram: 'uml.sequence', title: 'Seq', parent: null, nodeIds: ['a', 'b'], edges: ['m1'],
+        fragments: [{ id: 'f1', props: { operator: 'opt' }, members: [{ id: 'op1', label: 'ok' }] }] },
+    ],
+  };
+  const seqRm = runEdit(seqMulti, [{ tool: 'remove', ids: ['op1'], from_model: true }]);
+  assert.equal(seqRm.error, undefined);
+  assert.deepEqual(seqRm.model.views[1].fragments, []);
+});
+
+test('audit 83 [27]: rename and remove handle drawn -> geometry IDs on typed views', () => {
+  // uml.composite-structure <part>-><port>
+  const cs = fixture('uml-composite-structure.json');
+  const csPortGeo = 'order-service.checkout->checkout-flow.requests';
+  const csRen = runEdit(cs, [{ tool: 'rename', view: 'inside', id: csPortGeo, label: 'restApi' }]);
+  assert.equal(csRen.error, undefined);
+  assert.equal(csRen.model.nodes.find(n => n.id === 'checkout-flow').members.find(m => m.id === 'checkout-flow.requests').label, 'restApi');
+  const csRm = runEdit(cs, [{ tool: 'remove', view: 'inside', ids: [csPortGeo] }]);
+  assert.equal(csRm.error, undefined);
+  assert.ok(csRm.commands.some(c => c.op === 'delete'));
+
+  // sysml.internal-block <part>-><port>
+  const ibd = fixture('sysml-internal-block.json');
+  const ibdPortGeo = 'ebike.battery->battery.charge';
+  const ibdRen = runEdit(ibd, [{ tool: 'rename', view: 'inside-ebike', id: ibdPortGeo, label: 'dcOut' }]);
+  assert.equal(ibdRen.error, undefined);
+  assert.equal(ibdRen.model.nodes.find(n => n.id === 'battery').members.find(m => m.id === 'battery.charge').label, 'dcOut');
+  const ibdRm = runEdit(ibd, [{ tool: 'remove', view: 'inside-ebike', ids: [ibdPortGeo] }]);
+  assert.equal(ibdRm.error, undefined);
+  assert.ok(ibdRm.commands.some(c => c.op === 'delete'));
+
+  // sysml.parametric <cp>-><param>
+  const par = fixture('sysml-parametric-frame.json');
+  const parGeo = 'ebike.usable->usable-energy.usable';
+  const parRen = runEdit(par, [{ tool: 'rename', view: 'range', id: parGeo, label: 'v' }]);
+  assert.equal(parRen.error, undefined);
+  assert.equal(parRen.model.nodes.find(n => n.id === 'usable-energy').members.find(m => m.id === 'usable-energy.usable').label, 'v');
+  const parRm = runEdit(par, [{ tool: 'remove', view: 'range', ids: [parGeo] }]);
+  assert.equal(parRm.error, undefined);
+  assert.ok(parRm.commands.some(c => c.op === 'delete'));
+
+  // uml.timing ->ruler (including empty string to clear unit) and <lifeline>-><state>, plus view auto-resolution
+  const tmMulti = {
+    schemaVersion: 2,
+    nodes: [{ id: 'l1', type: 'uml.Lifeline', label: 'Worker', props: { states: ['Idle', 'Busy'] } }],
+    edges: [],
+    views: [
+      { id: 'overview', diagram: 'map', title: 'Overview', nodeIds: [] },
+      { id: 'tm', diagram: 'uml.timing', title: 'T', nodeIds: ['l1'], timeline: { unit: 'ms', changes: [{ id: 'c1', lifeline: 'l1', at: 0, state: 'Idle' }], constraints: [] } },
+    ],
+  };
+  const rulerSet = runEdit(tmMulti, [{ tool: 'rename', id: '->ruler', label: 's' }]);
+  assert.equal(rulerSet.error, undefined);
+  assert.equal(rulerSet.model.views[1].timeline.unit, 's');
+  const rulerClear = runEdit(tmMulti, [{ tool: 'rename', id: '->ruler', label: '' }]);
+  assert.equal(rulerClear.error, undefined);
+  assert.equal('unit' in rulerClear.model.views[1].timeline, false);
+  const stateRen = runEdit(tmMulti, [{ tool: 'rename', id: 'l1->Idle', label: 'Standby' }]);
+  assert.equal(stateRen.error, undefined);
+  assert.deepEqual(stateRen.model.nodes[0].props.states, ['Standby', 'Busy']);
+  assert.equal(stateRen.model.views[1].timeline.changes[0].state, 'Standby');
+  const rulerRm = runEdit(tmMulti, [{ tool: 'remove', view: 'tm', ids: ['->ruler'] }]);
+  assert.match(rulerRm.error, /ruler go with their lifeline or view/);
+
+  // sysml.requirement <owner>-><child> and <view>->frame, plus sibling sysml.block-definition <view>->frame
+  const rqModel = {
+    schemaVersion: 2,
+    nodes: [{ id: 'r1', type: 'sysml.Requirement', label: 'R1' }, { id: 'r2', type: 'sysml.Requirement', label: 'R2', parent: 'r1' },
+      { id: 'b1', type: 'sysml.Block', label: 'Bike' }],
+    edges: [],
+    views: [
+      { id: 'overview', diagram: 'map', title: 'Overview', nodeIds: [] },
+      { id: 'reqs', diagram: 'sysml.requirement', title: 'Init', nodeIds: ['r1', 'r2'] },
+      { id: 'bdd', diagram: 'sysml.block-definition', title: 'BDD', nodeIds: ['b1'] },
+    ],
+  };
+  const rqCont = runEdit(rqModel, [{ tool: 'remove', view: 'reqs', ids: ['r1->r2'] }]);
+  assert.equal(rqCont.error, undefined);
+  assert.equal(rqCont.model.nodes.find(n => n.id === 'r2').parent, undefined);
+  const rqFrame = runEdit(rqModel, [{ tool: 'rename', id: 'reqs->frame', label: 'Bike Reqs' }]);
+  assert.equal(rqFrame.error, undefined);
+  assert.equal(rqFrame.model.views[1].title, 'Bike Reqs');
+  const rqFrameClear = runEdit(rqModel, [{ tool: 'rename', id: 'reqs->frame', label: '' }]);
+  assert.equal(rqFrameClear.error, undefined);
+  assert.equal('title' in rqFrameClear.model.views[1], false);
+  const bddFrame = runEdit(rqModel, [{ tool: 'rename', id: 'bdd->frame', label: 'Blocks' }]);
+  assert.equal(bddFrame.error, undefined);
+  assert.equal(bddFrame.model.views[2].title, 'Blocks');
+
+  const bogus = runEdit(ibd, [{ tool: 'rename', view: 'inside-ebike', id: 'bogus->nope', label: 'x' }]);
+  assert.equal(bogus.error, 'rename: "bogus->nope" is not an element');
+});
+
+test('audit 83 [28]: add_card with box handles member owners, sel-scoped types, and lane/region auto-placement', () => {
+  // Member owner placement + sel-scoped Role + Port on typed Part
+  const cs = fixture('uml-composite-structure.json');
+  const csPart = runEdit(cs, [{ tool: 'add_card', view: 'inside', type: 'Part', label: 'audit : AuditLog', box: 'order-service' }]);
+  assert.equal(csPart.error, undefined);
+  assert.ok(csPart.model.nodes.find(n => n.id === 'order-service').members.some(m => m.id === csPart.steps[0].id && m.label === 'audit'));
+  const csPortOnPart = runEdit(cs, [{ tool: 'add_card', view: 'inside', type: 'Port', label: 'metrics : Metrics', box: 'order-service.checkout' }]);
+  assert.equal(csPortOnPart.error, undefined);
+  assert.ok(csPortOnPart.model.nodes.find(n => n.id === 'checkout-flow').members.some(m => m.id === csPortOnPart.steps[0].id));
+  const csWithCollab = structuredClone(cs);
+  csWithCollab.nodes.push({ id: 'pub-sub', type: 'uml.Collaboration', label: 'PubSub' });
+  csWithCollab.views[0].nodeIds.push('pub-sub');
+  const csRole = runEdit(csWithCollab, [{ tool: 'add_card', view: 'inside', type: 'Role', label: 'broker : Broker', box: 'pub-sub' }]);
+  assert.equal(csRole.error, undefined);
+  assert.ok(csRole.model.nodes.find(n => n.id === 'pub-sub').members.some(m => m.id === csRole.steps[0].id));
+
+  const ibd = fixture('sysml-internal-block.json');
+  const ibdPart = runEdit(ibd, [{ tool: 'add_card', view: 'inside-ebike', type: 'Part', label: 'display : Display', box: 'ebike' }]);
+  assert.equal(ibdPart.error, undefined);
+  assert.ok(ibdPart.model.nodes.find(n => n.id === 'ebike').members.some(m => m.id === ibdPart.steps[0].id));
+
+  const par = fixture('sysml-parametric-frame.json');
+  const parCp = runEdit(par, [{ tool: 'add_card', view: 'range', type: 'Constraint property', label: 'grade : GradeLimit', box: 'ebike' }]);
+  assert.equal(parCp.error, undefined);
+  assert.ok(parCp.model.nodes.find(n => n.id === 'ebike').members.some(m => m.id === parCp.steps[0].id));
+
+  // Component Port
+  const cp = fixture('uml-component.json');
+  const cpPort = runEdit(cp, [{ tool: 'add_card', view: 'components', type: 'Port', label: 'metrics : Metrics', box: 'storefront' }]);
+  assert.equal(cpPort.error, undefined);
+  assert.ok(cpPort.model.nodes.find(n => n.id === 'storefront').members.some(m => m.id === cpPort.steps[0].id));
+
+  // BPMN Lane, Boundary, and Task auto-placed in pool's lane
+  const bz = fixture('bookshop-order-to-shipment.json');
+  const bzLane = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'Lane', label: 'Audit', box: 'bp-shopper' }]);
+  assert.equal(bzLane.error, undefined);
+  assert.ok(bzLane.model.nodes.find(n => n.id === 'bp-shopper').members.some(m => m.id === bzLane.steps[0].id));
+  const bzBe = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'Boundary', label: '2h', box: 'place-order' }]);
+  assert.equal(bzBe.error, undefined);
+  const beNode = bzBe.model.nodes.find(n => n.id === bzBe.steps[0].id);
+  assert.equal(beNode.props.attachedTo, 'place-order');
+  assert.equal(beNode.parent, 'bp-shopper');
+  const bzTask = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'Task', label: 'Inspect', box: 'bp-bookshop' }]);
+  assert.equal(bzTask.error, undefined);
+  assert.equal(bzTask.model.nodes.find(n => n.id === bzTask.steps[0].id).parent, 'bp-sales');
+
+  // State machine Region (incl. direct substates + custom id) and Initial auto-placed in lone region
+  const smLone = {
+    schemaVersion: 2,
+    nodes: [{ id: 's1', type: 'uml.State', label: 'Active', members: [{ id: 's1.r1', type: 'uml.Region' }] }],
+    edges: [],
+    views: [{ id: 'sm', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+  };
+  const smInit = runEdit(smLone, [{ tool: 'add_card', view: 'sm', type: 'Initial', label: 'init', box: 's1' }]);
+  assert.equal(smInit.error, undefined);
+  assert.equal(smInit.model.nodes.find(n => n.id === smInit.steps[0].id).parent, 's1.r1');
+  const smReg = runEdit(smLone, [{ tool: 'add_card', view: 'sm', type: 'Region', label: 'Sub', box: 's1', id: 'reg-sub' }]);
+  assert.equal(smReg.error, undefined);
+  assert.ok(smReg.model.nodes.find(n => n.id === 's1').members.some(m => m.id === 'reg-sub' && m.type === 'uml.Region'));
+
+  const smDirect = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'Active' },
+      { id: 'sub1', type: 'uml.State', label: 'Sub1', parent: 's1' },
+    ],
+    edges: [],
+    views: [{ id: 'sm', diagram: 'uml.state-machine', nodeIds: ['s1', 'sub1'] }],
+  };
+  const smRegDirect = runEdit(smDirect, [{ tool: 'add_card', view: 'sm', type: 'Region', label: 'Second', box: 's1', id: 'reg-second' }]);
+  assert.equal(smRegDirect.error, undefined);
+  assert.equal(smRegDirect.steps[0].id, 'reg-second');
+  const s1After = smRegDirect.model.nodes.find(n => n.id === 's1');
+  assert.equal(s1After.members.length, 2);
+  assert.equal(s1After.members[1].id, 'reg-second');
+  assert.equal(s1After.members[1].type, 'uml.Region');
+
+  // move_to_box on member already in its owner reports already-in-box cleanly
+  const mvOwn = runEdit(cs, [{ tool: 'move_to_box', view: 'inside', id: 'order-service.checkout', box: 'order-service' }]);
+  assert.equal(mvOwn.error, 'move_to_box: "order-service.checkout" is in "order-service" already');
+
+  // Preserve uml.class add + reparent behavior
+  const cls = fixture('mcp-class.json');
+  const clsAdd = runEdit(cls, [{ tool: 'add_card', view: 'sales', type: 'Interface', label: 'Invoice', box: 'sales' }]);
+  assert.equal(clsAdd.error, undefined);
+  assert.deepEqual(clsAdd.commands.map(c => c.op), ['add', 'reparent']);
+  assert.equal(clsAdd.commands[1].parent, 'sales');
+});
+
+test('audit 84 [4, 19]: add_card with box succeeds when root holds a same-named classifier or package', async () => {
+  const { layout, validate } = await import('../lib/umlimator-all.js');
+  for (const [diagram, type, label, umlType] of [
+    ['uml.class', 'Class', 'Order', 'uml.Class'],
+    ['uml.class', 'Package', 'Sub', 'uml.Package'],
+    ['uml.package', 'Class', 'Order', 'uml.Class'],
+    ['uml.package', 'Package', 'Sub', 'uml.Package'],
+    ['sysml.block-definition', 'Package', 'Sub', 'uml.Package'],
+  ]) {
+    const model = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sales', type: 'uml.Package', label: 'sales' },
+        { id: 'nested', type: 'uml.Package', label: 'Nested', parent: 'sales' },
+        { id: 'root_item', type: umlType, label },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram, nodeIds: ['sales', 'nested', 'root_item'] }],
+    };
+    const res = runEdit(model, [{ tool: 'add_card', view: 'v', type, label, box: 'sales' }]);
+    assert.equal(res.error, undefined, `${diagram} ${type} ${label}: ${res.error}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent'], `${diagram} ${type}`);
+    assert.equal(res.commands[1].parent, 'sales');
+    assert.deepEqual(validate(res.model), []);
+    assert.ok(layout(res.model, 'v').nodes.length >= 1);
+
+    // nested 2-level box + custom id also works when root holds same name
+    const deep = runEdit(model, [{ tool: 'add_card', view: 'v', type, label, box: 'nested', id: 'deep-item' }]);
+    assert.equal(deep.error, undefined, `${diagram} nested`);
+    assert.equal(deep.steps[0].id, 'deep-item');
+    assert.equal(deep.model.nodes.find(n => n.id === 'deep-item')?.parent, 'nested');
+
+    // same name already inside target box is still refused
+    const clash = runEdit(res.model, [{ tool: 'add_card', view: 'v', type, label, box: 'sales' }]);
+    assert.match(clash.error, /sales has a .* already/);
+  }
+
+  // missing box matching generated id refuses cleanly rather than self-parenting
+  const mMissing = {
+    schemaVersion: 2,
+    nodes: [{ id: 'top', type: 'uml.Class', label: 'Order' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['top'] }],
+  };
+  const missing = runEdit(mMissing, [{ tool: 'add_card', view: 'v', type: 'Class', label: 'Order', box: 'class1' }]);
+  assert.equal(missing.error, 'move_to_box: "class1" is not an element');
+});
+
+test('audit 84 [34]: pin and unpin drawn member cards on composite-structure, internal-block, and parametric views', async () => {
+  const { layout, validate } = await import('../lib/umlimator-all.js');
+  for (const [file, vid, memberId, col, row] of [
+    ['uml-composite-structure.json', 'inside', 'order-service.checkout', 1, 2],
+    ['uml-composite-structure.json', 'inside', 'publish-subscribe.publisher', 4, 2],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike.battery', 1, 2],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike.batteryCapacity', 1, 2],
+    ['sysml-parametric-frame.json', 'range', 'ebike.usable', 2, 3.5],
+    ['sysml-parametric-frame.json', 'range', 'ebike.batteryCapacity', 2, 3.5],
+  ]) {
+    const m = fixture(file);
+    {
+      const pinned = runEdit(m, [{ tool: 'pin', view: vid, id: memberId, col, row }]);
+      assert.equal(pinned.error, undefined, `${file} ${memberId} pin: ${pinned.error}`);
+      assert.deepEqual(pinned.commands, [{ op: 'set', view: vid, path: ['layout', memberId], value: [col, row] }]);
+      assert.deepEqual(pinned.model.views.find(v => v.id === vid).layout[memberId], [col, row]);
+      assert.deepEqual(validate(pinned.model).filter(p => p.level === 'error'), []);
+      const gPinned = layout(pinned.model, vid);
+      assert.deepEqual([gPinned.byId[memberId].col, gPinned.byId[memberId].row], [col, row], `${file} ${memberId} pinned cell`);
+
+      const unpinned = runEdit(pinned.model, [{ tool: 'pin', view: vid, id: memberId }]);
+      assert.equal(unpinned.error, undefined, `${file} ${memberId} unpin: ${unpinned.error}`);
+      assert.deepEqual(unpinned.commands, [{ op: 'set', view: vid, path: ['layout', memberId] }]);
+      assert.equal(Object.hasOwn(unpinned.model.views.find(v => v.id === vid).layout || {}, memberId), false);
+    }
+  }
+
+  // ports, parameters, communication message rows, and unknown ids remain refused
+  const ibd = fixture('sysml-internal-block.json');
+  assert.match(runEdit(ibd, [{ tool: 'pin', view: 'inside-ebike', id: 'ebike.battery->battery.power', col: 1, row: 1 }]).error, /is not a card on view/);
+  const par = fixture('sysml-parametric-frame.json');
+  assert.match(runEdit(par, [{ tool: 'pin', view: 'range', id: 'ebike.usable->usable-energy.capacity', col: 1, row: 1 }]).error, /is not a card on view/);
+  const comm = fixture('uml-communication.json');
+  assert.match(runEdit(comm, [{ tool: 'pin', view: 'checkout', id: 'cm1', col: 1, row: 1 }]).error, /is not a card on view/);
+  assert.match(runEdit(ibd, [{ tool: 'pin', view: 'inside-ebike', id: 'ebike.battery' }]).error, /has no pin on view/);
+});
+
+test('audit 85 [14]: C4 move_to_box ignores prototype-key view.diagram and c4.dynamic subject types without crashing', () => {
+  const baseC4 = fixture('bookshop-c4.json');
+  const protoKeys = ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'];
+
+  for (const key of protoKeys) {
+    const m = structuredClone(baseC4);
+    m.nodes.push(
+      { id: 'mail', type: 'c4.SoftwareSystem', label: 'Mail', props: { description: 'Email' } },
+      { id: 'weird', type: key, label: 'Weird' },
+    );
+    m.views.push(
+      { id: 'badDiagram', title: 'Bad', diagram: key, nodeIds: ['c4-api', 'c4-payments'] },
+      { id: 'badDyn', title: 'BadDyn', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['c4-api', 'c4-payments', 'weird'] },
+    );
+    // Valid move into Mail succeeds (not listed with c4-api in any view)
+    const ok = runEdit(m, [{ tool: 'move_to_box', view: 'c4-containers', id: 'c4-api', box: 'mail' }]);
+    assert.equal(ok.error, undefined, `move_to_box valid (${key}): ${ok.error}`);
+    assert.equal(ok.model.nodes.find(n => n.id === 'c4-api')?.parent, 'mail');
+
+    // Invalid move into Payments (listed with Storefront in c4-containers) refuses with c4-level domain message, never TypeError
+    const bad = runEdit(m, [{ tool: 'move_to_box', view: 'c4-containers', id: 'c4-storefront', box: 'c4-payments' }]);
+    assert.match(bad.error, /^move_to_box: An element is not listed with its owner/, `move_to_box invalid (${key})`);
+  }
+
+  // Deployment view move_to_box with hostile views in model
+  const mDep = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'Shop' },
+      { id: 'c1', type: 'c4.Container', label: 'API', parent: 's1', props: { description: 'd', technology: 'Node' } },
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'EU' },
+      { id: 'dn2', type: 'c4.DeploymentNode', label: 'US' },
+      { id: 'ci1', type: 'c4.ContainerInstance', label: 'API', parent: 'dn1', props: { container: 'c1' } },
+      { id: 'weird', type: 'constructor', label: 'Weird' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vd', title: 'Deploy', diagram: 'c4.deployment', nodeIds: ['dn1', 'dn2', 'ci1'] },
+      { id: 'badDiagram', title: 'Bad', diagram: 'constructor', nodeIds: ['ci1', 'dn2'] },
+      { id: 'badDyn', title: 'BadDyn', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['ci1', 'dn2', 'weird'] },
+    ],
+  };
+  const depOk = runEdit(mDep, [{ tool: 'move_to_box', view: 'vd', id: 'ci1', box: 'dn2' }]);
+  assert.equal(depOk.error, undefined, depOk.error);
+  assert.equal(depOk.model.nodes.find(n => n.id === 'ci1')?.parent, 'dn2');
+});
+
+test('audit 85 [20]: BPMN add_card with box and move_to_box refuse nesting Participant, Group, and TextAnnotation', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const bz = fixture('bookshop-order-to-shipment.json');
+
+  // add_card with box on Participant, Group, TextAnnotation is refused
+  for (const [type, label] of [
+    ['bpmn.Participant', 'Nested Pool'],
+    ['bpmn.Group', 'Nested Group'],
+    ['bpmn.TextAnnotation', 'Nested Note'],
+  ]) {
+    for (const box of ['bp-take-payment', 'bp-sales', 'bp-shopper', 'pick-pack']) {
+      const r = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type, label, box }]);
+      assert.ok(r.error && r.error.startsWith('move_to_box: '), `${type} add_card box=${box}: expected error, got ${JSON.stringify(r.error)}`);
+    }
+  }
+
+  // move_to_box of existing Participant into Lane, Participant, Task, SubProcess is refused
+  for (const box of ['bp-sales', 'bp-shopper', 'bp-take-payment', 'pick-pack']) {
+    const r = runEdit(bz, [{ tool: 'move_to_box', view: 'order-to-shipment', id: 'bp-payment-provider', box }]);
+    assert.ok(r.error && r.error.startsWith('move_to_box: '), `move_to_box Participant box=${box}: expected error, got ${JSON.stringify(r.error)}`);
+  }
+
+  // add_card of Participant without box still succeeds cleanly
+  const topPool = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.Participant', label: 'Courier' }]);
+  assert.equal(topPool.error, undefined, topPool.error);
+  const addedPool = topPool.model.nodes.find(n => n.id === topPool.steps[0].id);
+  assert.equal(addedPool?.type, 'bpmn.Participant');
+  assert.equal(addedPool?.parent, undefined);
+
+  // move_to_box with box: null clears a pre-existing nested Participant back to top level cleanly
+  const malformed = structuredClone(bz);
+  malformed.nodes.find(n => n.id === 'bp-payment-provider').parent = 'bp-sales';
+  assert.ok(validate(malformed).some(p => p.level === 'error' && p.rule === 'lane-owner' && p.ids.includes('bp-payment-provider')));
+  const unnest = runEdit(malformed, [{ tool: 'move_to_box', view: 'order-to-shipment', id: 'bp-payment-provider', box: null }]);
+  assert.equal(unnest.error, undefined, unnest.error);
+  assert.equal(unnest.model.nodes.find(n => n.id === 'bp-payment-provider')?.parent, undefined);
+  assert.deepEqual(validate(unnest.model).filter(p => p.level === 'error'), []);
+});

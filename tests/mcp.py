@@ -143,6 +143,33 @@ ok("audit 68 · a NaN, 1e400 or [Infinity] _meta protocolVersion gets -32022 wit
    and strict68(mcp.wire(bad68)) == mcp.failure(7, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range")
    and strict68(mcp.wire([bad68, meta68[3]])) == [mcp.failure(7, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range"), meta68[3]]
    and mcp.wire(meta68[3]) == json.dumps(meta68[3]).encode() + b"\n", (meta68,))
+# audit 83 finding 29: falsy non-object params and arguments ([], 0, false, "") must return -32602 Invalid params, not coerce to {}
+keep29 = mcp.MODEL
+d29 = Path(tempfile.mkdtemp())
+shutil.copy(ROOT / "tests" / "fixtures" / "mcp-class.json", d29 / "model.json")
+mcp.MODEL = d29 / "model.json"
+bad_p29 = [mcp.answer(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": m, "params": v}).encode())
+           for i, (m, v) in enumerate([("ping", []), ("ping", 0), ("ping", False), ("ping", ""), ("ping", [1]),
+                                       ("tools/list", []), ("tools/list", False)])]
+bad_a29 = [mcp.answer(json.dumps({"jsonrpc": "2.0", "id": i + 1, "method": "tools/call",
+                                  "params": {"name": name, "arguments": v}}).encode())
+           for i, (name, v) in enumerate([("list_views", []), ("list_views", 0), ("list_views", False),
+                                          ("list_views", ""), ("list_views", [1]), ("describe_view", [])])]
+unk29 = mcp.answer(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "no_such_tool", "arguments": []}}).encode())
+ok29 = [mcp.answer(json.dumps(msg).encode()) for msg in (
+    {"jsonrpc": "2.0", "id": 10, "method": "ping"},
+    {"jsonrpc": "2.0", "id": 11, "method": "ping", "params": None},
+    {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "list_views"}},
+    {"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "list_views", "arguments": None}},
+)]
+mcp.MODEL = keep29
+shutil.rmtree(d29, ignore_errors=True)
+ok("audit 83 [29] · falsy non-object params and arguments ([], 0, false, '') return -32602 Invalid params while omitted or null default to {}",
+   all(r.get("error") == {"code": -32602, "message": "Invalid params: params is an object"} for r in bad_p29)
+   and all(r.get("error") == {"code": -32602, "message": "Invalid params: arguments is an object"} for r in bad_a29)
+   and unk29.get("error") == {"code": -32602, "message": "Unknown tool: no_such_tool"}
+   and all("result" in r and "error" not in r for r in ok29),
+   (bad_p29, bad_a29, unk29, ok29))
 # audit 48: cards that no one view shows (a->b on v1, b->c on v2) are refused as that, not blamed on a line missing from the
 # first view, where c is not even drawn (the tour check fell back to a view when none showed them all)
 with tempfile.TemporaryDirectory() as d48:
@@ -277,29 +304,31 @@ keep52 = (mcp.MODEL, mcp.page, dict(mcp.want))
 mcp.page = lambda: ("v", None)
 said52 = []
 with tempfile.TemporaryDirectory() as d52:
-    # two packages that hold classes, drawn as boxes on a package view, and a line between them; a second view draws it too
+    # two packages that hold classes, drawn as geo.families boxes on a package view, and a line between them: tour rides
+    # between drawn cards/boxes joined by a line; a box-to-child pair with no line and a self-pair with no self-line fail
     pk = {"schemaVersion": 2, "nodes": [{"id": "catalog", "type": "uml.Package", "label": "catalog"}, {"id": "book", "type": "uml.Class", "label": "Book", "parent": "catalog"},
                                         {"id": "shared", "type": "uml.Package", "label": "shared"}, {"id": "money", "type": "uml.DataType", "label": "Money", "parent": "shared"}],
           "edges": [{"id": "imports", "type": "uml.PackageImport", "from": "catalog", "to": "shared"}],
           "views": [{"id": "packages", "diagram": "uml.package", "nodeIds": ["catalog", "book", "shared", "money"]},
                     {"id": "packages-2", "diagram": "uml.package", "nodeIds": ["catalog", "book", "shared", "money"]}]}
-    for model, cards, kw in ((pk, ["catalog", "shared"], {"view": "packages"}), (pk, ["catalog", "shared"], {}),
+    for model, cards, kw in ((pk, ["catalog", "shared"], {"view": "packages"}), (pk, ["catalog", "shared"], {}), (pk, ["catalog", "book"], {"view": "packages"}),
                              ({"nodes": [{"id": "a"}, {"id": "b"}], "edges": [{"id": "ab", "from": "a", "to": "b"}], "views": [{"id": "v", "nodeIds": ["a", "b"]}]}, ["a", "a"], {})):
         (Path(d52) / "m.json").write_text(json.dumps(model), encoding="utf-8")
         mcp.MODEL = Path(d52) / "m.json"
         mcp.want.update(view=None, highlight=None, tour=None, story=None)
         try:
-            mcp.call("tour", {"cards": cards, **kw}); said52.append(None)
+            mcp.call("tour", {"cards": cards, **kw}); said52.append(("OK", mcp.want["view"]))
         except mcp.Fail as e:
-            said52.append(str(e))
+            said52.append(("FAIL", str(e)))
 mcp.MODEL, mcp.page = keep52[:2]
 mcp.want.clear(); mcp.want.update(keep52[2])
 desc52 = mcp.TOOL["tour"]["description"]
-ok("audit 52 · tour refuses a card the view draws as a box, and a card that follows itself with no line to itself, as the page's tour() rides neither; its description names the view shown now first",
-   said52[0] == "view 'packages' draws 'catalog' as a box that holds cards, and a tour stops only at cards; paths() gives a route of lines between two cards"
-   and said52[1] and "view 'packages' draws 'catalog' as a box" in said52[1] and "view 'packages-2' draws 'catalog' as a box" in said52[1]
-   and said52[2] == "'a' follows itself, and no line on view 'v' joins it to itself; paths() gives a route of lines between two cards"
-   and "the view shown now if it shows the cards and draws those lines, else the first view that does" in desc52, (said52, desc52))
+ok("audit 52 · tour rides lines joining cards or geo.families boxes, refuses unjoined pairs and a card following itself, and names the view shown now first",
+   said52[0] == ("OK", "packages")
+   and said52[1] == ("OK", "packages")
+   and said52[2] == ("FAIL", "no line joins 'catalog' and 'book' on view 'packages', so a tour cannot ride from one to the other; paths() gives a route of lines between two cards")
+   and said52[3] == ("FAIL", "'a' follows itself, and no line on view 'v' joins it to itself; paths() gives a route of lines between two cards")
+   and "the view shown now if it draws the stops and those lines, else the first view that does" in desc52, (said52, desc52))
 # audit 53: a tour or highlight with no view took the view asked for last (none on a fresh server) as the view shown now, so
 # it rode the first view and the page jumped off the root view it opens on, or off the view the reader moved to
 keep53 = (mcp.MODEL, mcp.page, dict(mcp.want), dict(mcp.pages), mcp.view_n)
@@ -1235,4 +1264,525 @@ ok("edit · move_to_box refuses a test case or block into a requirement in a req
    and rq79_left["walkthrough"] == "bookshop" and rq79_left["gateway"] == "payments"
    and isinstance(rq79_ok, dict) and rq79_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["checkout-pages"] == "checkout", [rq79_tc, rq79_blk, rq79_ok])
 mcp.MAPID = keep79
+# ---- fix80-misc (audit 80 finding 4): move_to_box in a cloud view refuses an element into a service (no group), in
+# group-nesting's words, as the Owner field offers groups only; into a group it is still moved
+keep80 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("aws80.json", ROOT / "tests" / "fixtures" / "bookshop-aws.json")
+cl80_grp, cl80_svc = ed("move_to_box", view="aws-on-aws", id="aws-public-b", box="aws-alb"), ed("move_to_box", view="aws-on-aws", id="aws-worker", box="aws-queue")
+cl80_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+cl80_ok = ed("move_to_box", view="aws-on-aws", id="aws-worker", box="aws-private-a")
+ok("edit · move_to_box refuses a cloud group or service into a service, in group-nesting's words, and moves one into a group (audit 80)",
+   cl80_grp.startswith("FAIL move_to_box: ") and cl80_grp.endswith(" is no group: a group sits in a group or in none; nothing written")
+   and cl80_svc.startswith("FAIL move_to_box: ") and cl80_svc.endswith(" is no group: a service sits in a group or in none; nothing written")
+   and cl80_left["aws-public-b"] == "aws-az-b" and cl80_left["aws-worker"] == "aws-private-b"
+   and isinstance(cl80_ok, dict) and cl80_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["aws-worker"] == "aws-private-a", [cl80_grp, cl80_svc, cl80_ok])
+mcp.MAPID = keep80
+# ---- fix81-misc (audit 81 finding 5): move_to_box in a requirement view refuses a requirement into a block or a test case, in
+# requirement-owner's words, as the containment gesture refuses it; into a package it is still moved
+keep81 = mcp.MAPID
+mcp.MAPID = mcp.MAPID or "map"
+edit_on("req81.json", ROOT / "tests" / "fixtures" / "sysml-requirement.json")
+rq81_blk, rq81_tc = ed("move_to_box", view="requirements", id="ordering", box="storefront"), ed("move_to_box", view="requirements", id="parcel", box="walkthrough")
+rq81_left = {n["id"]: n.get("parent") for n in model_now()["nodes"]}
+rq81_ok = ed("move_to_box", view="requirements", id="parcel", box="payments")
+ok("edit · move_to_box refuses a requirement into a block or a test case in a requirement view (requirement-owner), and moves one into a package (audit 81)",
+   rq81_blk == rq81_tc == "FAIL move_to_box: requirement-owner: a requirement's owner is a requirement or a package; nothing written"
+   and rq81_left["ordering"] == "bookshop" and rq81_left["parcel"] == "bookshop"
+   and isinstance(rq81_ok, dict) and rq81_ok.get("written") is True and {n["id"]: n.get("parent") for n in model_now()["nodes"]}["parcel"] == "payments", [rq81_blk, rq81_tc, rq81_ok])
+mcp.MAPID = keep81
+# ---- fix82-edit-cli (audit 82 findings 13, 19, 28): renamed() keeps label; connect() picks after line kind; SysML/composite ports & params ----
+keep82 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+# [28] custom id matching auto-id keeps element.label (mindmap, bpmn, communication, activity, map)
+own_model("mm82.json", [{"id": "root", "type": "mindmap.Topic", "label": "Plan"}, {"id": "hosting", "type": "mindmap.Topic", "label": "Hosting", "parent": "root"}],
+          [], {"id": "plan", "diagram": "mindmap", "nodeIds": ["root", "hosting"]})
+mm82_r = ed("add_card", view="plan", label="right", id="mm-right", box="root")
+mm82_w = ed("add_card", view="plan", label="worker", id="worker-node", box="root")
+edit_on("bpmn82.json", ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json")
+bz82 = ed("add_card", view="order-to-shipment", label="worker", type="Task", id="worker-node")
+edit_on("comm82.json", ROOT / "tests" / "fixtures" / "uml-communication.json")
+cm82_n = ed("add_card", view="checkout", label="worker", type="Lifeline", id="worker-node")
+cm82_e = ed("connect", view="checkout", **{"from": "shopper", "to": "storefront"}, type="Call", label="m1", id="my-msg")
+edit_on("map82.json", ROOT / "tests" / "fixtures" / "integration.json")
+mp82 = ed("connect", view="system", **{"from": "monitoring", "to": "riders"}, label="line1", id="my-edge")
+ok("edit · add_card and connect with a custom id preserve element.label and present values when the auto-id matches (audit 82)",
+   isinstance(mm82_w, dict) and mm82_w.get("written") and mm82_w["commands"][-1]["element"]["label"] == "worker"
+   and isinstance(mm82_r, dict) and mm82_r.get("written") and mm82_r["commands"][-1]["element"]["label"] == "right"
+   and mm82_r["commands"][0]["value"] == "right"
+   and isinstance(bz82, dict) and bz82.get("written") and bz82["commands"][0]["element"]["label"] == "worker"
+   and isinstance(cm82_n, dict) and cm82_n.get("written") and cm82_n["commands"][0]["element"]["label"] == "worker"
+   and isinstance(cm82_e, dict) and cm82_e.get("written") and cm82_e["commands"][0]["element"]["label"] == "m1"
+   and isinstance(mp82, dict) and mp82.get("written") and mp82["commands"][0]["element"]["label"] == "line1",
+   [mm82_w, mm82_r, bz82, cm82_n, cm82_e, mp82])
+# [13] connect on uml.information-flow (Information flow) and uml.composite-structure (Role binding) with choose
+edit_on("if82.json", ROOT / "tests" / "fixtures" / "order-information-flow.json")
+if82_ask = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="Information flow")
+if82_lbl = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="Information flow", choose="Order")
+if82_idx = ed("connect", view="order-flows", **{"from": "shopper", "to": "payment-provider-component"}, type="uml.InformationFlow", choose=1)
+edit_on("cs82.json", ROOT / "tests" / "fixtures" / "uml-composite-structure.json")
+cs82_rb = ed("connect", view="inside", **{"from": "order-service.orders", "to": "order-events"}, type="Role binding", choose="publisher")
+ok("edit · connect on uml.information-flow and uml.composite-structure role binding forwards choose to the type picker (audit 82)",
+   isinstance(if82_ask, str) and if82_ask.startswith('FAIL connect asks which: "Order", ')
+   and isinstance(if82_lbl, dict) and if82_lbl.get("written") and if82_lbl["commands"][0]["element"]["props"] == {"conveyed": ["order-info"]}
+   and isinstance(if82_idx, dict) and if82_idx.get("written") and if82_idx["commands"][0]["element"]["props"] == {"conveyed": ["card-details"]}
+   and isinstance(cs82_rb, dict) and cs82_rb.get("written") and cs82_rb["commands"][0]["element"]["type"] == "uml.RoleBinding"
+   and cs82_rb["commands"][0]["element"]["label"] == "publisher",
+   [if82_ask, if82_lbl, if82_idx, cs82_rb])
+# [19] describe_view and connect on sysml.parametric and sysml.internal-block
+edit_on("par82.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+par82_desc = mcp.call("describe_view", {"view": "range"})
+par82_geo = ed("connect", view="range", **{"from": "ebike.emptyConsumption", "to": "ebike.empty->range-equation.consumption"}, type="sysml.BindingConnector")
+par82_mem = ed("connect", view="range", **{"from": "ebike.batteryCapacity", "to": "usable-energy.capacity"}, type="Binding")
+par82_amb = ed("connect", view="range", **{"from": "ebike.emptyConsumption", "to": "range-equation.consumption"}, type="Binding")
+edit_on("ibd82.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+ibd82_desc = mcp.call("describe_view", {"view": "inside-ebike"})
+ibd82_geo = ed("connect", view="inside-ebike", **{"from": "ebike.battery->battery.power", "to": "ebike.motor->motor.phases"}, type="sysml.Connector")
+ibd82_mem = ed("connect", view="inside-ebike", **{"from": "battery.bus", "to": "motor.phases"}, type="Connector")
+ibd82_amb = ed("connect", view="inside-ebike", **{"from": "ebike.battery->battery.power", "to": "light.power"}, type="Connector")
+ok("edit · describe_view lists SysML part, port and parameter ids and connect binds parameters and connects part ports (audit 82)",
+   "ebike.empty->range-equation.consumption" in par82_desc and "ebike.emptyConsumption" in par82_desc
+   and isinstance(par82_geo, dict) and par82_geo.get("written")
+   and par82_geo["commands"][0]["element"]["props"] == {"ends": {"to": {"part": "ebike.empty"}}}
+   and isinstance(par82_mem, dict) and par82_mem.get("written")
+   and par82_mem["commands"][0]["element"]["props"] == {"ends": {"to": {"part": "ebike.usable"}}}
+   and isinstance(par82_amb, str) and "ebike.empty->range-equation.consumption" in par82_amb
+   and "ebike.battery->battery.power" in ibd82_desc and "ebike.motor->motor.phases" in ibd82_desc
+   and isinstance(ibd82_geo, dict) and ibd82_geo.get("written")
+   and ibd82_geo["commands"][0]["element"]["props"] == {"ends": {"from": {"part": "ebike.battery"}, "to": {"part": "ebike.motor"}}}
+   and isinstance(ibd82_mem, dict) and ibd82_mem.get("written")
+   and ibd82_mem["commands"][0]["element"]["props"] == {"ends": {"from": {"part": "ebike.battery"}, "to": {"part": "ebike.motor"}}}
+   and isinstance(ibd82_amb, str) and "ebike.frontLight->light.power" in ibd82_amb,
+   [par82_desc, par82_geo, par82_mem, par82_amb, ibd82_desc, ibd82_geo, ibd82_mem, ibd82_amb])
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep82
+
+# ---- fix83-edit-cli (audit 83 findings 7, 8, 26, 27, 28): timing items, reused dynamic rels, sequence operands, -> geometry IDs, box owner/sel ----
+keep83 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+# [7, 8, 26] uml.timing changes/constraints, c4.dynamic reuse with custom id, uml.sequence operand remove without view on multi-view model
+edit_on("tm83.json", ROOT / "tests" / "fixtures" / "integration.json")
+tm83_add = ed("add_card", view="dock-latch", type="Change", label="Paused @ 50", id="w-paused")
+tm83_tc = ed("add_card", view="dock-latch", type="Time constraint", label="{at 50}", box="w-paused", id="tc-paused")
+tm83_dc_id = ed("connect", view="dock-latch", **{"from": "w-idle", "to": "w-done"}, type="Duration constraint", id="dc-total", label="{<= 900 ms}")
+tm83_ren_c = ed("rename", view="dock-latch", id="w-idle", label="Ready @ 5")
+tm83_ren_k = ed("rename", view="dock-latch", id="c-wait", label="{<= 800 ms}")
+tm83_sf = ed("set_field", view="dock-latch", id="w-idle", path="at", value=10)
+tm83_rm = ed("remove", view="dock-latch", ids=["w-paused"], from_model=True)
+tm83_after = next(v for v in model_now()["views"] if v["id"] == "dock-latch")["timeline"]
+edit_on("c4d83.json", ROOT / "tests" / "fixtures" / "bookshop-c4.json")
+c4m83 = model_now()
+dyn83 = next(v for v in c4m83["views"] if v["diagram"] == "c4.dynamic")
+dyn83["edges"] = [e for e in dyn83["edges"] if e != "c4-mail-shopper"]
+mcp.MODEL.write_text(json.dumps(c4m83), encoding="utf-8")
+c4_reuse = ed("connect", view=dyn83["id"], **{"from": "c4-mail", "to": "c4-shopper"}, type="c4.Relationship", id="custom-step-id")
+own_model("seq83.json",
+          [{"id": "a", "type": "uml.Lifeline", "label": "A"}, {"id": "b", "type": "uml.Lifeline", "label": "B"}],
+          [{"id": "m1", "type": "uml.Message", "from": "a", "to": "b", "label": "go"}],
+          {"id": "overview", "diagram": "map", "title": "Overview", "nodeIds": []})
+seq83_m = model_now()
+seq83_m["views"].append({"id": "seq", "diagram": "uml.sequence", "nodeIds": ["a", "b"], "edges": ["m1"],
+                         "fragments": [{"id": "f1", "props": {"operator": "opt"}, "members": [{"id": "op1", "label": "ok"}]}]})
+mcp.MODEL.write_text(json.dumps(seq83_m), encoding="utf-8")
+seq_rm = ed("remove", ids=["op1"], from_model=True)
+ok("edit · timing Change/Constraint add_card/connect/rename/remove/set_field, c4.dynamic reuse with id, and sequence operand remove without view (audit 83)",
+   isinstance(tm83_add, dict) and tm83_add.get("written") and tm83_add.get("added") == ["w-paused"]
+   and isinstance(tm83_tc, dict) and tm83_tc.get("written") and tm83_tc.get("added") == ["tc-paused"]
+   and isinstance(tm83_dc_id, dict) and tm83_dc_id.get("written") and tm83_dc_id.get("added") == ["dc-total"]
+   and isinstance(tm83_ren_c, dict) and tm83_ren_c.get("written")
+   and isinstance(tm83_ren_k, dict) and tm83_ren_k.get("written")
+   and isinstance(tm83_sf, dict) and tm83_sf.get("written")
+   and isinstance(tm83_rm, dict) and tm83_rm.get("written")
+   and any(c["id"] == "w-idle" and c["state"] == "Ready" and c["at"] == 10 for c in tm83_after["changes"])
+   and not any(c["id"] == "w-paused" for c in tm83_after["changes"])
+   and any(c["id"] == "dc-total" and c.get("label") == "{<= 900 ms}" for c in tm83_after["constraints"])
+   and any(c["id"] == "c-wait" and c.get("label") == "{<= 800 ms}" for c in tm83_after["constraints"])
+   and isinstance(c4_reuse, dict) and c4_reuse.get("written") and "c4-mail-shopper" in next(v for v in json.loads((ed_dir / "c4d83.json").read_text())["views"] if v["id"] == dyn83["id"])["edges"]
+   and isinstance(seq_rm, dict) and seq_rm.get("written") and model_now()["views"][1]["fragments"] == [],
+   [tm83_add, tm83_tc, tm83_dc_id, tm83_ren_c, tm83_ren_k, tm83_sf, tm83_rm, c4_reuse, seq_rm])
+
+# [27] -> geometry IDs in rename and remove
+edit_on("ibd83.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+ibd83_ren = ed("rename", view="inside-ebike", id="ebike.battery->battery.charge", label="dcOut")
+ibd83_rm = ed("remove", view="inside-ebike", ids=["ebike.battery->battery.charge"])
+own_model("req83.json",
+          [{"id": "r1", "type": "sysml.Requirement", "label": "R1"}, {"id": "r2", "type": "sysml.Requirement", "label": "R2", "parent": "r1"}],
+          [], {"id": "reqs", "diagram": "sysml.requirement", "title": "Init", "nodeIds": ["r1", "r2"]})
+req83_frame = ed("rename", view="reqs", id="reqs->frame", label="Bike Reqs")
+req83_cont = ed("remove", view="reqs", ids=["r1->r2"])
+own_model("tmr83.json",
+          [{"id": "l1", "type": "uml.Lifeline", "label": "L1", "props": {"states": ["Idle", "Busy"]}}],
+          [], {"id": "tm", "diagram": "uml.timing", "nodeIds": ["l1"], "timeline": {"unit": "ms", "changes": [{"id": "c1", "lifeline": "l1", "at": 0, "state": "Idle"}], "constraints": []}})
+tmr83_ruler = ed("rename", view="tm", id="->ruler", label="")
+ok("edit · rename and remove accept drawn -> geometry IDs on typed views (audit 83)",
+   isinstance(ibd83_ren, dict) and ibd83_ren.get("written")
+   and isinstance(ibd83_rm, dict) and ibd83_rm.get("written")
+   and isinstance(req83_frame, dict) and req83_frame.get("written")
+   and isinstance(req83_cont, dict) and req83_cont.get("written")
+   and isinstance(tmr83_ruler, dict) and tmr83_ruler.get("written")
+   and "unit" not in model_now()["views"][0]["timeline"],
+   [ibd83_ren, ibd83_rm, req83_frame, req83_cont, tmr83_ruler])
+
+# [28] add_card with box: member owner placement, selection-scoped elements, BPMN/State auto-placement
+edit_on("cs83.json", ROOT / "tests" / "fixtures" / "uml-composite-structure.json")
+cs83_part = ed("add_card", view="inside", type="Part", label="audit : AuditLog", box="order-service")
+edit_on("cp83.json", ROOT / "tests" / "fixtures" / "uml-component.json")
+cp83_port = ed("add_card", view="components", type="Port", label="metrics : Metrics", box="storefront")
+edit_on("bz83.json", ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json")
+bz83_lane = ed("add_card", view="order-to-shipment", type="Lane", label="Audit", box="bp-shopper")
+bz83_be = ed("add_card", view="order-to-shipment", type="Boundary", label="2h", box="place-order")
+bz83_task = ed("add_card", view="order-to-shipment", type="Task", label="Inspect", box="bp-bookshop")
+bz83_task_node = by_id(model_now(), bz83_task["added"][0]) if isinstance(bz83_task, dict) and bz83_task.get("added") else None
+own_model("sm83.json",
+          [{"id": "s1", "type": "uml.State", "label": "Active", "members": [{"id": "s1.r1", "type": "uml.Region"}]}],
+          [], {"id": "sm", "diagram": "uml.state-machine", "nodeIds": ["s1"]})
+sm83_init = ed("add_card", view="sm", type="Initial", label="init", box="s1")
+sm83_reg = ed("add_card", view="sm", type="Region", label="Sub", box="s1")
+sm83_m = model_now()
+ok("edit · add_card with box places member owners, selection-scoped elements, and lane/region auto-placements cleanly (audit 83)",
+   isinstance(cs83_part, dict) and cs83_part.get("written")
+   and isinstance(cp83_port, dict) and cp83_port.get("written")
+   and isinstance(bz83_lane, dict) and bz83_lane.get("written")
+   and isinstance(bz83_be, dict) and bz83_be.get("written")
+   and isinstance(bz83_task, dict) and bz83_task.get("written") and bz83_task_node and bz83_task_node.get("parent") == "bp-sales"
+   and isinstance(sm83_init, dict) and sm83_init.get("written") and by_id(sm83_m, sm83_init["added"][0]).get("parent") == "s1.r1"
+   and isinstance(sm83_reg, dict) and sm83_reg.get("written") and any(x.get("id") == sm83_reg["added"][0] and x.get("type") == "uml.Region" for x in by_id(sm83_m, "s1")["members"]),
+   [cs83_part, cp83_port, bz83_lane, bz83_be, bz83_task, sm83_init, sm83_reg])
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep83
+
+# ---- fix84-edit-mcp (audit 84 findings 4, 19, 34, 35, 36): classAdd with box, pin member cards, describe_view constraint ids, paths/reach/tour member cards ----
+keep84 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+
+# [4, 19] add_card with box succeeds across uml.class, uml.package, and sysml.block-definition when root holds a same-named element
+add84 = []
+for diag, etype, lbl, utype in (
+    ("uml.class", "Class", "Order", "uml.Class"),
+    ("uml.class", "Package", "Sub", "uml.Package"),
+    ("uml.package", "Class", "Order", "uml.Class"),
+    ("uml.package", "Package", "Sub", "uml.Package"),
+    ("sysml.block-definition", "Package", "Sub", "uml.Package"),
+):
+    own_model(f"add84_{diag}_{etype}.json",
+              [{"id": "sales", "type": "uml.Package", "label": "sales"},
+               {"id": "root_item", "type": utype, "label": lbl}],
+              [], {"id": "v", "diagram": diag, "nodeIds": ["sales", "root_item"]})
+    r = ed("add_card", view="v", type=etype, label=lbl, box="sales")
+    add84.append((diag, etype, r, by_id(model_now(), r["added"][0]) if isinstance(r, dict) and r.get("added") else None))
+ok("edit · add_card with box succeeds across uml.class, uml.package, and sysml.block-definition when root holds a same-named element (audit 84 [4, 19])",
+   all(isinstance(r, dict) and r.get("written") and [c["op"] for c in r["commands"]] == ["add", "reparent"]
+       and r["commands"][1]["parent"] == "sales" and node and node.get("parent") == "sales" for _, _, r, node in add84),
+   add84)
+
+# [34] pin and unpin drawn member cards on uml.composite-structure, sysml.internal-block, and sysml.parametric
+pin84 = []
+for name, fname, vid, mid, col, row in (
+    ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", 1, 2),
+    ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", 1, 2),
+    ("par", "sysml-parametric-frame.json", "range", "ebike.usable", 2, 3.5),
+):
+    edit_on(f"pin84_{name}.json", ROOT / "tests" / "fixtures" / fname)
+    p1 = ed("pin", view=vid, id=mid, col=col, row=row)
+    laid1 = next(v for v in model_now()["views"] if v["id"] == vid).get("layout", {})
+    p0 = ed("pin", view=vid, id=mid)
+    laid0 = next(v for v in model_now()["views"] if v["id"] == vid).get("layout", {})
+    pin84.append((name, p1, laid1, p0, laid0))
+edit_on("pin84_port.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+pin84_port = ed("pin", view="inside-ebike", id="ebike.battery->battery.power", col=1, row=1)
+ok("edit · pin and unpin accept drawn member cards on composite-structure, internal-block, and parametric views, while refusing ports (audit 84 [34])",
+   all(isinstance(p1, dict) and p1.get("written") and laid1.get(mid) == [col, row]
+       and isinstance(p0, dict) and p0.get("written") and mid not in laid0
+       for (_, p1, laid1, p0, laid0), (_, _, _, mid, col, row) in zip(pin84, (
+           ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", 1, 2),
+           ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", 1, 2),
+           ("par", "sysml-parametric-frame.json", "range", "ebike.usable", 2, 3.5),
+       )))
+   and isinstance(pin84_port, str) and "is not a card on view" in pin84_port,
+   [pin84, pin84_port])
+
+# [36] describe_view lists sysml.ConstraintProperty IDs on sysml.parametric views (including parameterless blocks)
+edit_on("desc84_par.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+desc84_range = mcp.call("describe_view", {"view": "range"})
+desc84_delivery = mcp.call("describe_view", {"view": "delivery-frame"})
+own_model("desc84_noparam.json",
+          [{"id": "cb", "type": "sysml.ConstraintBlock", "label": "EmptyEq", "props": {"constraint": "x = 1"}},
+           {"id": "b", "type": "sysml.Block", "label": "Bike", "members": [{"id": "b.cp1", "type": "sysml.ConstraintProperty", "label": "cp1", "props": {"valueType": "EmptyEq"}}]}],
+          [], {"id": "par", "diagram": "sysml.parametric", "subject": "b", "nodeIds": ["b"]})
+desc84_noparam = mcp.call("describe_view", {"view": "par"})
+ok("describe_view · lists sysml.ConstraintProperty IDs on sysml.parametric views including parameterless blocks (audit 84 [36])",
+   all("\nMember, port and parameter ids: " in desc84_range and f"{cid} (" in desc84_range.split("\nMember, port and parameter ids: ", 1)[1]
+       for cid in ("ebike.usable", "ebike.load", "ebike.empty", "ebike.laden"))
+   and all("\nMember, port and parameter ids: " in desc84_delivery and f"{cid} (" in desc84_delivery.split("\nMember, port and parameter ids: ", 1)[1]
+           for cid in ("delivery-range.usable", "delivery-range.round"))
+   and "Member, port and parameter ids: b.cp1 (" in desc84_noparam,
+   [desc84_range, desc84_delivery, desc84_noparam])
+
+# [35] paths, reach, and tour accept drawn member cards on composite-structure, internal-block, and parametric views
+mem84 = []
+for name, fname, vid, a, b, c in (
+    ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", "order-service.orders", "order-service.mailers"),
+    ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", "ebike.controller", "ebike.motor"),
+    ("par", "sysml-parametric-frame.json", "range", "ebike.batteryCapacity", "ebike.usable", "ebike.empty"),
+):
+    edit_on(f"mem84_{name}.json", ROOT / "tests" / "fixtures" / fname)
+    try:
+        ps = mcp.call("paths", {"view": vid, "from": a, "to": c})
+    except mcp.Fail as e:
+        ps = str(e)
+    try:
+        rc = mcp.call("reach", {"view": vid, "card": a})
+    except mcp.Fail as e:
+        rc = str(e)
+    mcp.want.update(view=None, highlight=None, tour=None, story=None)
+    try:
+        t_with = mcp.call("tour", {"view": vid, "cards": [a, b]})
+    except mcp.Fail as e:
+        t_with = str(e)
+    mcp.want.update(view=None, highlight=None, tour=None, story=None)
+    try:
+        t_no = mcp.call("tour", {"cards": [a, b]})
+    except mcp.Fail as e:
+        t_no = str(e)
+    mem84.append((name, c, ps, rc, t_with, t_no, mcp.want.get("view")))
+
+# multi-view model: BDD + IBD both list 'ebike', tour without view resolves to 'inside-ebike' and non-adjacent tour blames only 'inside-ebike'
+ibd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-internal-block.json").read_text(encoding="utf-8"))
+bdd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-block-definition.json").read_text(encoding="utf-8"))
+multi_m = {
+    "schemaVersion": 2,
+    "nodes": ibd_m["nodes"],
+    "edges": [*ibd_m["edges"], *bdd_m["edges"]],
+    "views": [bdd_m["views"][0], ibd_m["views"][0]],
+}
+(ed_dir / "multi84.json").write_text(json.dumps(multi_m), encoding="utf-8")
+edit_on("multi84.json", ed_dir / "multi84.json")
+mcp.want.update(view=None, highlight=None, tour=None, story=None)
+multi_tour = mcp.call("tour", {"cards": ["ebike.battery", "ebike.controller"]})
+multi_view = mcp.want.get("view")
+try:
+    mcp.call("tour", {"cards": ["ebike.battery", "ebike.motor"]}); multi_gap = None
+except mcp.Fail as e:
+    multi_gap = str(e)
+errs84 = []
+for fn, kw in (
+    ("paths", {"view": "inside-ebike", "from": "ebike.battery", "to": "ghost"}),
+    ("reach", {"view": "inside-ebike", "card": "ebike.battery->battery.power"}),
+    ("tour", {"view": "inside-ebike", "cards": ["ebike.battery", "ebike.motor"]}),
+    ("tour", {"cards": ["ebike.battery", "ghost"]}),
+):
+    try:
+        mcp.call(fn, kw); errs84.append(None)
+    except mcp.Fail as e:
+        errs84.append(str(e))
+
+# verify browser map.tour() with drawn member cards on rendered page
+par_html_dir = Path(tempfile.mkdtemp())
+try:
+    edit_on("browser84_par.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+    par_data = json.loads(mcp.MODEL.read_text(encoding="utf-8"))
+    (par_html_dir / "par.html").write_text(
+        '<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="m" style="width:1000px;height:700px"></div><script type="module">\n'
+        + (ROOT / "lib" / "umlimator-all.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+        + "\ntry { const M = " + json.dumps(par_data)
+        + "; window.H = render(document.getElementById('m'), M, { view: 'range' });\n"
+        + "} catch (e) { window.TOUR_RES = { error: String(e && e.stack || e) }; }\n"
+        + "</script>", encoding="utf-8")
+    chrome84 = Chrome()
+    try:
+        _, sid84 = chrome84.open((par_html_dir / "par.html").as_uri())
+        chrome84.motion(sid84, reduce=True)
+        until(lambda: chrome84.eval(sid84, "Boolean(window.H || window.TOUR_RES)"))
+        chrome84.eval(sid84, "window.H && (window.TOUR_RES = null, window.H.tour(['ebike.batteryCapacity', 'ebike.usable']).then(r => { window.TOUR_RES = { resolved: r, overlays: window.H.state.overlays }; }))")
+        tour84_browser = until(lambda: chrome84.eval(sid84, "window.TOUR_RES"))
+    finally:
+        chrome84.quit()
+finally:
+    shutil.rmtree(par_html_dir, ignore_errors=True)
+
+ok("paths, reach, and tour · accept drawn member cards on composite-structure, internal-block, and parametric views (audit 84 [35])",
+   all(isinstance(ps, list) and any(x.get("id") == c for x in ps)
+       and isinstance(rc, list) and any(x.get("id") == c for x in rc)
+       and isinstance(tw, str) and tw.startswith("No page is connected")
+       and isinstance(tn, str) and tn.startswith("No page is connected") and wv in ("inside", "inside-ebike", "range")
+       for _, c, ps, rc, tw, tn, wv in mem84)
+   and multi_tour.startswith("No page is connected") and multi_view == "inside-ebike"
+   and multi_gap == "no line joins 'ebike.battery' and 'ebike.motor' on view 'inside-ebike', so a tour cannot ride from one to the other; paths() gives a route of lines between two cards"
+   and "no card 'ghost'" in (errs84[0] or "") and "no card 'ebike.battery->battery.power'" in (errs84[1] or "")
+   and "no line joins 'ebike.battery' and 'ebike.motor'" in (errs84[2] or "")
+   and "no card 'ghost' in the model" in (errs84[3] or "")
+   and isinstance(tour84_browser, dict) and tour84_browser.get("resolved") is True,
+   [mem84, multi_tour, multi_view, multi_gap, errs84, tour84_browser])
+
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep84
+
+# ---- audit 85 [11, 18, 19, 26]: MCP discovery, refs, view_for and family-box tour routing (fixtures + inline only)
+keep85 = (mcp.MODEL, mcp.page, dict(mcp.want))
+mcp.page = lambda: ("v", None)
+try:
+    with tempfile.TemporaryDirectory() as d85:
+        d85p = Path(d85)
+
+        def call_on(model_or_path, tool_name, args=None):
+            if isinstance(model_or_path, dict):
+                p = d85p / "m85.json"
+                p.write_text(json.dumps(model_or_path), encoding="utf-8")
+                mcp.MODEL = p
+            else:
+                mcp.MODEL = model_or_path
+            mcp.want.update(view=None, highlight=None, tour=None, story=None)
+            return mcp.call(tool_name, args or {})
+
+        # [11] sequence fragments, recursive operands, uml.InteractionUse, timing changes & constraints, and multi-view view_for
+        seq_m = json.loads((ROOT / "tests" / "fixtures" / "mcp-sequence.json").read_text(encoding="utf-8"))
+        k85, cards85, lines85 = mcp.known(seq_m)
+        r_seq = mcp.refs(seq_m, ["f-empty", "f-pay-ok", "u1"])
+        d_seq = call_on(seq_m, "describe_view", {"view": "checkout"})
+        call_on(seq_m, "highlight", {"refs": ["f-pay-ok", "u1"]})
+        hl_seq = dict(mcp.want.get("highlight") or {})
+        ok("audit 85 [11] · sequence fragments, operands and uml.InteractionUse act as node cards in known(), refs(), highlight() and describe_view()",
+           "u1" in cards85 and "u1" not in lines85 and {"f-empty", "f-pay-ok", "u1"} <= k85
+           and r_seq == [{"type": "node", "id": "f-empty"}, {"type": "node", "id": "f-pay-ok"}, {"type": "node", "id": "u1"}]
+           and "\nElement ids: " in d_seq and "u1 (" in d_seq and "f-pay-ok (" in d_seq
+           and hl_seq.get("view") == "checkout" and hl_seq.get("refs") == [{"type": "node", "id": "f-pay-ok"}, {"type": "node", "id": "u1"}],
+           (r_seq, d_seq[-200:], hl_seq))
+
+        seq_tm = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "c1", "type": "uml.Lifeline", "label": "Client"},
+                {"id": "s1", "type": "uml.Lifeline", "label": "Server"},
+                {"id": "tm1", "type": "uml.Lifeline", "label": "State"},
+            ],
+            "edges": [{"id": "iu-ext", "type": "uml.InteractionUse", "label": "RefLogin", "props": {"covers": ["c1", "s1"]}}],
+            "views": [
+                {"id": "seq-a", "diagram": "uml.sequence", "nodeIds": ["c1", "s1"], "edges": [{"id": "m1", "type": "uml.Message", "from": "c1", "to": "s1", "label": "hi"}]},
+                {"id": "seq-b", "diagram": "uml.sequence", "nodeIds": ["c1", "s1"], "edges": ["iu-ext", {"id": "m2", "type": "uml.Message", "from": "c1", "to": "s1", "label": "login", "parent": "op-in"}],
+                 "fragments": [
+                     {"id": "fr-outer", "type": "uml.CombinedFragment", "props": {"operator": "alt"},
+                      "members": [{"id": "op-outer", "type": "uml.InteractionOperand", "label": "ok",
+                                   "members": [{"id": "op-nested", "type": "uml.InteractionOperand", "label": "nested"}]}]},
+                     {"id": "fr-inner", "type": "uml.CombinedFragment", "parent": "op-outer", "props": {"operator": "opt"},
+                      "members": [{"id": "op-in", "type": "uml.InteractionOperand", "label": "retry"}]},
+                 ]},
+                {"id": "tm-v", "diagram": "uml.timing", "nodeIds": ["tm1"],
+                 "timeline": {"ruler": {"unit": "ms"}, "changes": [{"id": "chg0", "lifeline": "tm1", "at": 0, "state": "Idle"}, {"id": "chg1", "lifeline": "tm1", "at": 5, "state": "Busy"}],
+                              "constraints": [{"id": "cns1", "type": "uml.DurationConstraint", "from": "chg0", "to": "chg1", "label": "{<= 5ms}"}]}},
+            ],
+        }
+        r_tm = mcp.refs(seq_tm, ["fr-outer", "op-nested", "op-in", "iu-ext", "chg1", "cns1"])
+        vf_11 = [mcp.view_for(seq_tm, mcp.refs(seq_tm, [x]), "seq-a") for x in ("op-in", "op-nested", "iu-ext", "chg1", "cns1")]
+        d_tm = call_on(seq_tm, "describe_view", {"view": "tm-v"})
+        ok("audit 85 [11] · nested operands, model-edge InteractionUse refs, and timing changes/constraints route view_for() and appear in describe_view()",
+           all(r.get("type") == "node" for r in r_tm) and vf_11 == ["seq-b", "seq-b", "seq-b", "tm-v", "tm-v"]
+           and "\nElement ids: " in d_tm and "chg1 (" in d_tm and "cns1 (" in d_tm,
+           (r_tm, vf_11, d_tm[-200:]))
+
+        # [18] story_from_flow() -> tour() & highlight() over geo.families boxes (bpmn.SubProcess + containers)
+        bp_m = json.loads((ROOT / "tests" / "fixtures" / "bpmn-gallery.json").read_text(encoding="utf-8"))
+        fl18 = call_on(bp_m, "story_from_flow", {"view": "order-to-shipment-expanded"})
+        pick_step = next(s for s in fl18["steps"] if s.get("select") == "pick-pack")
+        next_step = next(s for s in fl18["steps"] if isinstance(s.get("tour"), list) and s["tour"][0] == "pick-pack")
+        t18_a = call_on(bp_m, "tour", {"cards": pick_step["tour"], "view": "order-to-shipment-expanded"})
+        t18_b = call_on(bp_m, "tour", {"cards": next_step["tour"], "view": "order-to-shipment-expanded"})
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "bpmn-gallery.json"
+        mcp.want.update(view="order-to-shipment-expanded", highlight=None, tour=None, story=None)
+        mcp.call("tour", {"cards": pick_step["tour"]})
+        t18_cur = mcp.want["view"]
+        mcp.want.update(view="order-to-shipment", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": [{"type": "container", "id": "pick-pack"}]})
+        hl18 = dict(mcp.want.get("highlight") or {})
+        ok("audit 85 [18] · story_from_flow() tour steps and container highlight accept expanded bpmn.SubProcess geo.families boxes",
+           pick_step["tour"] == ["fork", "pick-pack"] and next_step["tour"] == ["pick-pack", "bp-join"]
+           and t18_a.startswith("No page") and t18_b.startswith("No page") and t18_cur == "order-to-shipment-expanded"
+           and hl18.get("view") == "order-to-shipment-expanded",
+           (pick_step, next_step, t18_a, t18_b, t18_cur, hl18))
+
+        # [19] sysml.requirement containment & c4 implied derived edges in paths()/reach() -> refs()/highlight() & view_for()
+        rq_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-requirement.json").read_text(encoding="utf-8"))
+        rq_p = call_on(rq_m, "paths", {"view": "requirements", "from": "search-speed", "to": "ordering"})
+        rq_r = call_on(rq_m, "reach", {"view": "requirements", "card": "search-speed"})
+        rq_edges = [r["ids"][0] for r in rq_p if r.get("type") == "edge"]
+        call_on(rq_m, "highlight", {"refs": rq_p})
+        hl19_p = dict(mcp.want.get("highlight") or {})
+        call_on(rq_m, "highlight", {"refs": rq_edges})
+        hl19_bare = dict(mcp.want.get("highlight") or {})
+        rq_multi = {**rq_m, "views": [{"id": "notes", "diagram": "map", "nodeIds": ["ordering", "search"]}, *rq_m["views"]]}
+        vf19_rq = mcp.view_for(rq_multi, mcp.refs(rq_multi, [{"type": "edge", "ids": ["ordering->search"]}]), "notes")
+
+        c4_m = json.loads((ROOT / "tests" / "fixtures" / "c4-gallery.json").read_text(encoding="utf-8"))
+        c4_p = call_on(c4_m, "paths", {"view": "containers", "from": "api", "to": "mail"})
+        c4_r = call_on(c4_m, "reach", {"view": "containers", "card": "api"})
+        c4_r_refs = mcp.refs(c4_m, c4_r)
+        call_on(c4_m, "highlight", {"refs": ["api->mail"]})
+        hl19_c4 = dict(mcp.want.get("highlight") or {})
+        vf19_c4 = mcp.view_for(c4_m, [{"type": "edge", "ids": ["api->mail"]}], "placing-an-order")
+        ok("audit 85 [19] · derived sysml.requirement containment edges and c4 implied edges round-trip from paths()/reach() through refs()/highlight() and view_for()",
+           rq_edges == ["ordering->search", "search->search-speed"] and len(mcp.refs(rq_m, rq_r)) == len(rq_r)
+           and hl19_p.get("view") == "requirements" and hl19_bare.get("refs") == [{"type": "edge", "ids": ["ordering->search"]}, {"type": "edge", "ids": ["search->search-speed"]}]
+           and vf19_rq == "requirements" and len(c4_r_refs) == len(c4_r) and any(r.get("ids") == ["api->mail"] for r in c4_p)
+           and hl19_c4.get("view") == "containers" and vf19_c4 == "containers",
+           (rq_edges, hl19_bare, vf19_rq, hl19_c4, vf19_c4))
+
+        # [26] bare string ids of drawn member cards (part, sysml-constraint) & multi-view view_for routing to IBD/parametric/composite
+        ibd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-internal-block.json").read_text(encoding="utf-8"))
+        par_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json").read_text(encoding="utf-8"))
+        cmp_m = json.loads((ROOT / "tests" / "fixtures" / "uml-composite-structure.json").read_text(encoding="utf-8"))
+        call_on(ibd_m, "highlight", {"refs": ["ebike.battery", "ebike.controller"]})
+        hl26_ibd = dict(mcp.want.get("highlight") or {})
+        call_on(par_m, "highlight", {"refs": ["ebike.usable", "ebike.batteryCapacity"]})
+        hl26_par = dict(mcp.want.get("highlight") or {})
+        call_on(cmp_m, "highlight", {"refs": ["order-service.checkout", "order-service.pricing"]})
+        hl26_cmp = dict(mcp.want.get("highlight") or {})
+
+        combo_nodes = []
+        seen_nid = set()
+        for n in [*ibd_m["nodes"], *par_m["nodes"]]:
+            if n["id"] not in seen_nid:
+                seen_nid.add(n["id"]); combo_nodes.append(json.loads(json.dumps(n)))
+            elif n["id"] == "ebike":
+                # merge ebike members from parametric frame into ebike card so both part and constraint members belong to ebike
+                eb = next(x for x in combo_nodes if x["id"] == "ebike")
+                mems = {x["id"] for x in eb.get("members") or []}
+                eb["members"] = [*(eb.get("members") or []), *(x for x in n.get("members") or [] if x["id"] not in mems)]
+        combo_edges = []
+        seen_eid = set()
+        for e in [*(ibd_m.get("edges") or []), *(par_m.get("edges") or [])]:
+            if e["id"] not in seen_eid:
+                seen_eid.add(e["id"]); combo_edges.append(e)
+        combo_m = {
+            "schemaVersion": 2,
+            "nodes": combo_nodes,
+            "edges": combo_edges,
+            "views": [
+                {"id": "blocks", "diagram": "sysml.block-definition", "nodeIds": ["ebike", "battery"]},
+                ibd_m["views"][0],
+                par_m["views"][0],
+            ],
+        }
+        combo_p = d85p / "combo26.json"
+        combo_p.write_text(json.dumps(combo_m), encoding="utf-8")
+        vf26_ibd = mcp.view_for(combo_m, mcp.refs(combo_m, ["ebike.battery"]), "blocks")
+        vf26_par = mcp.view_for(combo_m, mcp.refs(combo_m, ["ebike.usable"]), "blocks")
+        vf26_dict = mcp.view_for(combo_m, [{"type": "node", "id": "ebike.battery"}], "blocks")
+        mcp.MODEL = combo_p
+        mcp.want.update(view="blocks", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["ebike.battery"]})
+        hl26_combo_ibd = dict(mcp.want.get("highlight") or {})
+        mcp.want.update(view="blocks", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["ebike.usable"]})
+        hl26_combo_par = dict(mcp.want.get("highlight") or {})
+        cmp_combo = {
+            **cmp_m,
+            "views": [{"id": "classes", "diagram": "uml.class", "nodeIds": ["order-service", "checkout-flow"]}, cmp_m["views"][0]],
+        }
+        vf26_cmp = mcp.view_for(cmp_combo, mcp.refs(cmp_combo, ["order-service.checkout"]), "classes")
+        ok("audit 85 [26] · bare string member card ids (part, sysml-constraint) highlight cleanly and view_for() routes to IBD/parametric/composite instead of BDD/class views",
+           hl26_ibd.get("refs") == [{"type": "node", "id": "ebike.battery"}, {"type": "node", "id": "ebike.controller"}]
+           and hl26_par.get("refs") == [{"type": "node", "id": "ebike.usable"}, {"type": "node", "id": "ebike.batteryCapacity"}]
+           and hl26_cmp.get("refs") == [{"type": "node", "id": "order-service.checkout"}, {"type": "node", "id": "order-service.pricing"}]
+           and vf26_ibd == "inside-ebike" and vf26_par == "range" and vf26_dict == "inside-ebike" and vf26_cmp == cmp_m["views"][0]["id"]
+           and hl26_combo_ibd.get("view") == "inside-ebike" and hl26_combo_par.get("view") == "range",
+           (hl26_ibd, hl26_par, hl26_cmp, vf26_ibd, vf26_par, vf26_dict, vf26_cmp, hl26_combo_ibd, hl26_combo_par))
+finally:
+    mcp.MODEL, mcp.page = keep85[:2]
+    mcp.want.clear(); mcp.want.update(keep85[2])
 sys.exit(1 if failed else 0)

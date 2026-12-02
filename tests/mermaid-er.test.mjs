@@ -469,3 +469,141 @@ test('a file of 160 relationships among five tables lays out in near-quadratic t
   assert.ok(ms < 300 || ms / Math.max(q, 1) < 45, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.equal(g.edges.filter(e => e.pts && e.pts.length >= 2).length, 160, 'every relationship drawn');
 });
+
+// audit 81 finding 7: validate() of an ER model was quadratic in its identifying relationships: erProblems (src/er/er.js) asked
+// R.some of every relationship for each one (5,000 relationships 0.8 s, 20,000 6 s, 40,000 18 s). Timed by growth against a
+// quarter, the quarter's best of two; a cycle of identifying ones, and each pair also joined by a non-identifying one
+test('audit 81: validate() of a Mermaid ER model of 8,000 identifying relationships grows near linearly: a quarter-size model against the full one, alone and each beside a non-identifying one (timed)', () => {
+  const text = (n, both) => 'erDiagram\n' + Array.from({ length: n }, (_, i) => `E${i} ||--o{ E${(i + 1) % n} : x${both ? `\nE${i} ||..o{ E${(i + 1) % n} : y` : ''}`).join('\n');
+  for (const both of [false, true]) {
+    const time = n => { const m = read(text(n, both)).model, t = performance.now(), out = validate(m); return [performance.now() - t, out]; };
+    time(500);
+    const q = Math.min(time(2000)[0], time(2000)[0]), [ms, out] = time(8000); // quadratic was about 15x a quarter, here about 4x
+    assert.ok(ms < 200 || ms / Math.max(q, 1) < 9, `${both ? 'both' : 'identifying'}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+    assert.ok(out.length > 0, 'validate() says something of it');
+  }
+});
+
+test('audit 82 [14]: accDescr and accTitle entities round-trip cleanly through writeMermaidEr and readMermaidEr', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'accDescr', type: 'er.Entity', label: 'accDescr', members: [{ id: 'accDescr.id', type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: true } }] },
+      { id: 'accTitle', type: 'er.Entity', label: 'accTitle', members: [{ id: 'accTitle.k', type: 'er.Column', label: 'k', props: { dataType: 'string' } }] },
+      { id: 'AccDescr', type: 'er.Entity', label: 'AccDescr' },
+    ],
+    edges: [
+      { id: 'accDescr-accTitle', type: 'er.Relationship', from: 'accDescr', to: 'accTitle', label: 'describes', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['accDescr', 'accTitle', 'AccDescr'] }],
+  };
+  const text = write(m), back = read(text);
+  assert.doesNotMatch(text, /%% not written:/);
+  assert.deepEqual(back.report, [], text);
+  assert.deepEqual(back.model.nodes.map(n => n.id), ['accDescr', 'accTitle', 'AccDescr']);
+  assert.equal(back.model.edges.length, 1);
+  assert.deepEqual([back.model.edges[0].from, back.model.edges[0].to], ['accDescr', 'accTitle']);
+});
+
+test('audit 84 [28]: writeMermaidEr reports distinct missing-id inline view.edges individually and deduplicates duplicate string-id model.edges', () => {
+  const nodes = [
+    { id: 'A', type: 'er.Entity', label: 'A' },
+    { id: 'B', type: 'er.Entity', label: 'B' },
+    { id: 'X', type: 'er.Entity', label: 'X' },
+    { id: 'Y', type: 'er.Entity', label: 'Y' },
+  ];
+
+  // 1) array view.edges with two distinct missing-id inline objects must not collapse as "listed twice"
+  const inlineMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'er',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { type: 'other.Edge', from: 'A', to: 'B' },
+        { type: 'er.Relationship', from: 'A', to: 'B', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      ],
+    }],
+  });
+  assert.doesNotMatch(inlineMissing, /listed twice/, inlineMissing);
+  assert.deepEqual(inlineMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (er.Relationship)',
+  ]);
+
+  // 2) array view.edges repeating a string id still emits "listed twice in the view, written once"
+  const rel = { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } };
+  const dupListed = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [rel],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'], edges: ['e1', 'e1'] }],
+  });
+  assert.match(dupListed, /%% not written: e1: listed twice in the view, written once/, dupListed);
+  assert.equal(dupListed.split('\n').filter(l => l.includes('A ||--o{ B')).length, 1, dupListed);
+
+  // 3) omitted view.edges: duplicate string ids (valid+valid, after other.Edge, after off-view edge) deduplicate cleanly
+  const dupModel = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'first', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'second', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupModel, /"second"/, dupModel);
+  assert.deepEqual(dupModel.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: e1 (er.Relationship)',
+  ]);
+  const back = read(dupModel);
+  assert.deepEqual(back.report.filter(x => !ONCE.test(x.message)), [], dupModel);
+  assert.equal(back.model.edges.length, 1);
+
+  const dupAfterOther = write({
+    schemaVersion: 2,
+    nodes,
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'dup', type: 'er.Relationship', from: 'A', to: 'B', label: 'dup_rel', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'off', type: 'er.Relationship', from: 'X', to: 'Y', label: 'off', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'off', type: 'er.Relationship', from: 'A', to: 'B', label: 'on', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupAfterOther, /dup_rel|"on"/, dupAfterOther);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (er.Relationship)',
+    '%% not written: off (er.Relationship)',
+  ]);
+
+  // 4) omitted view.edges with multiple missing-id edges reports each individually
+  const omittedMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { type: 'other.Edge', from: 'A', to: 'B' },
+      { type: 'er.Relationship', from: 'A', to: 'B', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.deepEqual(omittedMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (er.Relationship)',
+  ]);
+});
+
+test('audit 85 [25]: readMermaidEr handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: ER CR\n---\nerDiagram\n  ORDER {\n    int id PK\n  }\n  ITEM {\n    int id PK\n  }\n  ORDER ||--o{ ITEM : contains';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), lf.split('\n').map((l, k) => l + (k % 2 ? '\r' : '\r\n')).join('')]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

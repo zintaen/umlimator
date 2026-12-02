@@ -77,7 +77,7 @@ export type UmlClassMemberType = 'uml.Property' | 'uml.Operation' | 'uml.Enumera
 export type UmlClassLineType = 'uml.Association' | 'uml.Generalization' | 'uml.InterfaceRealization' | 'uml.Dependency' | 'uml.CommentLink';
 export type UmlVisibility = 'public' | 'private' | 'protected' | 'package';
 /** A classifier's or a package's props. Stereotypes are drawn «in guillemets»; any UML element or line may have them.
- *  associationClass (unreleased): on a uml.Class, the id of the uml.Association it is the association class of, drawn joined to
+ *  associationClass: on a uml.Class, the id of the uml.Association it is the association class of, drawn joined to
  *  the middle of the association's line by a dashed line. */
 export interface UmlClassifierProps { isAbstract?: boolean; stereotypes?: string[]; associationClass?: string; [key: string]: unknown }
 /** An attribute's props: its UML text `+ {static} /total: Money [1] = 0` as fields. Types and defaults are text. */
@@ -110,9 +110,18 @@ export type UmlPackageElementType = 'uml.Package' | 'uml.Class' | 'uml.Interface
 export type UmlPackageLineType = 'uml.PackageImport' | 'uml.PackageMerge' | 'uml.Dependency' | 'uml.CommentLink';
 /** A package import's props: public (the default) is drawn «import», private «access». */
 export interface UmlPackageImportProps { visibility?: 'public' | 'private'; stereotypes?: string[]; [key: string]: unknown }
-/** What a typed view shows of one element, in its `present` by the element's id: compartments not drawn, divider and
- *  all, and at most `rows` rows in each, then "+k more". */
-export interface UmlPresent { collapsed?: ('attributes' | 'operations' | 'literals' | 'activities')[]; rows?: number }
+/** What a typed view shows of one element, in its `present` by the element's id: compartments (or ER entity sections)
+ *  not drawn, divider and all, and at most `rows` rows in each, then "+k more". `collapsed` names the compartments or
+ *  sections by diagram type: class, package and object classifiers ('attributes', 'operations', 'literals'), instances
+ *  ('slots'), states ('activities'), profiled elements ('members' and applied stereotype tag compartments `'«name»'`),
+ *  ER entities ('keys', 'columns'), SysML requirements ('requirement'), and SysML blocks ('quantity', 'parts',
+ *  'references', 'values', 'constraints', 'operations', 'ports', 'flow properties', 'parameters', 'other members'). */
+export interface UmlPresent {
+  collapsed?: ('attributes' | 'operations' | 'literals' | 'activities' | 'keys' | 'columns' | 'slots' | 'requirement'
+    | 'quantity' | 'parts' | 'references' | 'values' | 'constraints' | 'ports' | 'flow properties' | 'parameters'
+    | 'other members' | 'members' | `«${string}»`)[];
+  rows?: number;
+}
 /** The sequence diagram's vocabulary (a view with `diagram: 'uml.sequence'`, umlimator/all from 0.20.0;
  *  docs/diagrams/conformance/uml-sequence.md). Lifelines are model nodes the view lists in `nodeIds`, left to right. Messages and
  *  interaction uses are inline in the view's `edges`, in time order; a fragment's content is one run there, operand by
@@ -357,7 +366,7 @@ export type BpmnLineType = 'bpmn.SequenceFlow' | 'bpmn.MessageFlow' | 'bpmn.Asso
 /** A BPMN element's props. `definition` by kind: a start event `none`, `message` or `timer`; an end event `none`, `message`
  *  or `terminate`; an intermediate catch event `message` or `timer`; an intermediate throw event `none` or `message`; a
  *  boundary event `message` or `timer`. `attachedTo` and `categoryValueRef` are declared references (deleting the activity
- *  deletes its boundary events; a deleted group is dropped). `default` (unreleased): on an exclusive gateway or an activity,
+ *  deletes its boundary events; a deleted group is dropped). `default`: on an exclusive gateway or an activity,
  *  the id of its default flow, one of its sequence flows out with no condition, the one taken when no other condition holds;
  *  drawn with a slash near its source and followed by the main flow and storyFromFlow; a deleted flow is dropped. */
 export interface BpmnElementProps { documentation?: string; processRef?: string; taskType?: 'none' | 'user' | 'service';
@@ -415,7 +424,7 @@ export interface MapEdge {
   fromSide?: 'top' | 'bottom' | 'left' | 'right';
   toSide?: 'top' | 'bottom' | 'left' | 'right';
   /** The line's part in a view with `arrange: 'flow'` (layout by business flow): without it, from the line's kind. A typed
-   *  line takes it too. Read on map views so far: a 'dep' line (or a state or guard line with no flow) ranks nothing, and is
+   *  line takes it too. Map views read it, and typed views whose type gives zoneOf or flowRole: a 'dep' line (or a state or guard line with no flow) ranks nothing, and is
    *  routed after the flow lines; 'main' lines are the main flow, which holds one straight row, across a view's boxes too (with
    *  none marked, the stepped lines chained in step order, else the longest path of flow lines). validate() warns on any
    *  other value, and in an arranged view on main-flow lines that are not one path (a card with two main lines out or in, a
@@ -442,7 +451,7 @@ export interface MapView {
    *  lays out as always. On a map view with a flow line, dependency lines rank nothing and a card whose lines are all
    *  dependencies sits under the flow, and the main flow holds one straight row with each branch on one side of it,
    *  across the view's boxes too (more than 10 main cards wrap onto a second row that runs back under the first: the
-   *  snake, whose geometry gives each main card its run and each line its dir), and cards take their zones; a typed view does the same where its type gives flowRole or zoneOf (but for the snake, map views only for now). validate() warns on any other value, on a sequence, timing or mindmap
+   *  snake, whose geometry gives each main card its run and each line its dir), and cards take their zones; a typed view does the same where its type gives flowRole or zoneOf, snaking and across boxes too. validate() warns on any other value, on a sequence, timing or mindmap
    *  view, which does not rank its elements, and on a type that gives neither flowRole nor zoneOf, where it changes nothing; diff() reports a change of it. */
   arrange?: 'flow';
   /** false: no default zones in an arranged view; a card's own `zone` still holds. Default true. */
@@ -862,4 +871,4 @@ export type Observed = { from: string; to: string; count?: number } | { parent: 
 export interface DriftResult { model: MapModel; counts: { carried: number; undrawn: number; idle: number; unknown: number; unmatched: string[] }; views: string[] }
 export function drift(model: MapModel, observed: Observed[] | { data: Observed[] }, options?: { match?: Record<string, string> }): DriftResult;
 /** The whole standalone viewer (top bar, views list, details panel, search, export) that umlimator.py writes. */
-export function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote' }): Handle;
+export function mountPage(container: HTMLElement, model: MapModel, options?: { params?: URLSearchParams; instant?: boolean; stableFrom?: MapModel; images?: 'data' | 'local' | 'remote'; docs?: string }): Handle;

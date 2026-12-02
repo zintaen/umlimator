@@ -81,13 +81,15 @@ export function mountPage(container, model, options = {}) {
     ['> <', 'light what a card leads to, what leads to it', ['>', '<'], e => pc.key(e)],
     ['Shift-click · P', 'light every path between two cards', ['p', 'P'], e => pc.key(e)],
     ['← → · PgUp PgDn', 'in a story: previous / next step'],
-    ['?', 'these keys', ['?'], () => toggleHelp()],
+    ['?', 'these keys', ['?'], () => toggleHelp(undefined, true)],
   ];
   const ac = new AbortController(), signal = ac.signal; // the page's listeners on the document and window: destroy() takes them away
 
   // options.docs: the docs page this page belongs to (umlimator.py render --docs), a "Back to Docs" link at the header's end; none
-  // in a frame (a docs page that frames it is that page already) or when the href is a script's (javascript:, data:)
-  const docs = typeof options.docs === 'string' && options.docs.trim() && !/^\s*(javascript|data|vbscript):/i.test(options.docs) && !framed() ? options.docs.trim() : null;
+  // in a frame (a docs page that frames it is that page already) or when the href is a script's (javascript:, data:, vbscript:),
+  // cleaned as a browser reads a URL first (tabs/newlines dropped, leading/trailing controls and spaces trimmed)
+  const cleanDocs = typeof options.docs === 'string' ? options.docs.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, '') : '';
+  const docs = cleanDocs && !/[\0-\x1f\x7f]/.test(cleanDocs) && (/^(https?|mailto|file):/i.test(cleanDocs) || !/^[a-z][a-z0-9+.-]*:/i.test(cleanDocs)) && !framed() ? cleanDocs : null;
   const app = container; app.className = 'mapapp';
   // the Stories menu's stories: those that name no audience first, then each audience's in a group of its own, under its name
   // (in the order the model first names it): the stories told to one reader together
@@ -125,9 +127,9 @@ export function mountPage(container, model, options = {}) {
       </div>
       <aside class="panel" id="m-panel" aria-label="Node details" hidden></aside>
     </div>
-    <div class="hpop" id="m-helpbox" role="dialog" aria-label="Keys" tabindex="-1" hidden><b>Keys</b>
+    <div class="hpop" id="m-helpbox" role="dialog" aria-modal="true" aria-label="Keys" tabindex="-1" hidden><b>Keys</b>
       <dl>${KEYS.map(([k, d]) => `<dt>${esc(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl></div>
-    <div class="scrim" id="m-pal" hidden><div class="pal" role="dialog" aria-label="Search">
+    <div class="scrim" id="m-pal" hidden><div class="pal" role="dialog" aria-modal="true" aria-label="Search">
       <div class="in"><span aria-hidden="true">⌕</span><input id="m-q" type="text" autocomplete="off" spellcheck="false" placeholder="Search nodes and views" aria-label="Search nodes and views" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="m-res"><span class="kbd">esc</span></div>
       <div class="res" id="m-res" role="listbox" aria-label="Results"></div><div id="m-none" role="status"></div>
       <div class="pft"><span>↑↓ move</span><span>↵ open</span><span>esc close</span></div></div></div>`;
@@ -215,10 +217,10 @@ export function mountPage(container, model, options = {}) {
   /* the key list is a dialog (audit 7): focus goes into it as it opens, and back to where it was as it closes, if it was in it.
      Export, Stories and Lenses are disclosure buttons (aria-controls, no aria-haspopup): their buttons follow in Tab order */
   let helpBack = null;
-  const toggleHelp = force => { const b = $('m-helpbox'), was = !b.hidden, on = force ?? !was, inside = b.contains(document.activeElement);
+  const toggleHelp = (force, back = false) => { const b = $('m-helpbox'), was = !b.hidden, on = force ?? !was, inside = b.contains(document.activeElement);
     b.hidden = !on; $('m-help').setAttribute('aria-expanded', on);
     if (on) { openMenu(null); if (!was) { helpBack = document.activeElement; b.focus(); } }
-    else if (was && inside) (helpBack && helpBack.isConnected && helpBack !== document.body ? helpBack : $('m-help')).focus(); };
+    else if (was && (back || inside)) (helpBack && helpBack.isConnected && helpBack !== document.body ? helpBack : $('m-help')).focus(); };
   /* the header's menus, Export, Stories and Lenses (0.14.0): one open at a time, or none. back: focus goes back to the
      button of the menu that closes (Esc) */
   let menuOn = null;
@@ -384,7 +386,7 @@ export function mountPage(container, model, options = {}) {
   function closeTop(e, inCanvas) { // Esc and Backspace: the top open layer closes; else the map's own: the selection clears, then up a level
     const top = layer();
     if (top === 'search') closePal(true);
-    else if (top === 'help') toggleHelp(false);
+    else if (top === 'help') toggleHelp(false, true);
     else if (top === 'menu') openMenu(null, true);
     else if (top === 'pill') togglePill(false);
     else if (top === 'recorder') closeRec(); // asking first when it holds steps not saved
@@ -396,10 +398,18 @@ export function mountPage(container, model, options = {}) {
     if (!X) return;
     const k = e.key, t = e.target, top = layer(), own = () => { e.preventDefault(); e.stopPropagation(); };
     if (top === 'lightbox') { if (pc.key(e)) own(); return; } // it holds every key while open: Esc closes it, Tab keeps to it, Enter and Space press its buttons
+    if ((top === 'search' || top === 'help') && k === 'Tab') {
+      const dlg = top === 'search' ? pal.querySelector('.pal') : $('m-helpbox');
+      const fs = [...dlg.querySelectorAll('input:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')].filter(el => !el.closest('[hidden]') && el.offsetParent !== null);
+      if (fs.length) { const i = fs.indexOf(t); fs[e.shiftKey ? (i <= 0 ? fs.length - 1 : i - 1) : (i < 0 || i >= fs.length - 1 ? 0 : i + 1)].focus(); }
+      else dlg.focus();
+      own(); return;
+    }
     if ((e.metaKey || e.ctrlKey) && (k === 'k' || k === 'K')) { own(); return top === 'search' ? closePal(true) : openPal(); }
     if (e.metaKey || e.ctrlKey || e.altKey || (t && t.matches && t.matches('input, textarea, select, [contenteditable]'))) return; // the browser's own shortcuts; typing
     const inCanvas = e.composedPath().includes(X.stage), row = KEYS.find(r => r[2] && r[2].includes(k));
-    if (top === 'search' && k !== 'Escape' && k !== 'Backspace') return; // search covers the map: its field and hits take their own keys
+    if (top === 'search' && k !== 'Escape' && k !== 'Backspace') { if (inCanvas) own(); return; } // search covers the map: its field and hits take their own keys
+    if (top === 'help' && k !== 'Escape' && k !== 'Backspace' && k !== '?') { if (inCanvas) own(); return; } // Keys dialog is modal: keep Escape, Backspace, ?, Tab and Cmd/Ctrl+K; let scrolling keys work natively
     if (row) { if (row[3](e, inCanvas) !== false) own(); return; }
     if (inCanvas || (t && t.closest && t.closest(CONTROL) && /^(Enter| |Arrow|Page|Home|End)/.test(k))) return; // the canvas's own keys; a control's own
     if (X.key(e)) own(); // the map's keys, from anywhere else on the page
@@ -446,7 +456,7 @@ export function mountPage(container, model, options = {}) {
       instant: options.instant, defer: !options.instant, tour: !(Q.get('still') || Q.get('pdf')), openHint: !Q.get('reader'), kinds: true, status, tourAt: Q.get('shot') ? Q.get('at') : null,
       wide: () => innerWidth > 820,
       upTarget: () => stack.length > 1 ? stack[stack.length - 2] : (V[cur] || {}).parent,
-      inset: () => { const top = Math.max(58, 26 + $('m-vpill').offsetHeight); if (innerWidth <= 820) return { t: top, r: 12, b: 12, l: 12 }; const lg = $('m-legend'), on = lg && !lg.hidden; // the legend box sits bottom left
+      inset: () => { const top = Math.max(58, 26 + $('m-vpill').offsetHeight); if (innerWidth <= 820) return { t: top, r: 12, b: 12, l: 12 }; const lg = $('m-legend'), on = lg && !lg.hidden && lg.offsetHeight > 0; // the legend box sits bottom left
         return [{ t: top, r: 20, b: 40 + (on ? lg.offsetHeight + 8 : 0), l: 20 }, { t: top, r: 20, b: 40, l: 20 + (on ? lg.offsetWidth + 8 : 0) }]; },
       onNavigate: (vid, prev, mode) => { togglePill(false);
         if (stack.includes(vid)) stack = stack.slice(0, stack.indexOf(vid) + 1); else if (mode === 'in' && prev) stack = [...stack, vid]; else stack = chain(vid); },

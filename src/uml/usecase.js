@@ -9,7 +9,7 @@ import { brLines } from '../typed/draw.js';
 import { closesCycle, commentConnect, commentLinkProblems, lineIn, lineItem } from './class.js'; // SHAPE.note, a comment's look too
 import { ownersOn, placeTabs, readingOrder } from './owners.js';
 import { snKindName } from './structure.js';
-import { usedIds, jsonText, labelOr, elName, propTextProblems, copyOf } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, propTextProblems, copyOf, isGone } from '../core/model.js';
 
 /* ---------- the use case diagram, uml.use-case (work package 4.4, notes/stage-4.md §8) ----------
    Actors (a stick figure), use cases (an ellipse, its extension points in a compartment under the name) and subjects: a
@@ -27,6 +27,27 @@ const ucStereo = x => UC_ARR(UC_PROPS(x).stereotypes).filter(UC_HAS).map(String)
 const ucPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 const UC_LINES = ['uml.Association', 'uml.Include', 'uml.Extend', 'uml.Generalization', 'uml.CommentLink'];
 const ucPointsOf = n => UC_ARR(n.members).filter(m => UC_OBJ(m) && m.type === 'uml.ExtensionPoint');
+const UC_NODES = new WeakMap();
+const ucNodeMap = model => {
+  if (!UC_OBJ(model)) return null;
+  const ns = UC_ARR(model.nodes);
+  let c = UC_NODES.get(model);
+  if (!c || c.nodes !== model.nodes || c.len !== ns.length) {
+    const map = new Map();
+    ns.forEach(n => { if (UC_OBJ(n) && typeof n.id === 'string' && !map.has(n.id)) map.set(n.id, n); });
+    c = { nodes: model.nodes, len: ns.length, map };
+    UC_NODES.set(model, c);
+  }
+  return c.map;
+};
+const ucNodeFind = (model, id) => {
+  const map = ucNodeMap(model);
+  if (!map) return undefined;
+  const hit = map.get(id);
+  if (hit && hit.id === id) return hit;
+  if (hit) { UC_NODES.delete(model); return ucNodeMap(model).get(id); }
+  return undefined;
+};
 
 /* ---- the shapes (§4.1): ellipse and actor; a subject's frame ---- */
 const UC = { px: 12, lh: 16, max: 160, st: 10, sth: 13, ep: 11, eph: 15, head: 14, gap: 6, k: 1.42, minW: 96, minH: 44 };
@@ -104,7 +125,7 @@ function ucPic(model, view) {
     // says none; one diff() drew back removed counts what it held, as the model before's (audit 56)
     const n = pic.counted(b.id).length;
     return held.every(id => pic.at.get(id).type === 'uml.UseCase') ? { ...c, aria: `${UC_LOOK.word(x)} ${ucName(x)}${st.length ? ` (${st.join(', ')})` : ''}${n ? `, holding ${ucPlural(n, 'use case')}` : ''}` } : c; });
-  return { ...pic, boxes };
+  return { ...pic, boxes, boxById: new Map(boxes.map(b => [b.id, b])) };
 }
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two elements it shows; a
 // line from a box to what it holds is left out
@@ -112,19 +133,26 @@ function ucLines(model, view, pic) {
   const E = new Map(); UC_ARR(model.edges).forEach(e => { if (UC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
   const shown = new Set(pic.ids), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => UC_LINES.includes(e.type));
   return list.filter(e => UC_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to)
-    && ![[e.from, e.to], [e.to, e.from]].some(([b, x]) => pic.open.has(b) && (b === x || pic.chain(x).includes(b))));
+    && ![[e.from, e.to], [e.to, e.from]].some(([b, x]) => pic.open.has(b) && (b === x || pic.under(x, b))));
 }
 const UC_KEYWORD = { __proto__: null, 'uml.Include': '«include»', 'uml.Extend': '«extend»' };
 // an extend's points by name and its condition: "(payment) [the shopper has a voucher code]"; on the diff page a removed
 // extend whose point went with it names it as it was (pointNames, src/map/diff.js; audit 48)
-function ucExtendParts(model, e) {
-  const to = UC_ARR(model.nodes).find(n => UC_OBJ(n) && n.id === e.to), by = new Map(ucPointsOf(to || {}).map(m => [m.id, ucName(m)]));
-  if (UC_OBJ(e.pointNames)) Object.entries(e.pointNames).forEach(([id, w]) => { if (!by.has(id) && typeof w === 'string') by.set(id, w); });
-  return { points: UC_ARR(UC_PROPS(e).extensionPoints).map(id => by.get(id) ?? String(id)), cond: UC_HAS(UC_PROPS(e).condition) ? String(UC_PROPS(e).condition) : null };
+function ucPointNamesFor(model, id, cache) {
+  if (cache && cache._ep) { const m = cache._ep.get(id); if (m) return m; }
+  const to = cache && cache.at ? cache.at.get(id) : ucNodeFind(model, id);
+  const m = new Map();
+  for (const p of UC_ARR((to || {}).members)) if (UC_OBJ(p) && p.type === 'uml.ExtensionPoint') m.set(p.id, ucName(p));
+  if (cache) (cache._ep ||= new Map()).set(id, m);
+  return m;
+}
+function ucExtendParts(model, e, cache) {
+  const by = ucPointNamesFor(model, e.to, cache), own = UC_OBJ(e.pointNames) ? e.pointNames : null;
+  return { points: UC_ARR(UC_PROPS(e).extensionPoints).map(id => by.get(id) ?? (own && Object.hasOwn(own, id) && typeof own[id] === 'string' ? own[id] : String(id))), cond: UC_HAS(UC_PROPS(e).condition) ? String(UC_PROPS(e).condition) : null };
 }
 const ucReads = e => [...new Set(UC_ARR(UC_PROPS(e).extensionPoints).filter(id => typeof id === 'string'))];
-function ucLineLabel(model, e) {
-  const x = e.type === 'uml.Extend' ? ucExtendParts(model, e) : null;
+function ucLineLabel(model, e, cache) {
+  const x = e.type === 'uml.Extend' ? ucExtendParts(model, e, cache) : null;
   return [UC_KEYWORD[e.type], ...ucStereo(e).map(t => `«${t}»`), e.label, x && x.points.length ? `(${x.points.join(', ')})` : '', x && x.cond ? `[${x.cond}]` : ''].filter(UC_HAS).join(' ');
 }
 /* rename (F2) on a line: the field holds ucLineLabel's text; its keyword and «stereotypes» come off the front, and on an
@@ -155,7 +183,7 @@ const ucLookOf = e => (Object.hasOwn(UC_LINE_LOOK, e.type) ? UC_LINE_LOOK[e.type
 // accessible names (§14): "Actor Shopper"; "Use case Check out, in Online bookshop, 2 extension points"
 function ucNodeName(model, n, pic) {
   if (n.type === 'uml.Comment') return 'Comment: ' + ucName(n);
-  const b = pic.boxes.find(x => x.id === n.id); if (b) return b.aria;
+  const b = pic.boxById ? pic.boxById.get(n.id) : pic.boxes.find(x => x.id === n.id); if (b) return b.aria;
   const st = ucStereo(n), why = st.length ? ` (${st.join(', ')})` : '', up = n.parent != null && pic.at.get(n.parent), k = ucPointsOf(n).length;
   if (n.type === 'uml.UseCase') return `Use case ${ucName(n)}${why}${up ? `, in ${ucName(up)}` : ''}${k ? `, ${ucPlural(k, 'extension point')}` : ''}`;
   if (n.type === 'uml.Package') return `Package ${ucName(n)} (${[...st, 'closed'].join(', ')})`;
@@ -167,7 +195,7 @@ function ucLineName(model, e, pic) {
   const nm = id => ucName(pic.at.get(id)), word = Object.hasOwn(UC_LINE_WORD, e.type) ? UC_LINE_WORD[e.type] : 'Line';
   const said = [...ucStereo(e).map(t => `«${t}»`), e.label].filter(UC_HAS).join(' ');
   if (e.type !== 'uml.Extend') return `${word} from ${nm(e.from)} to ${nm(e.to)}${said ? ': ' + said : ''}`;
-  const { points, cond } = ucExtendParts(model, e); // an extend's name and «stereotypes», drawn, said too (audit 17)
+  const { points, cond } = ucExtendParts(model, e, pic); // an extend's name and «stereotypes», drawn, said too (audit 17)
   return `Extend from ${nm(e.from)} to ${nm(e.to)}${said ? ': ' + said : ''}${points.length ? `, at ${points.join(', ')}` : ''}${cond ? `, when ${cond}` : ''}`;
 }
 // reading order (§14): actors, then each subject (or package) and what it holds, then the rest, then the lines
@@ -205,17 +233,43 @@ const ucLast = (model, view, x) => { if (!UC_OBJ(view) || view.arrange !== 'flow
 // places, so a pin, read in the host's ranking, is where it was drawn and moves no other node. pos is the host's ranking, kept
 // (a cache holds it): a new object is returned. near: two actors level with each other (the same mean row) in the order of
 // their use cases' mean column, the nearer first, not in the view's order (ucGeo's second try, audit 79)
-function ucActorsFirst(pos, view, pic, lines, model, near = false) {
-  const A = pic.holds(null).filter(id => pic.at.get(id).type === 'uml.Actor' && Object.hasOwn(pos, id) && !ucLast(model, view, pic.at.get(id))), rest = Object.keys(pos).filter(id => !A.includes(id) && pic.ids.includes(id) && !pic.open.has(id));
+function ucActorsFirst(pos, view, pic, lines, model, mode = false) {
+  const A = pic.holds(null).filter(id => pic.at.get(id).type === 'uml.Actor' && Object.hasOwn(pos, id) && !ucLast(model, view, pic.at.get(id)));
+  const aSet = new Set(A), shownSet = new Set(pic.ids);
+  const rest = Object.keys(pos).filter(id => !aSet.has(id) && shownSet.has(id) && !pic.open.has(id));
   if (!A.length || !rest.length) return pos;
-  const L = UC_OBJ(view.layout) ? view.layout : {}, pinned = A.filter(id => Array.isArray(L[id])), c = Math.min(...rest.map(id => pos[id][0])) - 1;
-  const mean = (id, k) => { const r = lines.filter(e => e.type === 'uml.Association' && (e.from === id || e.to === id)).map(e => (e.from === id ? e.to : e.from)).filter(x => Object.hasOwn(pos, x)).map(x => pos[x][k]); // a box takes no slot
-    return r.length ? r.reduce((a, b) => a + b) / r.length : pos[id][k]; }, at = id => mean(id, 1);
-  const up = new Map(lines.filter(e => e.type === 'uml.Generalization' && A.includes(e.from) && A.includes(e.to) && e.from !== e.to).map(e => [e.from, e.to]));
-  const order = [], put = (id, seen = new Set()) => { if (order.includes(id) || seen.has(id)) return; seen.add(id); if (up.has(id)) put(up.get(id), seen); order.push(id); };
-  A.filter(id => !pinned.includes(id)).sort((a, b) => at(a) - at(b) || (near ? mean(a, 0) - mean(b, 0) : 0)).forEach(id => put(id));
+  const L = UC_OBJ(view.layout) ? view.layout : {}, pinned = A.filter(id => Array.isArray(L[id])), pinnedSet = new Set(pinned), c = Math.min(...rest.map(id => pos[id][0])) - 1;
+  const assocByActor = new Map();
+  for (const e of lines) if (e.type === 'uml.Association') {
+    if (aSet.has(e.from) && Object.hasOwn(pos, e.to)) { let s = assocByActor.get(e.from); if (!s) assocByActor.set(e.from, s = []); s.push(pos[e.to]); }
+    if (e.to !== e.from && aSet.has(e.to) && Object.hasOwn(pos, e.from)) { let s = assocByActor.get(e.to); if (!s) assocByActor.set(e.to, s = []); s.push(pos[e.from]); }
+  }
+  const mean = (id, k) => { const r = assocByActor.get(id); if (!r || !r.length) return pos[id][k]; let s = 0; for (let i = 0; i < r.length; i++) s += r[i][k]; return s / r.length; }, at = id => mean(id, 1);
+  const up = new Map(lines.filter(e => e.type === 'uml.Generalization' && aSet.has(e.from) && aSet.has(e.to) && e.from !== e.to).map(e => [e.from, e.to]));
   const out = idTable(Object.fromEntries([...rest.map(id => [id, pos[id]]), ...pinned.map(id => [id, [c, pos[id][1]]])])); // out['__proto__'] = ... is an own key
-  order.filter(id => !pinned.includes(id)).reduce((r, id) => { let y = Math.max(r, at(id)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[id] = [c, y]; return y + 1; }, -Infinity);
+  const freeAll = A.filter(id => !pinnedSet.has(id));
+  if (mode === 'ranked') {
+    const taken = new Set(pinned.map(id => pos[id][1]));
+    if (freeAll.every(id => ![...taken].some(y => Math.abs(y - pos[id][1]) < 1)) && freeAll.every((id, i) => !freeAll.some((o, j) => j < i && Math.abs(pos[id][1] - pos[o][1]) < 1))) {
+      for (const id of freeAll) out[id] = [c, pos[id][1]];
+      if ([...up].every(([ch, pa]) => !Object.hasOwn(out, ch) || !Object.hasOwn(out, pa) || out[ch][1] > out[pa][1])) return out;
+    }
+  }
+  const tie = (a, b) => mode === true ? mean(a, 0) - mean(b, 0) : mode === 'far' ? mean(b, 0) - mean(a, 0) : 0;
+  const order = [], orderSet = new Set(), put = (id, seen = new Set()) => { if (orderSet.has(id) || seen.has(id)) return; seen.add(id); if (up.has(id)) put(up.get(id), seen); orderSet.add(id); order.push(id); };
+  freeAll.slice().sort((a, b) => at(a) - at(b) || tie(a, b)).forEach(id => put(id));
+  const free = order.filter(id => !pinnedSet.has(id));
+  if (mode === 'center' && free.length > 1) {
+    let cur = -Infinity;
+    for (let i = 0; i < free.length;) {
+      let j = i + 1; while (j < free.length && Math.abs(at(free[j]) - at(free[i])) < 0.01 && !up.has(free[j])) j++;
+      const m = at(free[i]), start = Math.max(cur, m - (j - i - 1) / 2);
+      for (let k = i; k < j; k++) { let y = Math.max(cur, start + (k - i)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[free[k]] = [c, y]; cur = y + 1; }
+      i = j;
+    }
+    return out;
+  }
+  free.reduce((r, id) => { let y = Math.max(r, at(id)); while (pinned.some(p => Math.abs(out[p][1] - y) < 1)) y++; out[id] = [c, y]; return y + 1; }, -Infinity);
   return out;
 }
 // an actor ucActorsFirst places keeps the actors' column (rank) whatever its pin says: the canvas's Alt + an arrow along the
@@ -230,15 +284,25 @@ function ucKeepsRank(model, view, id) {
 function ucGeo({ model, view, pos: ranked, memo }) {
   const pic = ucPic(model, view), lines = ucLines(model, view, pic), pos = ucActorsFirst(ranked || {}, view, pic, lines, model);
   let g = ucLay(model, view, pic, lines, pos, memo);
-  // a view of up to 30 cards that check() finds crossings in is laid out once more with two level actors in the order of their
-  // use cases' columns, the nearer first (ucActorsFirst's near), and that kept when check() finds fewer crossings and no more
-  // problems in all: of two actors level with each other, the first reaching a use case behind the one the second reaches,
-  // the first's line ran round that use case and across the second's (audit 79)
+  // a view of up to 30 cards that check() finds crossings in is laid out again across clean actor-ordering candidates
+  // ('near', 'ranked', 'center', 'far'), keeping the one with fewer crossings and no more problems (audit 79 / planar trees)
   const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
-  if (g.nodes.length <= 30) { const a = told(g); if (a[0]) { const pos2 = ucActorsFirst(ranked || {}, view, pic, lines, model, true);
-    if (Object.keys(pos2).some(id => !Object.hasOwn(pos, id) || pos2[id][0] !== pos[id][0] || pos2[id][1] !== pos[id][1])) {
-      const m = memo && (memo.ucNear ||= {}); if (m) { m.noSwap = memo.noSwap; if (memo.flow) m.flow = memo.flow; else delete m.flow; }
-      const h = ucLay(model, view, pic, lines, pos2, m), b = told(h); if (b[0] < a[0] && b[1] <= a[1]) g = h; } } }
+  if (g.nodes.length <= 30) {
+    let best = told(g);
+    if (best[0]) {
+      const seen = new Set([JSON.stringify(pos)]), cands = [true, 'ranked', 'center', 'far'];
+      for (let i = 0; i < cands.length && best[0]; i++) {
+        const pos2 = ucActorsFirst(ranked || {}, view, pic, lines, model, cands[i]);
+        const key = JSON.stringify(pos2);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const m = memo && (memo['uc_' + i] ||= {});
+        if (m) { m.noSwap = memo.noSwap; if (memo.flow) m.flow = memo.flow; else delete m.flow; }
+        const h = ucLay(model, view, pic, lines, pos2, m), b = told(h);
+        if (b[0] < best[0] && b[1] <= best[1]) { g = h; best = b; }
+      }
+    }
+  }
   return g;
 }
 function ucLay(model, view, pic, lines, pos, memo) {
@@ -248,7 +312,7 @@ function ucLay(model, view, pic, lines, pos, memo) {
       : n.type === 'uml.UseCase' ? { shape: 'ellipse', stereotypes: st, points: ucPointsOf(n).map(ucName) } : { shape: 'classifier', stereotypes: st, compartments: [], ariaOwn: ucNodeName(model, n, pic) }; // a closed subject, or another node: named as describe() names it (audit 28)
     const d = { id, label: ucName(n), type: n.type || 'uml.UseCase', kind: 'file', ...shape, aria: ucNodeName(model, n, pic), col: P(id)[0], row: P(id)[1] };
     return { ...d, ...SHAPE[d.shape].size(d) }; });
-  const edges = lines.map(e => { const label = ucLineLabel(model, e);
+  const edges = lines.map(e => { const label = ucLineLabel(model, e, pic);
     return { id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, label: label || undefined, end: ucLookOf(e), aria: ucLineName(model, e, pic),
       // an extend draws its points' names, so it reads them: a renamed point marks it changed on the diff page (audit 52)
       ...(e.type === 'uml.Extend' ? { cut: 280, ...(ucReads(e).length ? { reads: ucReads(e) } : {}) } : {}), ...(UC_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }; });
@@ -287,9 +351,10 @@ function ucProblems(model, view) {
     const p = n.parent != null && at.get(n.parent), ok = n.type === 'uml.UseCase' ? ['uml.Subject', 'uml.Package'] : ['uml.Package'];
     if (p && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${n.type === 'uml.UseCase' ? 'a use case\'s owner is a subject or a package' : 'an actor\'s owner is a package, or none'}`);
     if (n.type !== 'uml.UseCase') return;
-    const seen = new Map(); ucPointsOf(n).forEach(m => { const k = ucName(m), was = seen.get(k);
-      if (was) say('warning', 'point-names', `nodes[${i}].members[${UC_ARR(n.members).indexOf(m)}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); }); });
-  const inc = new Map(), gen = new Map(), lines = UC_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]).filter(([e]) => UC_OBJ(e));
+    const seen = new Map(); UC_ARR(n.members).forEach((m, j) => { if (!UC_OBJ(m) || m.type !== 'uml.ExtensionPoint') return; const k = ucName(m), was = seen.get(k);
+      if (was) say('warning', 'point-names', `nodes[${i}].members[${j}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); }); });
+  const inc = new Map(), gen = new Map(), epSets = new Map(), lines = UC_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]).filter(([e]) => UC_OBJ(e));
+  const epSet = id => { let s = epSets.get(id); if (!s) { s = new Set(); for (const m of UC_ARR((at.get(id) || {}).members)) if (UC_OBJ(m) && m.type === 'uml.ExtensionPoint') s.add(m.id); epSets.set(id, s); } return s; };
   // and the view's own lines (view.edges objects), which ucLines draws; one a model line's id takes is that one (audit 20, as
   // flowProblems since audit 19). That view's alone: validate() asks once a view, so two views' own lines are never weighed together (audit 21)
   const lids = new Set(lines.map(([e]) => e.id)), vi = UC_ARR(model && model.views).indexOf(view);
@@ -299,15 +364,15 @@ function ucProblems(model, view) {
       say('error', 'association-ends', path, ends, `${e.id} joins ${q(e.from)} and ${q(e.to)}: an association joins an actor and a use case`);
     if ((e.type === 'uml.Include' || e.type === 'uml.Extend') && (!uc(e.from) || !uc(e.to) || e.from === e.to))
       say('error', e.type === 'uml.Include' ? 'include-ends' : 'extend-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: from a use case to another use case`);
-    if (e.type === 'uml.Include' && uc(e.from) && uc(e.to)) inc.set(e.from, [...(inc.get(e.from) || []), [e.to, path, e.id]]);
+    if (e.type === 'uml.Include' && uc(e.from) && uc(e.to)) { let a = inc.get(e.from); if (!a) inc.set(e.from, a = []); a.push([e.to, path, e.id]); }
     if (e.type === 'uml.Extend') out.push(...propTextProblems(e, path, ['condition'])); // drawn `[condition]` as text (audit 43)
-    if (e.type === 'uml.Extend' && uc(e.to)) { const pts = UC_ARR(UC_PROPS(e).extensionPoints), mine = new Set(ucPointsOf(at.get(e.to)).map(m => m.id)), bad = pts.filter(p => !mine.has(p));
+    if (e.type === 'uml.Extend' && !isGone(e) && uc(e.to)) { const pts = UC_ARR(UC_PROPS(e).extensionPoints), mine = epSet(e.to), bad = pts.filter(p => !mine.has(p));
       if (!pts.length) say('error', 'extend-points', path, [e.id, e.to], `${e.id} names no extension point of ${q(e.to)}`);
       else if (bad.length) say('error', 'extend-points', `${path}.props.extensionPoints`, [e.id, e.to, ...bad.map(String)], `${e.id} names ${bad.map(p => JSON.stringify(String(p))).join(', ')}, not ${bad.length === 1 ? 'an extension point' : 'extension points'} of ${q(e.to)}`); }
     if (e.type === 'uml.Generalization' && (UC_KINDS.includes(ty(e.from)) || UC_KINDS.includes(ty(e.to))) && ty(e.from) !== ty(e.to))
       say('error', 'generalization-kinds', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a generalization joins two actors or two use cases`);
     // a self-generalization is generalization-cycle's, as in the class view: its two ends are of one kind (audit 30)
-    else if (e.type === 'uml.Generalization' && UC_KINDS.includes(ty(e.from))) gen.set(e.from, [...(gen.get(e.from) || []), [e.to, path, e.id]]); });
+    else if (e.type === 'uml.Generalization' && UC_KINDS.includes(ty(e.from))) { let a = gen.get(e.from); if (!a) gen.set(e.from, a = []); a.push([e.to, path, e.id]); } });
   // an include cycle, and a generalization cycle between actors or use cases (UML 2.5.1 forbids one for every classifier, as
   // the class view's rule says it, audit 29): each said once, at the line that closes it, naming every element on it
   const cycles = (next, rule, said) => { const state = new Map(), stack = [];
@@ -385,6 +450,13 @@ function ucRemove(model, view, ids, fromModel) {
 }
 
 const UC_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
+const ucRankFlip = (e, model, view) => {
+  if (e.type === 'uml.Generalization' || e.type === 'uml.Extend') return true;
+  if (e.type !== 'uml.Association' || !model) return false;
+  const find = id => ucNodeFind(model, id) || (UC_OBJ(view) ? UC_ARR(view.nodes).find(n => UC_OBJ(n) && n.id === id) : null);
+  const t = find(e.to), f = find(e.from);
+  return !!(t && t.type === 'uml.Actor' && (!f || f.type !== 'uml.Actor') && !ucLast(model, view, t));
+};
 const UC_TYPE = registerDiagramType('uml.use-case', {
   title: 'use case diagram',
   elements: [['Actor', 'Actor'], ['UseCase', 'Use case'], ['Subject', 'Subject'], ['Comment', 'Comment']].map(([t, label]) => ({ type: 'uml.' + t, label })),
@@ -395,7 +467,7 @@ const UC_TYPE = registerDiagramType('uml.use-case', {
     'uml.Include': [], 'uml.Generalization': [], 'uml.CommentLink': [],
   },
   refs: { 'uml.Extend': { 'props.extensionPoints': 'drop empties' } }, // a deleted extension point leaves every extend that names it; an extend left naming none goes too, on any path (audit 19)
-  rankFlip: e => e.type === 'uml.Generalization' || e.type === 'uml.Extend', // the parent and the base first
+  rankFlip: ucRankFlip, // the parent, base and primary actor first
   layout: Object.assign(ucGeo, { keepsRank: ucKeepsRank }), // keepsRank: the canvas's Alt + an arrow writes no rank an actor ignores
   zoneOf: ucZoneOf, // no flowRole: an arranged view's lines all rank, its main flow is none (rankFlip turns its generalizations and extends)
   boxes: (model, view) => ucPic(model, view).boxes,
@@ -405,9 +477,9 @@ const UC_TYPE = registerDiagramType('uml.use-case', {
   rules: UC_RULES,
   describe: ucDescribe,
   // the PDF's Kind of an element of no type: "Element", as its accessible name (audit 28); null: the type's word
-  word: (model, id) => { const x = UC_ARR(model && model.nodes).find(n => UC_OBJ(n) && n.id === id); return x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audit 29)
+  word: (model, id) => { const x = ucNodeFind(model, id); return x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audit 29)
   // the PDF's members: an extension point as drawn, one with no name (or "") by its id; member.print stays F2's edit text (audit 36)
-  rows: (model, view, id) => { const x = [...UC_ARR(model && model.nodes), ...UC_ARR(view && view.nodes)].find(n => UC_OBJ(n) && n.id === id);
+  rows: (model, view, id) => { const x = ucNodeFind(model, id) || UC_ARR(view && view.nodes).find(n => UC_OBJ(n) && n.id === id);
     return x && x.type === 'uml.UseCase' ? UC_ARR(x.members).filter(UC_OBJ).map(m => (m.type === 'uml.ExtensionPoint' ? ucName(m) : String(m.label ?? ''))) : null; },
   edits: { connect: ucConnect, remove: ucRemove, rename: ucRename },
 });

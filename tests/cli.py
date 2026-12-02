@@ -43,7 +43,7 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4})
 
 
 def ok(name, cond, info=""):
@@ -423,6 +423,25 @@ with tempfile.TemporaryDirectory() as tmp:
                                                                               ("record", ["--story", "s", "--out", str(t / "x.png")]))]
         ok("stills, check, pdf and record · a file that is no umlimator page is said in one line", all(b.returncode == 1 and "is not a umlimator page" in b.stderr
            and "Traceback" not in b.stderr for b in bad), [b.stderr[-200:] for b in bad])
+        # audit 82 [29]: corrupt or non-object visual-data JSON in HTML pages exits 1 in one line without tracebacks
+        corrupt_dir = t / "corrupt82"; corrupt_dir.mkdir()
+        corrupt_pages = [ROOT / "engine" / "assets" / "template.html"]
+        for idx, body in enumerate(["{bad", "", "[]", "null", '"str"', '{"map":"str"}', '{"map":null}', '{"views":[{"id":"v"}],"map":"str"}',
+                                    "[" * 6000 + "]" * 6000, "1" * 5000]):
+            p = corrupt_dir / f"p{idx}.html"
+            p.write_text(f'<!doctype html><html><body><script id="visual-data" type="application/json">{body}</script></body></html>', encoding="utf-8")
+            corrupt_pages.append(p)
+        bad82 = [plain(c, str(p), *extra) for p in corrupt_pages for c, extra in (("stills", ["--out", str(t / "x")]), ("check", []), ("pdf", ["--out", str(t / "x.pdf")]),
+                                                                                  ("record", ["--story", "s", "--out", str(t / "x.png")]))]
+        ok("stills, check, pdf and record · corrupt or non-object visual-data HTML exits 1 with a one-line error and no traceback (audit 82)",
+           all(b.returncode == 1 and "is not a umlimator page" in b.stderr and "Traceback" not in b.stderr for b in bad82),
+           [(b.returncode, b.stderr[-200:]) for b in bad82 if b.returncode != 1 or "is not a umlimator page" not in b.stderr or "Traceback" in b.stderr][:6])
+        odd_page = corrupt_dir / "odd_shape.html"
+        odd_page.write_text('<!doctype html><html><body><script id="visual-data" type="application/json">{"views":[{"id":"v","nodeIds":"bad","containers":"bad","nodeOverrides":"bad"}],"nodes":"bad","edges":"bad","icons":"bad","authors":"bad"}</script></body></html>', encoding="utf-8")
+        u.packs().check("str"); u.packs().check([]); u.packs().check(None)
+        sk82 = u.still_keys(odd_page, [2.0, "light", False])
+        ok("packs().check and still_keys · non-object model or corrupt inner page fields raise no traceback (audit 82)",
+           list(sk82) == ["v"] and u.packs().cards("str") == [], sk82)
         b = plain("record", str(t / "names" / "page.html"), "--story", "s", "--out", str(t / "x.png"), "--size", "800")
         ok("record · --size 800 is a usage error, not a traceback", b.returncode == 2 and "WxH" in b.stderr and "Traceback" not in b.stderr, b.stderr[-300:])
         bad = [plain(*c, f"--scale={x}") for x in ("0", "-2", "nan", "inf", "-inf", "1e999") for c in (("stills", str(t / "names" / "page.html"), "--out", str(t / "x")),
@@ -3059,5 +3078,94 @@ if part("audit 78 fix78-py"):
            and all(r.returncode == 0 for r in fine.values()) and (far / "sub" / "stills" / "system.svg").is_file() and (far2 / "x" / "stills" / "system.svg").is_file()
            and (far / "sub" / "again" / "system.svg").is_file(),
            (made.stderr[-300:], {k: (r.returncode, r.stderr[-300:]) for k, r in (res | fine).items()}, before, after))
+if part("audit 85 fix85-cli-packs-gal"):
+    # audit 85 #28: own_media(), own_logos(), avatars() and written() matched data: / data:image/ case-sensitively,
+    # dropping or overwriting valid uppercase/mixed-case data:IMAGE/... URIs while src/map/context.js accepts them
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        home = t / "home"; (home / ".cache" / "visual" / "avatars").mkdir(parents=True)
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"FAKE" * 40
+        (home / ".cache" / "visual" / "avatars" / "octocat@96.png").write_bytes(fake_png)
+        (home / ".cache" / "visual" / "avatars" / "octo-need@96.png").write_bytes(fake_png)
+        u_png = "data:IMAGE/png;base64,iVBORw0KGgo="
+        U_png = "DATA:IMAGE/png;base64,iVBORw0KGgo="
+        U_webp = "DATA:image/webp;base64,UklGRg=="
+        m_jpg = "DaTa:ImAgE/jpeg;base64,/9j/"
+        u_svg = "data:IMAGE/svg+xml;utf8,<svg/>"
+        U_svg = "DATA:image/svg+xml;utf8,<svg/>"
+        bad_uri = "DATA:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg=="
+        base_m = {"title": "Base", "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                  "edges": [{"from": "a", "to": "b"}], "views": [{"id": "v", "nodeIds": ["a", "b"]}]}
+        m85 = {
+            "title": "Media85",
+            "authors": {
+                "upper-case": {"name": "U", "avatar": u_png},
+                "octocat": {"name": "Octo", "avatar": U_png},
+                "octo-need": {"name": "Need"},
+                "bad-data": {"name": "Bad", "avatar": bad_uri},
+            },
+            "views": [{
+                "id": "v", "title": "V", "nodeIds": ["a", "b"],
+                "intake": [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg},
+                           {"to": "a", "label": "i2", "logo": bad_uri}],
+            }],
+            "nodes": [
+                {"id": "a", "label": "A", "author": "octocat",
+                 "examples": [{"title": "u1", "thumb": u_png, "full": U_webp}, {"title": "u2", "thumb": bad_uri}],
+                 "members": [{"id": "m1", "label": "M1", "examples": [{"title": "m", "thumb": m_jpg}]}]},
+                {"id": "b", "label": "B", "author": "upper-case"},
+            ],
+            "edges": [{"from": "a", "to": "b"}],
+        }
+        (t / "before.json").write_text(json.dumps(base_m))
+        (t / "m.json").write_text(json.dumps(m85))
+        env85 = {**os.environ, "HOME": str(home), "UMLIMATOR_OFFLINE": "1"}
+        run85 = lambda *x, cwd=None: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *x],
+                                                    capture_output=True, text=True, cwd=cwd, env=env85)
+        pr = run85("render", str(t / "m.json"), "--out", str(t / "r.html"), "--no-check")
+        pd = run85("diff", str(t / "before.json"), str(t / "m.json"), "--out", str(t / "d.html"))
+        repo = t / "repo"; repo.mkdir()
+        git85 = lambda *x: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *x], capture_output=True)
+        git85("init", "-q"); (repo / "m.json").write_text(json.dumps(m85)); git85("add", "."); git85("commit", "-qm", "one")
+        pt = run85("timelapse", "m.json", "--out", str(t / "t.html"), cwd=repo)
+        r_data = u.page_data(t / "r.html")[0] if (t / "r.html").is_file() else {}
+        d_data = u.page_data(t / "d.html")[0] if (t / "d.html").is_file() else {}
+        t_page = (t / "t.html").read_text(encoding="utf-8") if (t / "t.html").is_file() else ""
+        t_ver = re.search(r'<script id="versions" type="application/json">(.*?)</script>', t_page, re.S)
+        t_data = json.loads(t_ver.group(1)).get("versions", [{}])[0].get("model", {}) if t_ver else {}
+        js_aw = ("import { readFileSync } from 'node:fs'; const src = readFileSync(process.argv[1], 'utf8');"
+                 "const asWritten = new Function(src.slice(src.indexOf('function asWritten('), src.indexOf('/* ================= the standalone viewer')) + '; return asWritten;')();"
+                 "process.stdout.write(JSON.stringify(asWritten(JSON.parse(readFileSync(0, 'utf8')))));")
+        raw_r = u.DATA.search((t / "r.html").read_text(encoding="utf-8")).group(1) if (t / "r.html").is_file() else "{}"
+        aw_r = subprocess.run(["node", "--input-type=module", "-e", js_aw, str(ROOT / "src" / "page" / "page.js")],
+                              input=raw_r, capture_output=True, text=True)
+        back = json.loads(aw_r.stdout) if aw_r.returncode == 0 else {}
+        ex_key = "examples"
+        kept_ok = (
+            r_data.get("authors", {}).get("upper-case", {}).get("avatar") == u_png
+            and r_data.get("authors", {}).get("octocat", {}).get("avatar") == U_png
+            and str(r_data.get("authors", {}).get("octo-need", {}).get("avatar", "")).startswith("data:image/png;base64,")
+            and "avatar" not in r_data.get("authors", {}).get("bad-data", {})
+            and r_data.get("views", [{}])[0].get("intake") == [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg}, {"to": "a", "label": "i2"}]
+            and r_data.get("nodes", [{}])[0].get(ex_key) == [{"title": "u1", "thumb": u_png, "full": U_webp}, {"title": "u2"}]
+            and r_data.get("nodes", [{}])[0].get("members", [{}])[0].get(ex_key) == [{"title": "m", "thumb": m_jpg}]
+            and d_data.get("authors", {}).get("octocat", {}).get("avatar") == U_png
+            and d_data.get("views", [{}])[0].get("intake") == [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg}, {"to": "a", "label": "i2"}]
+            and t_data.get("authors", {}).get("upper-case", {}).get("avatar") == u_png
+            and t_data.get("authors", {}).get("octocat", {}).get("avatar") == U_png
+            and "avatar" not in t_data.get("authors", {}).get("bad-data", {})
+            and t_data.get("views", [{}])[0].get("intake") == [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg}, {"to": "a", "label": "i2"}]
+            and bad_uri not in t_page
+            and back.get("authors", {}).get("octocat", {}).get("avatar") == U_png
+            and back.get("authors", {}).get("upper-case", {}).get("avatar") == u_png
+            and "avatar" not in back.get("authors", {}).get("octo-need", {})
+        )
+        ok("render, diff, timelapse · uppercase and mixed-case data:IMAGE/... URIs in avatars, intake logos and examples are kept and not overwritten; DATA:text/html is still dropped (audit 85)",
+           pr.returncode == 0 and pd.returncode == 0 and pt.returncode == 0 and aw_r.returncode == 0 and kept_ok
+           and "authors.bad-data.avatar is not a data: image" in pr.stderr
+           and "views[0].intake[2].logo is a data URI that is not an image" in pr.stderr
+           and "nodes[0].examples[1].thumb names an address the page would fetch" in pr.stderr
+           and "Traceback" not in pr.stderr + pd.stderr + pt.stderr,
+           (pr.stderr[-400:], pd.stderr[-300:], pt.stderr[-300:], r_data.get("authors"), r_data.get("views", [{}])[0].get("intake"), r_data.get("nodes", [{}])[0].get(ex_key)))
 part.done()
 sys.exit(1 if failed else 0)

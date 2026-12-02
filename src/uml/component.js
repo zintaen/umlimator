@@ -3,7 +3,7 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { CLASSIFIERS, RULES, clashes, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
+import { CLASSIFIERS, RULES, clashes, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
 import { lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
@@ -95,18 +95,34 @@ function cpPic(model, view) {
 // a line's end as drawn: a port "orders of Shop API" (qualified, audit 12), any other end its drawn name. A line may end on a
 // port where the view names only cards (a manifestation, audit 17): pic.name knows nodes alone
 const cpEnd = (pic, id) => (pic.I.P.has(id) ? `${cpName(pic.I.P.get(id).x)} of ${pic.name(pic.I.P.get(id).owner)}` : pic.name(id));
+const CP_PIC_IDX = new WeakMap();
+function cpPicIdx(pic) {
+  let idx = CP_PIC_IDX.get(pic); if (idx) return idx;
+  const boxBy = new Map(), lineBy = new Map(), byFrom = new Map(), byTo = new Map();
+  const put = (m, t, id, l) => { let g = m.get(t); if (!g) m.set(t, g = new Map()); let a = g.get(id); if (!a) g.set(id, a = []); a.push(l); };
+  pic.boxes.forEach(b => { if (!boxBy.has(b.id)) boxBy.set(b.id, b); });
+  pic.lines.forEach(l => {
+    if (!lineBy.has(l.e.id)) lineBy.set(l.e.id, l);
+    put(byFrom, l.e.type, l.e.from, l);
+    put(byTo, l.e.type, l.e.to, l);
+  });
+  CP_PIC_IDX.set(pic, idx = { boxBy, lineBy, byFrom, byTo });
+  return idx;
+}
+const cpWordIdx = umlModelMemo(cpIndex), cpViewPic = umlViewMemo((model, view) => cpPic(model, view));
 // "Port orders of Shop API, provides Orders"; "Interface Orders, as a ball, provided by Shop API, required by Storefront"
 function cpNodeName(model, view, pic, id, bare) { // bare: a port without " of <owner>" (the PDF's rows)
-  const { I, lines } = pic, x = I.N.get(id) || (I.P.get(id) || {}).x, of = k => lines.filter(l => l.e.type === k);
+  const { I } = pic, idx = cpPicIdx(pic), x = I.N.get(id) || (I.P.get(id) || {}).x;
+  const fromOf = k => idx.byFrom.get(k)?.get(id) || [], toOf = k => idx.byTo.get(k)?.get(id) || [];
   if (!x) return String(id);
-  if (I.P.has(id)) { const by = k => of(k).filter(l => l.e.from === id && I.ty(l.e.to) === 'uml.Interface').map(l => cpName(I.N.get(l.e.to))).filter((n, i, a) => a.indexOf(n) === i);
+  if (I.P.has(id)) { const by = k => fromOf(k).filter(l => I.ty(l.e.to) === 'uml.Interface').map(l => cpName(I.N.get(l.e.to))).filter((n, i, a) => a.indexOf(n) === i);
     return SN_SAY.port(cpName(x), bare ? null : pic.name(I.P.get(id).owner), { valueType: cpProps(x).valueType, stereotypes: cpStereo(x), provides: by('uml.InterfaceRealization'), requires: by('uml.Usage') }); }
-  const b = pic.boxes.find(y => y.id === id); if (b) return b.aria;
-  const st = cpStereo(x), owners = k => [...new Set(of(k).filter(l => l.e.to === id).map(l => pic.name(I.comp(l.e.from))))]; // each once: a component's port and the component realizing one interface (audit 64)
+  const b = idx.boxBy.get(id); if (b) return b.aria;
+  const st = cpStereo(x), owners = k => [...new Set(toOf(k).map(l => pic.name(I.comp(l.e.from))))]; // each once: a component's port and the component realizing one interface (audit 64)
   // an element of no type, drawn as a component: "Element Shop, 1 port", as audit 28 named it, with its ports (audit 29)
   if (x.type === 'uml.Component' || !x.type) { const s = SN_SAY.component(pic.name(id), { stereotypes: st, ports: cpLivePorts(x) }); return x.type ? s : snKindName(x.type) + s.slice('Component'.length); }
   if (x.type === 'uml.Interface') return SN_SAY.iface(pic.name(id), { ball: cpBall(I, view, id), stereotypes: st, providers: owners('uml.InterfaceRealization'), requirers: owners('uml.Usage') });
-  if (x.type === 'uml.Artifact') return SN_SAY.artifact(pic.name(id), { stereotypes: st, manifests: of('uml.Manifestation').filter(l => l.e.from === id).map(l => cpEnd(pic, l.e.to)) });
+  if (x.type === 'uml.Artifact') return SN_SAY.artifact(pic.name(id), { stereotypes: st, manifests: fromOf('uml.Manifestation').map(l => cpEnd(pic, l.e.to)) });
   if (x.type === 'uml.Comment') return 'Comment: ' + cpName(x);
   // another kind (a class) with the ports drawn on its border, "Class Shop, 1 port", as a component is named (audit 31)
   return snKindName(x.type) + SN_SAY.component(pic.name(id), { stereotypes: st, ports: cpLivePorts(x) }).slice('Component'.length);
@@ -232,7 +248,9 @@ function cpGeo({ model, view, pos: pins, memo }) {
     return { id: l.e.id, _id: l.e.id, type: l.e.type, from: l.f.at, to: l.t.at, ...end(l, 'from'), ...end(l, 'to'), ...(l.inner ? { inner: l.inner } : {}),
       ...(l.f.port || l.t.port ? { portRank: l.f.port && l.t.port ? r : r[l.f.port ? 0 : 1] } : {}), label: label || undefined, ...(label ? { cut: 280 } : {}),
       end: CP_LOOK[l.kind][0], aria: cpLineName(pic, l), ...(CP_OBJ(l.e.style) || typeof l.e.style === 'string' ? { style: l.e.style } : {}) }; });
-  const run = ns => placeTabs(layoutTyped({ nodes: ns, edges, ...(boxes.length ? { containers: boxes } : {}), direction: down ? 'down' : 'right', gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false, shutBoxes: 2 }, memo));
+  // a view of up to 20 cards and boxes takes the side swap (layoutPass, audit 70), judged by check() (layoutTyped): a ring of three
+  // components with a leaf took its return line round the side the leaf's line leaves by, and crossed it (audit 81)
+  const run = ns => placeTabs(layoutTyped({ nodes: ns, edges, ...(boxes.length ? { containers: boxes } : {}), direction: down ? 'down' : 'right', gap: 48, rgap: 56, labelGaps: true, repair: false, reroute: false, shutBoxes: 2, ...(ns.length + boxes.length <= 20 ? { sideSwap: true } : {}) }, memo));
   // on a copy (stage 4 §2.4): every port as a node, and its name; a node that could not hold a port with no line grows and is laid
   // out once more while one is still held (portRoom, audit 52; portsHeld, audit 53). ponytail: that view lays out more than once each time, as its memo holds the last layout's key
   const ports = shownPorts.map(({ p, owner }) => ({ id: p.id, owner, side: side[p.id], label: cpName(p), valueType: cpProps(p).valueType, stereotypes: cpStereo(p), aria: cpNodeName(model, view, pic, p.id) }));
@@ -331,9 +349,10 @@ function cpConnect(model, view, from, to, at, line) {
     return { error: 'A component realization runs from a class or a component to a component' };
   if (t === 'uml.Manifestation') { const art = id => !port(id) && SN_ARTIFACTS.includes(I.ty(id));
     if (!art(from) && art(to) && !port(from) && I.ty(from) === 'uml.Component') return [{ op: 'add', element: { id: cpNewId(model, 'manifestation'), type: t, from: to, to: from }, view: view.id }];
-    return art(from) ? null : { error: 'A manifestation runs from an artifact' }; }
+    if (!art(from)) return { error: 'A manifestation runs from an artifact' }; }
+  if (I.comp(from) === I.comp(to) && (t === 'uml.Connector' || port(from) || port(to)))
+    return { error: t === 'uml.Connector' ? 'A connector joins two elements' : 'A line through a port joins two elements: it cannot join an element to its own port or two ports of one element' };
   if (t !== 'uml.Connector') return null;
-  if (I.comp(from) === I.comp(to)) return { error: 'A connector joins two elements' };
   const kind = within(from, to) || within(to, from) ? 'delegation' : 'assembly';
   // an end that is no component nor a component's port (an interface, an artifact): assembly-ends or delegation-ends at once (audit 19)
   if (I.ty(from) !== 'uml.Component' || I.ty(to) !== 'uml.Component') return { error: `${kind === 'delegation' ? 'A delegation' : 'An assembly'} joins two components or their ports` };
@@ -461,16 +480,16 @@ const CP_TYPE = registerDiagramType('uml.component', {
   describe: cpDescribe,
   edits: { connect: cpConnect, moveTo: cpMoveTo, add: cpAdd, member: cpMember, key: cpKey, remove: cpRemove, rename: cpRename, owner: cpOwner },
   // the PDF's tables (§11): a component's ports, each with what it provides and requires; an interface's operations; what an artifact manifests
-  word: (model, id) => { const x = cpIndex(model).N.get(id); return x ? ({ __proto__: null, 'uml.Component': 'Component', 'uml.Interface': 'Interface', 'uml.Artifact': 'Artifact', 'uml.Package': 'Package', 'uml.Comment': 'Comment' }[x.type] || (!x.type ? snKindName(x.type) : null)) : null; }, // no type (or ""): "Element", as its accessible name (audits 28, 29)
+  word: (model, id) => { const x = cpWordIdx(model).N.get(id); return x ? ({ __proto__: null, 'uml.Component': 'Component', 'uml.Interface': 'Interface', 'uml.Artifact': 'Artifact', 'uml.Package': 'Package', 'uml.Comment': 'Comment' }[x.type] || (!x.type ? snKindName(x.type) : null)) : null; }, // no type (or ""): "Element", as its accessible name (audits 28, 29)
   // a connector's Lines row: its kind (delegation or assembly) and the ports it joins, as the picture and describe() give them (audit 18)
-  text: (model, view, id) => { const pic = cpPic(model, view), l = pic.lines.find(y => y.e.id === id); return l && (l.kind === 'assembly' || l.kind === 'delegation') ? cpLineName(pic, l) : null; },
-  rows: (model, view, id) => { const pic = cpPic(model, view), x = pic.I.N.get(id); if (!x) return null;
+  text: (model, view, id) => { const pic = cpViewPic(model, view), l = cpPicIdx(pic).lineBy.get(id); return l && (l.kind === 'assembly' || l.kind === 'delegation') ? cpLineName(pic, l) : null; },
+  rows: (model, view, id) => { const pic = cpViewPic(model, view), x = pic.I.N.get(id); if (!x) return null;
     // its connectors are rows of the Lines table, which lists a line drawn to a port's owner (audit 3), so not again here (audit 17)
     const ports = () => cpPortsOf(x).filter(p => (pic.I.P.get(p.id) || {}).owner === id).map(p => cpNodeName(model, view, pic, p.id, 1).slice(5));
     if (x.type === 'uml.Component' || !x.type) return ports(); // no type: drawn as a component, with its ports (audit 29)
     // an interface: the operations and attributes its box draws, none as a ball (audit 29)
     if (x.type === 'uml.Interface') return cpBall(pic.I, view, id) ? [] : CP_ARR(x.members).filter(m => CP_OBJ(m) && (m.type === 'uml.Operation' || m.type === 'uml.Property')).map(rowMember);
-    if (x.type === 'uml.Artifact') return pic.lines.filter(l => l.e.type === 'uml.Manifestation' && l.e.from === id).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
+    if (x.type === 'uml.Artifact') return (cpPicIdx(pic).byFrom.get('uml.Manifestation')?.get(id) || []).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
     return ports(); }, // any other kind (a class) is drawn with no compartments but with its ports on its border: the PDF prints what the view draws, nothing more (audits 29, 30)
 });
 

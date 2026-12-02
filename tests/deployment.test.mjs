@@ -18,6 +18,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { layoutTyped } from '../src/typed/layout.js';
+import { padRun } from '../src/layout/layered.js';
 import '../src/uml/deployment.js';
 
 const DEP = JSON.parse(readFileSync(new URL('../examples/bookshop-deployment.json', import.meta.url)));
@@ -568,4 +569,105 @@ test('audit 76: a device or node is not moved into a target it has a line to (Ow
   const dv = DEP.views.find(v => v.diagram === 'uml.deployment');
   assert.deepEqual(T.edits.owner(DEP, dv, 'shopper-device', 'edge-node'), refused);
   assert.ok(!T.owners(DEP, DEP.nodes.find(n => n.id === 'shopper-device')).some(o => o.id === 'edge-node'));
+});
+// audit 80 finding 2: laid out down, two communication paths from an execution environment box (and one it holds) to a node box
+// ran through a third node box that holds neither end, one across its title: the box pass skipped a line whose ends are both
+// boxes. Each end of such a line is tried on each side of its box now
+test('audit 80: a line between two boxes keeps out of a third box and its title, right and down', () => {
+  const m = {"schemaVersion": 2, "nodes": [{"id": "n0", "type": "uml.Artifact", "label": "Order.jar"}, {"id": "n1", "type": "uml.ExecutionEnvironment", "label": "Customer"}, {"id": "n2", "type": "uml.Artifact", "label": "Payment gateway.jar", "parent": "n1"}, {"id": "n3", "type": "uml.ExecutionEnvironment", "label": "Invoice", "parent": "n1"}, {"id": "n5", "type": "uml.Artifact", "label": "Catalog.jar", "parent": "n3"}, {"id": "n6", "type": "uml.Node", "label": "Basket"}, {"id": "n7", "type": "uml.Node", "label": "Stock", "parent": "n6"}, {"id": "n8", "type": "uml.Node", "label": "Auth"}, {"id": "n9", "type": "uml.Device", "label": "Notifier", "parent": "n8"}, {"id": "n10", "type": "uml.Device", "label": "Ledger"}], "edges": [{"id": "e1", "type": "uml.CommunicationPath", "from": "n9", "to": "n10", "label": "HTTPS"}, {"id": "e4", "type": "uml.CommunicationPath", "from": "n7", "to": "n3", "label": "HTTPS"}, {"id": "e5", "type": "uml.Deployment", "from": "n0", "to": "n8"}, {"id": "e8", "type": "uml.CommunicationPath", "from": "n1", "to": "n8", "label": "HTTPS"}, {"id": "e9", "type": "uml.CommunicationPath", "from": "n8", "to": "n6", "label": "HTTPS"}, {"id": "e10", "type": "uml.CommunicationPath", "from": "n3", "to": "n8", "label": "HTTPS"}], "views": [{"id": "v", "diagram": "uml.deployment", "nodeIds": ["n0", "n1", "n2", "n3", "n5", "n6", "n7", "n8", "n9", "n10"], "direction": "down"}]};
+  for (const dir of ['right', 'down']) { m.views[0].direction = dir;
+    assert.deepEqual(validate(m), [], dir);
+    assert.deepEqual(check(m, 'v', { throughBoxes: true }).map(p => p.message).filter(x => / header crossed | runs through box /.test(x)), [], dir); }
+});
+// audit 81 finding 0: a ring of four nodes and a leaf drew two communication paths crossing in every direction: deployment views
+// had no second try with FAR (layoutTyped), left off as check() does not see a cube box's faces. They have it now, kept only
+// with no more lines inside a box's faces (padRun), and a side swap (dg.sideSwap) judged the same way; a view of more than 20
+// cards and boxes (the stress view's all) has neither, as its edits' time (§14) has no room for them
+test('audit 81: a ring of nodes with leaves draws no crossing, and the second try draws no line inside a cube box\'s faces', () => {
+  const nodes = [['Load balancer', 'Device'], ['Web server', 'Node'], ['Cache', 'Node'], ['App server', 'Node'], ['Database', 'Device']].map(([label, t], i) => N('n' + i, t, label));
+  const m = model(nodes, [[0, 1], [0, 2], [1, 3], [1, 4], [3, 2]].map(([a, b], i) => L('e' + i, 'CommunicationPath', 'n' + a, 'n' + b, 'HTTPS')));
+  assert.deepEqual(validate(m), []);
+  for (const dir of [undefined, 'right', 'down']) assert.deepEqual(check(dir ? withDir(m, dir) : m, 'v').map(p => p.message), [], dir || 'default');
+  // trees of nodes with one more path, from the audit's sweep, each crossed right and down before
+  const ring = pairs => model(Array.from({ length: Math.max(...pairs.flat()) + 1 }, (_, i) => N('n' + i, 'Node', 'N' + i)), pairs.map(([a, b], i) => L('e' + i, 'CommunicationPath', 'n' + a, 'n' + b)));
+  for (const pairs of [[[0, 1], [1, 2], [1, 3], [1, 4], [4, 5], [4, 6], [2, 3]], [[0, 1], [0, 2], [1, 3], [3, 4], [1, 5], [4, 2]], [[0, 1], [1, 2], [1, 3], [1, 4], [0, 5], [5, 6], [0, 6]]])
+    for (const dir of ['right', 'down']) assert.deepEqual(check(withDir(ring(pairs), dir), 'v').map(p => p.message), [], `${JSON.stringify(pairs)} ${dir}`);
+  // a generated view of nine nodes and boxes laid out down: without that guard a try drew a path inside a cube box's faces
+  const f = {"schemaVersion":2,"nodes":[{"id":"n0","type":"uml.Artifact","label":"Notifier.jar"},{"id":"n1","type":"uml.Node","label":"Stock"},{"id":"n2","type":"uml.Node","label":"Payment gateway"},{"id":"n3","type":"uml.Device","label":"Notifier","parent":"n2"},{"id":"n4","type":"uml.Node","label":"Catalog","parent":"n1"},{"id":"n5","type":"uml.ExecutionEnvironment","label":"Invoice","parent":"n1"},{"id":"n6","type":"uml.ExecutionEnvironment","label":"Customer"},{"id":"n7","type":"uml.Artifact","label":"Invoice.jar"},{"id":"n8","type":"uml.ExecutionEnvironment","label":"Auth"}],"edges":[{"id":"e0","type":"uml.CommunicationPath","from":"n2","to":"n4","label":"HTTPS"},{"id":"e1","type":"uml.CommunicationPath","from":"n4","to":"n6","label":"HTTPS"},{"id":"e2","type":"uml.CommunicationPath","from":"n8","to":"n3","label":"HTTPS"},{"id":"e3","type":"uml.CommunicationPath","from":"n6","to":"n4","label":"HTTPS"},{"id":"e4","type":"uml.CommunicationPath","from":"n5","to":"n4","label":"HTTPS"},{"id":"e5","type":"uml.CommunicationPath","from":"n5","to":"n8","label":"HTTPS"},{"id":"e6","type":"uml.CommunicationPath","from":"n8","to":"n6","label":"HTTPS"},{"id":"e7","type":"uml.CommunicationPath","from":"n5","to":"n2","label":"HTTPS"}],"views":[{"id":"v","diagram":"uml.deployment","nodeIds":["n0","n1","n2","n3","n4","n5","n6","n7","n8"]}]};
+  for (const dir of ['right', 'down']) { const g = layout(withDir(f, dir), 'v'); assert.deepEqual(g.edges.filter(e => padRun(e.pts, g.families)).map(e => e.id), [], `${dir}: no line inside a box's faces`); }
+});
+
+test('dpOwner refuses moving a node, device or execution environment into a non-target element in nest-kinds words', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const m = model([
+    N('n1', 'Node', 'AppServer'),
+    N('d1', 'Device', 'Phone'),
+    N('e1', 'ExecutionEnvironment', 'JVM'),
+    N('n2', 'Node', 'Host'),
+    N('art', 'Artifact', 'app.jar'),
+    N('spec', 'DeploymentSpecification', 'app.yaml'),
+    N('comp', 'Component', 'Web'),
+    N('pkg', 'Package', 'Infra'),
+    N('cmt', 'Comment', 'Note'),
+    { id: 'raw', label: 'Plain' },
+  ], []);
+  const v = m.views[0];
+
+  for (const id of ['n1', 'd1', 'e1']) {
+    for (const bad of ['art', 'spec', 'comp', 'pkg', 'cmt', 'raw']) {
+      const r = T.edits.owner(m, v, id, bad);
+      assert.ok(r && /^nest-kinds: .*: its owner is a node, a device or an execution environment$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      const d = await dropInto(m, 'v', id, bad);
+      assert.equal(d.ok, false);
+      assert.deepEqual(d.got, []);
+      assert.equal(d.status[0], r.error);
+      const ed = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+        input: JSON.stringify({ model: m, steps: [{ tool: 'move_to_box', view: 'v', id, box: bad }] }),
+        encoding: 'utf8',
+      }));
+      assert.match(ed.error, /nest-kinds: .*: its owner is a node, a device or an execution environment/);
+    }
+    assert.equal(T.edits.owner(m, v, id, 'n2'), null, `${id} -> node`);
+    assert.equal(T.edits.owner(m, v, id, null), null, `${id} -> top`);
+  }
+  // unusual pair (Node in Device, only a warning) and artifact into Node remain allowed
+  assert.equal(T.edits.owner(m, v, 'n1', 'd1'), null);
+  assert.equal(T.edits.owner(m, v, 'art', 'n2'), null);
+  assert.equal(T.edits.owner(m, v, 'spec', 'n2'), null);
+});
+
+test('tablesOf() scales near-linearly on uml.deployment with targets, artifacts and manifestations (timed)', async () => {
+  const { tablesOf } = await import('../src/page/print.js');
+  const make = n => {
+    const nodes = [], edges = [], nodeIds = [], groups = Math.floor(n / 3);
+    for (let i = 0; i < groups; i++) {
+      const nid = 'd' + i, aid = 'a' + i, cid = 'c' + i;
+      nodes.push(
+        { id: nid, type: 'uml.Node', label: 'Host' + i },
+        { id: aid, type: 'uml.Artifact', label: 'app' + i + '.jar', parent: nid },
+        { id: cid, type: 'uml.Component', label: 'Svc' + i },
+      );
+      edges.push(
+        { id: 'dep' + i, type: 'uml.Deployment', from: aid, to: nid },
+        { id: 'man' + i, type: 'uml.Manifestation', from: aid, to: cid },
+      );
+      nodeIds.push(nid, aid, cid);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.deployment', nodeIds }] };
+  };
+  const run = n => {
+    const m = make(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(30);
+  const [tq] = run(600), [tf, tsf] = run(2400);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# deployment tablesOf 600=${tq.toFixed(1)}ms 2400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsf[0].rows.length, 2400);
+  assert.ok(tsf[0].rows[0].includes('app0.jar') && tsf[0].rows[1].includes('manifests Svc0'));
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });

@@ -13,6 +13,7 @@ import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { tablesOf } from '../src/page/print.js';
+import { svgOf } from '../src/draw/svg.js';
 import { writeMermaidClass } from '../src/readers/mermaid-class.js';
 import { apply } from '../src/core/apply.js';
 import { diff } from '../src/map/diff.js';
@@ -292,4 +293,150 @@ test('the "Association class of" field refuses an association another class alre
   assert.deepEqual(validate(apply(two, ok)).filter(p => p.level === 'error'), []);
   const kind = model(); kind.nodes[2].type = 'uml.Interface'; kind.nodes.push({ id: 'contract', type: 'uml.Class', label: 'Contract' });
   assert.ok(Array.isArray(field(kind, kind.views[0], 'contract', 'props.associationClass', 'works')));
+});
+
+test('clearing props.associationClass with "" or whitespace clears the field even when an unnamed association exists', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const base = model();
+  base.edges.push({ id: 'unnamed', type: 'uml.Association', from: 'person', to: 'company' });
+  const noUnnamed = model();
+
+  for (const m of [base, noUnnamed]) {
+    for (const val of ['', '   ', '\t\n ']) {
+      for (const path of ['props.associationClass', ['props', 'associationClass']]) {
+        const cmds = T.edits.field(m, m.views[0], 'job', path, val);
+        assert.deepEqual(cmds, [{ op: 'set', id: 'job', path: 'props.associationClass', value: undefined }], `${JSON.stringify(val)} ${JSON.stringify(path)}`);
+        const cleared = apply(m, cmds);
+        assert.deepEqual(cleared.nodes.find(n => n.id === 'job').props, {});
+        assert.deepEqual(validate(cleared), []);
+      }
+    }
+  }
+  assert.equal(T.edits.field(base, base.views[0], 'job', 'props.associationClass', undefined), null);
+
+  for (const val of ['', '   ']) {
+    const res = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+      input: JSON.stringify({ model: base, steps: [{ tool: 'set_field', view: 'v', id: 'job', path: 'props.associationClass', value: val }] }),
+      encoding: 'utf8',
+    }));
+    assert.equal(res.model.nodes.find(n => n.id === 'job').props.associationClass, undefined, JSON.stringify(val));
+    assert.deepEqual(validate(res.model), [], JSON.stringify(val));
+  }
+});
+
+test('audit 85 #7: diff marks and draws added, cleared, re-pointed, removed, and retyped tie.AssociationClass edges cleanly', () => {
+  const mkPair = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'person', type: 'uml.Class', label: 'Person' },
+      { id: 'company', type: 'uml.Class', label: 'Company' },
+      { id: 'asset', type: 'uml.Class', label: 'Asset' },
+      { id: 'job', type: 'uml.Class', label: 'Job', props: { associationClass: 'works' } },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+    ],
+    edges: [
+      { id: 'works', type: 'uml.Association', from: 'person', to: 'company', label: 'works for' },
+      { id: 'owns', type: 'uml.Association', from: 'person', to: 'asset', label: 'owns' },
+    ],
+    views: [
+      { id: 'v', diagram: 'uml.class', nodeIds: ['person', 'company', 'asset', 'job', 'other'] },
+      { id: 'vOther', diagram: 'uml.class', nodeIds: ['person', 'asset', 'other'] },
+      { id: 'vPkg', diagram: 'uml.package', nodeIds: ['person', 'company', 'job'] },
+    ],
+  });
+
+  const tiesIn = (m, vid = 'v') => layout(m, vid).edges.filter(e => e.type === 'tie.AssociationClass');
+
+  // 1. Added props.associationClass on an existing class
+  {
+    const a = mkPair();
+    a.nodes.find(n => n.id === 'job').props = {};
+    const b = mkPair();
+    const d = diff(a, b);
+    assert.ok(d.views.includes('v'));
+    assert.ok(!d.views.includes('vOther'));
+    const ties = tiesIn(d.model, 'v');
+    assert.equal(ties.length, 1);
+    assert.equal(ties[0].id, 'association-class:job');
+    assert.equal(ties[0].change, 'added');
+    assert.equal(d.model.views.find(v => v.id === 'v').diffMarks?.gone, undefined);
+  }
+
+  // 2. Cleared props.associationClass while class and association remain
+  {
+    const a = mkPair();
+    const b = mkPair();
+    b.nodes.find(n => n.id === 'job').props = {};
+    const d = diff(a, b);
+    assert.ok(d.views.includes('v'));
+    assert.equal(d.model.views.find(v => v.id === 'vOther').diffMarks, undefined);
+    assert.equal(d.model.views.find(v => v.id === 'vPkg').diffMarks, undefined);
+    const vDiff = d.model.views.find(v => v.id === 'v');
+    assert.ok(vDiff.diffMarks?.gone?.some(g => g.type === 'tie.AssociationClass' && g.tie === 'works' && g.to === 'job'));
+    const g = layout(d.model, 'v');
+    const ties = g.edges.filter(e => e.type === 'tie.AssociationClass');
+    assert.equal(ties.length, 1);
+    assert.equal(ties[0].id, 'association-class:job');
+    assert.equal(ties[0].change, 'removed');
+    assert.ok(ties[0].pts.length >= 2);
+    const svg = svgOf(g);
+    assert.match(svg, /removed/);
+  }
+
+  // 3. Re-pointed props.associationClass from works -> owns (both added live tie and removed old ghost tie without id clash)
+  {
+    const a = mkPair();
+    const b = mkPair();
+    b.nodes.find(n => n.id === 'job').props = { associationClass: 'owns' };
+    const d = diff(a, b);
+    const ties = tiesIn(d.model, 'v');
+    assert.equal(ties.length, 2);
+    assert.equal(new Set(ties.map(t => t.id)).size, 2);
+    const addedTie = ties.find(t => t.tie === 'owns');
+    const removedTie = ties.find(t => t.tie === 'works');
+    assert.equal(addedTie.id, 'association-class:job');
+    assert.equal(addedTie.change, 'added');
+    assert.equal(removedTie.change, 'removed');
+    assert.ok(removedTie.id.startsWith('association-class:job~old'));
+  }
+
+  // 4. Association deleted via apply() (so refs drop props.associationClass too)
+  {
+    const a = mkPair();
+    const b = apply(a, [{ op: 'delete', id: 'works' }]);
+    const d = diff(a, b);
+    const ties = tiesIn(d.model, 'v');
+    assert.equal(ties.length, 1);
+    assert.equal(ties[0].tie, 'works');
+    assert.equal(ties[0].change, 'removed');
+  }
+
+  // 5. Association class deleted, class hidden, or endpoint hidden (no duplicate ghost tie)
+  {
+    const a = mkPair();
+    for (const b of [
+      apply(a, [{ op: 'delete', id: 'job' }]),
+      (() => { const m = structuredClone(a); m.views[0].nodeIds = ['person', 'company', 'asset', 'other']; return m; })(),
+      (() => { const m = structuredClone(a); m.views[0].nodeIds = ['person', 'asset', 'job', 'other']; return m; })(),
+    ]) {
+      const d = diff(a, b);
+      const ties = tiesIn(d.model, 'v');
+      assert.equal(ties.length, 1);
+      assert.equal(ties[0].change, 'removed');
+      assert.equal(ties[0].id, 'association-class:job');
+    }
+  }
+
+  // 6. Association class changed away from uml.Class (e.g., to uml.Interface)
+  {
+    const a = mkPair();
+    const b = mkPair();
+    b.nodes.find(n => n.id === 'job').type = 'uml.Interface';
+    const d = diff(a, b);
+    const ties = tiesIn(d.model, 'v');
+    assert.equal(ties.length, 1);
+    assert.equal(ties[0].change, 'removed');
+  }
 });

@@ -304,6 +304,26 @@ ok("socket#1 · a render with packs fetched opens no socket, entra's missing log
 ok("check#1 · check names an id the pack lacks with the nearest ids, an id an alias moved, and a label other than the pin",
    "no icon 'Test-Rn' (x); nearest: Test-Run" in err and "no icon 'Test-Rnu' (y)" in err and "'Old-Run' is 'Test-Run' in the pin test-1" in err
    and "pin test-0; this release pins test-1" in err, err)
+# audit 85 finding 29: empty-string props.icon "" is unset (clIcon/icon-set), not a missing pack icon ID
+def check_empty_icon(pack_dir, pack_name, model_obj, want_keys):
+    ic, _, e = probe(pack_dir, model_obj)
+    ok(f"check#2 ({pack_name}) · empty-string props.icon '' is ignored by check() and omitted from icons (audit 85)",
+       "has no icon ''" not in e and "no icon 'Missing-Icon'" in e and sorted(k for k in ic if "/" in k and not k.endswith("/")) == sorted(want_keys)
+       and "Traceback" not in e, (sorted(ic), e))
+
+
+check_empty_icon(
+    d, "gcp+azure",
+    {"schemaVersion": 2,
+     "nodes": [{"id": "g1", "type": "gcp.Product", "label": "Valid", "props": {"icon": "Test-Run"}},
+               {"id": "g2", "type": "gcp.Product", "label": "Cleared", "props": {"icon": ""}},
+               {"id": "a1", "type": "azure.Service", "label": "AzEmpty", "props": {"icon": ""}},
+               {"id": "g3", "type": "gcp.Product", "label": "Bad", "props": {"icon": "Missing-Icon"}}],
+     "edges": [],
+     "views": [{"id": "v", "diagram": "gcp", "nodeIds": ["g1", "g2", "a1", "g3"],
+                "nodes": [{"id": "g4", "type": "gcp.Product", "label": "ViewEmpty", "props": {"icon": ""}}]}]},
+    ["gcp/Test-Run"],
+)
 # audit 28: an accepted.json that is JSON but no object (null, a list, a number, a string) ended pack list and every render of
 # a cloud model in an AttributeError; it is no yes, as a file cut short is not
 kept_yes = a.read_text()
@@ -346,6 +366,29 @@ icons, opened, err = probe(d)
 ok("render#2 · a cached zip changed by one byte is not read: no icon of that pack on the page",
    not [k for k in icons if k.startswith("gcp/")] and "azure/Test-Service" in icons and "pack fetch gcp" in err, (sorted(icons), err))
 
+# audit 83 finding 25: multi-zip pack with duplicate icon ids across zips (different paths and same path, differing and identical bytes)
+for mname, z0m, z1m, want_differ in [
+    ("cross-zip-diff", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Category Icons/Compute/SVG/Compute.svg": svg("#ea4335")}, True),
+    ("cross-zip-same", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Category Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, False),
+    ("cross-zip-same-path-diff", {"Unique Icons/Compute/SVG/Compute.svg": svg("#4285f4")}, {"Unique Icons/Compute/SVG/Compute.svg": svg("#ea4335")}, True),
+]:
+    z0b, z1b = zipped(z0m), zipped(z1m)
+    (served / f"{mname}-0.zip").write_bytes(z0b)
+    (served / f"{mname}-1.zip").write_bytes(z1b)
+    md = setup(f"multi-{mname}",
+               gcp__label=f"m-{mname}",
+               gcp__zips=[{"url": f"{base}/{mname}-0.zip", "bytes": len(z0b), "sha256": sha(z0b)},
+                          {"url": f"{base}/{mname}-1.zip", "bytes": len(z1b), "sha256": sha(z1b)}])
+    mr = cli(md, "pack", "fetch", "gcp", "--accept-terms", f"gcp@m-{mname}")
+    m_model = {"schemaVersion": 2, "nodes": [{"id": "c", "type": "gcp.Product", "label": "Compute", "props": {"icon": "Compute"}}],
+               "edges": [], "views": [{"id": "v", "diagram": "gcp", "nodeIds": ["c"]}]}
+    m_icons, _, m_err = probe(md, m_model)
+    m_svg = base64.b64decode(m_icons.get("gcp/Compute", {}).get("src", ",").split(",", 1)[1]) if "gcp/Compute" in m_icons else b""
+    ok(f"dup#2 ({mname}) · multi-zip duplicate icon id compares each zip's own member, finishes cleanly, and uses the first zip's icon (audit 83)",
+       mr.returncode == 0 and "Traceback" not in mr.stderr and "1 ids are filed more than once, the first in the zip used: Compute" in mr.stdout
+       and (("these differ, an alias row picks one at the next pin: Compute" in mr.stdout) == want_differ)
+       and m_svg == svg("#4285f4") and "Traceback" not in m_err, (mr.returncode, mr.stdout, mr.stderr, m_svg))
+
 # ---------- AWS (4a.8): a synthetic pack laid out as AWS's zip is ----------
 AWT = f"Synthetic AWS terms ({MARK}). " + REAL["aws"]["legal"]
 files["aws.zip"] = zipped({"Architecture-Service-Icons_0/Arch_Test/64/Arch_Amazon-Test-Service_64.svg": svg("#ff9900"),
@@ -374,6 +417,17 @@ ok("aws#4 · a render reads the AWS pack from the cache: its icons, unchanged, w
    icons.get("aws/") == {"legal": REAL["aws"]["legal"]} and icons.get("aws/Amazon-Test-Service", {}).get("name") == "Amazon Test Service"
    and icons.get("aws/Amazon-Test_Thing", {}).get("name") == "Amazon Test Thing"
    and base64.b64decode(icons["aws/Amazon-Test-Service"]["src"].split(",", 1)[1]) == svg("#ff9900") and not opened, (sorted(icons), opened, err))
+check_empty_icon(
+    d, "aws",
+    {"schemaVersion": 2,
+     "nodes": [{"id": "s1", "type": "aws.Service", "label": "Valid", "props": {"icon": "Amazon-Test-Service"}},
+               {"id": "s2", "type": "aws.Service", "label": "Cleared", "props": {"icon": ""}},
+               {"id": "s3", "type": "aws.Resource", "label": "Bad", "props": {"icon": "Missing-Icon"}}],
+     "edges": [],
+     "views": [{"id": "v", "diagram": "aws", "nodeIds": ["s1", "s2", "s3"],
+                "nodes": [{"id": "s4", "type": "aws.Service", "label": "ViewEmpty", "props": {"icon": ""}}]}]},
+    ["aws/Amazon-Test-Service"],
+)
 
 # a fetched pack's icons reach a still's key and a timelapse (audit 4)
 sys.path.insert(0, str(ROOT))

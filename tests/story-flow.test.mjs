@@ -323,3 +323,55 @@ test('a cloud view\'s story reads a line label as what goes along the line, on A
       views: [{ id: 'v', diagram: d, nodeIds: ['a', 'b'], edges: ['l'] }] };
     assert.equal(U.storyFromFlow(m, 'v').steps[1].caption, '2. Order queue: Shop API to Order queue (paid order).', d); }
 });
+
+test('storyFromFlow with view.nodes scales near-linearly and matches model.nodes across flowchart, C4, and DFD (audit 83) (timed)', async () => {
+  const { mapContext } = await import('../src/map/context.js');
+  const storyRowVn = (n, vn) => {
+    const m = storyRow(n);
+    if (vn) m.views[0].nodes = [m.nodes.shift()];
+    return m;
+  };
+  mapContext(storyRowVn(20, true)).storyFlow('v');
+  const fq = bestOf(() => mapContext(storyRowVn(300, true)).storyFlow('v'));
+  const ff = bestOf(() => mapContext(storyRowVn(1200, true)).storyFlow('v'));
+  const f0 = bestOf(() => mapContext(storyRowVn(1200, false)).storyFlow('v'));
+  assert.ok(ff <= 8 * Math.max(fq, 1) + 10, `storyFlow 1vn: 1200 took ${ff.toFixed(1)} ms, 300 took ${fq.toFixed(1)} ms`);
+  assert.ok(ff <= 2.5 * f0 + 10, `storyFlow 1vn vs 0vn at 1200: ${ff.toFixed(1)} ms vs ${f0.toFixed(1)} ms`);
+
+  storyFromFlowSrc(storyRowVn(20, true), 'v');
+  const tq = bestOf(() => storyFromFlowSrc(storyRowVn(300, true), 'v'));
+  let s1, s0;
+  const tf = bestOf(() => { s1 = storyFromFlowSrc(storyRowVn(1200, true), 'v'); });
+  const t0 = bestOf(() => { s0 = storyFromFlowSrc(storyRowVn(1200, false), 'v'); });
+  assert.equal(s1.steps.length, s0.steps.length);
+  assert.ok(tf <= 16 * Math.max(tq, 1) + 50, `storyrow 1vn: 1200 took ${tf.toFixed(1)} ms, 300 took ${tq.toFixed(1)} ms`);
+  assert.ok(tf <= 2 * t0 + 20, `storyrow 1vn vs 0vn at 1200: ${tf.toFixed(1)} ms vs ${t0.toFixed(1)} ms`);
+
+  // Verify lib/umlimator-all.js storyFromFlow produces identical stories with view.nodes vs model.nodes
+  const models = [
+    (vn) => {
+      const n0 = { id: 's', type: 'flow.Terminator', label: 'Start' };
+      const nodes = [{ id: 'p', type: 'flow.Process', label: 'Work' }, { id: 'd', type: 'flow.Database', label: 'DB' }, { id: 'e', type: 'flow.Terminator', label: 'End' }];
+      if (!vn) nodes.unshift(n0);
+      return { schemaVersion: 2, nodes, edges: [{ id: 'f1', type: 'flow.Flow', from: 's', to: 'p', label: 'go' }, { id: 'f2', type: 'flow.Flow', from: 'p', to: 'd', label: 'save' }, { id: 'f3', type: 'flow.Flow', from: 'p', to: 'e', label: 'done' }],
+        views: [{ id: 'v', title: 'Flow', diagram: 'flowchart', nodeIds: ['s', 'p', 'd', 'e'], ...(vn ? { nodes: [n0] } : {}) }] };
+    },
+    (vn) => {
+      const n0 = { id: 'u', type: 'c4.Person', label: 'User', props: { description: 'u' } };
+      const nodes = [{ id: 'a', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'a' } }, { id: 'b', type: 'c4.SoftwareSystem', label: 'Ext', external: true, props: { description: 'b' } }];
+      if (!vn) nodes.unshift(n0);
+      return { schemaVersion: 2, nodes, edges: [{ id: 'r1', type: 'c4.Relationship', from: 'u', to: 'a', label: 'uses' }, { id: 'r2', type: 'c4.Relationship', from: 'a', to: 'b', label: 'calls' }],
+        views: [{ id: 'v', title: 'C4', diagram: 'c4.landscape', nodeIds: ['u', 'a', 'b'], ...(vn ? { nodes: [n0] } : {}) }] };
+    },
+    (vn) => {
+      const n0 = { id: 'x', type: 'dfd.ExternalEntity', label: 'Client' };
+      const nodes = [{ id: 'p', type: 'dfd.Process', label: 'Handle', props: { number: '1' } }, { id: 'ds', type: 'dfd.DataStore', label: 'Log', props: { number: 'D1' } }];
+      if (!vn) nodes.unshift(n0);
+      return { schemaVersion: 2, nodes, edges: [{ id: 'd1', type: 'dfd.DataFlow', from: 'x', to: 'p', label: 'req' }, { id: 'd2', type: 'dfd.DataFlow', from: 'p', to: 'ds', label: 'entry' }],
+        views: [{ id: 'v', title: 'DFD', diagram: 'dfd', nodeIds: ['x', 'p', 'ds'], ...(vn ? { nodes: [n0] } : {}) }] };
+    },
+  ];
+  for (const mk of models) {
+    assert.deepEqual(U.storyFromFlow(mk(true), 'v').steps, U.storyFromFlow(mk(false), 'v').steps);
+  }
+});

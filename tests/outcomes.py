@@ -38,6 +38,14 @@ if sys.argv[1:2] == ["--cli"]:
         elif s == "no-png":  # Chrome dies on the screenshot without a word: exit 0, no file
             real = u.headless
             u.headless = lambda b, *a, timeout=90: "" if any(x.startswith("--screenshot=") for x in a) else real(b, *a, timeout=timeout)
+        elif s == "overwrite-before-rec":  # simulate another run overwriting outputs right before rec is written
+            real_mk = u.make_folder
+            def _mk(p, _real=real_mk):
+                _real(p)
+                if Path(p).name == ".stills":
+                    Path(p).parent.joinpath("context.svg").write_bytes(b"<svg>other</svg>")
+                    Path(p).parent.joinpath("context.png").write_bytes(b"\x89PNG\r\n\x1a\nother")
+            u.make_folder = _mk
     sys.argv = ["umlimator.py", *args]
     u.main()
     sys.exit(0)
@@ -204,6 +212,12 @@ with tempfile.TemporaryDirectory() as tmp:
         cli("stills", page, "--out", both, "--views", "context,system")
         same = all((both / f).read_bytes() == (ref / f).read_bytes() for f in ("context.svg", "context.png", "system.svg", "system.png"))
         ok(f"stills-cache#2 · two runs at once into one folder, then a light run: every picture is the light one (trial {trial + 1})", same)
+    race = t / "race"
+    cli("stills", page, "--out", race, "--views", "context", stand_in="overwrite-before-rec")
+    r = cli("stills", page, "--out", race, "--views", "context")
+    ok("stills-cache#2 · hashes come from this run's own files, not another run's overwrite before the record is written",
+       r.returncode == 0 and made(r) == ["context"] and (race / "context.svg").read_bytes() == (ref / "context.svg").read_bytes()
+       and (race / "context.png").read_bytes() == (ref / "context.png").read_bytes(), r.stdout + r.stderr)
     r = cli("stills", page, "--out", st, "--views", "context", "--scale", "2", "--theme", "dark")
     ok("stills-cache#5 · --scale 2 and the default scale share the record", r.returncode == 0 and made(r) == [], r.stdout + r.stderr)
     r = cli("stills", page, "--out", st, "--views", "context", "--theme", "dark", "--all")

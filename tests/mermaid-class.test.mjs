@@ -1057,3 +1057,199 @@ test('validate() of namespaces and nodes thousands deep grows about linearly (au
     assert.ok(ms < 300 || ms / Math.max(q, 1) < 8, `${what}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   }
 });
+
+test('audit 82 [14]: accDescr and accTitle-prefixed class names round-trip cleanly through writeMermaidClass and readMermaidClass', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'accDescr', type: 'uml.Class', label: 'accDescr' },
+      { id: 'accTitle', type: 'uml.Class', label: 'accTitle' },
+      { id: 'accDescr-note', type: 'uml.Class', label: 'accDescr-note', members: [{ id: 'accDescr-note.body', type: 'uml.Property', label: 'body', props: { valueType: 'string' } }] },
+      { id: 'accTitleFoo', type: 'uml.Class', label: 'accTitleFoo' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.Association', from: 'accDescr', to: 'accTitle' },
+      { id: 'e2', type: 'uml.Dependency', from: 'accDescr-note', to: 'accTitleFoo' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['accDescr', 'accTitle', 'accDescr-note', 'accTitleFoo'] }],
+  };
+  const text = write(m), back = read(text);
+  assert.doesNotMatch(text, /%% not written:/);
+  assert.deepEqual(back.report, [], text);
+  assert.deepEqual(back.model.nodes.map(n => n.id), ['accDescr', 'accTitle', 'accDescr-note', 'accTitleFoo']);
+  assert.equal(back.model.edges.length, 2);
+});
+
+test('audit 82 [25]: writeMermaidClass warns on empty, whitespace, padded, or non-string view.id and class id without writing broken syntax', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.class', nodeIds: ['A'] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  for (const bad of ['', '   ', ' pad ', 99]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: bad, type: 'uml.Class', label: 'Blank' }, { id: 'B', type: 'uml.Class', label: 'B' }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [bad, 'B'] }] });
+    assert.doesNotMatch(out, /^\s*class\s+``/m, `must not emit empty backticked class for ${JSON.stringify(bad)}`);
+    assert.doesNotMatch(out, /^\s*class\s*$/m, `must not emit bare class keyword for ${JSON.stringify(bad)}`);
+    assert.match(out, /%% not written: .*\(uml\.Class\)/, `bad class id ${JSON.stringify(bad)} must warn`);
+    assert.match(out, /\bclass B\b/);
+  }
+});
+
+test('audit 83 [24]: readMermaidClass sanitizes -> in view %% id: hint and writeMermaidClass refuses ids holding ->', () => {
+  for (const [hint, want] of [['v->1', 'v-1'], ['a->>b', 'a-b'], ['->', '-']]) {
+    const r = read(`%% id: ${hint}\nclassDiagram\n  class A`);
+    assert.equal(r.model.views[0].id, want);
+    assert.equal(r.model.root, want);
+    assert.deepEqual(r.report, [{ line: 2, status: 'approximated', message: `%% id: ${hint}: an id holds no "->", so the view is ${want}` }]);
+  }
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A', props: { stereotypes: ['a->b'] }, members: [{ id: 'A.x->y', type: 'uml.Property', label: 'x' }] },
+      { id: 'B->C', type: 'uml.Class', label: 'BC' },
+    ],
+    edges: [{ id: 'e->1', type: 'uml.Dependency', from: 'A', to: 'A' }],
+    views: [{ id: 'v->1', diagram: 'uml.class', nodeIds: ['A', 'B->C'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /`B->C`/);
+  assert.doesNotMatch(out, /%% id: A\.x->y/);
+  assert.doesNotMatch(out, /%% id: e->1/);
+  assert.match(out, /<<a->b>>/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: B->C \(uml\.Class\)/);
+  assert.match(out, /%% not written: A\.x->y \(uml\.Property\)/);
+  assert.match(out, /%% not written: e->1 \(uml\.Dependency\)/);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.deepEqual(back.model.nodes[0].props.stereotypes, ['a->b']);
+});
+
+test('audit 84 [26]: writeMermaidClass deduplicates repeated view.nodeIds, view.edges, and duplicate string-id edges', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'P', type: 'uml.Package', label: 'Pkg' },
+      { id: 'A', type: 'uml.Class', label: 'Alpha', parent: 'P', members: [{ id: 'A.x', type: 'uml.Property', label: 'x' }] },
+      { id: 'B', type: 'uml.Class', label: 'Beta' },
+      { id: 'n1', type: 'uml.Comment', label: 'Note text' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'A', to: 'B' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['P', 'P', 'A', 'A', 'B', 'n1', 'n1'], edges: ['e1', 'e1'] }],
+  };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const txt = write(m);
+  const back = read(txt);
+  assert.equal(back.model.nodes.length, 4, txt);
+  assert.equal(back.model.edges.length, 1, txt);
+  assert.deepEqual(back.report, [], txt);
+
+  // repeated unwritable node in view.nodeIds emits %% not written once; two distinct missing-id inline edges emit both
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+      { id: 'X', type: 'uml.Activity', label: 'X' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.class',
+      nodeIds: ['A', 'B', 'X', 'X'],
+      edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'uml.Association', from: 'A', to: 'B' }],
+    }],
+  };
+  const out2 = write(m2);
+  assert.deepEqual(out2.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: X (uml.Activity)',
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Association)',
+  ]);
+
+  // omitted view.edges with duplicate string-id edges (after valid, after other.Edge, and after off-view edge)
+  const dupAfterOffView = write({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+      { id: 'X', type: 'uml.Class', label: 'X' },
+      { id: 'Y', type: 'uml.Class', label: 'Y' },
+    ],
+    edges: [
+      { id: 'dup', type: 'uml.Dependency', from: 'X', to: 'Y', label: 'off' },
+      { id: 'dup', type: 'uml.Dependency', from: 'A', to: 'B', label: 'on' },
+      { id: 'e2', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'e2', type: 'uml.Association', from: 'A', to: 'B', label: 'dup_assoc' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupAfterOffView, /\bon\b|dup_assoc/);
+  assert.deepEqual(dupAfterOffView.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (uml.Dependency)',
+    '%% not written: e2 (other.Edge)',
+    '%% not written: e2 (uml.Association)',
+  ]);
+  assert.deepEqual(read(dupAfterOffView).report, []);
+});
+
+test('audit 84 [27]: writeMermaidClass rejects non-string, empty, padded, and multiline values in edge.props.stereotypes', () => {
+  const bad = [null, undefined, {}, 42, '', 'a\nb', ' padded ', true];
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A', props: { stereotypes: bad }, members: [{ id: 'A.x', type: 'uml.Property', label: 'x', props: { stereotypes: [Symbol('m'), Object.create(null)] } }] },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.Dependency', from: 'A', to: 'B', props: { stereotypes: bad } },
+      { id: 'e2', type: 'uml.Dependency', from: 'B', to: 'A', props: { stereotypes: [null, 'use', 42, 'a«b»c', 'a\nb', Symbol('e'), Object.create(null)] } },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A', 'B'], edges: ['e1', 'e2'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /«null»|«undefined»|«\[object Object\]»|«42»|«»|«a<br>b»|« padded »|«true»/, out);
+  const e1Notes = out.split('\n').filter(l => l.includes('%% not written: e1: stereotype '));
+  assert.equal(e1Notes.length, bad.length, out);
+  const back = read(out);
+  assert.deepEqual(back.report, [], out);
+  assert.equal(back.model.nodes[0].props?.stereotypes, undefined);
+  assert.equal(back.model.edges[0].props?.stereotypes, undefined);
+  assert.deepEqual(back.model.edges[1].props?.stereotypes, ['use', 'a«b»c']);
+});
+
+test('audit 85 [25]: mermaidScrub and all seven JS Mermaid readers handle standalone CR and mixed CR/CRLF/LF line endings', async () => {
+  const { mermaidScrub } = await import('../src/readers/mermaid-front.js');
+  const scrubCalls = [];
+  const scrubbed = mermaidScrub('classDiagram\r  class A["\x01"]\r\n  class B["\x02"]\n', (line, status, message) => scrubCalls.push({ line, status, message }));
+  assert.equal(scrubbed, 'classDiagram\r  class A["\uFFFD"]\r\n  class B["\uFFFD"]\n');
+  assert.deepEqual(scrubCalls.map(x => x.line), [2, 3]);
+
+  const cases = [
+    ['class', read, '---\ntitle: C\n---\nclassDiagram\n  class A["\x01"]\n  class B["\x02"]\n  A --> B'],
+    ['sequence', readMermaidSequence, '---\ntitle: S\n---\nsequenceDiagram\n  participant A\n  participant B\n  A->>B: "\x01"\n  B-->>A: "\x02"'],
+    ['state', readMermaidState, '---\ntitle: T\n---\nstateDiagram-v2\n  A : "\x01"\n  B : "\x02"\n  A --> B'],
+    ['er', readMermaidEr, '---\ntitle: E\n---\nerDiagram\n  A ||--o{ B : "\x01"\n  B ||--o{ C : "\x02"'],
+    ['requirement', readMermaidRequirement, '---\ntitle: R\n---\nrequirementDiagram\n  requirement R1 {\n    id: "1"\n    text: "\x01"\n  }\n  requirement R2 {\n    id: "2"\n    text: "\x02"\n  }'],
+    ['flowchart', readMermaidFlowchart, 'flowchart TD\n  A["\x01"] --> B["ok"]\n  B --> C["\x02"]'],
+    ['flowchart-front', readMermaidFlowchart, '---\ntitle: F\n---\nflowchart TD\n  A --> B\n  B --> C'],
+    ['mindmap', readMermaidMindmap, '---\ntitle: M\n---\nmindmap\n  root\n    child["\x01"]\n    leaf["\x02"]'],
+  ];
+
+  for (const [name, reader, lf] of cases) {
+    const base = reader(lf);
+    assert.ok(base.model.nodes.length >= 2, `${name} baseline nodes`);
+    const cr = lf.replaceAll('\n', '\r');
+    const crGot = reader(cr);
+    assert.deepEqual(crGot.model, base.model, `${name} CR model mismatch`);
+    assert.deepEqual(crGot.report, base.report, `${name} CR report mismatch`);
+    const lines = lf.split('\n');
+    const mixed = lines.map((l, idx) => l + (idx % 2 === 0 ? '\r\n' : '\r')).join('');
+    const mixedGot = reader(mixed);
+    assert.deepEqual(mixedGot.model, base.model, `${name} mixed model mismatch`);
+    assert.deepEqual(mixedGot.report, base.report, `${name} mixed report mismatch`);
+  }
+});

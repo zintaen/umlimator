@@ -810,3 +810,205 @@ test('audit 77: a class view of many random associations lays out near quadratic
     assert.equal(g.nodes.length, 4 * q); assert.ok(g.edges.every(e => Array.isArray(e.pts) && e.pts.length >= 2 && e.pts.flat().every(Number.isFinite)), 'every line is drawn');
   }
 });
+
+test('rename, Name field and add refuse duplicate classifier or package sibling names, while keeping add_card with box working', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  await import('../src/typed/edit.js');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'p2', type: 'uml.Package', label: 'Billing' },
+      { id: 'top', type: 'uml.Class', label: 'Top' },
+      { id: 'c1', type: 'uml.Class', label: 'Order', parent: 'p1' },
+      { id: 'c2', type: 'uml.Interface', label: 'Payable', parent: 'p1' },
+      { id: 'u', label: 'Untyped', parent: 'p1' },
+      { id: 'k1', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2', label: 'pays' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'p2', 'top', 'c1', 'c2', 'u', 'k1'] }],
+  };
+  const v = m.views[0];
+
+  // hooks refuse sibling classifier & package clashes across rename, field (label), and add
+  assert.deepEqual(T.edits.rename(m, v, 'c1', 'Payable'), { error: 'Sales has a classifier named Payable already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', 'label', 'Payable'), { error: 'Sales has a classifier named Payable already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', ['label'], 'Untyped'), { error: 'Sales has a classifier named Untyped already' });
+  assert.deepEqual(T.edits.rename(m, v, 'u', 'Order'), { error: 'Sales has a classifier named Order already' });
+  assert.deepEqual(T.edits.rename(m, v, 'p1', 'Billing'), { error: 'The model has a package named Billing already' });
+  assert.deepEqual(T.edits.field(m, v, 'p1', 'label', 'Billing'), { error: 'The model has a package named Billing already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Top', null), { error: 'The model has a classifier named Top already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Enumeration' }, 'Top', null), { error: 'The model has a classifier named Top already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sales', null), { error: 'The model has a package named Sales already' });
+
+  // allowed edits return null (or []/commands for lines)
+  assert.equal(T.edits.rename(m, v, 'c1', 'Order'), null);
+  assert.equal(T.edits.rename(m, v, 'c1', 'Invoice'), null);
+  assert.equal(T.edits.field(m, v, 'c1', 'label', 'Invoice'), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Interface' }, 'Invoice', null), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Comment' }, 'Note', null), null);
+  assert.deepEqual(T.edits.rename(m, v, 'e1', 'Order'), [{ op: 'set', id: 'e1', path: 'label', value: 'Order' }]);
+  // untyped node not shown in view is not treated as a classifier
+  const hidden = structuredClone(m); hidden.views[0].nodeIds = hidden.views[0].nodeIds.filter(id => id !== 'u');
+  assert.equal(T.edits.rename(hidden, hidden.views[0], 'c1', 'Untyped'), null);
+
+  // typedEditor integration: F2 rename, field, addNode refuse clashes cleanly
+  const runEd = fn => {
+    const cmds = [], status = [];
+    const ctx = mapContext(m), geo = ctx.buildGeo('v');
+    const I = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status: s => status.push(s),
+      emit: cs => cmds.push(...(Array.isArray(cs) ? cs : [cs])), view: () => 'v', model: () => m, ctx: () => ctx, geo: () => geo, picked: () => [], sel: () => null,
+    });
+    const ok = fn(I);
+    return { ok, cmds, status };
+  };
+  assert.deepEqual(runEd(I => I.label({ type: 'node', id: 'c1' }, 'Payable')), { ok: false, cmds: [], status: ['Sales has a classifier named Payable already'] });
+  assert.deepEqual(runEd(I => I.field('p1', 'label', 'Billing', () => true)), { ok: false, cmds: [], status: ['The model has a package named Billing already'] });
+
+  // umlimator_edit.mjs: rename, set_field, add_card refuse clashes, while add_card with box keeps emitting [add, reparent]
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  assert.match(step({ tool: 'rename', view: 'v', id: 'c1', label: 'Payable' }).error, /Sales has a classifier named Payable already/);
+  assert.match(step({ tool: 'set_field', view: 'v', id: 'p1', path: 'label', value: 'Billing' }).error, /The model has a package named Billing already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Class', label: 'Top' }).error, /The model has a classifier named Top already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Package', label: 'Sales' }).error, /The model has a package named Sales already/);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'uml.Class', label: 'Order', box: 'p1' }).error, /Sales has a classifier named Order already/);
+  const okBox = step({ tool: 'add_card', view: 'v', type: 'Interface', label: 'Invoice', box: 'p1' });
+  assert.equal(okBox.commands[0].op, 'add');
+  assert.deepEqual(okBox.commands[1], { op: 'reparent', id: 'interface1', parent: 'p1' });
+  assert.deepEqual(validate(okBox.model).filter(p => p.level === 'error'), []);
+});
+
+test('uml.class package containers lay out in <= 16x time for 4x size (timed)', () => {
+  const mk = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { const p = 'p' + i, a = 'a' + i, b = 'b' + i;
+      nodes.push({ id: p, type: 'uml.Package', label: 'P' + i }, { id: a, type: 'uml.Class', label: 'A' + i, parent: p }, { id: b, type: 'uml.Class', label: 'B' + i, parent: p });
+      edges.push({ id: 'e' + i, type: 'uml.Association', from: a, to: b }); nodeIds.push(p, a, b); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', nodeIds }] }; };
+  const best = (n, k) => { let b = Infinity, g; for (let i = 0; i < k; i++) { const m = mk(n), t = performance.now(); g = layout(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, g]; };
+  layout(mk(20), 'v');
+  const [tq] = best(100, 3), [tf, g] = best(400, 2);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class packages 100=${tq.toFixed(1)}ms 400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(g.nodes.length, 800);
+  assert.ok(ratio <= 16, `expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
+
+test('tablesOf() scales near-linearly on uml.class including association classes (timed)', () => {
+  const make = (n, withAssoc = false) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = 'k' + i;
+      const assoc = withAssoc && i % 2 === 1 && i >= 2;
+      nodes.push({
+        id,
+        type: 'uml.Class',
+        label: 'Class' + i,
+        ...(assoc ? { props: { associationClass: 'e' + i } } : {}),
+        members: [{ id: `${id}.a`, type: 'uml.Attribute', label: 'x: int' }],
+      });
+      if (assoc) edges.push({ id: 'e' + i, type: 'uml.Association', from: 'k0', to: 'k' + (i - 1) });
+      nodeIds.push(id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', nodeIds }] };
+  };
+  const run = (n, withAssoc = false) => {
+    const m = make(n, withAssoc), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(40, true);
+  const [tq] = run(600), [tf, tsf] = run(2400);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class tablesOf 600=${tq.toFixed(1)}ms 2400=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsf[0].rows.length, 2400);
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const [aq] = run(600, true), [af, tsa] = run(2400, true);
+  const aRatio = af / Math.max(aq, 1);
+  console.log(`# class tablesOf (assoc) 600=${aq.toFixed(1)}ms 2400=${af.toFixed(1)}ms (${aRatio.toFixed(2)}x)`);
+  assert.ok(tsa[0].rows[3].includes('Association class'));
+  assert.ok(aRatio < 8, `expected near-linear assoc growth (< 8x for 4x), got ${aRatio.toFixed(2)}x (${aq.toFixed(1)}ms -> ${af.toFixed(1)}ms)`);
+});
+
+test('audit 84 [4, 19]: classAdd checks target box owner for add_card with box while keeping canvas root checks', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'p2', type: 'uml.Package', label: 'Billing' },
+      { id: 'subRoot', type: 'uml.Package', label: 'Sub' },
+      { id: 'topOrder', type: 'uml.Class', label: 'Order' },
+      { id: 'inSales', type: 'uml.Class', label: 'Inside', parent: 'p1' },
+      { id: 'uRoot', label: 'UntypedRoot' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'p2', 'subRoot', 'topOrder', 'inSales', 'uRoot'] }],
+  };
+  const v = m.views[0];
+
+  // direct hook: canvas sel-only still checks root; explicit box checks target package
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { sel: ['p1'] }), { error: 'The model has a classifier named Order already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { sel: ['p1'] }), { error: 'The model has a package named Sub already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { box: 'p1' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'p1' }), null);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Inside', { box: 'p1' }), { error: 'Sales has a classifier named Inside already' });
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  for (const [type, label, umlType] of [
+    ['Class', 'Order', 'uml.Class'],
+    ['Interface', 'UntypedRoot', 'uml.Interface'],
+    ['Package', 'Sub', 'uml.Package'],
+  ]) {
+    const res = step({ tool: 'add_card', view: 'v', type, label, box: 'p1' });
+    assert.equal(res.error, undefined, `${type} ${label}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent']);
+    assert.equal(res.commands[0].element.type, umlType);
+    assert.equal(res.commands[1].parent, 'p1');
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), []);
+  }
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'Class', label: 'Inside', box: 'p1' }).error, /Sales has a classifier named Inside already/);
+});
+
+test('audit 85 #6: describe on uml.class scales near-linearly with classifiers, packages, and edges (timed)', () => {
+  const mk = n => {
+    const nodes = Array.from({ length: 10 }, (_, k) => ({ id: `pk${k}`, type: 'uml.Package', label: `P${k}` }));
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `c${i}`, type: 'uml.Class', label: `C${i}`, parent: `pk${i % 10}`,
+        members: [{ id: `c${i}.p`, type: 'uml.Property', label: 'id', props: { valueType: 'ID' } }] });
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push({ id: `eA${i}`, type: 'uml.Association', from: `c${i}`, to: `c${(i + 1) % n}`, label: `r${i}` });
+      edges.push({ id: `eD${i}`, type: 'uml.Dependency', from: `c${i}`, to: `c${(i + 7) % n}` });
+    }
+    nodes.push({ id: 'ac0', type: 'uml.Class', label: 'AssocInfo', props: { associationClass: 'eA0' } });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  describe(qM, 'v');
+  describe(fM, 'v');
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 5; i++) {
+    let t = performance.now(); describe(fM, 'v'); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); describe(qM, 'v'); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  console.log(`# class describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 6, `expected near-linear uml.class describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
+});

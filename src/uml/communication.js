@@ -9,6 +9,7 @@ import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout
 import { brLines } from '../typed/draw.js';
 import './frame.js'; // SHAPE.lifeline, the head a lifeline is drawn with
 import { IA_GONE, interactionWalk, messageNumbers, replyCallFor, INTERACTION_RULES, interactionProblems, interactionGone, interactionCounts } from './interaction.js';
+import { umlViewMemo } from './class.js';
 
 /* ---------- the communication diagram, uml.communication (work package 3.5, notes/stage-3.md §6) ----------
    Lifelines joined by connectors; messages are model edges, and the view's `edges` lists the connectors, then the messages
@@ -23,6 +24,12 @@ const CM_HAS = x => x != null && x !== '' && !(typeof x === 'string' && x.trim()
 const CM_SORTS = ['call', 'async', 'reply', 'create', 'delete'];
 const CM_ROW = { h: 16, px: 11, arrow: 16, pad: 5, max: 280, lh: 13 }; // a message row: its height, font, arrow's room, padding, widest stack, each line more
 const CM_STACK = '\u0000'; // a stack's id and its connector's halves': the connector's id after it, never a model id
+const cmEdgeIdx = umlViewMemo((model, view) => {
+  const m = new Map();
+  for (const e of CM_ARR(view && view.edges)) if (CM_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  for (const e of CM_ARR(model && model.edges)) if (CM_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  return m;
+});
 
 /* ---- the view read: lifelines, connectors and messages, each message on the connector that carries it ---- */
 function commIndex(model, view) {
@@ -54,8 +61,74 @@ const cmRowW = t => Math.ceil(Math.min(CM_ROW.max, widest(brLines(t), l => textW
 const cmRowH = t => CM_ROW.h + (brLines(t).length - 1) * CM_ROW.lh;
 const cmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 // numbers in their order: 1 < 1.1 < 1.1.2 < 1.2 < 2
-const cmByNumber = (a, b) => { const p = String(a).split('.').map(Number), q = String(b).split('.').map(Number);
+const cmByNumberFallback = (a, b) => { const p = String(a).split('.').map(Number), q = String(b).split('.').map(Number);
   for (let i = 0; i < Math.max(p.length, q.length); i++) { const d = (p[i] ?? -1) - (q[i] ?? -1); if (d) return d; } return 0; };
+function cmByNumber(a, b) {
+  const sa = String(a), sb = String(b), la = sa.length, lb = sb.length;
+  let ia = 0, ib = 0;
+  while (ia < la || ib < lb) {
+    if (ia >= la) return -1;
+    if (ib >= lb) return 1;
+    let va = 0, vb = 0;
+    const sa0 = ia, sb0 = ib;
+    while (ia < la) { const c = sa.charCodeAt(ia); if (c === 46) break; if (c < 48 || c > 57) return cmByNumberFallback(sa, sb); va = va * 10 + (c - 48); ia++; }
+    while (ib < lb) { const c = sb.charCodeAt(ib); if (c === 46) break; if (c < 48 || c > 57) return cmByNumberFallback(sa, sb); vb = vb * 10 + (c - 48); ib++; }
+    if (ia === sa0 || ib === sb0 || (ia < la && ia + 1 === la) || (ib < lb && ib + 1 === lb) || ia - sa0 > 15 || ib - sb0 > 15) return cmByNumberFallback(sa, sb);
+    if (va !== vb) return va - vb;
+    if (ia < la) ia++;
+    if (ib < lb) ib++;
+  }
+  return 0;
+}
+function cmSortByNum(items, numOf) {
+  if (items.length < 2) return items.slice();
+  const entries = [];
+  for (let i = 0; i < items.length; i++) {
+    const s = numOf(items[i]);
+    if (typeof s !== 'string' || !s.length) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+    entries.push({ item: items[i], s, pos: 0 });
+  }
+  const out = [], stack = [entries];
+  while (stack.length) {
+    const grp = stack.pop();
+    if (grp.length === 1) { out.push(grp[0].item); continue; }
+    const done = [], rest = [];
+    let single = true, firstVal = -1;
+    for (let i = 0; i < grp.length; i++) {
+      const e = grp[i], s = e.s, n = s.length;
+      let p = e.pos;
+      if (p >= n) { done.push(e); continue; }
+      const start = p;
+      let v = 0;
+      while (p < n) {
+        const c = s.charCodeAt(p);
+        if (c === 46) break;
+        if (c < 48 || c > 57) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+        v = v * 10 + (c - 48);
+        p++;
+      }
+      if (p === start || (p < n && p + 1 === n) || p - start > 15) return items.slice().sort((a, b) => cmByNumber(numOf(a), numOf(b)));
+      e.pos = p < n ? p + 1 : n;
+      e.val = v;
+      if (rest.length === 0) firstVal = v;
+      else if (v !== firstVal) single = false;
+      rest.push(e);
+    }
+    for (let i = 0; i < done.length; i++) out.push(done[i].item);
+    if (!rest.length) continue;
+    if (single) { stack.push(rest); continue; }
+    const buckets = new Map();
+    for (let i = 0; i < rest.length; i++) {
+      const e = rest[i];
+      let b = buckets.get(e.val);
+      if (!b) buckets.set(e.val, b = []);
+      b.push(e);
+    }
+    const keys = [...buckets.keys()].sort((a, b) => a - b);
+    for (let i = keys.length - 1; i >= 0; i--) stack.push(buckets.get(keys[i]));
+  }
+  return out;
+}
 
 /* ---- a message row: its number and text, and an arrow toward the receiver (filled for a call or a delete, open for async
    and create, dashed and open for a reply). n.dir: right, left, down or up ---- */
@@ -156,23 +229,31 @@ function commGeo({ model, view, memo }) {
     return { nodes, edges, links, stacks };
   };
   // each link's way, from the lifelines ranked alone (the longest path to each)
-  const B = build(cmRank(I.ids, pairs).rank), ids = B.nodes.map(n => n.id), at0 = cmPlace(ids, B.links, pins);
-  let best = cmLay(B.nodes, B.edges, B.stacks, at0, I, nums, view, memo);
-  // a view of up to 30 cards and no pins that check() finds problems in is laid out twice more: each lifeline in the column
+  const B = build(cmRank(I.ids, pairs).rank), ids = B.nodes.map(n => n.id), C = build(cmHops(I.ids, pairs));
+  // a view of up to 30 cards that check() finds problems in is laid out twice more: each lifeline in the column
   // after its nearest sender (cmRank's tight), not its farthest; and each in the column of its distance over the connectors
   // from the first one, either way, the links' ways from that (a ring of four drawn as a diamond, not two columns joined by an
   // X); the one with the fewest problems and no more crossings kept. A line from the first of three linked lifelines to the
-  // third ran round the second's bottom and across the second's own line to the third (audit 79)
+  // third ran round the second's bottom and across the second's own line to the third (audit 79). Which one is chosen with
+  // no pins; a view with pins is laid out the chosen way, its pins kept: one pin (a drag, Alt + arrows) on a view a retry
+  // drew sent it back to the first way, the other lifelines to other columns and the crossing back (audit 80)
   const told = h => { const is = [...overlapIssues(h, ''), ...routeAudit(h, ''), ...throughIssues(h, ''), ...leaveIssues(h, '')], k = is.filter(x => / cross$/.test(x)).length; return [k, is.length]; };
-  if (!pins.size && B.nodes.length <= 30) { let a = told(best); if (a[1]) {
-    const tries = [[B, cmPlace(ids, B.links, pins, true)]], C = build(cmHops(I.ids, pairs)); tries.push([C, cmPlace(ids, C.links, pins, true)]);
+  // (a try with a stack not in a column between its two lifelines' is skipped: its halves would leave it on one side)
+  const between = (T, at) => [...T.stacks.values()].every(({ st, s, t }) => s === t || (at[s][0] - at[st.id][0]) * (at[t][0] - at[st.id][0]) < 0);
+  const tries = [B, C], placed = (k, P) => cmPlace(ids, tries[k].links, new Map(P), true);
+  const choose = M => { const at0 = cmPlace(ids, B.links, new Map()); let best = cmLay(B.nodes, B.edges, B.stacks, at0, I, nums, view, M), won = -1;
+    if (B.nodes.length > 30) return [best, won];
+    let a = told(best); if (!a[1]) return [best, won];
     const own = new Set([JSON.stringify(ids.map(id => at0[id]))]);
-    // (a try with a stack not in a column between its two lifelines' is skipped: its halves would leave it on one side)
-    const between = (T, at) => [...T.stacks.values()].every(({ st, s, t }) => s === t || (at[s][0] - at[st.id][0]) * (at[t][0] - at[st.id][0]) < 0);
-    tries.forEach(([T, at], k) => { const sig = JSON.stringify(ids.map(id => at[id])) + (k ? JSON.stringify(T.links) : ''); if (own.has(sig) || !a[1] || !between(T, at)) return; own.add(sig);
-      const m = memo && ((memo.cmTries ||= {})[k] ||= {}); if (m) m.noSwap = memo.noSwap; const h = cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, m), b = told(h);
-      if (b[0] <= a[0] && b[1] < a[1]) { best = h; a = b; } }); } }
-  return best;
+    tries.forEach((T, k) => { const at = placed(k, []), sig = JSON.stringify(ids.map(id => at[id])) + (k ? JSON.stringify(T.links) : ''); if (own.has(sig) || !a[1] || !between(T, at)) return; own.add(sig);
+      const m = M && ((M.cmTries ||= {})[k] ||= {}); if (m) m.noSwap = M.noSwap; const h = cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, m), b = told(h);
+      if (b[0] <= a[0] && b[1] < a[1]) { best = h; a = b; won = k; } });
+    return [best, won]; };
+  if (!pins.size) return choose(memo)[0];
+  const free = memo && (memo.cmFree ||= {}); if (free) free.noSwap = memo.noSwap;
+  const [, won] = choose(free), T = won < 0 ? B : tries[won], at = won < 0 ? cmPlace(ids, B.links, pins) : placed(won, pins);
+  if (won >= 0 && !between(T, at)) return cmLay(B.nodes, B.edges, B.stacks, cmPlace(ids, B.links, pins), I, nums, view, memo);
+  return cmLay(T.nodes, T.edges, T.stacks, at, I, nums, view, memo);
 }
 function cmLay(nodes, edges, stacks, at, I, nums, view, memo) {
   nodes.forEach(n => { [n.col, n.row] = at[n.id]; });
@@ -283,7 +364,7 @@ function cmFinish(g, I, stacks, nums, view) {
   // The nodes are drawn in it too, so a screen reader that reads the picture in document order reads it so. geo.order, the
   // key rings' order and so Tab's, has the connectors between the lifelines and the rows: a connector is selected by its ring
   order.sort((a, b) => byId[a].x - byId[b].x || byId[a].y - byId[b].y);
-  order.push(...I.messages.filter(m => byId[m.id]).map(m => m.id).sort((a, b) => cmByNumber(nums.get(a), nums.get(b))));
+  order.push(...cmSortByNum(I.messages.filter(m => byId[m.id]), m => nums.get(m.id)).map(m => m.id));
   const heads = order.slice(0, I.ids.length), mid = n => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
   // the slots (src/typed/edit.js): one after each lifeline, its index in nodeIds (N adds there), and one after each row,
   // named by `after` (L from a message adds after it; a row dropped on a row takes its place)
@@ -310,9 +391,15 @@ function commProblems(model, view) {
 function commDescribe(model, viewId) {
   const v = CM_ARR(model && model.views).find(x => CM_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
   const I = commIndex(model, v), nums = messageNumbers(model, v), nm = id => cmNameOf(I.N.get(id) || { id });
-  const drawn = I.messages.filter(m => I.carrierOf(m.from, m.to)).sort((a, b) => cmByNumber(nums.get(a.id), nums.get(b.id)));
+  const drawn = cmSortByNum(I.messages.filter(m => I.carrierOf(m.from, m.to)), m => nums.get(m.id));
   const out = [`${labelOr(v.title, v.id)}: a communication diagram of ${cmPlural(I.ids.length, 'lifeline')}, ${cmPlural(I.connectors.length, 'connector')} and ${cmPlural(drawn.length, 'message')}.`];
-  I.ids.forEach(id => { const n = I.N.get(id), st = cmStereoOf(n), links = [...new Set(I.connectors.filter(c => c.from === id || c.to === id).map(c => (c.from === c.to ? 'itself' : nm(c.from === id ? c.to : c.from))))];
+  const linked = new Map();
+  const addLink = (id, label) => { let s = linked.get(id); if (!s) linked.set(id, s = new Set()); s.add(label); };
+  for (const c of I.connectors) {
+    if (c.from === c.to) addLink(c.from, 'itself');
+    else { addLink(c.from, nm(c.to)); addLink(c.to, nm(c.from)); }
+  }
+  I.ids.forEach(id => { const n = I.N.get(id), st = cmStereoOf(n), links = linked.has(id) ? [...linked.get(id)] : [];
     out.push(`Lifeline ${cmHeadText(n)}${st.length ? ` (${st.join(', ')})` : ''}${links.length ? '; linked to ' + links.join(', ') : '; linked to nothing'}.`); });
   drawn.forEach(m => { const s = cmSortOf(m), r = cmPropsOf(m).replyTo;
     out.push(`${nums.get(m.id)}: ${nm(m.from)} to ${nm(m.to)}${cmMsgSay(m) ? ', ' + cmMsgSay(m) : ''}, ${s}${s === 'reply' && nums.has(r) ? ' to ' + nums.get(r) : ''}.`); });
@@ -497,7 +584,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   rules: CM_RULES,
   describe: commDescribe,
   // the PDF's Lines row of a message: «stereotypes», then its label, as the picture writes it after its number (audit 20)
-  text: (model, view, id) => { const e = [...CM_ARR(view && view.edges), ...CM_ARR(model && model.edges)].find(x => CM_OBJ(x) && x.id === id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
+  text: (model, view, id) => { const e = cmEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
   edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename },
 });
 

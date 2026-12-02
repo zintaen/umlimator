@@ -1,4 +1,4 @@
-import { brLines, textW } from '../core/text.js';
+import { brLines, textW, widest } from '../core/text.js';
 import { r2 } from '../draw/shapes.js';
 
 /* ---------- the time ruler (work package 6.4, notes/stage-6.md §6) ----------
@@ -77,13 +77,18 @@ function layoutTimeRuler(input = {}) {
   lanes.forEach(L => L.cs.forEach((c, i) => { const n = L.cs[i + 1]; if (n) need = Math.max(need, TR.gap / (n.at - c.at), L.form === 'values' ? vw(c) / (n.at - c.at) : 0); }));
   const stepOf = k => { const wide = s => Math.max(textW(trFmt(t0, s), TR.font), textW(trFmt(tMax + s, s), TR.font)) + TR.gap;
     for (let n = Math.floor(Math.log10(TR.tick / k)) - 1; ; n++) for (const m of [1, 2, 5]) { const s = trNice(m * 10 ** n); if (s * k >= TR.tick && s * k >= wide(s)) return s; } };
-  const endOf = (k, s) => Math.max(top, tMax + s / 2, ...lanes.filter(L => L.form === 'values' && L.cs.length).map(L => { const c = L.cs[L.cs.length - 1]; return c.at + vw(c) / k; }));
+  const endOf = (k, s) => {
+    let end = Math.max(top, tMax + s / 2);
+    for (const L of lanes) if (L.form === 'values' && L.cs.length) { const c = L.cs[L.cs.length - 1]; end = Math.max(end, c.at + vw(c) / k); }
+    return end;
+  };
   const kOf = t1 => Math.min(Math.max(need, TR.plot / (t1 - t0)), TR.max / (t1 - t0));
   let k = kOf(top), step, t1;
   for (let n = 0; n < 40; n++) { step = stepOf(k); t1 = endOf(k, step); const kk = kOf(t1); if (kk === k) break; k = kk; }
   step = stepOf(k); t1 = endOf(k, step);
   if ((t1 - t0) * k > TR.max) { k = TR.max / (t1 - t0); step = stepOf(k); } // not settled in 40 rounds: the cap holds
-  const name = Math.min(TR.cut, Math.max(0, ...lanes.map(L => trNum((L.ln.name || {}).w)))) + 2 * TR.pad;
+  let nameW = 0; for (const L of lanes) nameW = Math.max(nameW, trNum((L.ln.name || {}).w));
+  const name = Math.min(TR.cut, nameW) + 2 * TR.pad;
 
   // ---- each lane's rows, height, and the strip its constraints need
   lanes.forEach(L => {
@@ -94,10 +99,11 @@ function layoutTimeRuler(input = {}) {
     // each row's level, from the lane's top: its pitch's middle, a row of one line 24 px (TR.row) apart
     let at = 0; L.at = new Map(); L.rows.forEach(r => { const p = TR.row + (r.n - 1) * TR.rl; if (!L.at.has(r.state)) L.at.set(r.state, at + p / 2); at += p; });
     const nh = trNum((L.ln.name || {}).h) + 2 * TR.pad;
-    L.bh = TR.band + (Math.max(1, ...L.cs.map(lines)) - 1) * TR.rl; // a values band, grown a line for each its tallest value's text has more (audit 27)
+    let maxL = 1; for (const c of L.cs) maxL = Math.max(maxL, lines(c));
+    L.bh = TR.band + (maxL - 1) * TR.rl; // a values band, grown a line for each its tallest value's text has more (audit 27)
     L.h = Math.max(nh, L.form === 'values' ? L.bh + 2 * TR.above : L.rows.length ? at : TR.row);
     L.levels = []; L.lh = []; L.marks = []; });
-  const states = Math.max(0, ...lanes.flatMap(L => L.rows.map(r => r.w)));
+  let states = 0; for (const L of lanes) for (const r of L.rows) states = Math.max(states, r.w);
   const X0 = TR.edge + name + (states ? states + 2 * TR.pad : 0), xOf = t => X0 + (t - t0) * k, X1 = xOf(t1);
 
   const marks = trArr(input.constraints).filter(c => {
@@ -178,16 +184,17 @@ function layoutTimeRuler(input = {}) {
     name: { x: TR.edge + TR.pad, y: r2(L.y + (L.h - trNum((L.ln.name || {}).h)) / 2) }, rows: L.rows.map(r => ({ state: r.state, y: r2(rowY(L, r.state)) })),
     strip: { y: r2(L.sy), h: r2(L.sh) } }));
   const uls = unit == null ? [] : brLines(unit); // a unit the author broke: a line each, under the one before (audit 26)
-  const last = ticks.filter(t => t.major).pop(), right = X1 + (last ? textW(last.label, TR.font) / 2 : 0) + (unit ? TR.lift + Math.max(...uls.map(l => textW(l, TR.font))) : 0);
-  const boxes = [...lines.map(l => l.lbl), ...outMarks.map(o => o.lbl)];
-  const xs = [right, X1, ...boxes.flatMap(b => [b.x, b.x + b.w])], ys = [rulerY + TR.ruler + Math.max(0, uls.length - 1) * (TR.font + 2), ...boxes.flatMap(b => [b.y, b.y + b.h])];
-  const bx0 = Math.min(0, ...xs.map(v => v - TR.edge)), by0 = Math.min(0, ...ys.map(v => v - TR.edge));
+  const last = ticks.filter(t => t.major).pop(), right = X1 + (last ? textW(last.label, TR.font) / 2 : 0) + (unit ? TR.lift + widest(uls, l => textW(l, TR.font)) : 0);
+  let xMin = Math.min(right, X1), xMax = Math.max(right, X1), yMin = rulerY + TR.ruler + Math.max(0, uls.length - 1) * (TR.font + 2), yMax = yMin;
+  const bound = b => { xMin = Math.min(xMin, b.x, b.x + b.w); xMax = Math.max(xMax, b.x, b.x + b.w); yMin = Math.min(yMin, b.y, b.y + b.h); yMax = Math.max(yMax, b.y, b.y + b.h); };
+  lines.forEach(l => bound(l.lbl)); outMarks.forEach(o => bound(o.lbl));
+  const bx0 = Math.min(0, xMin - TR.edge), by0 = Math.min(0, yMin - TR.edge);
   return {
     lanes: outLanes, steps: steps.map(s => ({ lane: s.lane, pts: s.pts.map(p => p.map(r2)) })),
     bands: bands.map(b => ({ lane: b.lane, h: b.h, segs: b.segs.map(s => ({ ...s, x0: r2(s.x0), x1: r2(s.x1) })) })),
     changes: changes.map(c => ({ id: c.id, x: r2(c.x), y: r2(c.y), w: c.w, h: r2(c.h) })), lines, marks: outMarks,
     ruler: { y: r2(rulerY), x0: r2(X0), x1: r2(X1), ticks, unit }, slots, scale: { t0, t1: trNice(t1), k, step },
-    bounds: { x: r2(bx0), y: r2(by0), w: r2(Math.max(...xs) + TR.edge - bx0), h: r2(Math.max(...ys) + TR.edge - by0) }, problems,
+    bounds: { x: r2(bx0), y: r2(by0), w: r2(xMax + TR.edge - bx0), h: r2(yMax + TR.edge - by0) }, problems,
   };
 }
 

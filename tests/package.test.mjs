@@ -16,7 +16,7 @@ import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import { svgOf } from '../src/draw/svg.js';
-import { ownersOn, readingOrder, ownerChoices } from '../src/uml/owners.js';
+import { ownersOn, readingOrder, ownerChoices, placeTabs } from '../src/uml/owners.js';
 import '../src/uml/package.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
@@ -422,4 +422,215 @@ test('audit 77: a class or package is not moved into an owner that holds one of 
       for (const o of [...os.filter(o => !under(o.id)), { id: null }]) { if ((x.parent ?? null) === o.id || D.edits.owner(EX, v, x.id, o.id)) continue;
         const fresh = validate(apply(EX, [{ op: 'reparent', id: x.id, parent: o.id }])).filter(p => p.level === 'error' && !base.has(p.message));
         assert.deepEqual(fresh, [], `${v.id}: ${x.id} -> ${o.id}`); } } }
+});
+
+test('package view rename, Name field and add refuse duplicate classifier or package sibling names, while keeping add_card with box working', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.package' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'P1' },
+      { id: 'p2', type: 'uml.Package', label: 'P2' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof', parent: 'p1' },
+      { id: 'sub', type: 'uml.Package', label: 'Sub', parent: 'p1' },
+      { id: 'c1', type: 'uml.Class', label: 'C1', parent: 'p1' },
+      { id: 'c2', type: 'uml.Class', label: 'C2', parent: 'p1' },
+    ],
+    edges: [{ id: 'imp', type: 'uml.PackageImport', from: 'p1', to: 'p2', label: 'uses' }],
+    views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'p2', 'prof', 'sub', 'c1', 'c2'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(T.edits.rename(m, v, 'p1', 'P2'), { error: 'The model has a package named P2 already' });
+  assert.deepEqual(T.edits.field(m, v, 'p1', 'label', 'P2'), { error: 'The model has a package named P2 already' });
+  assert.deepEqual(T.edits.rename(m, v, 'prof', 'Sub'), { error: 'P1 has a package named Sub already' });
+  assert.deepEqual(T.edits.rename(m, v, 'c1', 'C2'), { error: 'P1 has a classifier named C2 already' });
+  assert.deepEqual(T.edits.field(m, v, 'c1', ['label'], 'C2'), { error: 'P1 has a classifier named C2 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'P1', null), { error: 'The model has a package named P1 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'P1', null), null, 'a classifier may share a package name');
+  assert.deepEqual(T.edits.rename(m, v, 'imp', 'P2'), [{ op: 'set', id: 'imp', path: 'label', value: 'P2' }]);
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  assert.match(step({ tool: 'rename', view: 'vp', id: 'p1', label: 'P2' }).error, /The model has a package named P2 already/);
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'uml.Package', label: 'P1' }).error, /The model has a package named P1 already/);
+  const okBox = step({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Extra', box: 'p1' });
+  assert.deepEqual(okBox.commands[1], { op: 'reparent', id: 'package1', parent: 'p1' });
+  assert.deepEqual(validate(okBox.model).filter(p => p.level === 'error'), []);
+});
+
+test('audit 84 [4, 19]: uml.package add_card with box succeeds when root holds a same-named class or package', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.package' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'subRoot', type: 'uml.Package', label: 'Sub' },
+      { id: 'topOrder', type: 'uml.Class', label: 'Order' },
+      { id: 'inSub', type: 'uml.Package', label: 'Inner', parent: 'p1' },
+      { id: 'inOrder', type: 'uml.Class', label: 'Local', parent: 'p1' },
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'subRoot', 'topOrder', 'inSub', 'inOrder'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { sel: ['p1'] }), { error: 'The model has a classifier named Order already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { box: 'p1' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'p1' }), null);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Inner', { box: 'p1' }), { error: 'Sales has a package named Inner already' });
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  for (const [type, label] of [['Class', 'Order'], ['Package', 'Sub']]) {
+    const res = step({ tool: 'add_card', view: 'vp', type, label, box: 'p1' });
+    assert.equal(res.error, undefined, `${type} ${label}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent']);
+    assert.equal(res.commands[1].parent, 'p1');
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), []);
+  }
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Inner', box: 'p1' }).error, /Sales has a package named Inner already/);
+  assert.match(step({ tool: 'add_card', view: 'vp', type: 'Class', label: 'Local', box: 'p1' }).error, /Sales has a classifier named Local already/);
+});
+
+test('audit 84 #23: placeTabs places tabs identically across multiple packages, self-loops, hubs, and WeakSet idempotency', async () => {
+  await import('../src/sysml/blocks.js');
+  // Reference implementation of single-package candidate choice for equivalence checking
+  const refTab = (n, ends) => {
+    const tw = Math.min(48, Math.round(n.w * 0.4));
+    const xs = ends.map(([e, k]) => e.pts[k][0]);
+    const over = t => xs.filter(p => p >= t && p <= t + tw).length;
+    const near = t => xs.filter(p => p > t - 6 && p < t + tw + 6).length - over(t);
+    const [tx] = [n.x, ...xs.flatMap(p => [p + 7, p - 7 - tw])].filter(t => t >= n.x && t <= n.x + n.w - tw)
+      .sort((a, b) => near(a) - near(b) || over(a) - over(b) || a - b);
+    return tx;
+  };
+  const g = {
+    nodes: [
+      { id: 'p1', shape: 'package', x: 100, y: 200, w: 120, h: 50 },
+      { id: 'p2', shape: 'package', x: 300, y: 200, w: 120, h: 50 },
+      { id: 'c1', shape: 'classifier', x: 500, y: 200, w: 100, h: 50 },
+    ],
+    edges: [
+      // p1 has crowded top endpoints + a side endpoint + an empty-pts edge
+      { from: 'c1', to: 'p1', pts: [[550, 200], [110, 200]] },
+      { from: 'c1', to: 'p1', pts: [[550, 200], [150, 200]] },
+      { from: 'c1', to: 'p1', pts: [[550, 200], [125, 220]] }, // not on top (y !== 200)
+      // self-loop on p2 where both endpoints hit top
+      { from: 'p2', to: 'p2', pts: [[310, 200], [310, 170], [325, 170], [325, 200]] },
+      { from: 'p1', to: 'p2', pts: [] },
+    ],
+  };
+  const snap = structuredClone(g);
+  const res = placeTabs(g);
+  assert.equal(res, g);
+  for (const n of snap.nodes.filter(x => x.shape === 'package')) {
+    const ends = snap.edges.flatMap(e => e.pts.length ? [[e, 0, e.from], [e, e.pts.length - 1, e.to]] : [])
+      .filter(([e, k, id]) => id === n.id && e.pts[k][1] === n.y);
+    const wantTx = refTab(n, ends);
+    const got = g.nodes.find(x => x.id === n.id);
+    assert.equal(got.tabX ?? got.x, wantTx, n.id);
+  }
+  // Both ends of p2 self-loop were outside the shifted tab (tab shifts past 325)
+  const p2 = g.nodes.find(x => x.id === 'p2');
+  assert.ok(p2.tabX > 325);
+  assert.deepEqual(g.edges[3].pts[0], [310, 200]);
+  assert.deepEqual(g.edges[3].pts[3], [325, 200]);
+
+  // Self-loop where endpoint stays under tab moves to y - 8
+  const gUnder = {
+    nodes: [{ id: 'p', shape: 'package', x: 0, y: 100, w: 96, h: 40 }],
+    edges: [{ from: 'p', to: 'p', pts: [[10, 100], [10, 80], [20, 80], [20, 100]] }],
+  };
+  // Force tab to stay at 0 by covering every shifted slot too
+  gUnder.edges.push({ from: 'p', to: 'p', pts: [[50, 100], [80, 100]] });
+  const refU = refTab(gUnder.nodes[0], [[gUnder.edges[0], 0], [gUnder.edges[0], 3], [gUnder.edges[1], 0], [gUnder.edges[1], 1]]);
+  placeTabs(gUnder);
+  assert.equal(gUnder.nodes[0].tabX ?? gUnder.nodes[0].x, refU);
+  // Idempotent on second call (WeakSet TABBED)
+  const ptsBefore = JSON.stringify(gUnder.edges.map(e => e.pts));
+  placeTabs(gUnder);
+  assert.equal(JSON.stringify(gUnder.edges.map(e => e.pts)), ptsBefore);
+
+  // Real closed-package layout in sysml.block-definition and uml.package
+  for (const diagram of ['uml.package', 'sysml.block-definition']) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Package', label: 'A' },
+        { id: 'b', type: 'uml.Package', label: 'B' },
+        { id: 'c', type: 'uml.Package', label: 'C' },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Dependency', from: 'a', to: 'c' },
+        { id: 'e2', type: 'uml.Dependency', from: 'b', to: 'c' },
+      ],
+      views: [{ id: 'v', diagram, direction: 'down', nodeIds: ['a', 'b', 'c'] }],
+    };
+    const laid = layout(m, 'v');
+    assert.equal(laid.nodes.filter(n => n.shape === 'package').length, 3, diagram);
+    assert.deepEqual(check(m, 'v'), [], diagram);
+  }
+});
+
+test('audit 84 #23: placeTabs scales near-linearly with closed packages and edges, and sub-quadratically on star hubs (timed)', () => {
+  const bestOf5 = (mk, qN, fN) => {
+    const prep = n => Array.from({ length: 6 }, () => mk(n));
+    const qRuns = prep(qN), fRuns = prep(fN);
+    placeTabs(qRuns[0]);
+    placeTabs(fRuns[0]);
+    let bq = Infinity, bf = Infinity;
+    for (let i = 1; i <= 5; i++) {
+      let t = performance.now(); placeTabs(fRuns[i]); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); placeTabs(qRuns[i]); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5)];
+  };
+
+  const [cq, cf, cRatio] = bestOf5(n => ({
+    nodes: Array.from({ length: n }, (_, i) => ({ id: 'p' + i, shape: 'package', x: i * 120, y: 0, w: 100, h: 50 })),
+    edges: Array.from({ length: n - 1 }, (_, i) => ({ from: 'p' + i, to: 'p' + (i + 1), pts: [[i * 120 + 50, 0], [(i + 1) * 120 + 50, 0]] })),
+  }), 1000, 4000);
+  console.log(`# placeTabs chain 1000=${cq.toFixed(1)}ms 4000=${cf.toFixed(1)}ms (${cRatio.toFixed(2)}x)`);
+  assert.ok(cRatio < 8, `expected near-linear placeTabs chain (< 8x for 4x), got ${cRatio.toFixed(2)}x (${cq.toFixed(1)}ms -> ${cf.toFixed(1)}ms)`);
+
+  const [hq, hf, hRatio] = bestOf5(n => ({
+    nodes: [{ id: 'hub', shape: 'package', x: 0, y: 100, w: 320, h: 50 }],
+    edges: Array.from({ length: n }, (_, i) => ({ from: 'src' + i, to: 'hub', pts: [[0, 0], [(i * 319) / Math.max(1, n - 1), 100]] })),
+  }), 500, 2000);
+  console.log(`# placeTabs hub 500=${hq.toFixed(1)}ms 2000=${hf.toFixed(1)}ms (${hRatio.toFixed(2)}x)`);
+  assert.ok(hRatio < 8, `expected sub-quadratic placeTabs hub (< 8x for 4x), got ${hRatio.toFixed(2)}x (${hq.toFixed(1)}ms -> ${hf.toFixed(1)}ms)`);
+});
+
+test('audit 85 #6: describe on uml.package scales near-linearly with packages, nested classifiers, and edges (timed)', () => {
+  const mk = n => {
+    const nodes = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `p${i}`, type: 'uml.Package', label: `Pkg${i}`, ...(i >= 20 ? { parent: `p${i % 20}` } : {}) });
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push({ id: `imp${i}`, type: 'uml.PackageImport', from: `p${i}`, to: `p${(i + 1) % n}` });
+      edges.push({ id: `dep${i}`, type: 'uml.Dependency', from: `p${i}`, to: `p${(i + 7) % n}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.package', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  describe(qM, 'v');
+  describe(fM, 'v');
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 5; i++) {
+    let t = performance.now(); describe(fM, 'v'); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); describe(qM, 'v'); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  console.log(`# pkg describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 6, `expected near-linear uml.package describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
 });

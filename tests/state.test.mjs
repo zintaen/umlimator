@@ -846,9 +846,10 @@ test('audit 39: six to nine transitions between a composite or a plain state and
 const F39 = JSON.parse(readFileSync(new URL('./state-fuzz39.json', import.meta.url), 'utf8'));
 // the layout as before round 38 was judged with its request/reply swap and lost to the nested one; buildGeo would have laid it
 // out again without the swap, with one crossing, after the choice was made. Now each is judged as it will be drawn
-test('audit 39: a state machine round 38 drew with two transitions between one pair crossing keeps the one crossing it had before', () => {
+// (audit 81: the one crossing it kept is gone too, S2→State with a longer name 3's end moved to another side, dg.endSides)
+test('audit 39: a state machine round 38 drew with two transitions between one pair crossing draws no worse than before', () => {
   const m = F39['down-3-89'];
-  assert.deepEqual(check(m, 'v').map(p => p.message), ['view v: edges S4→S2 and S2→State with a longer name 3 cross']);
+  assert.deepEqual(check(m, 'v').map(p => p.message), []);
 });
 
 // fuzz state machines that drew a transition across a composite's title, two on one track or one along a box's border: each line
@@ -1154,4 +1155,73 @@ test('audit 79: a state with lines to two linked states, an initial and a final 
   const nodes = [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }, S('s0', 's0'), S('s1', 's1'), S('s2', 's2'), { id: 'f', type: 'uml.FinalState' }];
   const edges = [Tr('t0', 'i', 's0'), { ...Tr('a', 's2', 's0'), label: 'ev0' }, { ...Tr('b', 's2', 's1'), label: 'ev1' }, Tr('c', 's1', 's0'), Tr('tf', 's2', 'f')];
   for (const direction of [undefined, 'right', 'down']) assert.deepEqual(run(nodes, edges, direction), [], `s2 to s0 and s1, ${direction || 'own direction'}`);
+});
+
+// audit 81: laid out down, a loop back into the first state (Idle, Running, Paused, back to Idle) drew its return across the
+// first state's other exit (Idle to Failed): the return came in under Idle round a label, past the exit's port. A line that still
+// crosses another has an end tried on each other side of its card (dg.endSides, layered.js), and the layout kept only where check()
+// finds less (layoutTyped). Every 4-state machine of 4 labelled transitions besides the initial one, each state reached from it, draws clean each way
+test('audit 81: a loop back into the first state past its side exit, and every 4-state machine of 4 transitions, draw with no crossing', () => {
+  const machine = (es, direction) => { const ids = [...new Set(es.flat())];
+    const nodes = [{ id: 'i', type: 'uml.Pseudostate', props: { kind: 'initial' } }, ...ids.map(n => ({ id: n, type: 'uml.State', label: n }))];
+    const edges = [['i', es[0][0]], ...es].map(([f, t], k) => ({ id: 't' + k, type: 'uml.Transition', from: f, to: t, ...(k ? { props: { trigger: 'event ' + k } } : {}) }));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id), ...(direction ? { direction } : {}) }] }; };
+  const loop = [['Idle', 'Failed'], ['Idle', 'Running'], ['Running', 'Paused'], ['Paused', 'Idle']];
+  for (const d of [undefined, 'right', 'down']) assert.deepEqual(check(machine(loop, d), 'v').map(p => p.message), [], String(d));
+  const S = ['S0', 'S1', 'S2', 'S3'], pairs = S.flatMap(a => S.filter(b => b !== a).map(b => [a, b])), bad = [];
+  const pick = (k, from, cur) => (cur.length === k ? [cur] : pairs.slice(from).flatMap((p, i) => pick(k, from + i + 1, [...cur, p])));
+  for (const es of pick(4, 0, [])) { const seen = new Set(['S0']); let grew = true; while (grew) { grew = false; es.forEach(([a, b]) => { if (seen.has(a) && !seen.has(b)) { seen.add(b); grew = true; } }); }
+    if (seen.size < 4 || es[0][0] !== 'S0') continue; // every state reached from the initial pseudostate, which goes into S0
+    for (const d of [undefined, 'right', 'down']) { const c = check(machine(es, d), 'v'); if (c.length) bad.push(`${d}: ${es.map(e => e.join('>')).join(' ')}: ${c[0].message}`); } }
+  assert.deepEqual(bad, []);
+});
+
+test('Mermaid stateDiagram-v2 composite substates lay out in <= 16x time for 4x size, TB and LR (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const { readMermaidState } = await import('../src/readers/mermaid-state.js');
+  const mk = (n, dir) => {
+    const lines = ['stateDiagram-v2', ...(dir === 'LR' ? ['  direction LR'] : [])];
+    for (let i = 0; i < n; i++) lines.push(`  state S${i} {`, `    s${i}a --> s${i}b`, '  }');
+    const r = readMermaidState(lines.join('\n'));
+    return { model: r.model, vid: r.model.views[0].id };
+  };
+  const best = (n, dir, k) => { let b = Infinity, g; for (let i = 0; i < k; i++) { const { model, vid } = mk(n, dir), t = performance.now(); g = layout(model, vid); b = Math.min(b, performance.now() - t); } return [b, g]; };
+  for (const [dir, q] of [['TB', 150], ['LR', 100]]) {
+    const w = mk(10, dir); layout(w.model, w.vid);
+    const [tq] = best(q, dir, 3), [tf, g] = best(4 * q, dir, 2);
+    const ratio = tf / Math.max(tq, 1);
+    console.log(`# state-${dir} ${q}=${tq.toFixed(1)}ms ${4 * q}=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(g.edges.every(e => Array.isArray(e.pts) && e.pts.length >= 2), `${dir}: every edge routed`);
+    assert.ok(ratio <= 16, `${dir}: expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('tablesOf() scales near-linearly on uml.state-machine with composite states and transitions (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'comp', type: 'uml.State', label: 'Session' }, { id: 'p0', type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 'comp' }];
+    const edges = [{ id: 't0', type: 'uml.Transition', from: 'p0', to: 's0' }];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'uml.State', label: `State ${i}`, parent: 'comp', props: i === 0 ? { entry: 'init()' } : undefined });
+      if (i > 0) edges.push({ id: `t${i}`, type: 'uml.Transition', from: `s${i - 1}`, to: `s${i}`, label: `ev${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(500), f = prep(2000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 2002);
+  assert.match(out[0].rows[0], /Composite state/);
+  assert.match(out[0].rows[2], /entry \/ init\(\)/);
+  assert.equal(out[1].rows.length, 2000);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });

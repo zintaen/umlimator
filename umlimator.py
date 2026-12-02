@@ -84,6 +84,7 @@ def visual_cmd(tmp, *args, docs=None):
 
 # a GitHub login: letters, digits and single hyphens inside, at most 39 (audit 40)
 LOGIN = re.compile(r"[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}")
+DATA_IMAGE = re.compile(r"data:image/[\w.+-]+[;,]", re.I | re.A)
 
 
 def avatars(embed, d):
@@ -95,8 +96,9 @@ def avatars(embed, d):
     who = d.get("authors")
     if not isinstance(who, dict):
         return 0
-    real = {k: x for k, x in who.items() if isinstance(k, str) and LOGIN.fullmatch(k)}
-    if all(not isinstance(x, dict) or str(x.get("avatar", "")).startswith("data:") for x in real.values()):
+    real = {k: x for k, x in who.items() if isinstance(k, str) and LOGIN.fullmatch(k)
+            and isinstance(x, dict) and not str(x.get("avatar", "")).lower().startswith("data:")}
+    if not real:
         return 0
     d["authors"] = real  # the same author objects, which embed fills in; then the whole table again, in its order
     try:
@@ -696,7 +698,7 @@ def written(orig, m):
     if "icons" in m:  # render's table from the manifest and packs; the model's own, which names addresses, is left out (own_media)
         note(["icons"], keep=False)
     for login, a in d(m.get("authors")).items():
-        if isinstance(a, dict) and not str(a.get("avatar", "")).startswith("data:"):  # visual.py's embed_avatars fills it
+        if isinstance(a, dict) and not str(a.get("avatar", "")).lower().startswith("data:"):  # visual.py's embed_avatars fills it
             note(["authors", login, "avatar"], keep=d(d(orig.get("authors")).get(login)).get("avatar") in (None, ""))
     for i, v in enumerate(lst(m.get("views"))):
         if isinstance(v, dict) and not v.get("layout"):  # one render's search bakes a layout over none (null, {}, absent)
@@ -735,7 +737,7 @@ def own_media(m, folder, said):
     own_logos(m, folder, said)
     if m.pop("icons", None):
         print(f"{said}: icons is built by render from the icon manifest and fetched packs; the model's own table is left out", file=sys.stderr)
-    image = lambda x: re.match(r"data:image/[\w.+-]+[;,]", x) is not None
+    image = lambda x: DATA_IMAGE.match(x) is not None
     d = lambda x: x if isinstance(x, dict) else {}
     lst = lambda x: x if isinstance(x, list) else []
     for login, a in d(m.get("authors")).items():
@@ -770,8 +772,8 @@ def own_logos(m, folder, said):
             logo = src.get("logo") if isinstance(src, dict) else None
             if not isinstance(logo, str) or not logo:
                 continue
-            if logo.startswith("data:"):
-                if re.match(r"data:image/[\w.+-]+[;,]", logo):
+            if logo.lower().startswith("data:"):
+                if DATA_IMAGE.match(logo):
                     continue
                 why = "a data URI that is not an image"
             else:
@@ -1643,7 +1645,7 @@ def cmd_check(a):
         sys.exit(f"--ignore: unknown kind {', '.join(bad)}; known: right-to-left, {', '.join(k for k in KINDS if k != 'rightToLeft')}")
     views = pick(a.page, a.views)
     data = page_data(a.page)[0]
-    packs().check(data if "nodes" in data else data.get("map", {}))  # icon ids the cached pack lacks, with the nearest
+    packs().check(data if "nodes" in data else (data.get("map") if isinstance(data.get("map"), dict) else {}))  # icon ids the cached pack lacks, with the nearest
     url = Path(a.page).resolve().as_uri() + "#check=1&theme=light" + (f"&views={fragment(views)}" if a.views else "") + ("&expand=1" if a.expand else "")
     dom = headless(chrome(), "--virtual-time-budget=6000", "--window-size=1440,900", "--dump-dom", url, timeout=a.timeout)
     m = re.search(r'<pre id="visual-check"[^>]*>(.*?)</pre>', dom, re.S)
@@ -1673,12 +1675,19 @@ def page_data(page):
     t = Path(page).read_text(encoding="utf-8", errors="replace")
     if not (m := DATA.search(t)):
         sys.exit(f"{page} is not a umlimator page (render the model first)")
-    return json.loads(m.group(1)), t, m
+    try:
+        data = load_json(m.group(1))
+    except (ValueError, RecursionError):
+        sys.exit(f"{page} is not a umlimator page (render the model first)")
+    if not isinstance(data, dict) or ("map" in data and not isinstance(data["map"], dict)):
+        sys.exit(f"{page} is not a umlimator page (render the model first)")
+    return data, t, m
 
 
 def views_of(page):
     data = page_data(page)[0]
-    return [v["id"] for v in (data.get("views") or data.get("map", {}).get("views") or []) if isinstance(v, dict) and isinstance(v.get("id"), str)]
+    vs = data.get("views") if data.get("views") is not None else (data.get("map") or {}).get("views")
+    return [v["id"] for v in (vs if isinstance(vs, list) else []) if isinstance(v, dict) and isinstance(v.get("id"), str)]
 
 
 def pick(page, spec):
@@ -1709,19 +1718,26 @@ def still_keys(page, opts):
     since its last export draws the same still."""
     data, t, m = page_data(page)
     engine = hashlib.sha256((t[:m.start()] + t[m.end():]).encode()).hexdigest()
-    views = data.get("views") or []
+    views = [v for v in (data.get("views") if isinstance(data.get("views"), list) else []) if isinstance(v, dict) and isinstance(v.get("id"), str)]
+    raw_nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else []
+    raw_edges = data.get("edges") if isinstance(data.get("edges"), list) else []
     # a view's own cards join the model's, as the page's mapContext has them (audit 7): another view may list one
-    V, N = {v["id"]: v for v in views}, {n["id"]: n for n in [*data.get("nodes", []), *(n for v in views for n in v.get("nodes") or [])] if isinstance(n, dict)}
-    icons, authors = data.get("icons") or {}, data.get("authors") or {}
+    V = {v["id"]: v for v in views}
+    N = {n["id"]: n for n in [*raw_nodes, *(n for v in views for n in (v.get("nodes") if isinstance(v.get("nodes"), list) else []))] if isinstance(n, dict) and isinstance(n.get("id"), str)}
+    icons = data.get("icons") if isinstance(data.get("icons"), dict) else {}
+    authors = data.get("authors") if isinstance(data.get("authors"), dict) else {}
     owner = {}  # each member's (a port's) card, at any depth: walked with a list, not recursion
-    for n in data.get("nodes", []):
-        todo = list(n.get("members") or [])
+    for n in raw_nodes:
+        if not isinstance(n, dict):
+            continue
+        todo = list(n.get("members")) if isinstance(n.get("members"), list) else []
         while todo:
             x = todo.pop()
             if isinstance(x, dict):  # a member id that is no string names nothing (a list there ended in a TypeError, audit 18)
                 if isinstance(x.get("id"), str):
                     owner.setdefault(x["id"], n.get("id"))
-                todo += x.get("members") or []
+                if isinstance(x.get("members"), list):
+                    todo += x["members"]
     own = lambda x: owner.get(x, x) if isinstance(x, str) else x
     of_node = {}
     for x in views:
@@ -1729,7 +1745,8 @@ def still_keys(page, opts):
             of_node.setdefault(x["node"], x["id"])
 
     def inner(i, v):  # a card's inner view, as the page's childOf finds it: the view's override, then the card's view or opensView,
-        n = {**(N.get(i) or {}), **((v.get("nodeOverrides") or {}).get(i) or {})}  # a view with its id, a view whose `node` it is
+        ov = v.get("nodeOverrides")
+        n = {**(N.get(i) or {}), **(ov.get(i) if isinstance(ov, dict) and isinstance(ov.get(i), dict) else {})}  # a view with its id, a view whose `node` it is
         o = n.get("view") or n.get("opensView")
         c = o if isinstance(o, str) and o in V else i if i in V else of_node.get(i)
         return c if c != v["id"] else None
@@ -1742,21 +1759,23 @@ def still_keys(page, opts):
         return model[0]
     keys = {}
     for v in views:
-        ids = set(v.get("nodeIds") or [])
-        ends = ids | {c.get("id") for c in v.get("containers") or [] if isinstance(c, dict)}  # a line may end on a box (#28)
+        ids = {x for x in (v.get("nodeIds") if isinstance(v.get("nodeIds"), list) else []) if isinstance(x, str)}
+        ends = ids | {c.get("id") for c in (v.get("containers") if isinstance(v.get("containers"), list) else []) if isinstance(c, dict) and isinstance(c.get("id"), str)}  # a line may end on a box (#28)
         nodes = [N.get(i) for i in sorted(ids)]
         # a typed view draws from more than its cards: a part's ports are its type's, found by label anywhere in the model,
         # and a connector may end on one (audit 4): its key is the whole model's cards and lines
-        lines = data.get("edges", []) if v.get("diagram") else [e for e in data.get("edges", []) if own(e.get("from")) in ends and own(e.get("to")) in ends]
+        lines = raw_edges if v.get("diagram") else [e for e in raw_edges if isinstance(e, dict) and own(e.get("from")) in ends and own(e.get("to")) in ends]
         # a card's pill counts its inner view's cards, or what a typed inner view draws (audit 40: its elementCount over its layout,
         # which any element or line of the model may change): that view and the whole model's cards, lines and views, hashed once
-        kids = {i: whole() if typed_kid(inner(i, v)) else len((V.get(inner(i, v)) or {}).get("nodeIds") or []) for i in sorted(ids)}
-        cards = [n for n in nodes if n] + list((v.get("nodeOverrides") or {}).values())
+        kids = {i: whole() if typed_kid(inner(i, v)) else (len(kid_ids) if isinstance(kid_ids := (V.get(inner(i, v)) or {}).get("nodeIds"), list) else 0) for i in sorted(ids)}
+        ov = v.get("nodeOverrides")
+        cards = [n for n in nodes if n] + [x for x in (ov.values() if isinstance(ov, dict) else []) if isinstance(x, dict)]
         used, who = ({n.get(k) for n in cards if isinstance(n.get(k), str)} for k in ("icon", "author"))  # a list names none (audit 18)
         used |= {f"{p}/{i}" for p, i in map(packs().pick, cards) if isinstance(i, str)} | {f"{p}/" for p, _ in map(packs().pick, cards)}  # a pack's icon and its legal line
         # a typed view also draws other views: their titles (a card that opens one), the lifelines, messages and fragments of the
         # sequence view an overview's inline interaction draws (audit 30), and a DFD level its parent's cards, as the page's viewKey
-        typed = [views, (V.get(v.get("parent")) or {}).get("nodeIds")] if v.get("diagram") else None
+        par = V.get(v.get("parent")) if isinstance(v.get("parent"), str) else None
+        typed = [views, par.get("nodeIds") if isinstance(par, dict) else None] if v.get("diagram") else None
         blob = json.dumps([v, data.get("nodes") if v.get("diagram") else nodes, typed, lines, kids, {k: icons[k] for k in sorted(used) if k in icons},
                            {k: authors[k] for k in sorted(who) if k in authors}, data.get("rules"), engine, opts,
                            data.get("schemaVersion")], sort_keys=True)  # version 1 draws a typed view as a map (audit 38)
@@ -1837,11 +1856,12 @@ def stills(page, out, views, scale=2.0, theme="light", reader=False, again=False
                 headless(b, f"--window-size={info['w']},{info['h']}", f"--screenshot={p.resolve()}", pic.as_uri())
                 if not p.is_file() or p.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
                     raise ChromeError("Chrome wrote no PNG")
+                hashes = {"svg": sha(s), "png": sha(p)}
         except (ChromeError, OSError) as e:  # OSError: a file this view's pictures cannot be written to
             failed[v] = str(e)
             continue
         make_folder(rec.parent)  # .stills: a link is refused, as out itself, never written through (audit cf1)
-        write(rec, json.dumps({"key": keys.get(v), **{k: sha(f) for k, f in files.items()}}))
+        write(rec, json.dumps({"key": keys.get(v), **hashes}))
         done.append({"view": v, "w": info["w"], "h": info["h"], "png": str(files["png"])})
     (out / ".stills.json").unlink(missing_ok=True)  # the one shared record before 0.14.0
     return done, failed, skipped
@@ -1944,7 +1964,7 @@ def cmd_record(a):
         sys.exit("record: --out is a .png file, an animated PNG (GIF and MP4 need encoders umlimator does not ship: convert the PNG)")
     page = Path(a.page).resolve()
     data = page_data(page)[0]
-    stories = data.get("stories") or []
+    stories = data.get("stories") if isinstance(data.get("stories"), list) else []
     story = next((s for s in stories if isinstance(s, dict) and s.get("id") == a.story), None)
     if not story or not story.get("steps"):
         sys.exit(f"record: the page has no story {a.story!r} with steps (it has: {', '.join(str(s.get('id')) for s in stories if isinstance(s, dict)) or 'none'})")

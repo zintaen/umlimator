@@ -14,6 +14,7 @@ import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
+import { tablesOf } from '../src/page/print.js';
 import { commProblems, commConnect, commMoveTo, commAdd, commRemove, cmRank } from '../src/uml/communication.js';
 
 const block = id => JSON.parse(readFileSync(new URL(`./communication-${id}.json`, import.meta.url), 'utf8'));
@@ -614,4 +615,177 @@ test('audit 79: small planar communication views draw no crossing, right and dow
     assert.deepEqual(check(m, 'v').map(p => p.message), [], tag);
     assert.equal(JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), JSON.stringify(layout(m, 'v').edges.map(e => e.pts)), `${tag}: the same picture twice`);
   }
+});
+// audit 80 finding 3: a pin on one lifeline (a drag, Alt + arrows, an MCP move) skipped audit 79's retry, so a view a retry
+// drew went back to the first way: the other lifelines jumped to other columns and the crossing came back in the saved model.
+// The way is chosen with no pins and kept under them: a pin at a lifeline's own slot, or one row lower, moves no other one
+// (but one it lands on); at its own slot the view stays clean, one row lower it may cross (audit 81)
+test('audit 80: a pin on one lifeline of a view audit 79\'s retry drew leaves the others where they were, and the view clean', () => {
+  const build = (names, spec, direction) => { const nodes = names.map((x, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: x })), edges = [];
+    spec.split(' ').forEach((s, k) => { const [, a, b] = s.match(/^(\d)-(\d)$/); edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` }); });
+    return { schemaVersion: 2, title: 't', nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', title: 'v', direction, nodeIds: nodes.map(x => x.id), edges: edges.map(e => e.id) }] }; };
+  const at = g => Object.fromEntries(g.nodes.filter(n => /^l\d$/.test(n.id)).map(n => [n.id, [n.col, n.row]]));
+  const four = ['life0', 'life1', 'life2', 'life3'], cases = [[['Client', 'Server', 'Cache', 'Store'], '0-2 0-3 1-2 1-3'], [four, '0-1 0-2 1-2 1-3'], [four, '0-2 1-1 1-2 1-3'], [four, '0-1 0-3 1-2 1-3'], [four, '0-3 1-1 1-2 1-3']];
+  let tried = 0;
+  for (const [names, spec] of cases) for (const dir of ['right', 'down']) {
+    const m = build(names, spec, dir), a0 = at(layout(m, 'v'));
+    if (check(m, 'v').length) continue; // (a view no retry makes clean is not this test's)
+    for (const id of Object.keys(a0)) for (const down of [0, 1]) {
+      const m2 = structuredClone(m), pin = [a0[id][0], a0[id][1] + down], tag = `${spec} ${dir}: ${id} pinned at ${pin}`; m2.views[0].layout = { [id]: pin }; tried++;
+      const a1 = at(layout(m2, 'v'));
+      assert.deepEqual(a1[id], pin, tag);
+      Object.keys(a0).filter(x => x !== id && !(a0[x][0] === pin[0] && Math.abs(a0[x][1] - pin[1]) < 1)).forEach(x => assert.deepEqual(a1[x], a0[x], `${tag}: ${x} stays`)); // (one it lands on moves)
+      if (!down) assert.deepEqual(check(m2, 'v').map(p => p.message), [], tag);
+    }
+  }
+  assert.ok(tried >= 40, `${tried} pins tried`);
+  // the reported one: Store one row lower (one Alt + Down), check() clean
+  const m = build(['Client', 'Server', 'Cache', 'Store'], '0-2 0-3 1-2 1-3', 'right'), a0 = at(layout(m, 'v'));
+  m.views[0].layout = { l3: [a0.l3[0], a0.l3[1] + 1] };
+  assert.deepEqual(check(m, 'v').map(p => p.message), []);
+});
+
+// audit 81 finding 6: the docs said a pin one row below a lifeline's own slot keeps a clean view clean. It moves no other
+// lifeline, so a crossing the pin itself makes stays: Server pinned one row lower shares Store's row, and Store's line to
+// Client crosses Cache's line to Server. The docs now say so; this pins what they say
+test('audit 81: a pin one row lower moves no other lifeline but may cross lines the pin itself brings together; a pin at the lifeline\'s own slot keeps a clean view clean', () => {
+  const nodes = ['Client', 'Server', 'Cache', 'Store'].map((x, i) => ({ id: `l${i}`, type: 'uml.Lifeline', label: x })), edges = [];
+  [[1, 0, 'go1'], [2, 1, 'go2'], [3, 0, 'go3'], [2, 0, null]].forEach(([a, b, msg], k) => { edges.push({ id: `c${k}`, type: 'uml.Connector', from: `l${a}`, to: `l${b}` });
+    if (msg) edges.push({ id: `m${k}`, type: 'uml.Message', from: `l${a}`, to: `l${b}`, label: msg, props: { sort: 'call' } }); });
+  const m = { schemaVersion: 2, title: 't', nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', title: 'v', direction: 'right', nodeIds: nodes.map(x => x.id), edges: edges.map(e => e.id) }] };
+  const at = g => Object.fromEntries(g.nodes.filter(n => /^l\d$/.test(n.id)).map(n => [n.id, [n.col, n.row]])), crossings = x => check(x, 'v').filter(p => / cross/.test(p.message)).length;
+  const a0 = at(layout(m, 'v'));
+  assert.deepEqual(a0, { l2: [0, 0], l3: [0, 1], l1: [2, 0], l0: [4, 0] }); assert.equal(crossings(m), 0);
+  for (const id of Object.keys(a0)) { const own = structuredClone(m); own.views[0].layout = { [id]: a0[id] };
+    assert.deepEqual(at(layout(own, 'v')), a0, `${id} at its own slot`); assert.equal(crossings(own), 0, `${id} at its own slot`); }
+  const low = structuredClone(m); low.views[0].layout = { l1: [2, 1] };
+  assert.deepEqual(at(layout(low, 'v')), { ...a0, l1: [2, 1] }, 'no other lifeline moves');
+  assert.equal(crossings(low), 2, 'the crossings the pin makes stay');
+});
+
+test('audit 83 [11]: commDescribe preserves exact link list order, self-links, and nested message number ordering', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+      { id: 'c', type: 'uml.Lifeline', label: 'C' },
+      { id: 'd', type: 'uml.Lifeline', label: 'D' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b', 'c', 'd'],
+      edges: [
+        { id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' },
+        { id: 'c2', type: 'uml.Connector', from: 'a', to: 'a' },
+        { id: 'c3', type: 'uml.Connector', from: 'c', to: 'a' },
+        { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'start', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'ping', props: { sort: 'call' } },
+        { id: 'm3', type: 'uml.Message', from: 'a', to: 'a', label: 'work', props: { sort: 'async' } },
+        { id: 'm4', type: 'uml.Message', from: 'a', to: 'c', label: 'end', props: { sort: 'async' } },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(m), []);
+  const lines = describe(m, 'v').split('\n');
+  assert.deepEqual(lines.slice(1, 5), [
+    'Lifeline A; linked to B, itself, C.',
+    'Lifeline B; linked to A.',
+    'Lifeline C; linked to A.',
+    'Lifeline D; linked to nothing.',
+  ]);
+  assert.deepEqual(lines.slice(5), [
+    '1: A to B, start, call.',
+    '1.1: B to A, ping, call.',
+    '1.1.1: A to A, work, async.',
+    '1.1.2: A to C, end, async.',
+  ]);
+});
+
+test('audit 83 [11]: commDescribe scales <= 9x for 4x lifelines and connectors (1500 -> 6000) (timed)', () => {
+  const makeComm = (n, sort) => {
+    const nodes = [{ id: 'l0', type: 'uml.Lifeline', label: 'L0' }];
+    const edges = [];
+    for (let i = 1; i <= n; i++) {
+      nodes.push({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i });
+      edges.push({ id: 'c' + i, type: 'uml.Connector', from: 'l' + (i - 1), to: 'l' + i });
+      edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort } });
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.communication', nodeIds: nodes.map(x => x.id), edges }] };
+  };
+  const interleavedMed = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    const tq = [], tf = [];
+    let outF;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); outF = fn(f); tf.push(performance.now() - t);
+      t = performance.now(); fn(q); tq.push(performance.now() - t);
+    }
+    const med = a => [...a].sort((x, y) => x - y)[a.length >> 1];
+    const mq = med(tq), mf = med(tf);
+    return [mq, mf, mf / Math.max(mq, 0.5), outF];
+  };
+  const [aq, af, aRatio, aOut] = interleavedMed(() => makeComm(1500, 'async'), () => makeComm(6000, 'async'), m => describe(m, 'v'));
+  assert.equal(aOut.split('\n').length, 1 + 6001 + 6000);
+  assert.ok(aRatio <= 9, `comm async describe: 1500=${aq.toFixed(2)}ms 6000=${af.toFixed(2)}ms (${aRatio.toFixed(2)}x)`);
+
+  const makeCallBlocks = n => {
+    const nodes = [{ id: 'l0', type: 'uml.Lifeline', label: 'L0' }];
+    const edges = [];
+    for (let i = 1; i <= n; i++) {
+      nodes.push({ id: 'l' + i, type: 'uml.Lifeline', label: 'L' + i });
+      edges.push({ id: 'c' + i, type: 'uml.Connector', from: 'l' + (i - 1), to: 'l' + i });
+    }
+    for (let i = 1; i <= n; ) {
+      const blk = Math.min(20, Math.floor((n - i + 1) / 2));
+      if (blk === 0) {
+        edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort: 'async' } });
+        i++;
+        continue;
+      }
+      const st = [];
+      for (let k = 0; k < blk; k++, i++) {
+        const id = 'm' + i;
+        st.push([i, id]);
+        edges.push({ id, type: 'uml.Message', from: 'l' + (i - 1), to: 'l' + i, label: 'hi', props: { sort: 'call' } });
+      }
+      for (let k = blk - 1; k >= 0; k--, i++) {
+        const [hop, cid] = st[k];
+        edges.push({ id: 'm' + i, type: 'uml.Message', from: 'l' + hop, to: 'l' + (hop - 1), label: 'ok', props: { sort: 'reply', replyTo: cid } });
+      }
+    }
+    return { schemaVersion: 2, root: 'v', nodes, edges: [], views: [{ id: 'v', diagram: 'uml.communication', nodeIds: nodes.map(x => x.id), edges }] };
+  };
+  const [cq, cf, cRatio, cOut] = interleavedMed(() => makeCallBlocks(1500), () => makeCallBlocks(6000), m => describe(m, 'v'));
+  assert.equal(cOut.split('\n').length, 1 + 6001 + 6000);
+  assert.ok(cRatio <= 9, `comm call/reply describe: 1500=${cq.toFixed(2)}ms 6000=${cf.toFixed(2)}ms (${cRatio.toFixed(2)}x)`);
+});
+
+test('tablesOf() scales near-linearly on uml.communication with many messages (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'l1', type: 'uml.Lifeline', label: 'Caller' }, { id: 'l2', type: 'uml.Lifeline', label: 'Callee' }];
+    const edges = [{ id: 'c1', type: 'uml.Connector', from: 'l1', to: 'l2' }];
+    for (let i = 0; i < n; i++) edges.push({ id: `m${i}`, type: 'uml.Message', from: i % 2 ? 'l2' : 'l1', to: i % 2 ? 'l1' : 'l2', label: `msg${i}()`, props: { sort: 'call' } });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', nodeIds: ['l1', 'l2'], edges: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(1000), f = prep(4000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[1].rows.length, 4001);
+  assert.match(out[1].rows[1], /msg0\(\)/);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });

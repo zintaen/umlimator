@@ -833,3 +833,123 @@ test('audit 78: an interface or package is not moved into a package that holds o
         const fresh = validate(apply(EX, [{ op: 'reparent', id: x.id, parent: o.id }])).filter(p => p.level === 'error' && !base.has(p.message) && /-names$/.test(p.rule));
         assert.deepEqual(fresh, [], `${f} ${v.id}: ${x.id} -> ${o.id}`); } } }
 });
+// audit 80 finding 1: laid out right, a usage out of a component box (Order) to a ball left the box, and the fold of a notch
+// near its start (unhook, src/typed/layout.js) moved a run back inside the box. A fold now draws no line through a card or
+// back inside its own box that the route had not
+test('audit 80: a line out of a component box to a ball does not run back inside the box, right and down', () => {
+  const m = {"schemaVersion":2,"nodes":[{"id":"c0","type":"uml.Component","label":"Order","members":[{"id":"c0.p","type":"uml.Port","label":"api"}]},{"id":"c1","type":"uml.Component","label":"Customer","members":[{"id":"c1.p","type":"uml.Port","label":"api"}],"parent":"c0"},{"id":"c2","type":"uml.Component","label":"Payment gateway"},{"id":"c4","type":"uml.Interface","label":"Shipping"},{"id":"c7","type":"uml.Component","label":"Stock"},{"id":"c8","type":"uml.Interface","label":"Auth"},{"id":"c9","type":"uml.Component","label":"Notifier","members":[{"id":"c9.p","type":"uml.Port","label":"api"}]},{"id":"c10","type":"uml.Component","label":"Ledger"}],"edges":[{"id":"e1","type":"uml.Usage","from":"c10","to":"c4"},{"id":"e2","type":"uml.Connector","from":"c9.p","to":"c1","props":{"kind":"assembly"}},{"id":"e3","type":"uml.Usage","from":"c0","to":"c4"},{"id":"e4","type":"uml.Usage","from":"c9.p","to":"c8"},{"id":"e5","type":"uml.Usage","from":"c10","to":"c8"},{"id":"e6","type":"uml.Usage","from":"c7","to":"c8"},{"id":"e8","type":"uml.Connector","from":"c2","to":"c9.p","props":{"kind":"assembly"}},{"id":"e10","type":"uml.Connector","from":"c9","to":"c7","props":{"kind":"assembly"}}],"views":[{"id":"v","diagram":"uml.component","nodeIds":["c0","c1","c2","c4","c7","c8","c9","c10"],"present":{"c4":{"as":"ball"},"c8":{"as":"ball"}},"direction":"right"}]};
+  for (const dir of ['right', 'down']) { m.views[0].direction = dir;
+    assert.deepEqual(validate(m), [], dir);
+    assert.deepEqual(check(m, 'v').map(p => p.message).filter(x => / runs back inside | passes through card /.test(x)), [], dir); }
+});
+// audit 81 finding 1: a ring of three components with a leaf (laid out down), or with two leaves (right and by default), took
+// the ring's return line round the side a leaf's line leaves by, and the two crossed. Component views take audit 70's side swap
+// (dg.sideSwap: two crossing lines out of one side of a card swap their ports), kept only where check() says no more of the
+// view, judged against the view laid out without swaps through every other try (FAR's among them)
+test('audit 81: a ring of components with leaves draws no crossing, by default, right and down', () => {
+  const C = (labels, pairs) => ({ schemaVersion: 2, nodes: labels.map((label, i) => ({ id: 'n' + i, type: 'uml.Component', label })), edges: pairs.map(([a, b], i) => E('e' + i, 'Usage', 'n' + a, 'n' + b)),
+    views: [{ id: 'v', diagram: 'uml.component', nodeIds: labels.map((_, i) => 'n' + i) }] });
+  const cases = [C(['Storefront', 'Orders', 'Payments', 'Search'], [[0, 1], [1, 2], [0, 3], [2, 0]]), C(['Storefront', 'Orders', 'Payments', 'Search', 'Mailer'], [[0, 1], [1, 2], [0, 3], [1, 4], [2, 0]]),
+    // trees of components with one more usage, from the audit's sweep, that crossed before
+    C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7'], [[0, 1], [1, 2], [1, 3], [2, 4], [2, 5], [5, 6], [3, 7], [4, 1]]), C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5'], [[0, 1], [0, 2], [2, 3], [2, 4], [2, 5], [0, 3]]),
+    C(['N0', 'N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7'], [[0, 1], [1, 2], [0, 3], [0, 4], [3, 5], [2, 6], [3, 7], [2, 0]])];
+  cases.forEach((m, k) => { assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], `case ${k}`);
+    for (const dir of [undefined, 'right', 'down']) assert.deepEqual(check(dir ? withDir(m, dir) : m, 'v').map(p => p.message), [], `case ${k} ${dir || 'default'}`); });
+});
+// audit 81 finding 3: the box pass's last round (layered.js, audit 80: a line with an end on a box, each end tried on each side
+// of its box) judged a try by crossings, titles crossed and boxes run through summed, and so traded a line through a box for
+// three more crossings in this boxed component view. Each is counted alone now: none may rise
+test('audit 81: the box pass\'s last round draws no more crossings for a line out of a box, right and down', () => {
+  const m = {"schemaVersion":2,"nodes":[{"id":"n0","type":"uml.Component","label":"Order"},{"id":"n1","type":"uml.Component","label":"Payment gateway"},{"id":"n2","type":"uml.Component","label":"Invoice","parent":"n1"},{"id":"n3","type":"uml.Interface","label":"Stock","parent":"n0"},{"id":"n4","type":"uml.Component","label":"Auth","parent":"n0"},{"id":"n5","type":"uml.Component","label":"Notifier","parent":"n1"},{"id":"n6","type":"uml.Component","label":"Ledger"},{"id":"n7","type":"uml.Component","label":"Catalog","parent":"n6"},{"id":"n8","type":"uml.Component","label":"Basket","parent":"n0"},{"id":"n9","type":"uml.Component","label":"Customer","parent":"n5"},{"id":"n10","type":"uml.Component","label":"Shipping","parent":"n8"},{"id":"n11","type":"uml.Component","label":"Audit","parent":"n6"},{"id":"n12","type":"uml.Component","label":"Order12","parent":"n0"}],"edges":[{"id":"e0","type":"uml.Usage","from":"n3","to":"n9"},{"id":"e1","type":"uml.Usage","from":"n7","to":"n1","label":"sends"},{"id":"e3","type":"uml.Usage","from":"n4","to":"n10","label":"sends"},{"id":"e4","type":"uml.Usage","from":"n12","to":"n8"},{"id":"e5","type":"uml.Usage","from":"n12","to":"n3","label":"uses"},{"id":"e6","type":"uml.Usage","from":"n3","to":"n4","label":"sends"},{"id":"e7","type":"uml.Usage","from":"n6","to":"n12","label":"sends"},{"id":"e8","type":"uml.Usage","from":"n5","to":"n8","label":"uses"},{"id":"e9","type":"uml.Usage","from":"n11","to":"n7","label":"places"},{"id":"e10","type":"uml.Usage","from":"n3","to":"n1"},{"id":"e11","type":"uml.Usage","from":"n12","to":"n6"}],"views":[{"id":"v","diagram":"uml.component","nodeIds":["n0","n1","n2","n3","n4","n5","n6","n7","n8","n9","n10","n11","n12"]}]};
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  for (const dir of ['right', 'down']) { const ps = check(withDir(m, dir), 'v', { throughBoxes: true }).map(p => p.message);
+    assert.ok(ps.filter(x => / cross$/.test(x)).length <= 3 && ps.length <= 4, `${dir}: ${ps.join(' | ')}`); }
+});
+
+test('cpConnect refuses Dependency and Usage between a component and its own port or sibling ports', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'p1' }, { id: 'p2', type: 'uml.Port', label: 'p2' }] },
+      { id: 'inner', type: 'uml.Component', label: 'Inner', parent: 'c1' },
+      { id: 'c2', type: 'uml.Component', label: 'Comp2' },
+      { id: 'u1', label: 'Untyped', members: [{ id: 'up1', type: 'uml.Port', label: 'up1' }] },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'inner', 'c2', 'u1'] }],
+  };
+  const v = m.views[0], line = label => T.lines.find(l => l.label === label);
+  for (const kind of ['Dependency', 'Usage']) {
+    for (const [f, t] of [['p1', 'c1'], ['c1', 'p1'], ['p1', 'p2'], ['p1', 'p1'], ['up1', 'u1'], ['up1', 'up1']]) {
+      const r = T.edits.connect(m, v, f, t, null, line(kind));
+      assert.ok(r && typeof r.error === 'string', `${kind} ${f} -> ${t}: ${JSON.stringify(r)}`);
+    }
+    assert.equal(T.edits.connect(m, v, 'c1', 'c1', null, line(kind)), null, `${kind} c1 -> c1 (no ports) stays allowed`);
+    assert.equal(T.edits.connect(m, v, 'p1', 'c2', null, line(kind)), null, `${kind} p1 -> c2 allowed`);
+  }
+  const edit = step => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }));
+  for (const type of ['Dependency', 'Usage']) {
+    for (const [from, to] of [['p1', 'c1'], ['p1', 'p2'], ['up1', 'u1']]) {
+      const res = edit({ tool: 'connect', view: 'v', from, to, type, id: 'e_bad' });
+      assert.ok(typeof res.error === 'string' && res.error.length > 0, `${type} ${from} -> ${to}: ${JSON.stringify(res)}`);
+    }
+  }
+  const ok = edit({ tool: 'connect', view: 'v', from: 'p1', to: 'c2', type: 'Dependency', id: 'e_ok' });
+  assert.ok(!ok.error && ok.model.edges.some(e => e.id === 'e_ok'));
+});
+
+test('tablesOf() scales near-linearly on uml.component with ports and artifacts (timed)', () => {
+  const make = (n, own = false) => {
+    const nodes = [], edges = [], nodeIds = [], pairs = Math.floor(n / 3);
+    for (let i = 0; i < pairs; i++) {
+      const c = 'c' + i, ii = 'i' + i, a = 'a' + i, p = `${c}.p`;
+      nodes.push(
+        { id: c, type: 'uml.Component', label: 'Comp' + i, members: [{ id: p, type: 'uml.Port', label: 'p' }] },
+        { id: ii, type: 'uml.Interface', label: 'Api' + i },
+        { id: a, type: 'uml.Artifact', label: 'art' + i },
+      );
+      edges.push(
+        { id: 'r' + i, type: 'uml.InterfaceRealization', from: p, to: ii },
+        { id: 'm' + i, type: 'uml.Manifestation', from: a, to: c },
+      );
+      nodeIds.push(c, ii, a);
+    }
+    return own
+      ? { schemaVersion: 2, nodes: [], edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds, nodes }] }
+      : { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds }] };
+  };
+  const run = (n, own = false) => {
+    const m = make(n, own), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: v.nodeIds.map((id, i) => ({ id, label: m.nodes[i]?.label || v.nodes[i].label })), edges: ctx.viewEdges(v) };
+    const t0 = performance.now();
+    const ts = tablesOf(ctx, v, g);
+    return [performance.now() - t0, ts];
+  };
+  run(60); run(60, true);
+  const [tq, tsq] = run(450), [tf, tsf] = run(1800);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# component tablesOf 450=${tq.toFixed(1)}ms 1800=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(tsq[0].rows.length, 450);
+  assert.equal(tsf[0].rows.length, 1800);
+  assert.ok(tsf[0].rows[0].includes('provides Api0') && tsf[0].rows[2].includes('manifests Comp0'));
+  assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const [, tso] = run(12, true);
+  assert.equal(tso[0].rows.length, 12);
+  assert.ok(tso[0].rows[0].includes('provides Api0') && tso[0].rows[2].includes('manifests Comp0') && tso[0].rows[0].includes('Component'));
+  // cache invalidates cleanly when view.nodes changes in place
+  const mMut = make(6, true), ctxMut = mapContext(mMut), vMut = ctxMut.V.v;
+  tablesOf(ctxMut, vMut, { nodes: vMut.nodeIds.map((id, i) => ({ id, label: vMut.nodes[i].label })), edges: ctxMut.viewEdges(vMut) });
+  const extra = { id: 'extra', type: 'uml.Interface', label: 'ExtraApi' };
+  vMut.nodes.push(extra);
+  vMut.nodeIds.push('extra');
+  ctxMut.N.extra = extra;
+  ctxMut.D.edges.push({ _id: 're', id: 're', type: 'uml.InterfaceRealization', from: 'c0.p', to: 'extra' });
+  const tsMut = tablesOf(ctxMut, vMut, { nodes: vMut.nodeIds.map(id => ({ id, label: vMut.nodes.find(n => n.id === id).label })), edges: ctxMut.viewEdges(vMut) });
+  assert.ok(tsMut[0].rows[0].includes('provides Api0, ExtraApi'));
+});

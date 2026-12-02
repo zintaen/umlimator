@@ -482,3 +482,114 @@ test('audit 64: instance-of takes a slot naming a navigable association end of t
   delete m.edges[0].props.ends.from.navigable; assert.deepEqual(validate(m), []);
   m.nodes[2].members[1].label = 'items'; assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['instance-of', ['o1', 'o1.lines', 'order']]]);
 });
+
+// audit 81: laid out right (the default), a ring of instances drew its back link along the row over the ring's other links,
+// across one, and two links between one pair, the second out of the order's bottom into the customer's top, crossed the first.
+// Instances one slot-row high leave a pair's second link no port on the side that faces; a line that still crosses another has
+// an end tried on each other side of its card (dg.endSides, layered.js), kept only where check() finds less (layoutTyped)
+test('audit 81: a ring of instances and two links between one pair draw with no crossing, either way; so do trees with one more link', () => {
+  const view = (nodes, edges, direction) => ({ schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.object', nodeIds: nodes.map(n => n.id), ...(direction ? { direction } : {}) }] });
+  const ring = [I('o', 'order1042', 'Order'), I('c', 'alice', 'Customer'), I('a', 'home', 'Address'), I('x', 'acct7', 'Account'), I('s', 'sess9', 'Session'), I('p', 'pay1', 'Payment')];
+  const ringLinks = [['o', 'c'], ['c', 'a'], ['a', 'p'], ['c', 'x'], ['x', 's'], ['s', 'o']].map(([f, t], i) => L('l' + i, f, t));
+  const four = [I('o', 'order1042', 'Order'), I('p', 'pay1', 'Payment'), I('c', 'alice', 'Customer'), I('s', 'addr1', 'Address')];
+  const pairs = { 'same way': [['o', 'p'], ['o', 'c', 'placedBy'], ['c', 's', 'lives at'], ['o', 'c', 'billedTo']], 'each way': [['o', 'p'], ['o', 'c', 'placedBy'], ['c', 's', 'lives at'], ['c', 'o', 'owns']],
+    'no names': [['o', 'p'], ['o', 'c'], ['c', 's'], ['o', 'c']] };
+  for (const d of [undefined, 'right', 'down']) {
+    assert.deepEqual(check(view(ring, ringLinks, d), 'v').map(p => p.message), [], `ring, ${d}`);
+    for (const [k, ls] of Object.entries(pairs)) assert.deepEqual(check(view(four, ls.map(([f, t, n], i) => L('l' + i, f, t, null, n)), d), 'v').map(p => p.message), [], `${k}, ${d}`); }
+  // 300 trees of 4 to 8 instances with one more link (no two between one pair), laid out right: 19 crossed before
+  let s = 3; const rnd = () => (s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32, ri = n => Math.floor(rnd() * n), bad = [];
+  for (let i = 0; i < 300; i++) { const N = 4 + ri(5), seen = new Set(), es = [], add = (a, b) => { const k = [a, b].sort().join(); if (a === b || seen.has(k)) return false; seen.add(k); es.push([a, b]); return true; };
+    for (let j = 1; j < N; j++) add(ri(j), j); for (let t = 0; t < 20 && !add(ri(N), ri(N)); t++);
+    const m = view(Array.from({ length: N }, (_, j) => ({ id: 'n' + j, type: 'uml.InstanceSpecification', label: 'N' + j })), es.map(([a, b], j) => L('e' + j, 'n' + a, 'n' + b)));
+    if (check(m, 'v').some(p => / cross$/.test(p.message))) bad.push(es.map(e => e.join('-')).join(' ')); }
+  assert.deepEqual(bad, []);
+});
+
+test('audit 84 #8: obRename() clears label when clearing a stereotyped uml.Link that has props.association', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [I('o1', 'a', 'A'), I('o2', 'b', 'B')],
+    edges: [
+      L('l1', 'o1', 'o2', { stereotypes: ['s'], association: 'places' }, 'old'),
+      L('l2', 'o1', 'o2', { stereotypes: ['s'] }, 'old'),
+      L('l3', 'o1', 'o2', { stereotypes: ['s1', 's2'], association: 'places' }, 'old'),
+      L('l4', 'o1', 'o2', { association: 'places' }, 'old'),
+      L('l5', 'o1', 'o2', { stereotypes: ['s'], association: 'places' }),
+    ],
+    views: [{ id: 'v', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+  };
+  const v = m.views[0];
+  for (const input of ['«s»', '«s» places', '«s»   places', 'places', '']) {
+    const cmds = T.edits.rename(m, v, 'l1', input);
+    assert.deepEqual(cmds, [{ op: 'set', id: 'l1', path: 'label', value: undefined }], `l1 rename(${JSON.stringify(input)})`);
+    const next = apply(m, cmds);
+    assert.equal(layout(next, 'v').edges.find(e => e.id === 'l1').label, '«s» places');
+  }
+  assert.deepEqual(T.edits.rename(m, v, 'l1', '«s» next'), [{ op: 'set', id: 'l1', path: 'label', value: 'next' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l1', 'next'), [{ op: 'set', id: 'l1', path: 'label', value: 'next' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l2', '«s»'), [{ op: 'set', id: 'l2', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l3', '«s1» «s2»'), [{ op: 'set', id: 'l3', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l3', '«s1» «s2» places'), [{ op: 'set', id: 'l3', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l4', 'places'), [{ op: 'set', id: 'l4', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l5', '«s»'), []);
+  assert.deepEqual(T.edits.rename(m, v, 'l5', '«s» places'), []);
+});
+
+test('audit 85 #5 & #6: tablesOf and describe on uml.object scale near-linearly with elements, packages, and links (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'pkg0', type: 'uml.Package', label: 'Domain' }];
+    for (let i = 0; i < n; i++) {
+      if (i % 10 === 0) nodes.push({ id: `inst${i}`, type: 'uml.Class', label: `Cls${i}`, parent: 'pkg0',
+        props: { isAbstract: true },
+        members: [{ id: `inst${i}.a`, type: 'uml.Property', label: 'x', props: { valueType: 'Int' } }] });
+      else nodes.push(I(`inst${i}`, `o${i}`, `Cls${i - (i % 10)}`, [['id', String(i)]], { parent: 'pkg0' }));
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push(L(`lnkA${i}`, `inst${i}`, `inst${(i + 1) % n}`, { stereotypes: ['trace'], association: `assoc${i}` }));
+      edges.push(L(`lnkB${i}`, `inst${i}`, `inst${(i + 7) % n}`, { ends: { to: { role: 'next' } } }, `step${i}`));
+    }
+    nodes.push({ id: 'pkg1', type: 'uml.Package', label: 'Extra' });
+    nodes.push({ id: 'cmt', type: 'uml.Comment', label: 'note' });
+    edges.push({ id: 'cl0', type: 'uml.CommentLink', from: 'cmt', to: 'inst0', label: 'see' });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.object', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  // Correctness spot-check for instance kind, slots, classifier rows, and link text
+  const prep = m => { const c = mapContext(m); return [c, c.V.v, c.buildGeo('v')]; };
+  const stripHtml = s => s.replace(/<[^>]+>/g, '');
+  const small = mk(12);
+  const [els, lns] = tablesOf(...prep(small));
+  const elemRows = els.rows.map(r => r.split('<td>').slice(1).map(stripHtml));
+  const rInst1 = elemRows.find(c => c[0].startsWith('o1'));
+  const rInst0 = elemRows.find(c => c[0].startsWith('Cls0'));
+  assert.equal(rInst1[1], 'Instance specification');
+  assert.equal(rInst1[2], 'id = 1');
+  assert.equal(rInst0[1], 'Class');
+  assert.equal(rInst0[2], 'x: Int');
+  assert.ok(lns.rows.some(r => r.includes('«trace» assoc0')));
+  assert.ok(lns.rows.some(r => r.includes('step0')));
+
+  const runTables = args => tablesOf(...args);
+  const bestOf5 = (fn, qArg, fArg) => {
+    fn(qArg);
+    fn(fArg);
+    let bq = Infinity, bf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); fn(fArg); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(qArg); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5)];
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  const [tq, tf, tRatio] = bestOf5(runTables, prep(qM), prep(fM));
+  console.log(`# obj tablesOf 500=${tq.toFixed(1)}ms 2000=${tf.toFixed(1)}ms (${tRatio.toFixed(2)}x)`);
+  assert.ok(tRatio < 6, `expected near-linear uml.object tablesOf (< 6x for 4x), got ${tRatio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const runDesc = m => describe(m, 'v');
+  const [dq, df, dRatio] = bestOf5(runDesc, qM, fM);
+  console.log(`# obj describe 500=${dq.toFixed(1)}ms 2000=${df.toFixed(1)}ms (${dRatio.toFixed(2)}x)`);
+  assert.ok(dRatio < 6, `expected near-linear uml.object describe (< 6x for 4x), got ${dRatio.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+});

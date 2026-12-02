@@ -18,6 +18,7 @@ import '../src/uml/overview.js'; // the interaction overview, for audit 69's gen
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
+import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
 import { actProblems, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwners } from '../src/uml/activity.js';
@@ -764,4 +765,222 @@ test('audit 78: two checks in a row whose "no" lines go back past each other dra
   // and the same as an interaction overview, whose interaction uses open no view here (a warning of their own, no crossing)
   const ov = { schemaVersion: 2, nodes: nodes.map(n => (n.type === 'uml.Action' ? { ...n, type: 'uml.InteractionUse' } : n)), edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds: nodes.map(n => n.id) }] };
   for (const direction of ['right', 'down']) assert.deepEqual(check({ ...ov, views: [{ ...ov.views[0], direction }] }, 'v').map(p => p.message), [], `overview ${direction}`);
+});
+
+test('partitioned uml.activity lays out planar swimlane trees and workflows with zero crossings in default and flow arrange, right and down, respecting pins', () => {
+  const tree = arrange => ({ schemaVersion: 2,
+    nodes: [N('p1', 'ActivityPartition', 'P1'), N('p2', 'ActivityPartition', 'P2'), N('a0', 'Action', 'A0', { parent: 'p2' }),
+      N('a1', 'Action', 'A1', { parent: 'p2' }), N('a2', 'Action', 'A2', { parent: 'p2' }), N('a3', 'Action', 'A3', { parent: 'p2' }), N('a4', 'Action', 'A4', { parent: 'p1' })],
+    edges: [F('e0', 'a0', 'a1'), F('e1', 'a0', 'a2'), F('e2', 'a1', 'a3'), F('e3', 'a2', 'a4')],
+    views: [{ id: 'v', label: 'Tree', diagram: 'uml.activity', ...(arrange ? { arrange } : {}), nodeIds: ['p1', 'p2', 'a0', 'a1', 'a2', 'a3', 'a4'] }] });
+  const wf = (arrange, direction) => ({ schemaVersion: 2,
+    nodes: [N('p1', 'ActivityPartition', 'Customer'), N('p2', 'ActivityPartition', 'Warehouse'), N('p3', 'ActivityPartition', 'Shipping'),
+      N('i', 'InitialNode', '', { parent: 'p1' }), N('a1', 'Action', 'Place order', { parent: 'p1' }), N('d', 'DecisionNode', '', { parent: 'p2' }),
+      N('a2', 'Action', 'Pack items', { parent: 'p2' }), N('a3', 'Action', 'Backorder', { parent: 'p2' }), N('a4', 'Action', 'Ship order', { parent: 'p3' }),
+      N('a5', 'Action', 'Confirm', { parent: 'p1' }), N('fn', 'ActivityFinalNode', '', { parent: 'p1' })],
+    edges: [F('e1', 'i', 'a1'), F('e2', 'a1', 'd'), F('e3', 'd', 'a2', { label: '[in stock]' }), F('e4', 'd', 'a3', { label: '[out]' }),
+      F('e5', 'a2', 'a4'), F('e6', 'a3', 'a5'), F('e7', 'a4', 'a5'), F('e8', 'a5', 'fn')],
+    views: [{ id: 'v', label: 'Workflow', diagram: 'uml.activity', direction, ...(arrange ? { arrange } : {}), nodeIds: ['p1', 'p2', 'p3', 'i', 'a1', 'd', 'a2', 'a3', 'a4', 'a5', 'fn'] }] });
+  for (const arrange of [undefined, 'flow']) for (const direction of ['right', 'down']) {
+    const t = tree(arrange); t.views[0].direction = direction;
+    assert.deepEqual(check(t, 'v', { throughBoxes: true }).map(p => p.message), [], `tree arrange=${arrange} ${direction}`);
+    assert.deepEqual(check(wf(arrange, direction), 'v', { throughBoxes: true }).map(p => p.message), [], `wf arrange=${arrange} ${direction}`);
+  }
+  const cleanPin = tree(); cleanPin.views[0].direction = 'right'; cleanPin.views[0].layout = { a2: [1, 1], a1: [1, 2] };
+  assert.deepEqual(check(cleanPin, 'v', { throughBoxes: true }).map(p => p.message), []);
+  const keptPin = tree(); keptPin.views[0].direction = 'right'; keptPin.views[0].layout = { a1: [1, 1], a2: [1, 2] };
+  const g = layout(keptPin, 'v');
+  assert.ok(g.byId.a1.y < g.byId.a2.y, 'explicit pin order is respected');
+});
+
+test('activity describe() scales linearly for 4x size (timed)', () => {
+  const mk = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { nodes.push(N('a' + i, 'Action', 'S' + i)); nodeIds.push('a' + i); if (i) edges.push(F('e' + i, 'a' + (i - 1), 'a' + i)); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds }] }; };
+  const best = (m, k) => { let b = Infinity, s = ''; for (let i = 0; i < k; i++) { const t = performance.now(); s = describe(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, s]; };
+  describe(mk(100), 'v');
+  const [tq] = best(mk(2500), 2), [tf, s] = best(mk(10000), 2);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(s.includes('10,000 nodes') || s.includes('10000 nodes'));
+  assert.ok(ratio <= 8, `expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
+
+test('audit 83 [9]: acUntangleLanes keeps partition "null" separate from unpartitioned nodes (null), right and down', () => {
+  const mk = (partId, extra = {}) => ({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: partId, type: 'uml.ActivityPartition', label: 'NamedPart' },
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: partId },
+      { id: 'a2', type: 'uml.Action', label: 'A2', parent: partId },
+      { id: 'b1', type: 'uml.Action', label: 'B1' },
+      { id: 'b2', type: 'uml.Action', label: 'B2' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.ControlFlow', from: 'a1', to: 'b2' },
+      { id: 'e2', type: 'uml.ControlFlow', from: 'b1', to: 'a2' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: [partId, 'a1', 'a2', 'b1', 'b2'], edges: ['e1', 'e2'], ...extra }],
+  });
+  for (const partId of ['null', 'undefined']) {
+    for (const extra of [{ direction: 'right' }, { direction: 'down' }, { direction: 'right', arrange: 'flow' }, { direction: 'down', arrange: 'flow' }]) {
+      const m = mk(partId, extra);
+      assert.deepEqual(errors(m), [], `${partId} ${JSON.stringify(extra)}`);
+      const g = layout(m, 'v');
+      const band = g.bands.find(b => b.id === partId);
+      assert.ok(band, `band for ${partId}`);
+      for (const id of ['a1', 'a2']) assert.ok(within(g.byId[id], band), `${partId} ${JSON.stringify(extra)}: ${id} inside band`);
+      for (const id of ['b1', 'b2']) assert.ok(!meets(g.byId[id], band), `${partId} ${JSON.stringify(extra)}: ${id} outside band`);
+    }
+  }
+});
+
+test('tablesOf() scales near-linearly on uml.activity with partitions and flows (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'p0', type: 'uml.ActivityPartition', label: 'API' }, { id: 'p1', type: 'uml.ActivityPartition', label: 'Worker' }], edges = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `a${i}`, type: 'uml.OpaqueAction', label: `Act ${i}`, parent: i % 2 ? 'p1' : 'p0' });
+      if (i > 0) edges.push({ id: `e${i}`, type: 'uml.ControlFlow', from: `a${i - 1}`, to: `a${i}`, label: `go${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(500), f = prep(2000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 2002);
+  assert.match(out[0].rows[2], /Act 0.*in API/);
+  assert.equal(out[1].rows.length, 1999);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+test('uml.activity validate() (actProblems()) scales near-linearly on ObjectFlow hubs and chains (audit 84 #11) (timed)', () => {
+  const mkHubWarn = f => {
+    const nodes = [{ id: 'hub', type: 'uml.DecisionNode' }], edges = [];
+    for (let i = 0; i < f; i++) {
+      nodes.push({ id: `a${i}`, type: 'uml.OpaqueAction', label: `A${i}` });
+      edges.push({ id: `f${i}`, type: 'uml.ObjectFlow', from: `a${i}`, to: 'hub' });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const mkHubClean = f => {
+    const nodes = [{ id: 'obj', type: 'uml.ObjectNode', label: 'O' }, { id: 'hub', type: 'uml.ForkNode' }];
+    const edges = [{ id: 'f_in', type: 'uml.ObjectFlow', from: 'obj', to: 'hub' }];
+    for (let i = 0; i < f; i++) {
+      nodes.push({ id: `a${i}`, type: 'uml.Action', label: `A${i}` });
+      edges.push({ id: `f${i}`, type: 'uml.ObjectFlow', from: 'hub', to: `a${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const mkMergeChain = n => {
+    const nodes = [{ id: 'init', type: 'uml.InitialNode' }], edges = [];
+    for (let i = 0; i < n; i++) nodes.push({ id: `m${i}`, type: 'uml.MergeNode' }, { id: `a${i}`, type: 'uml.Action', label: `A${i}` });
+    nodes.push({ id: 'obj', type: 'uml.ObjectNode', label: 'O' });
+    edges.push({ id: 'e_init', type: 'uml.ObjectFlow', from: 'init', to: 'm0' });
+    for (let i = 0; i < n; i++) {
+      edges.push({ id: `ea${i}`, type: 'uml.ObjectFlow', from: `a${i}`, to: `m${i}` });
+      if (i > 0) edges.push({ id: `e${i}`, type: 'uml.ObjectFlow', from: `m${i - 1}`, to: `m${i}` });
+    }
+    edges.push({ id: 'e_end', type: 'uml.ObjectFlow', from: `m${n - 1}`, to: 'obj' });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const measure = (fn, qArg, fArg) => {
+    fn(qArg); fn(fArg);
+    let tq = Infinity, tf = Infinity, out;
+    for (let i = 0; i < 4; i++) {
+      let t = performance.now(); fn(qArg); tq = Math.min(tq, performance.now() - t);
+      t = performance.now(); out = fn(fArg); tf = Math.min(tf, performance.now() - t);
+    }
+    return { tq, tf, ratio: tf / Math.max(tq, 1), out };
+  };
+
+  const warn = measure(validate, mkHubWarn(500), mkHubWarn(2000));
+  assert.equal(warn.out.length, 4002);
+  assert.ok(warn.ratio < 8, `hub-warn validate expected < 8x for 4x flows, got ${warn.ratio.toFixed(2)}x (${warn.tq.toFixed(2)}ms -> ${warn.tf.toFixed(2)}ms)`);
+
+  const clean = measure(validate, mkHubClean(500), mkHubClean(2000));
+  assert.equal(clean.out.length, 0);
+  assert.ok(clean.ratio < 8, `hub-clean validate expected < 8x for 4x flows, got ${clean.ratio.toFixed(2)}x (${clean.tq.toFixed(2)}ms -> ${clean.tf.toFixed(2)}ms)`);
+
+  const chain = measure(validate, mkMergeChain(1000), mkMergeChain(4000));
+  assert.equal(chain.out.length, 0);
+  assert.ok(chain.ratio < 8, `merge-chain validate expected < 8x for 4x nodes, got ${chain.ratio.toFixed(2)}x (${chain.tq.toFixed(2)}ms -> ${chain.tf.toFixed(2)}ms)`);
+});
+
+test('audit 84 #11: ObjectFlow reachability preserves control-node transitivity, Action barriers, ControlFlow barriers, and CommentLink paths', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'o1', type: 'uml.ObjectNode', label: 'Order' },
+      { id: 'ds', type: 'uml.DataStoreNode', label: 'DB' },
+      { id: 'd1', type: 'uml.DecisionNode' },
+      { id: 'm1', type: 'uml.MergeNode' },
+      { id: 'f1', type: 'uml.ForkNode' },
+      { id: 'j1', type: 'uml.JoinNode' },
+      { id: 'd2', type: 'uml.DecisionNode' },
+      { id: 'm2', type: 'uml.MergeNode' },
+      { id: 'd3', type: 'uml.DecisionNode' },
+      { id: 'a1', type: 'uml.Action', label: 'A1' },
+      { id: 'a2', type: 'uml.Action', label: 'A2' },
+      { id: 'a3', type: 'uml.Action', label: 'A3' },
+      { id: 'cb1', type: 'uml.CallBehaviorAction', label: 'Sub', opensView: 'missing' },
+    ],
+    edges: [
+      // Valid multi-hop control chain + cycle reaching DataStoreNode
+      { id: 'of_ds', type: 'uml.ObjectFlow', from: 'j1', to: 'ds' },
+      { id: 'of_cycle1', type: 'uml.ObjectFlow', from: 'd1', to: 'm1' },
+      { id: 'of_cycle2', type: 'uml.ObjectFlow', from: 'm1', to: 'd1' },
+      { id: 'of_mf', type: 'uml.ObjectFlow', from: 'm1', to: 'f1' },
+      { id: 'of_fj', type: 'uml.ObjectFlow', from: 'f1', to: 'j1' },
+      { id: 'of_ad', type: 'uml.ObjectFlow', from: 'a1', to: 'd1', props: { guard: 'ok' } },
+      // Isolated control cycle (not reaching any ObjectNode/DataStoreNode): must warn
+      { id: 'of_bad_cyc', type: 'uml.ObjectFlow', from: 'd2', to: 'm2' },
+      { id: 'of_bad_cyc2', type: 'uml.ObjectFlow', from: 'm2', to: 'd2' },
+      // Action barrier: ObjectNode -> a1 (valid), a1 -> a2 (must warn!)
+      { id: 'of_o1_a1', type: 'uml.ObjectFlow', from: 'o1', to: 'a1' },
+      { id: 'of_a1_a2', type: 'uml.ObjectFlow', from: 'a1', to: 'a2' },
+      // ControlFlow barrier: ObjectNode -ControlFlow-> d3 -ObjectFlow-> a3 (both must warn!)
+      { id: 'cf_o1_d3', type: 'uml.ControlFlow', from: 'o1', to: 'd3' },
+      { id: 'of_d3_a3', type: 'uml.ObjectFlow', from: 'd3', to: 'a3' },
+      // Bad CommentLink on model.edges
+      { id: 'cl_m', type: 'uml.CommentLink', from: 'a1', to: 'a2' },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.activity',
+      nodeIds: ['o1', 'ds', 'd1', 'm1', 'f1', 'j1', 'd2', 'm2', 'd3', 'a1', 'a2', 'a3', 'cb1'],
+      edges: [
+        'of_ds', 'of_cycle1', 'of_cycle2', 'of_mf', 'of_fj', 'of_ad',
+        'of_bad_cyc', 'of_bad_cyc2', 'of_o1_a1', 'of_a1_a2', 'cf_o1_d3', 'of_d3_a3', 'cl_m',
+        { id: 'of_view', type: 'uml.ObjectFlow', from: 'a2', to: 'a3' },
+        { id: 'cl_v', type: 'uml.CommentLink', from: 'a2', to: 'a3' },
+      ],
+    }],
+  };
+
+  const probs = actProblems(m, m.views[0]);
+  const objProbs = probs.filter(p => p.rule === 'object-flow').map(p => [p.ids[0], p.path]);
+  assert.deepEqual(objProbs, [
+    ['of_bad_cyc', 'edges[6]'],
+    ['of_bad_cyc2', 'edges[7]'],
+    ['of_a1_a2', 'edges[9]'],
+    ['cf_o1_d3', 'edges[10]'],
+    ['of_d3_a3', 'edges[11]'],
+    ['of_view', 'views[0].edges[13]'],
+  ]);
+  const clProbs = probs.filter(p => p.rule === 'comment-link').map(p => [p.ids[0], p.path]);
+  assert.deepEqual(clProbs, [
+    ['cl_m', 'edges[12]'],
+    ['cl_v', 'views[0].edges[14]'],
+  ]);
+  assert.equal(probs.filter(p => p.rule === 'calls-view').length, 1);
 });

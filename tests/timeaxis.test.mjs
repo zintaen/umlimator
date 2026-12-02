@@ -253,3 +253,119 @@ test('the shapes: a lifeline is the classifier\'s head with its stem\'s hit stri
   assert.equal(frame(0, 0, 100, 50, [20]), '<g class="frame-box"><rect x="0" y="0" width="100" height="50" fill="none" stroke="var(--um-muted)" stroke-width="1.2"/><path d="M0 20H100" stroke="var(--um-muted)" stroke-width="1.2" stroke-dasharray="5 4"/></g>');
   assert.deepEqual([guardSize(''), guardSize(null)], [{ w: 0, h: 0 }, { w: 0, h: 0 }]);
 });
+
+test('audit 82 [9, 10]: layoutTimeAxis handles overlapping bars, deep nesting, cyclic parents, and spans inside frames cleanly', () => {
+  // overlapping non-nested bars at different depths on one lifeline
+  const overlap = layoutTimeAxis({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }, { id: 'c', w: 60, h: 28 }],
+    rows: [
+      { id: 'c1', kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: null },
+      { id: 'c2', kind: 'line', a: 'c', b: 'b', w: 30, h: 16, parent: null },
+      { id: 'r1', kind: 'line', a: 'b', b: 'a', w: 30, h: 16, parent: null },
+      { id: 'r2', kind: 'line', a: 'b', b: 'c', w: 30, h: 16, parent: null },
+    ],
+    groups: [],
+    bars: [{ head: 'b', from: 0, to: 2, depth: 1 }, { head: 'b', from: 1, to: 3, depth: 2 }],
+  });
+  assert.deepEqual(overlap.problems, []);
+  const r1 = overlap.lines.find(l => l.id === 'r1'), r2l = overlap.lines.find(l => l.id === 'r2');
+  const b2 = overlap.bars.find(b => b.depth === 2);
+  assert.equal(r1.pts[0][0], b2.x);
+  assert.equal(r2l.pts[0][0], b2.x + b2.w);
+
+  // 400 deeply nested fragments + 1 inner row and 1 orphan inside the deepest operand
+  const N = 400;
+  const groups = Array.from({ length: N }, (_, i) => ({
+    id: `f${i}`,
+    parent: i ? `o${i - 1}` : null,
+    tag: { w: 30, h: 17 },
+    parts: [{ id: `o${i}`, guard: { w: 0, h: 0 } }],
+  }));
+  groups.push({ id: 'orph', parent: `o${N - 1}`, tag: { w: 30, h: 17 }, parts: [{ id: 'o_orph', guard: { w: 0, h: 0 } }] });
+  const deep = layoutTimeAxis({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: [{ id: 'm0', kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: `o${N - 1}` }],
+    groups,
+    bars: [],
+  });
+  assert.equal(deep.frames.length, N + 1);
+  assert.deepEqual(deep.problems.map(p => [p.level, p.ids]), [['warning', ['orph']]]);
+
+  // lasso cycle where g0 -> g1 -> g2 -> g1: g0 does not emit error, g1 breaks the cycle
+  const lasso = layoutTimeAxis({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: [{ id: 'm0', kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: 'o0' }],
+    groups: [
+      { id: 'g0', parent: 'o1', tag: { w: 30, h: 17 }, parts: [{ id: 'o0', guard: { w: 0, h: 0 } }] },
+      { id: 'g1', parent: 'o2', tag: { w: 30, h: 17 }, parts: [{ id: 'o1', guard: { w: 0, h: 0 } }] },
+      { id: 'g2', parent: 'o1', tag: { w: 30, h: 17 }, parts: [{ id: 'o2', guard: { w: 0, h: 0 } }] },
+    ],
+    bars: [],
+  });
+  assert.deepEqual(lasso.problems.map(p => [p.level, p.ids]), [['error', ['g1']], ['warning', ['g2']]]);
+});
+
+test('audit 82 [9, 10]: layoutTimeAxis scales <= 9x (<= 16x) for 4x size across active bars, lifeline bands, and orphan fragments (timed)', () => {
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < 2; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); outQ = fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.1), outQ, outF];
+  };
+  const mkBars = n => ({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: null })),
+    groups: [],
+    bars: Array.from({ length: n }, (_, i) => ({ head: 'b', from: i, to: i, depth: 1 })),
+  });
+  const mkBands = n => ({
+    heads: Array.from({ length: n }, (_, j) => ({ id: `h${j}`, w: 60, h: 28 })),
+    rows: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, kind: 'line', a: `h${i}`, b: `h${(i + 1) % n}`, w: 30, h: 16, parent: null })),
+    groups: [],
+    bars: [],
+  });
+  const mkOrphans = n => ({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: [],
+    groups: Array.from({ length: n }, (_, i) => ({ id: `f${i}`, parent: null, tag: { w: 30, h: 17 }, parts: [{ id: `o${i}`, guard: { w: 0, h: 0 } }] })),
+    bars: [],
+  });
+
+  for (const [name, mk, checkOut] of [
+    ['active bars', mkBars, (o, n) => assert.deepEqual([o.lines.length, o.bars.length, o.problems.length], [n, n, 0])],
+    ['head bands', mkBands, (o, n) => assert.deepEqual([o.stems.length, o.lines.length, o.problems.length], [n, n, 0])],
+    ['orphan fragments', mkOrphans, (o, n) => assert.deepEqual([o.frames.length, o.problems.length], [n, n])],
+  ]) {
+    const [bq, bf, ratio, , outF] = interleavedBest(() => mk(2500), () => mk(10000), inp => layoutTimeAxis(inp));
+    checkOut(outF, 10000);
+    assert.ok(bf < 60 || (ratio <= 9 && ratio <= 16), `${name}: 2500=${bq.toFixed(1)}ms 10000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 83 [10]: layoutTimeAxis scales <= 8x for 4x nested fragment depth (250 -> 1000) (timed)', () => {
+  const mk = n => ({
+    heads: [{ id: 'a', w: 60, h: 28 }, { id: 'b', w: 60, h: 28 }],
+    rows: Array.from({ length: n }, (_, i) => ({ id: `m${i}`, kind: 'line', a: 'a', b: 'b', w: 30, h: 16, parent: `o${i}` })),
+    groups: Array.from({ length: n }, (_, i) => ({
+      id: `f${i}`,
+      parent: i ? `o${i - 1}` : null,
+      tag: { w: 30, h: 17 },
+      parts: [{ id: `o${i}`, guard: { w: 0, h: 0 } }],
+    })),
+    bars: [],
+  });
+  const q = mk(250), f = mk(1000);
+  layoutTimeAxis(q); layoutTimeAxis(f);
+  let bq = Infinity, bf = Infinity, outF;
+  for (let i = 0; i < 3; i++) {
+    let t = performance.now(); outF = layoutTimeAxis(f); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); layoutTimeAxis(q); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  assert.deepEqual([outF.frames.length, outF.lines.length, outF.problems.length], [1000, 1000, 0]);
+  assert.ok(ratio <= 8, `nested layoutTimeAxis: 250=${bq.toFixed(2)}ms 1000=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+});

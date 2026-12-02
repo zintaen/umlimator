@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid mindmap: a reader and a writer (notes/milestone-4a.md §8, 4a.5; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's mindmap page (docs/syntax/mindmap.md) and its lexer and database
    (diagrams/mindmap/parser/mindmap.jison, mindmapDb.ts), read on Mermaid's repository 14 Nov 2026. Internal: the CLI
@@ -70,8 +70,7 @@ function mmrTopic(s, more, ahead) {
   const over = (stops, q) => {
     const n = ahead(stops);
     if (!n) return null;
-    let p = 0;
-    while (!stops.includes(n.line[p])) p++;
+    const p = n.p;
     if (!n.line.startsWith(c, p + q)) return null;
     const parts = n.take();
     return { text: [s.slice(j + q), ...parts.slice(0, -1), n.line.slice(0, p)].join('\n'), after: n.line.slice(p + q + c.length).trim() };
@@ -105,13 +104,13 @@ function readMermaidMindmap(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MMR_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MMR_LIMIT}: nothing read`); return empty(); }
   try { return mmrRead(text, report, say, empty); } catch (e) {
-    report.length = 0; say(1, 'skipped', `the reader failed (${mmrClip(String(e && e.message || e))}): nothing read`); return empty();
+    report.length = 0; say(1, 'skipped', `the reader failed (${mmrClip(mermaidTxt(e && e.message || e))}): nothing read`); return empty();
   }
 }
 
 function mmrRead(text, report, say, empty) {
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.replace(/^﻿/, '').split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n?|\n/);
   let i = 0, title;
   // front matter: its title; Mermaid's configuration (config.layout among it) is not read
   while (i < lines.length && !lines[i].trim()) i++;
@@ -139,14 +138,23 @@ function mmrRead(text, report, say, empty) {
   // is not part of the text; cut is the first such line a topic took, said once the topic is read
   let cut = -1;
   const nextAt = new Map(), ahead = stops => {
-    let a = nextAt.get(stops);
-    if (!a) {
-      a = new Int32Array(lines.length + 1).fill(-1);
-      for (let k = lines.length - 1; k >= 0; k--) a[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : a[k + 1];
-      nextAt.set(stops, a);
+    let entry = nextAt.get(stops);
+    if (!entry) {
+      const next = new Int32Array(lines.length + 1).fill(-1), pos = new Int32Array(lines.length).fill(-1);
+      for (let k = lines.length - 1; k >= 0; k--) next[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : next[k + 1];
+      entry = { next, pos };
+      nextAt.set(stops, entry);
     }
-    const m = a[i + 1];
-    return m < 0 ? null : { line: lines[m], take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
+    const m = entry.next[i + 1];
+    if (m < 0) return null;
+    let p = entry.pos[m];
+    if (p < 0) {
+      const ln = lines[m];
+      p = 0;
+      while (p < ln.length && !stops.includes(ln[p])) p++;
+      entry.pos[m] = p;
+    }
+    return { line: lines[m], p, take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
   };
   // the next line of a Markdown string, past %% comment lines and the blank lines before them, or null
   const more = () => {
@@ -154,7 +162,7 @@ function mmrRead(text, report, say, empty) {
     let k = i + 1, last = -1;
     for (; k < lines.length && (!lines[k].trim() || mermaidComment(lines[k])); k++) if (mermaidComment(lines[k])) { last = k; if (cut < 0) cut = k; }
     if (last >= 0) i = last;
-    return i + 1 < lines.length && i < dry ? lines[++i].replace(/\r$/, '') : null;
+    return i + 1 < lines.length && i < dry ? lines[++i] : null;
   };
   const topics = [], stack = [], once = new Set(), hints = new Map();
   const first = (key, no, message) => { if (!once.has(key)) { once.add(key); say(no, 'approximated', message); } };
@@ -259,7 +267,7 @@ function writeMermaidMindmap(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), has = x => x != null && x !== '', str = x => typeof x === 'string';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'mindmap');
@@ -273,7 +281,8 @@ function writeMermaidMindmap(model, viewId) {
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
   const hintable = s => str(s) && s !== '' && s.trim() === s && !/[\r\n]/.test(s);
-  if (has(view.id) && view.id !== MMR_VIEW) { if (hintable(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
+  const okId = s => hintable(s) && !s.includes('->');
+  if (view.id != null && view.id !== MMR_VIEW) { if (okId(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which a comment cannot hold"); }
   out.push('mindmap');
 
   // the shown topics, their children in nodeIds order; the first with no shown parent is the root
@@ -283,7 +292,7 @@ function writeMermaidMindmap(model, viewId) {
   for (const id of arr(view.nodeIds)) {
     const n = byId.get(id);
     if (!n || shown.has(id)) continue;
-    if (n.type !== 'mindmap.Topic' || !hintable(n.id)) { notWritten.push(`${flat(n.id)} (${flat(n.type)})`); continue; }
+    if (n.type !== 'mindmap.Topic' || !okId(n.id)) { notWritten.push(`${flat(n.id)} (${flat(n.type)})`); continue; }
     shown.set(id, n);
   }
   // each one hangs from its nearest shown ancestor, as the view draws it (mmIndex.up); each hidden one walked once
@@ -319,7 +328,7 @@ function writeMermaidMindmap(model, viewId) {
     if (!sh && !md && bareOk(label) && n.id === mmrSlug(label)) out.push(pad + label);
     else {
       const [o, c] = sh || ['[', ']'];
-      const body = md ? `"\`${enc(label)}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
+      const body = md ? `"\`${enc(label).replace(/\r\n|\r/g, '\n').replace(/\n([ \t]*)%%/g, '\n$1#37;%')}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
       if (!idOk(n.id)) out.push(`${pad}%% id: ${n.id}`);
       out.push(`${pad}${idOk(n.id) ? n.id : 't'}${o}${body}${c}`);
     }

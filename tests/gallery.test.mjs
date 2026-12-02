@@ -206,6 +206,19 @@ test('the host pages fetch only models and traces the site serves', () => {
   assert.deepEqual(bad, []);
 });
 
+// audit 82 finding 36: fallback <img> stills in examples/*.html must also exist in the repository checkout for local HTTP serving
+test('audit 82: every local image referenced by an example HTML page exists in examples/', () => {
+  const missing = [];
+  for (const f of readdirSync(new URL('examples/', root)).filter(f => f.endsWith('.html') && !f.startsWith('.'))) {
+    const s = read(`examples/${f}`);
+    for (const [, p] of s.matchAll(/<img\b[^>]*\bsrc=['"]([^'"]+)['"]/g)) {
+      if (/^[a-z]+:/i.test(p) || p.startsWith('/')) continue;
+      if (!existsSync(new URL(`examples/${p}`, root))) missing.push(`${f}: ${p}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 // the models that left the gallery on 19 Nov 2026 (the maintainer's decision) were deleted in step 4 of the one-model
 // plan; the gallery, the docs and the README link none of them, nor the old test model, which left examples/ for
 // tests/fixtures/ (20 Nov 2026)
@@ -417,6 +430,66 @@ test('node tools/gallery.mjs --docs-of with no path or a bad one says what is wr
     for (const f of ['examples/types/uml-class.json', 'examples/sales-classes.json', 'examples/shapes.json', `examples/${atlases()[0].file}.json`]) {
       const r = run(f);
       assert.deepEqual([r.status, r.stdout, r.stderr], [0, docsOf(f) + '\n', ''], f);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// audit 80 finding 7: a model whose views is not a list (an object, text, a number) gave --docs-of a Node stack trace: one line
+// naming it and exit 1, as the other bad models; views null or missing is still a map's model (the maps guide)
+test('audit 80: node tools/gallery.mjs --docs-of with a model whose views is not a list says so in one line and exits 1', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'umlimator-docs-of-80-'));
+  try {
+    const run = f => spawnSync(process.execPath, ['tools/gallery.mjs', '--docs-of', f], { cwd: new URL('.', root), encoding: 'utf8' });
+    for (const [name, text] of [['obj', '{"views":{}}'], ['str', '{"title":"x","views":"overview"}'], ['num', '{"views":3}'], ['true', '{"views":true}'], ['objv', '{"views":{"0":{"diagram":"uml.class"}}}']]) {
+      const f = join(dir, `${name}.json`); writeFileSync(f, text); const r = run(f);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [1, '', `tools/gallery.mjs: ${f}: views is not a list\n`], name);
+    }
+    for (const [name, text] of [['none', '{"title":"x"}'], ['null', '{"views":null}'], ['empty', '{"views":[]}'], ['holes', '{"views":[null,3,{"diagram":"map"}]}']]) {
+      const f = join(dir, `${name}.json`); writeFileSync(f, text); const r = run(f);
+      assert.deepEqual([r.status, r.stdout, r.stderr], [0, '../maps/model.html\n', ''], name);
+    }
+    // docsOf itself reads a views that is not a list as none
+    const f = join(dir, 'obj.json'); assert.equal(docsOf(f), '../maps/model.html');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// audit 85 finding 27: --docs-of and docsOf() read paths via new URL(p, ROOT), truncating at '#' or '?' and percent-decoding '%20'
+test('audit 85: node tools/gallery.mjs --docs-of and docsOf() read literal filesystem paths containing #, ? and %20', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'umlimator-docs-of-85-'));
+  const script = fileURLToPath(new URL('tools/gallery.mjs', root));
+  try {
+    // Sibling shadows ensure '#' / '?' truncation or '%20' percent-decoding would silently read the wrong file and return '../types/uml-class.html'
+    writeFileSync(join(dir, 'model'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'model v1.json'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'missing'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    writeFileSync(join(dir, 'missing v1.json'), '{"views":[{"id":"v","diagram":"uml.class"}]}');
+    const cases = [
+      ['model#1.json', '{"title":"Hash","views":[{"id":"v1"}]}', '../maps/model.html'],
+      ['model%20v1.json', '{"title":"Pct","views":[{"id":"v1"}]}', '../maps/model.html'],
+      ['model?v=1.json', '{"title":"Query","views":[{"id":"v1","diagram":"uml.sequence"}]}', '../types/uml-sequence.html'],
+    ];
+    for (const [name, body, want] of cases) {
+      const f = join(dir, name);
+      writeFileSync(f, body);
+      assert.equal(docsOf(f), want, `docsOf(${name})`);
+      for (const [arg, cwd] of [[f, fileURLToPath(root)], [name, dir]]) {
+        const r = spawnSync(process.execPath, [script, '--docs-of', arg], { cwd, encoding: 'utf8' });
+        assert.deepEqual([r.status, r.stdout, r.stderr], [0, `${want}\n`, ''], `${name} (${cwd === dir ? 'relative' : 'absolute'})`);
+      }
+    }
+    for (const name of ['missing#1.json', 'missing%20v1.json', 'missing?v=1.json']) {
+      const f = join(dir, name);
+      const r = spawnSync(process.execPath, [script, '--docs-of', f], { cwd: fileURLToPath(root), encoding: 'utf8' });
+      assert.deepEqual([r.status, r.stdout, r.stderr], [1, '', `tools/gallery.mjs: ${f}: no such file\n`], name);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

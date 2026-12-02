@@ -1258,3 +1258,254 @@ test('audit bh1: a BPMN view of sub-processes nested thousands deep validates in
     assert.ok(g.order.indexOf('s' + (n - 1)) < g.order.indexOf('a'), `${n}: a box before what it holds in the reading order`);
     assert.ok(Number.isFinite(g.bounds.w) && g.bounds.w > 0, `${n}: the stage has a width`); }
 });
+
+test('audit 83 [19]: BPMN describe(), validate(), layout(), and tablesOf() preserve exact order, counts, prototype-safe IDs, and view.nodes memoization', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v1',
+    nodes: [
+      { id: 'p1', type: 'bpmn.Participant', label: 'Shop', members: [
+        { id: 'l1', type: 'bpmn.Lane', label: 'Sales' },
+        { id: 'l1a', type: 'bpmn.Lane', label: 'Intake', parent: 'l1', props: { documentation: 'front desk' } },
+      ] },
+      { id: 'p2', type: 'bpmn.Participant', label: 'Bank' },
+      { id: 's1', type: 'bpmn.StartEvent', parent: 'l1a', label: 'Order in', props: { definition: 'none' } },
+      { id: 't1', type: 'bpmn.Task', parent: 'l1a', label: 'Check', props: { categoryValueRef: ['constructor', 'constructor'], documentation: 'verify' } },
+      { id: 'sub1', type: 'bpmn.SubProcess', parent: 'l1', label: 'Pack' },
+      { id: 'st1', type: 'bpmn.Task', parent: 'sub1', label: 'Box' },
+      { id: 'sub2', type: 'bpmn.SubProcess', parent: 'l1', label: 'Ship', opensView: 'v2' },
+      { id: 'be1', type: 'bpmn.BoundaryEvent', parent: 'l1a', label: 'Timeout', props: { attachedTo: 't1', definition: 'timer', cancelActivity: false } },
+      { id: 'g1', type: 'bpmn.ExclusiveGateway', parent: 'l1', label: 'OK?', props: { default: 'f_ok' } },
+      { id: 'e1', type: 'bpmn.EndEvent', parent: 'l1', label: 'Done', props: { definition: 'none' } },
+      { id: 'e2', type: 'bpmn.EndEvent', parent: 'l1', label: 'Escalate', props: { definition: 'none' } },
+      { id: 'd1', type: 'bpmn.DataObject', parent: 'p1', label: 'OrderForm' },
+      { id: 'note1', type: 'bpmn.TextAnnotation', label: 'Keep dry' },
+      { id: 'constructor', type: 'bpmn.Group', label: 'ProtoGroup', props: { documentation: 'grp doc' } },
+      { id: '__proto__', type: 'bpmn.Group', label: 'EmptyGroup' },
+    ],
+    edges: [
+      { id: 'f0', type: 'bpmn.SequenceFlow', from: 's1', to: 't1' },
+      { id: 'f1', type: 'bpmn.SequenceFlow', from: 't1', to: 'sub1' },
+      { id: 'f2', type: 'bpmn.SequenceFlow', from: 'sub1', to: 'sub2' },
+      { id: 'f3', type: 'bpmn.SequenceFlow', from: 'sub2', to: 'g1' },
+      { id: 'f_ok', type: 'bpmn.SequenceFlow', from: 'g1', to: 'e1', label: 'yes', props: { documentation: 'main exit' } },
+      { id: 'f_no', type: 'bpmn.SequenceFlow', from: 'g1', to: 'e2', label: 'no' },
+      { id: 'f_be', type: 'bpmn.SequenceFlow', from: 'be1', to: 'e2' },
+      { id: 'm1', type: 'bpmn.MessageFlow', from: 't1', to: 'p2', label: 'Charge' },
+      { id: 'da1', type: 'bpmn.DataAssociation', from: 't1', to: 'd1' },
+      { id: 'a1', type: 'bpmn.Association', from: 'note1', to: 't1', props: { direction: 'one' } },
+    ],
+    views: [
+      {
+        id: 'v1',
+        title: 'Main',
+        diagram: 'bpmn',
+        arrange: 'flow',
+        nodeIds: ['p1', 'p2', 's1', 't1', 'sub1', 'st1', 'sub2', 'be1', 'g1', 'e1', 'e2', 'd1', 'note1', 'constructor', '__proto__', 'vn1'],
+        nodes: [{ id: 'vn1', type: 'bpmn.Task', parent: 'l1a', label: 'ViewTask1' }],
+      },
+      {
+        id: 'v2',
+        title: 'Sub',
+        diagram: 'bpmn',
+        subject: 'sub2',
+        nodeIds: ['sub2', 'vn2'],
+        nodes: [{ id: 'vn2', type: 'bpmn.Task', label: 'ViewTask2' }],
+      },
+    ],
+  };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const desc = describe(m, 'v1');
+  assert.match(desc, /^Main: a BPMN diagram of 10 flow nodes, 8 flows and 2 pools\./m);
+  assert.match(desc, /^Pool Shop, 2 lanes, 11 elements\./m);
+  assert.match(desc, /^Lane Sales of Shop, 11 elements\./m);
+  assert.match(desc, /^Lane Intake of Shop, 5 elements \(front desk\)\./m);
+  assert.match(desc, /^Group ProtoGroup \(grp doc\): Check\./m);
+  assert.match(desc, /^Group EmptyGroup, round nothing shown: not drawn\./m);
+  assert.match(desc, /^Exclusive gateway OK\?, in Sales; then Done \(yes\) by default \(main exit\); then Escalate \(no\)\./m);
+  const g = layout(m, 'v1');
+  assert.equal(g.byId.constructor.aria, 'Group ProtoGroup, round 1 element');
+  assert.equal(g.byId.__proto__, undefined);
+  const ctx = mapContext(m);
+  const [els1, lines1] = tablesOf(ctx, ctx.V.v1, g);
+  const [els2] = tablesOf(ctx, ctx.V.v2, layout(m, 'v2'));
+  assert.match(els1.rows.find(r => r.includes('<b>Shop</b>')), /Sales.*Intake — front desk/);
+  assert.match(els1.rows.find(r => r.includes('<b>Timeout</b>')), /on Check/);
+  assert.match(els1.rows.find(r => r.includes('<b>ViewTask1</b>')), /Task/);
+  assert.match(els2.rows.find(r => r.includes('<b>ViewTask2</b>')), /Task/);
+  assert.match(lines1.rows.find(r => r.includes('yes')), /yes — main exit/);
+});
+
+test('audit 83 [19]: BPMN describe(), validate(), and tablesOf() scale <= 8x for 4x size across tasks, boundary events, groups, data, fan-out, pools, and sub-process views (timed)', () => {
+  const mkFull = n => {
+    const gs = Math.max(1, n >> 2);
+    const nodes = [
+      { id: 'p', type: 'bpmn.Participant', label: 'P', members: [{ id: 'l0', type: 'bpmn.Lane', label: 'L0' }, { id: 'l1', type: 'bpmn.Lane', label: 'L1' }] },
+      { id: 's', type: 'bpmn.StartEvent', parent: 'l0', label: 'S' },
+      ...Array.from({ length: n }, (_, i) => ({
+        id: 't' + i, type: 'bpmn.Task', parent: i % 2 ? 'l1' : 'l0', label: 'T' + i,
+        props: { categoryValueRef: ['g' + (i % gs)], documentation: 'doc ' + i },
+      })),
+      { id: 'e', type: 'bpmn.EndEvent', parent: 'l1', label: 'E' },
+      ...Array.from({ length: n >> 1 }, (_, i) => ({
+        id: 'be' + i, type: 'bpmn.BoundaryEvent', parent: (2 * i) % 2 ? 'l1' : 'l0', label: 'BE' + i,
+        props: { attachedTo: 't' + (2 * i), definition: 'timer' },
+      })),
+      ...Array.from({ length: Math.max(1, n >> 3) }, (_, i) => ({ id: 'd' + i, type: 'bpmn.DataObject', parent: 'p', label: 'D' + i })),
+      ...Array.from({ length: gs }, (_, i) => ({ id: 'g' + i, type: 'bpmn.Group', label: 'G' + i })),
+    ];
+    const edges = [
+      { id: 'fs', type: 'bpmn.SequenceFlow', from: 's', to: 't0' },
+      ...Array.from({ length: n - 1 }, (_, i) => ({ id: 'f' + i, type: 'bpmn.SequenceFlow', from: 't' + i, to: 't' + (i + 1) })),
+      { id: 'fe', type: 'bpmn.SequenceFlow', from: 't' + (n - 1), to: 'e' },
+      ...Array.from({ length: n >> 1 }, (_, i) => ({ id: 'fbe' + i, type: 'bpmn.SequenceFlow', from: 'be' + i, to: 'e' })),
+      ...Array.from({ length: Math.max(1, n >> 3) }, (_, i) => ({ id: 'da' + i, type: 'bpmn.DataAssociation', from: 't' + i, to: 'd' + i })),
+    ];
+    return { schemaVersion: 2, root: 'v', nodes, edges, views: [{ id: 'v', diagram: 'bpmn', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const mkFanOut = n => {
+    const nodes = [
+      { id: 's', type: 'bpmn.StartEvent', label: 'S' },
+      { id: 't0', type: 'bpmn.Task', label: 'T0' },
+      ...Array.from({ length: n }, (_, i) => ({ id: 't' + (i + 1), type: 'bpmn.Task', label: 'T' + (i + 1) })),
+      ...Array.from({ length: n }, (_, i) => ({ id: 'be' + i, type: 'bpmn.BoundaryEvent', label: 'BE' + i, props: { attachedTo: 't0', definition: 'timer' } })),
+    ];
+    const edges = [
+      { id: 'f0', type: 'bpmn.SequenceFlow', from: 's', to: 't0' },
+      ...Array.from({ length: n }, (_, i) => ({ id: 'fs' + i, type: 'bpmn.SequenceFlow', from: 's', to: 't' + (i + 1) })),
+    ];
+    return { schemaVersion: 2, root: 'v', nodes, edges, views: [{ id: 'v', diagram: 'bpmn', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const mkPools = n => ({
+    schemaVersion: 2, root: 'v',
+    nodes: [
+      ...Array.from({ length: n }, (_, i) => ({ id: 'p' + i, type: 'bpmn.Participant', label: 'P' + i })),
+      ...Array.from({ length: n }, (_, i) => ({ id: 'd' + i, type: 'bpmn.DataObject', label: 'D' + i })),
+      { id: 's', type: 'bpmn.StartEvent', label: 'S' },
+      { id: 't', type: 'bpmn.Task', label: 'T' },
+    ],
+    edges: [
+      ...Array.from({ length: n - 1 }, (_, i) => ({ id: 'm' + i, type: 'bpmn.MessageFlow', from: 'p' + i, to: 'p' + (i + 1) })),
+      ...Array.from({ length: n }, (_, i) => ({ id: 'da' + i, type: 'bpmn.DataAssociation', from: 't', to: 'd' + i })),
+      { id: 'fs', type: 'bpmn.SequenceFlow', from: 's', to: 't' },
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['s', 't', ...Array.from({ length: n }, (_, i) => 'p' + i), ...Array.from({ length: n }, (_, i) => 'd' + i)] }],
+  });
+  const mkSubs = n => ({
+    schemaVersion: 2, root: 'v0',
+    nodes: Array.from({ length: n }, (_, i) => ({ id: 'sub' + i, type: 'bpmn.SubProcess', label: 'Sub' + i, opensView: 'v' + i })),
+    edges: [],
+    views: [
+      { id: 'v0', diagram: 'bpmn', subject: 'sub0', nodeIds: Array.from({ length: n }, (_, i) => 'sub' + i) },
+      ...Array.from({ length: n - 1 }, (_, i) => ({ id: 'v' + (i + 1), diagram: 'bpmn', subject: 'sub' + (i + 1), nodeIds: [] })),
+    ],
+  });
+  const runTables = m => {
+    const ctx = mapContext(m);
+    const g = { nodes: m.nodes.filter(x => x.type !== 'bpmn.Participant' && x.type !== 'bpmn.Group').map(x => ({ id: x.id })), edges: m.edges.map(x => ({ _id: x.id, from: x.from, to: x.to, wk: 'calls' })), families: [], bands: [{ id: 'p' }] };
+    return tablesOf(ctx, ctx.V.v, g);
+  };
+  const interleavedBest = (mkQ, mkF, fn) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outF;
+    for (let k = 0; k < 3; k++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5), outF];
+  };
+  for (const [label, qN, fN, mk, fn, checkOut] of [
+    ['full describe', 600, 2400, mkFull, m => describe(m, 'v'), s => assert.match(s, /^v: a BPMN diagram of 3602 flow nodes, 3601 flows and 1 pool\./)],
+    ['fan-out describe', 1000, 4000, mkFanOut, m => describe(m, 'v'), s => assert.equal(s.split('\n').length, 1 + 8002)],
+    ['pools+data describe', 500, 2000, mkPools, m => describe(m, 'v'), s => assert.equal(s.split('\n').length, 1 + 2000 + 2002)],
+    ['full tablesOf', 300, 1200, mkFull, runTables, ts => assert.equal(ts[0].rows.length, 1953)],
+    ['sub-process bzProblems', 500, 2000, mkSubs, m => bzProblems(m, m.views[0]), ps => assert.ok(ps.some(p => p.rule === 'flow-start'))],
+  ]) {
+    const [bq, bf, ratio, outF] = interleavedBest(() => mk(qN), () => mk(fN), fn);
+    checkOut(outF);
+    assert.ok(ratio <= 8, `${label}: ${qN}=${bq.toFixed(2)}ms ${fN}=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 85 [20]: BPMN Participant cannot be nested via bzOwner or pass validate() lane-owner, and Group/TextAnnotation reject non-null owners', () => {
+  const L = (id, label, more = {}) => ({ id, type: 'bpmn.Lane', label, ...more });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Bookshop', { members: [L('l1', 'Sales'), L('l2', 'Online', { parent: 'l1' })] }),
+      N('p2', 'Participant', 'Payment provider'),
+      N('s1', 'StartEvent', 'Start', { parent: 'l2', props: { definition: 'none' } }),
+      N('t1', 'Task', 'Take payment', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'Done', { parent: 'l2', props: { definition: 'none' } }),
+      N('sp', 'SubProcess', 'Pack', { parent: 'l1' }),
+      N('s2', 'StartEvent', null, { parent: 'sp', props: { definition: 'none' } }),
+      N('t2', 'Task', 'Wrap', { parent: 'sp' }),
+      N('e2', 'EndEvent', null, { parent: 'sp', props: { definition: 'none' } }),
+      N('g1', 'Group', 'Dispatch'),
+      N('a1', 'TextAnnotation', 'Note'),
+    ],
+    edges: [
+      F('f1', 's1', 't1'),
+      F('f2', 't1', 'e1'),
+      F('f3', 's2', 't2'),
+      F('f4', 't2', 'e2'),
+      F('f5', 'a1', 't1', 'Association'),
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 'p2', 's1', 't1', 'e1', 'sp', 's2', 't2', 'e2', 'g1', 'a1'] }],
+  };
+  const v = V(m, 'v');
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+
+  // bzOwner refuses nesting a Participant into Task, Lane, SubProcess, another Participant, Group, TextAnnotation, or unknown id
+  for (const box of ['t1', 'l1', 'l2', 'sp', 'p1', 'g1', 'a1', 'missing']) {
+    const r = bzOwner(m, v, 'p2', box);
+    assert.ok(r && typeof r.error === 'string' && r.error.length > 0, `bzOwner Participant into ${box} must return error, got ${JSON.stringify(r)}`);
+  }
+  assert.deepEqual(bzOwner(m, v, 'p2', null), [], 'Participant already at top level with null is no-op');
+
+  // bzOwner refuses nesting Group or TextAnnotation into non-null boxes
+  for (const id of ['g1', 'a1']) {
+    for (const box of ['t1', 'l1', 'sp', 'p1']) {
+      const r = bzOwner(m, v, id, box);
+      assert.ok(r && typeof r.error === 'string' && r.error.length > 0, `bzOwner ${id} into ${box} must return error, got ${JSON.stringify(r)}`);
+    }
+    assert.deepEqual(bzOwner(m, v, id, null), []);
+    const nestedArt = structuredClone(m);
+    nestedArt.nodes.find(n => n.id === id).parent = 'p1';
+    assert.equal(bzOwner(nestedArt, v, id, null), null, `bzOwner clears ${id} back to top level`);
+  }
+
+  // validate() / bzProblems() reports lane-owner error whenever a Participant has a non-null parent
+  for (const [box, kindRx] of [
+    ['t1', /a task/],
+    ['l1', /a lane/],
+    ['sp', /a sub-process/],
+    ['p1', /a pool/],
+    ['missing', /no element/],
+  ]) {
+    const bad = structuredClone(m);
+    const p2Idx = bad.nodes.findIndex(n => n.id === 'p2');
+    bad.nodes[p2Idx].parent = box;
+    const ps = validate(bad).filter(p => p.level === 'error' && p.rule === 'lane-owner' && p.ids.includes('p2'));
+    assert.equal(ps.length, 1, `expected 1 lane-owner error for Participant in ${box}: ${JSON.stringify(ps)}`);
+    assert.equal(ps[0].path, `nodes[${p2Idx}].parent`);
+    assert.match(ps[0].message, kindRx);
+    assert.equal(bzOwner(bad, V(bad, 'v'), 'p2', null), null, `bzOwner allows clearing nested Participant in ${box} back to null`);
+  }
+
+  // tablesOf() never prints "in <Lane>" for a malformed Pool with a Lane parent
+  const nestedInLane = structuredClone(m);
+  nestedInLane.nodes.find(n => n.id === 'p2').parent = 'l1';
+  const ctx = mapContext(nestedInLane);
+  const [els] = tablesOf(ctx, ctx.V.v, layout(nestedInLane, 'v'));
+  const p2Row = els.rows.find(r => r.includes('Payment provider'));
+  assert.ok(p2Row, 'Payment provider row exists in tablesOf');
+  assert.doesNotMatch(p2Row, /\bin Sales\b/);
+
+  // TextAnnotation / Group with a Pool or Lane parent keep zero validate() errors (BPMN XML compatibility)
+  const artWithParent = structuredClone(m);
+  artWithParent.nodes.find(n => n.id === 'g1').parent = 'l1';
+  artWithParent.nodes.find(n => n.id === 'a1').parent = 'l2';
+  assert.deepEqual(validate(artWithParent).filter(p => p.level === 'error'), []);
+});

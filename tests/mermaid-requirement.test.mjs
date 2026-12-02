@@ -526,3 +526,98 @@ test('audit 54: a requirement whose name holds a run of 200,000 dashes and a spa
   assert.ok(performance.now() - t < 1000, `${Math.round(performance.now() - t)} ms`);
   assert.equal(r.model.nodes[0].id, `a${d}b-x`);
 });
+
+test('audit 84 [28]: writeMermaidRequirement reports distinct missing-id inline view.edges individually and deduplicates duplicate string-id model.edges', () => {
+  const nodes = [
+    { id: 'A', type: 'sysml.Block', label: 'A' },
+    { id: 'B', type: 'sysml.Requirement', label: 'B', props: { reqId: 'R1', text: 't1' } },
+    { id: 'X', type: 'sysml.Block', label: 'X' },
+    { id: 'Y', type: 'sysml.Requirement', label: 'Y', props: { reqId: 'R2', text: 't2' } },
+  ];
+
+  // 1) array view.edges with two distinct missing-id inline objects must not collapse as "listed twice"
+  const inlineMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'sysml.requirement',
+      nodeIds: ['A', 'B'],
+      edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'sysml.Satisfy', from: 'A', to: 'B' }],
+    }],
+  });
+  assert.doesNotMatch(inlineMissing, /listed twice/, inlineMissing);
+  assert.deepEqual(inlineMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (sysml.Satisfy)',
+  ]);
+
+  // 2) array view.edges repeating a string id keeps "listed twice in the view, written once"
+  const dupListed = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [{ id: 'e1', type: 'sysml.Satisfy', from: 'A', to: 'B' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['A', 'B'], edges: ['e1', 'e1'] }],
+  });
+  assert.match(dupListed, /%% not written: e1: listed twice in the view, written once/, dupListed);
+  assert.equal(dupListed.split('\n').filter(l => l.includes('A - satisfies -> B')).length, 1, dupListed);
+
+  // 3) omitted view.edges with duplicate string ids deduplicates cleanly
+  const dupModel = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'e1', type: 'sysml.Satisfy', from: 'A', to: 'B' },
+      { id: 'e1', type: 'sysml.Satisfy', from: 'A', to: 'B' },
+    ],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['A', 'B'] }],
+  });
+  assert.equal(dupModel.split('\n').filter(l => l.includes('A - satisfies -> B')).length, 1, dupModel);
+  assert.deepEqual(dupModel.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: e1 (sysml.Satisfy)',
+  ]);
+  const back = read(dupModel);
+  assert.deepEqual(back.report, [], dupModel);
+  assert.equal(back.model.edges.length, 1);
+
+  const dupAfterOther = write({
+    schemaVersion: 2,
+    nodes,
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'dup', type: 'sysml.Satisfy', from: 'A', to: 'B' },
+      { id: 'off', type: 'sysml.Satisfy', from: 'X', to: 'Y' },
+      { id: 'off', type: 'sysml.Satisfy', from: 'A', to: 'B' },
+    ],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupAfterOther, /A - satisfies -> B/, dupAfterOther);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (sysml.Satisfy)',
+    '%% not written: off (sysml.Satisfy)',
+  ]);
+
+  // 4) omitted view.edges with multiple missing-id edges reports each individually
+  const omittedMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'sysml.Satisfy', from: 'A', to: 'B' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['A', 'B'] }],
+  });
+  assert.deepEqual(omittedMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (sysml.Satisfy)',
+  ]);
+});
+
+test('audit 85 [25]: readMermaidRequirement handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Req CR\n---\nrequirementDiagram\n  requirement R1 {\n    id: "1"\n    text: "line 1\nline 2"\n  }\n  element E1 {\n    type: block\n  }\n  E1 - satisfies -> R1';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), lf.split('\n').map((l, k) => l + (k % 2 ? '\r' : '\r\n')).join('')]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

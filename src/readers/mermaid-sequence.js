@@ -1,6 +1,6 @@
 import { unreadable, jsonText } from '../core/model.js';
 import { interactionProblems } from '../uml/interaction.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidScrub } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidTxt, mermaidScrub } from './mermaid-front.js';
 /* ---------- Mermaid sequenceDiagram: a reader and a writer (notes/stage-3.md §8, S10; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's sequence diagram page (docs/syntax/sequenceDiagram.md, read 12 Nov 2026), as the class
    reader is against its class page. Internal: the CLI (`umlimator.py import`) imports this file through Node; a host
@@ -173,7 +173,7 @@ function readMermaidSequence(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MS_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MS_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -241,6 +241,7 @@ function readMermaidSequence(text) {
       else if (c.startsWith('operand-id:')) hint.operand = c.slice(11).trim();
       else if (c.startsWith('represents:')) hint.represents = c.slice(11).trim();
       else if (c.startsWith('reply-to:')) hint.replyTo = c.slice(9).trim();
+      else if (c.startsWith('refers-to:')) hint.refersTo = c.slice(10).trim();
       else if (c.startsWith('use:')) {
         const u = c.slice(4).trim(), r = u.indexOf(' refersTo=');
         hint.use = r < 0 ? { id: u } : { id: u.slice(0, r).trim(), refersTo: u.slice(r + 10).trim() };
@@ -250,7 +251,9 @@ function readMermaidSequence(text) {
     for (const s of msStatements(line)) {
       if (!started) {
         if (s !== 'sequenceDiagram') { say(no, 'skipped', 'not a Mermaid sequenceDiagram: nothing read'); return empty(); }
-        started = true; viewId = hint.id; hint = {}; continue;
+        started = true; viewId = hint.id; hint = {};
+        if (viewId != null && msId(viewId) !== viewId) { say(no, 'approximated', `%% id: ${viewId}: an id holds no "->", so the view is ${msId(viewId)}`); viewId = msId(viewId); }
+        continue;
       }
       const word = msWord(s), rest = s.slice(word.length).trim(), was = last, top = stack[stack.length - 1];
       last = null;
@@ -286,7 +289,9 @@ function readMermaidSequence(text) {
         const names = where.replace(/^(over|left of|right of)\s+/i, '').split(',').map(x => x.trim()).filter(Boolean);
         if (hint.use && names.length) {
           const t = body === 'ref' ? '' : body.startsWith('ref ') ? body.slice(4).trim() : body, label = msDecode(t, code => say(no, 'approximated', mermaidBadChar(code)));
-          items.push({ kind: 'use', no, id: hint.use.id, refersTo: hint.use.refersTo, label, covers: names.map(x => life(x, no)), parent: cur() });
+          const id = hint.use.id || hint.id, hintKind = hint.use.id ? '%% use:' : hint.id ? '%% id:' : undefined;
+          const refersTo = hint.use.refersTo || hint.refersTo || undefined;
+          items.push({ kind: 'use', no, id, hintKind, refersTo, label, covers: names.map(x => life(x, no)), parent: cur() });
         } else say(no, 'skipped', 'a note is not read (notes are not in the subset)');
       } else if (word === 'title') title = msDecode(rest.replace(/^:/, '').trim(), code => say(no, 'approximated', mermaidBadChar(code)));
       else if (word === 'autonumber') say(no, 'skipped', 'autonumber: message numbers are not drawn in a sequence view');
@@ -339,7 +344,7 @@ function readMermaidSequence(text) {
   const seen = new Map();
   for (const x of items) {
     if (x.kind === 'msg') x.id = hinted(x.hint, `${x.from.node.id}-${x.to.node.id}`, x.no, 'the message');
-    else if (x.kind === 'use') x.id = hinted(x.id || undefined, 'use', x.no, 'the use', '%% use:');
+    else if (x.kind === 'use') x.id = hinted(x.id || undefined, 'use', x.no, 'the use', x.hintKind || '%% use:');
     else if (x.kind === 'frag') { const n = (seen.get(x.operator) || 0) + 1; seen.set(x.operator, n); x.id = hinted(x.hint, `${x.operator}-${n}`, x.no, `the ${x.operator}`); }
     else x.id = hinted(x.hint, `${x.frag.id}.${x.k}`, x.no, `the ${x.frag.operator}'s operand ${x.k}`, x.k === 1 ? '%% operand-id:' : '%% id:');
   }
@@ -389,7 +394,7 @@ function readMermaidSequence(text) {
 }
 
 function writeMermaidSequence(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
-  try { return msWrite(model, viewId); } catch (e) { return `%% not written: the model (${String(e && e.message || e).split('\n')[0]})\n`; }
+  try { return msWrite(model, viewId); } catch (e) { return `%% not written: the model (${mermaidTxt(e && e.message || e).split('\n')[0]})\n`; }
 }
 
 function msWrite(model, viewId) {
@@ -397,8 +402,8 @@ function msWrite(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
-  const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => nl(id) || txt(id).trim() !== txt(id), has = x => x != null && x !== '';
+  const txt = mermaidTxt;
+  const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id || id.includes('->'), has = x => x != null && x !== '';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.sequence');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
@@ -421,23 +426,40 @@ function msWrite(model, viewId) {
   out.push('sequenceDiagram');
 
   // what is written: lifelines, occurrences (messages and uses) and fragments of the view
-  const byId = new Map(arr(m.nodes).filter(isObj).map(n => [n.id, n]));
+  const byId = new Map();
+  for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
-  const lifes = [];
-  for (const id of arr(view.nodeIds)) { const n = byId.get(id); if (!n) continue; if (n.type === 'uml.Lifeline' && !badId(n.id)) lifes.push(n); else skip(n); }
+  const lifes = [], seenNodes = new Set();
+  for (const id of arr(view.nodeIds)) {
+    if (seenNodes.has(id)) continue;
+    const n = byId.get(id); if (!n) continue;
+    seenNodes.add(id);
+    if (n.type === 'uml.Lifeline' && !badId(n.id)) lifes.push(n); else skip(n);
+  }
   const isLife = new Set(lifes.map(n => n.id));
   const edgeById = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !edgeById.has(x.id)) edgeById.set(x.id, x);
+  for (const x of arr(m.edges)) if (isObj(x) && typeof x.id === 'string' && !edgeById.has(x.id)) edgeById.set(x.id, x);
   const edgeOf = e => (typeof e === 'string' ? edgeById.get(e) : e);
-  const occ = [];
-  for (const x of arr(view.edges).map(edgeOf).filter(isObj)) {
+  const occ = [], seenEdges = new Set(), seenEdgeIds = new Set();
+  for (const raw of arr(view.edges)) {
+    const x = edgeOf(raw);
+    if (!isObj(x) || seenEdges.has(x)) continue;
+    seenEdges.add(x);
+    if (typeof x.id === 'string' && x.id !== '') {
+      if (seenEdgeIds.has(x.id)) { skip(x); continue; }
+      seenEdgeIds.add(x.id);
+    }
     const ok = !badId(x.id) && (x.type === 'uml.Message' ? isLife.has(x.from) && isLife.has(x.to)
       : x.type === 'uml.InteractionUse' && arr(x.props?.covers).length > 0 && arr(x.props.covers).every(c => isLife.has(c)) && !nl(x.props.refersTo ?? ''));
     if (ok) { occ.push(x); extra(x, ['id', 'type', 'from', 'to', 'label', 'parent'], x.type === 'uml.Message' ? ['sort', 'replyTo'] : ['covers', 'refersTo']); } else skip(x);
   }
   const SORTS = ['call', 'async', 'reply', 'create', 'delete'];
-  const frags = [], opOf = new Map();
-  for (const f of arr(view.fragments).filter(isObj)) {
+  const frags = [], opOf = new Map(), seenFrags = new Set(), seenFragIds = new Set();
+  for (const f of arr(view.fragments)) {
+    if (!isObj(f) || seenFrags.has(f)) continue;
+    seenFrags.add(f);
+    if (typeof f.id === 'string' && f.id !== '' && seenFragIds.has(f.id)) { skip(f); arr(f.members).filter(isObj).forEach(skip); continue; }
+    if (typeof f.id === 'string' && f.id !== '') seenFragIds.add(f.id);
     const ops = arr(f.members).filter(isObj), op = f.props?.operator;
     if (!MS_OPS.includes(op) || !ops.length || (ops.length > 1 && op !== 'alt' && op !== 'par') || badId(f.id) || ops.some(o => badId(o.id))) { skip(f); ops.forEach(skip); continue; }
     if (has(f.label)) lose(f.id, `label ${typeof f.label === 'string' ? f.label : jsonText(f.label)}`); // as validate() quotes it (audit 32)
@@ -475,7 +497,7 @@ function msWrite(model, viewId) {
     const p = isObj(n.props) ? n.props : {}, st = arr(p.stereotypes), actor = st[0] === 'actor', rep = has(p.represents);
     // a participant's first stereotype that is one of Mermaid's participant types is written as its @{ "type" } (audit 17)
     const type = !actor && MS_TYPES.has(st[0]) ? st[0] : null;
-    st.slice(actor || type ? 1 : 0).forEach(s => lose(n.id, `stereotype ${s}`));
+    st.slice(actor || type ? 1 : 0).forEach(s => lose(n.id, `stereotype ${flat(s)}`));
     // the reader takes the alias as the label, and splits it at its first colon only under a %% represents: comment
     const label = has(n.label) ? String(n.label) : name, alias = label !== name || rep ? encA(label) + (rep ? ' : ' + encA(p.represents) : '') : '';
     if (!has(n.label)) lose(n.id, 'no label, read as its name');
@@ -495,17 +517,23 @@ function msWrite(model, viewId) {
     const op = f.props.operator, n = (count.get(op) || 0) + 1, o = f.members[0], fh = idOf(f.id, `${op}-${n}`), oh = idOf(o.id, `${f.id}.1`);
     count.set(op, n); empty(o, 'guard');
     put(stack.length, ...(fh ? [`%% id: ${fh}`] : []), ...(oh ? [`%% operand-id: ${oh}`] : []), op + guard(o));
-    parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0 }); done.add(f);
+    parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0, k: 0 }); done.add(f);
   };
-  const ends = o => { for (const k of kids.get(o.id) || []) if (!done.has(k)) { begin(k); finish(); } };
-  const advance = () => {
-    const t = stack.at(-1), f = t.f;
-    ends(f.members[t.i]);
-    const o = f.members[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+  const step = t => {
+    const f = t.f, o = f.members[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+    t.k = 0;
     if (alt && !has(o.label)) lose(o.id, 'no guard, read as else'); else empty(o, 'guard');
     put(stack.length - 1, ...(h ? [`%% id: ${h}`] : []), alt ? (o.label === 'else' ? 'else' : 'else' + guard(o)) : 'and' + guard(o));
   };
-  const finish = () => { const t = stack.at(-1); while (t.i < t.f.members.length - 1) advance(); ends(t.f.members[t.i]); stack.pop(); on.delete(t.f); put(stack.length, 'end'); };
+  // iterative stack drain (depth <= stopLen; or advance stack[stopLen - 1].i to stopI) so deep empty fragments never overflow
+  const drain = (stopLen, stopI = Infinity) => {
+    while (stack.length > stopLen || (stopI < Infinity && stack.length === stopLen && stack.at(-1).i < stopI)) {
+      const t = stack.at(-1), ks = kids.get(t.f.members[t.i].id);
+      if (ks && t.k < ks.length) { const c = ks[t.k++]; if (!done.has(c)) begin(c); continue; }
+      if (stack.length > stopLen && t.i >= t.f.members.length - 1) { stack.pop(); on.delete(t.f); put(stack.length, 'end'); continue; }
+      step(t);
+    }
+  };
   const at = new Map(written.map((n, k) => [n.id, k])), msgAt = new Map(); // msgAt: a message -> its line, written once its call is known
   // ponytail: an occurrence walks up from its operand to the first fragment open on the stack, so a model written in order
   // costs its size; one whose fragments are not one run (named below) can cost its depth per occurrence
@@ -518,21 +546,27 @@ function msWrite(model, viewId) {
       if (s !== undefined) { keep = s; if (o.i === stack[s].i) keep++; else { later = o.i > stack[s].i; path.push(o); } break; }
       path.push(o); p = o.f.parent;
     }
-    while (stack.length > keep + (later ? 1 : 0)) finish();
-    if (later) { const o = path.pop(); while (stack.at(-1).i < o.i) advance(); }
+    drain(keep + (later ? 1 : 0));
+    if (later) { const o = path.pop(); drain(stack.length, o.i); }
     for (let j = path.length - 1; j >= 0; j--) {
       const o = path[j];
       if (done.has(o.f)) { if (!broken.has(o.f)) { broken.add(o.f); lose(o.f.id, 'its occurrences are not one run in the view\'s edges'); } break; }
       begin(o.f);
-      while (stack.at(-1).i < o.i) advance();
+      drain(stack.length, o.i);
     }
     const d = stack.length;
     if (x.type === 'uml.InteractionUse') {
       const cov = x.props.covers, ks = cov.map(id => at.get(id)), lo = ks.reduce((a, b) => Math.min(a, b)), hi = ks.reduce((a, b) => Math.max(a, b));
       if (cov.length !== hi - lo + 1 || written.slice(lo, hi + 1).some((n, j) => n.id !== cov[j])) lose(x.id, `covers ${cov.join(', ')}, which are not lifelines next to each other in order`);
       idOf(x.id, x.id); empty(x, 'label');
+      const rawRef = x.props.refersTo, ref = has(rawRef) && typeof rawRef === 'string' && rawRef.trim() === rawRef ? rawRef : null;
+      if (has(rawRef) && !ref) lose(x.id, `refersTo ${flat(rawRef)}`);
       const ends2 = lo === hi ? names.get(written[lo].id) : `${names.get(written[lo].id)},${names.get(written[hi].id)}`;
-      put(d, `%% use: ${x.id}${has(x.props.refersTo) ? ' refersTo=' + x.props.refersTo : ''}`, `Note over ${ends2}: ref${has(x.label) ? ' ' + enc(x.label) : ''}`);
+      if (x.id.includes(' refersTo=')) {
+        put(d, `%% id: ${x.id}`, ...(ref ? [`%% refers-to: ${ref}`] : []), '%% use:', `Note over ${ends2}: ref${has(x.label) ? ' ' + enc(x.label) : ''}`);
+      } else {
+        put(d, `%% use: ${x.id}${ref ? ' refersTo=' + ref : ''}`, `Note over ${ends2}: ref${has(x.label) ? ' ' + enc(x.label) : ''}`);
+      }
       continue;
     }
     const s = sortOf.get(x);
@@ -542,8 +576,8 @@ function msWrite(model, viewId) {
     msgAt.set(x, { line: out.length, pad: '  '.repeat(Math.min(d, MS_DEEP) + 1), h: idOf(x.id, `${x.from}-${x.to}`), parent: top() });
     out.push(null);
   }
-  while (stack.length) finish();
-  for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); finish(); }
+  drain(0);
+  for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); drain(0); }
   for (const f of frags) if (!done.has(f)) { skip(f); f.members.forEach(skip); } // inside a fragment that is not one run
 
   // the replies' calls as the reader will find them, from where the messages are written

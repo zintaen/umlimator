@@ -29,6 +29,19 @@ function ownMerge(model, views) {
   return { model: add.length ? { ...model, nodes: [...base, ...add] } : model, at, k: base.length };
 }
 const ownNodes = (model, view) => ownMerge(model, [view]);
+const OWN_MODEL = new WeakMap();
+function ownModel(model, view) {
+  if (!R_OBJ(model) || !R_OBJ(view) || !R_ARR(view.nodes).length) return model;
+  let byV = OWN_MODEL.get(model);
+  if (!byV) OWN_MODEL.set(model, byV = new WeakMap());
+  const ns = view.nodes, mn = R_ARR(model.nodes);
+  let c = byV.get(ns);
+  if (!c || c.nodes !== model.nodes || c.mLen !== mn.length || c.vLen !== ns.length) {
+    c = { nodes: model.nodes, mLen: mn.length, vLen: ns.length, model: ownNodes(model, view).model };
+    byV.set(ns, c);
+  }
+  return c.model;
+}
 // the model with every view's own nodes, the view's first: what a Shift + Delete's hint counts, as apply() deletes one under a
 // model element in any view (audit 51)
 const everyOwn = (model, view) => ownMerge(model, [...(R_OBJ(view) ? [view] : []), ...R_ARR(R_OBJ(model) ? model.views : null).filter(w => R_OBJ(w) && w !== view && !(R_OBJ(view) && w.id === view.id))]);
@@ -80,7 +93,7 @@ const OWN_WRAPS = new Map(), ownWrap = (kind, f, make) => { const w = OWN_WRAPS.
   if (!w.has(f)) w.set(f, Object.assign(make(f), f)); return w.get(f); }; // a hook's own fields (rename.empty, layout.rank) stay
 function withOwnNodes(def) {
   const out = { ...def }, L = def.layout, views = model => R_ARR(R_OBJ(model) ? model.views : null), viewOf = (model, id) => views(model).find(v => R_OBJ(v) && v.id === id);
-  const M = (model, view) => ownNodes(model, R_OBJ(view) ? view : viewOf(model, view)).model; // a view, or its id (mindmap's hooks take either)
+  const M = (model, view) => ownModel(model, R_OBJ(view) ? view : viewOf(model, view)); // a view, or its id (mindmap's hooks take either)
   const typed = model => views(model).filter(v => R_OBJ(v) && v.diagram != null && v.diagram !== 'map'), all = model => ownMerge(model, typed(model));
   const said = (o, ps) => (!o.at.length || !Array.isArray(ps) ? ps : ps.map(p => { const r = /^nodes\[(\d+)\]/.exec(String((R_OBJ(p) ? p.path : '') ?? '')), i = r ? Number(r[1]) - o.k : -1;
     return i >= 0 && i < o.at.length ? { ...p, path: `views[${o.at[i][0]}].nodes[${o.at[i][1]}]` + p.path.slice(r[0].length) } : p; }));
@@ -88,8 +101,8 @@ function withOwnNodes(def) {
     // layout.keepsRank and keepsRow(model, view, id, geo, by): the view's own nodes too, as the layout sees them (src/canvas/edit.js asks them)
     ['keepsRank', 'keepsRow'].forEach(k => { if (typeof L[k] === 'function') out.layout[k] = ownWrap(k, L[k], f => (model, view, id, geo, by) => { const v = R_OBJ(view) ? view : viewOf(model, view); return v ? f(M(model, v), v, id, geo, by) : null; }); }); }
   else if (R_OBJ(L) && typeof L.run === 'function') out.layout = { ...L, run: ownWrap('run', L.run, f => (model, view, o) => f(M(model, view), view, o)) };
-  // flowRole(line, model, view) and zoneOf(node, model, view): the view's own nodes too (layout-flow.md section 3)
-  ['flowRole', 'zoneOf'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap(k, def[k], f => (x, model, view) => f(x, R_OBJ(view) && R_OBJ(model) ? M(model, view) : model, view)); });
+  // flowRole(line, model, view), zoneOf(node, model, view), rankFlip(line, model, view): the view's own nodes too (layout-flow.md section 3)
+  ['flowRole', 'zoneOf', 'rankFlip'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap(k, def[k], f => (x, model, view) => f(x, R_OBJ(view) && R_OBJ(model) ? M(model, view) : model, view)); });
   ['boxes', 'rows', 'text', 'touches', 'drawn', 'drawnKeys', 'storyOn'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap('view', def[k], f => (model, view, ...rest) => f(M(model, view), view, ...rest)); });
   // with no view (the PDF's word, the Owner field asked by a host): every view's own nodes
   if (typeof def.word === 'function') out.word = ownWrap('word', def.word, f => (model, id, view) => f(view ? M(model, view) : all(model).model, id));

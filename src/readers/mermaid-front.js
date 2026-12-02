@@ -95,7 +95,9 @@ const mermaidRawChar = what => `${what}, which SVG or XML cannot hold, is read a
 // a Mermaid reader's whole text through mermaidLegal, each line that held one said once by say(line, ...)
 function mermaidScrub(text, say) {
   if (!MERMAID_RAW.test(text)) return text;
-  return text.split('\n').map((l, k) => mermaidLegal(l, what => say(k + 1, 'approximated', mermaidRawChar(what)))).join('\n');
+  const parts = text.split(/(\r\n?|\n)/);
+  for (let k = 0; k < parts.length; k += 2) parts[k] = mermaidLegal(parts[k], what => say(k / 2 + 1, 'approximated', mermaidRawChar(what)));
+  return parts.join('');
 }
 
 // Mermaid's "string" token ("[^"]*") runs over line breaks (audit 49). mermaidOver(lines, say) -> over(i, s): s is line
@@ -154,6 +156,8 @@ const mermaidClip = s => (s.length > 60 ? mermaidCut(s, 57) + '...' : s);
 // a label that is a number or true is written as its text, as the model draws it (audit 30) and every writer writes it (audit 31);
 // any other value is returned as it is, for the writer to refuse
 const mermaidText = x => (typeof x === 'number' || typeof x === 'boolean' ? String(x) : x);
+// text of any value for writer comments: an object whose String() and Symbol.toStringTag throw gives '(unreadable)'
+const mermaidTxt = s => { try { return String(s); } catch { try { return Object.prototype.toString.call(s); } catch { return '(unreadable)'; } } };
 const MERMAID_REPORT_MAX = 1000, MERMAID_TAILS = new WeakSet();
 function mermaidSort(report) {
   report.sort((a, b) => a.line - b.line); // stable: one line's items keep their order
@@ -170,4 +174,4 @@ function mermaidSay(report) {
   };
 }
 
-export { mermaidTitle, mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidLegal, mermaidRawChar, mermaidScrub, mermaidOver, mermaidOpen, mermaidComment, mermaidUncomment, MERMAID_IN_STRING, mermaidSay, mermaidSort, mermaidText, MERMAID_REPORT_MAX };
+export { mermaidTitle, mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidLegal, mermaidRawChar, mermaidScrub, mermaidOver, mermaidOpen, mermaidComment, mermaidUncomment, MERMAID_IN_STRING, mermaidSay, mermaidSort, mermaidText, mermaidTxt, MERMAID_REPORT_MAX };

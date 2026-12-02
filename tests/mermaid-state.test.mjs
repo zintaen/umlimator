@@ -605,3 +605,196 @@ test('audit 79: a kept-as-written transition label and an internal transition na
     // the label itself is still written, and reads back to the same trigger
     assert.deepEqual(get(read(t).model, id).props.trigger, x.props.trigger, id); }
 });
+
+// audit 81 finding 8: validate() of a state machine with thousands of regions in one composite state was quadratic: ownersOn
+// (src/uml/owners.js) filtered and searched the state's members for every region, and the state view's words (src/uml/state.js)
+// searched them again for each region's place (2,000 regions 0.24 s, 8,000 2.2 s). Timed by growth against a quarter, the
+// quarter's best of two; regions holding a transition each, and unnamed regions holding a lone state each
+test('audit 81: validate() of a composite state of 8,000 regions grows near linearly: a quarter-size machine against the full one (timed)', () => {
+  const texts = [n => 'stateDiagram-v2\nstate P {\n' + Array.from({ length: n }, (_, i) => `a${i} --> b${i}\n--`).join('\n') + '\n}',
+    n => 'stateDiagram-v2\nstate P {\n' + Array.from({ length: n }, (_, i) => `s${i}`).join('\n--\n') + '\n}'];
+  for (const [k, text] of texts.entries()) {
+    const time = n => { const m = read(text(n)).model, t = performance.now(), out = validate(m); return [performance.now() - t, out, m]; };
+    time(500);
+    const q = Math.min(time(2000)[0], time(2000)[0]), [ms, , m] = time(8000); // quadratic was about 9x to 16x a quarter, here about 4x
+    assert.ok(ms < 200 || ms / Math.max(q, 1) < 8, `machine ${k}: ${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+    assert.ok(m.nodes.find(x => x.id === 'P').members.filter(x => x.type === 'uml.Region').length >= 8000, `machine ${k}: the regions read`);
+  }
+});
+
+test('audit 82 [24]: reopened composite states and reverse-grafted deep trees enforce the 64-level nesting cap without silently losing parents', () => {
+  const depthOf = (m, id) => {
+    const byId = new Map(m.nodes.map(n => [n.id, n]));
+    let d = 0;
+    for (let p = byId.get(id)?.parent; p && d < 300; p = byId.get(p)?.parent) d++;
+    return d;
+  };
+  const maxDepth = m => Math.max(...m.nodes.map(n => depthOf(m, n.id)));
+
+  // 1) reopen at depth 63: s64 must trigger cap so s65 and inside stay <= 64 deep and nested under s63
+  const reopen64 = [
+    'stateDiagram-v2',
+    ...Array.from({ length: 64 }, (_, i) => `state s${i} {`),
+    '  anchor',
+    ...Array.from({ length: 64 }, () => '}'),
+    'state s63 {',
+    '  state s64 {',
+    '    state s65 {',
+    '      inside',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+  const r1 = read(reopen64);
+  assert.ok(r1.report.some(x => x.message.includes('over 64 deep')), 'deep reopen must report nesting cap');
+  assert.ok(maxDepth(r1.model) <= 64, `reopen depth was ${maxDepth(r1.model)}`);
+  const inside1 = r1.model.nodes.find(n => n.id === 'inside');
+  assert.equal(inside1?.parent, 's63');
+  assert.deepEqual(validate(r1.model).filter(p => p.level === 'error'), []);
+
+  // 2) reopen past MT_WALK (256) where under() previously returned true and orphaned the child at top level
+  const deep260 = [
+    'stateDiagram-v2',
+    ...Array.from({ length: 260 }, (_, i) => `state d${i} {`),
+    ...Array.from({ length: 260 }, () => '}'),
+    'state d259 {',
+    '  deepLeaf',
+    '}',
+  ].join('\n');
+  const r2 = read(deep260);
+  assert.ok(r2.report.some(x => x.message.includes('over 64 deep')));
+  assert.ok(maxDepth(r2.model) <= 64, `260-deep reopen depth was ${maxDepth(r2.model)}`);
+  const leaf2 = r2.model.nodes.find(n => n.id === 'deepLeaf');
+  assert.equal(leaf2?.parent, 'd63', 'deepLeaf stays in depth-64 state d63, never orphaned to top');
+  assert.deepEqual(validate(r2.model).filter(p => p.level === 'error'), []);
+
+  // 3) reverse-grafting: shallow composite opened first, then placed inside depth 64
+  const reverseGraft = [
+    'stateDiagram-v2',
+    'state rgA {',
+    '  rgX --> rgB',
+    '  state rgB {',
+    '    [*] --> rgY',
+    '  }',
+    '}',
+    ...Array.from({ length: 64 }, (_, i) => `state g${i} {`),
+    '  anchor --> rgA',
+    ...Array.from({ length: 64 }, () => '}'),
+  ].join('\n');
+  const r3 = read(reverseGraft);
+  assert.ok(r3.report.some(x => x.message.includes('over 64 deep')), 'reverse-graft past 64 must report cap');
+  assert.ok(maxDepth(r3.model) <= 64, `reverse-graft depth was ${maxDepth(r3.model)}`);
+  assert.equal(r3.model.nodes.find(n => n.id === 'rgB')?.parent, 'g63');
+  assert.equal(r3.model.nodes.find(n => n.id === 'rgY')?.parent, 'g63');
+  assert.deepEqual(validate(r3.model).filter(p => p.level === 'error'), []);
+
+  // 4) reverse-grafting with multiple [*] / [*] end states deduplicates pseudo-states inside capped g63
+  const multiStar = [
+    'stateDiagram-v2',
+    'state mA {',
+    '  [*] --> mX',
+    '  mX --> [*]',
+    '  state mB {',
+    '    [*] --> mY',
+    '    mY --> [*]',
+    '  }',
+    '}',
+    ...Array.from({ length: 64 }, (_, i) => `state h${i} {`),
+    '  [*] --> mA',
+    ...Array.from({ length: 64 }, () => '}'),
+  ].join('\n');
+  const r4 = read(multiStar);
+  assert.ok(r4.report.some(x => x.message.includes('over 64 deep')));
+  assert.ok(maxDepth(r4.model) <= 64);
+  const in63 = r4.model.nodes.filter(n => n.parent === 'h63');
+  assert.equal(in63.filter(n => n.type === 'uml.Pseudostate' && n.props?.kind === 'initial').length, 1);
+  assert.equal(in63.filter(n => n.type === 'uml.FinalState').length, 1);
+  assert.deepEqual(validate(r4.model).filter(p => p.level === 'error' && p.rule !== 'initial-out'), []);
+});
+
+test('audit 82 [25]: writeMermaidState warns on empty, whitespace, padded, or non-string view.id without writing broken %% id:', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'S', type: 'uml.State', label: 'S' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.state-machine', nodeIds: ['S'] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+});
+
+test('audit 83 [23, 24]: writeMermaidState reports skipped edges with missing or duplicate ids and refuses ids holding ->', () => {
+  const nodes = [{ id: 'A', type: 'uml.State', label: 'A' }, { id: 'B', type: 'uml.State', label: 'B' }, { id: 'X', type: 'uml.State', label: 'X' }, { id: 'Y', type: 'uml.State', label: 'Y' }];
+  // 1) omitted view.edges: multiple id-less edges each emit %% not written:
+  const idLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { type: 'other.Edge', from: 'A', to: 'B' },
+      { type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'second_idless' } },
+    ],
+  });
+  assert.doesNotMatch(idLess, /second_idless/);
+  assert.deepEqual(idLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Transition)',
+  ]);
+
+  // 2) omitted view.edges: duplicate string ids after off-view or skipped edges emit %% not written:
+  const dupAfterOffView = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes,
+    edges: [
+      { id: 'dup', type: 'uml.Transition', from: 'X', to: 'Y', props: { trigger: 'off' } },
+      { id: 'dup', type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'on' } },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOffView, /\bon\b/);
+  assert.deepEqual(dupAfterOffView.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (uml.Transition)',
+  ]);
+
+  const dupAfterOther = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }],
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'dup', type: 'uml.Transition', from: 'A', to: 'B', props: { trigger: 'dup_trans' } },
+    ],
+  });
+  assert.doesNotMatch(dupAfterOther, /dup_trans/);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (uml.Transition)',
+  ]);
+
+  // 3) array view.edges: two inline id-less edges both emit %% not written:, while ['go', 'go'] writes once
+  const inlineIdLess = write({
+    schemaVersion: 2, root: 'v',
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A', 'B'], edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'uml.Transition', from: 'A', to: 'B' }] }],
+    nodes: nodes.slice(0, 2),
+    edges: [],
+  });
+  assert.deepEqual(inlineIdLess.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Transition)',
+  ]);
+
+  // 4) view.id / node.id / edge.id containing "->" is refused on write so read(write(m)) has empty report
+  const arrowView = write({ schemaVersion: 2, nodes: nodes.slice(0, 2), edges: [{ id: 'e->1', type: 'uml.Transition', from: 'A', to: 'B' }], views: [{ id: 'v->1', diagram: 'uml.state-machine', nodeIds: ['A', 'B'] }] });
+  assert.doesNotMatch(arrowView, /^%% id: v->1/m);
+  assert.doesNotMatch(arrowView, /%% id: e->1/);
+  assert.match(arrowView, /%% not written: v->1: the view's id/);
+  assert.match(arrowView, /%% not written: e->1 \(uml\.Transition\)/);
+  assert.deepEqual(read(arrowView).report, []);
+});
+
+test('audit 85 [25]: readMermaidState handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: State CR\n---\nstateDiagram-v2\n  state "One\n  two" as A\n  A --> B : go';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), '---\r\ntitle: State CR\r---\rstateDiagram-v2\r\n  state "One\r  two" as A\r\n  A --> B : go\r']) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

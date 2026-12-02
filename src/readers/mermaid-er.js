@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid erDiagram: a reader and a writer (notes/milestone-2.md §8.1, M2.8; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's entity relationship page (docs/syntax/entityRelationshipDiagram.md, read 14 Nov 2026)
    and its lexer (packages/mermaid/src/diagrams/er/parser/erDiagram.jison), as the other readers are against theirs.
@@ -50,7 +50,7 @@ const ME_WORD = /[*A-Za-z_\u00C0-\uFFFF][A-Za-z0-9\-_[\]().,\u00C0-\uFFFF*]*/y; 
 const ME_KEY = /(?:PK|FK|UK)\b/iy;
 const ME_UNTYPED = 'untyped'; // the type the writer writes for a column of none: Mermaid's row needs one (audit 32)
 // a statement's first word that Mermaid's lexer takes as a keyword: the writer writes no name that starts with one
-const ME_KEYWORDS = new Set(['one', 'many', 'to', 'end', 'class', 'classdef', 'style', 'subgraph', 'erdiagram']);
+const ME_KEYWORDS = new Set(['one', 'many', 'to', 'end', 'class', 'classdef', 'style', 'subgraph', 'erdiagram', 'accdescr', 'acctitle']);
 const ME_DIRECTION = /direction\s+(TB|BT|RL|LR)/gi; // the lexer takes any line holding this as a direction statement
 const meId = name => String(name).replace(/->+/g, '-'); // an id never holds "->" (model.md rule 5)
 const meSkip = (s, k) => { while (k < s.length && /\s/.test(s[k])) k++; return k; }; // the lexer's \s+: a no-break space too
@@ -146,7 +146,7 @@ function readMermaidEr(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > ME_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${ME_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -363,7 +363,7 @@ function writeMermaidEr(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const has = x => x != null && x !== '', flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)); // a comment is one line
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'er');
@@ -371,11 +371,13 @@ function writeMermaidEr(model, viewId) {
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return '%% not written: the model, which has no er view\n';
   if (view && view.diagram !== 'er') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not an er one\n`;
-  const byId = new Map(arr(m.nodes).filter(isObj).map(n => [n.id, n]));
+  const byId = new Map();
+  for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   const once = (seen, id) => { if (!seen.has(id)) return seen.add(id); lose(id, 'listed twice in the view, written once'); return false; };
-  const shownSet = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && once(shownSet, id));
+  const onceKey = (seen, id) => (typeof id === 'string' && id !== '' ? once(seen, id) : !seen.has(id) && seen.add(id));
+  const shownSet = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && onceKey(shownSet, id));
   // an id the reader keeps as it is: a string of one line, trimmed (as a hint is read), with no ->
   const keeps = id => typeof id === 'string' && id !== '' && !nl(id) && id.trim() === id && meId(id) === id;
   const derives = id => typeof id === 'string' && id !== '' && !nl(id) && meId(id) === id; // an id the reader may derive, needing no hint
@@ -465,12 +467,29 @@ function writeMermaidEr(model, viewId) {
   out.length = w;
 
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
+  for (const x of arr(m.edges)) if (isObj(x) && typeof x.id === 'string' && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
   const edgeOf = e => (typeof e === 'string' ? byEdge.get(e) : e);
-  const lines = (view && Array.isArray(view.edges) ? view.edges.map(edgeOf) : arr(m.edges).filter(e => isObj(e) && shownSet.has(e.from) && shownSet.has(e.to))).filter(isObj);
-  const seenEdges = new Set();
-  for (const e of lines) {
-    if (view && Array.isArray(view.edges) && !once(seenEdges, e.id)) continue;
+  const listed = view && Array.isArray(view.edges);
+  const rawEdges = listed ? view.edges.map(edgeOf) : arr(m.edges);
+  const seenEdges = new Set(), seenObjs = new Set();
+  for (const e of rawEdges) {
+    if (!isObj(e)) continue;
+    if (!listed) {
+      const hasId = typeof e.id === 'string' && e.id !== '';
+      if (!shownSet.has(e.from) || !shownSet.has(e.to)) { if (hasId) seenEdges.add(e.id); continue; }
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+      if (hasId) {
+        if (seenEdges.has(e.id)) { skip(e); continue; }
+        seenEdges.add(e.id);
+      }
+    } else if (typeof e.id === 'string' && e.id !== '') {
+      if (!once(seenEdges, e.id)) continue;
+      seenObjs.add(e);
+    } else {
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+    }
     const hint = e.type === 'er.Relationship' && derives(e.id) && names.has(e.from) && names.has(e.to) ? idOf(e.id, `${e.from}-${e.to}`) : undefined;
     if (hint === undefined) { skip(e); continue; }
     const p = isObj(e.props) ? e.props : {}, ends = isObj(p.ends) ? p.ends : {};

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- audit 80: flow nodes named by two lanes, neither inside the other, which BPMN's lane partition refuses: t in L and M, v in L1 (inside L) and M; w in L and L1 is no conflict -->
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="defs" targetNamespace="http://example.com/x">
+  <collaboration id="c"><participant id="A" processRef="pa" /></collaboration>
+  <process id="pa">
+    <laneSet id="ls">
+      <lane id="L">
+        <flowNodeRef>s</flowNodeRef><flowNodeRef>t</flowNodeRef><flowNodeRef>w</flowNodeRef>
+        <childLaneSet id="ls2"><lane id="L1"><flowNodeRef>v</flowNodeRef><flowNodeRef>w</flowNodeRef></lane></childLaneSet>
+      </lane>
+      <lane id="M"><flowNodeRef>t</flowNodeRef><flowNodeRef>v</flowNodeRef><flowNodeRef>e</flowNodeRef></lane>
+    </laneSet>
+    <startEvent id="s" /><task id="t" /><task id="v" /><task id="w" /><endEvent id="e" />
+    <sequenceFlow id="f0" sourceRef="s" targetRef="t" /><sequenceFlow id="f1" sourceRef="t" targetRef="v" />
+    <sequenceFlow id="f2" sourceRef="v" targetRef="w" /><sequenceFlow id="f3" sourceRef="w" targetRef="e" />
+  </process>
+</definitions>

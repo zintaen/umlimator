@@ -69,7 +69,7 @@ const BX_ACTIVITY = new Set(['bpmn.Task', 'bpmn.SubProcess', 'bpmn.CallActivity'
 const BX_PROPS = { 'bpmn.Participant': ['processRef'], 'bpmn.Task': ['taskType', 'default'], 'bpmn.SubProcess': ['default'], 'bpmn.CallActivity': ['calledElement', 'default'],
   'bpmn.ExclusiveGateway': ['default'], 'bpmn.Association': ['direction'],
   'bpmn.BoundaryEvent': ['definition', 'attachedTo', 'cancelActivity'], 'bpmn.DataStoreReference': ['dataStoreRef'] }; // and documentation on any
-const bxProp = (t, k) => k === 'documentation' || (BX_PROPS[t] || (t.slice(5) in BX_DEFS ? ['definition'] : [])).includes(k)
+const bxProp = (t, k) => k === 'documentation' || (Object.hasOwn(BX_PROPS, t) ? BX_PROPS[t] : Object.hasOwn(BX_DEFS, t.slice(5)) ? ['definition'] : []).includes(k)
   || k === 'categoryValueRef' && !['bpmn.Group', 'bpmn.Lane'].includes(t) && !/(Flow|Association)$/.test(t); // a node's groups (row 24)
 const BX_LOOSE = new Set(['bpmn.DataObject', 'bpmn.DataStoreReference', 'bpmn.TextAnnotation', 'bpmn.Group']); // in a pool, never a lane
 const BX_ATTRS = new Set(['id', 'name', 'calledElement', 'cancelActivity', 'associationDirection', 'triggeredByEvent', 'isExecutable']); // read, or an engine's only
@@ -84,6 +84,7 @@ const bxOdd = x => x != null && typeof x !== 'string';
 // draws it (String(), as labelOr's callers do; validate() warns of one that is not a number). moddle escapes a body's text
 // with String.prototype.search, so a number or true as an annotation's text threw and the whole export was lost (audit 45)
 const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { return String(x); } catch { return ''; } };
+const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
 const bxMsg = e => { try { return String(e && e.message || e).split('\n')[0]; } catch { return 'an error'; } };
 // moddle's warning or error with its cause: the first line, and the "nested error:" line it ends with when that says more than
 // the first (audit 31: a duplicate id was said only as "unparsable content <bpmn:task> detected")
@@ -157,7 +158,7 @@ function bxRefs(xml, say) {
 async function readBpmnXml(xml, moddle) {
   const report = [], nodes = [], edges = [], views = [], skipped = [], byId = new Map();
   let title = null, more = 0;
-  const say = (line, status, message) => { if (report.length < BX_MAX) report.push({ line, status, message }); else more++; };
+  const say = (line, status, message) => { if (report.length < BX_MAX) report.push({ line: bxTxt(line), status, message }); else more++; };
   const result = () => {
     if (more) report.push({ line: '', status: 'skipped', message: `${more} more items like these: not listed` });
     return { model: { schemaVersion: 2, ...(title ? { title } : {}), ...(views.length ? { root: views[0].id } : {}), nodes, edges, views,
@@ -275,6 +276,9 @@ async function readBpmnXml(xml, moddle) {
       if (lost.length) say(n.id, 'skipped', `process ${id}${bxStr(c.name) ? ` ("${c.name}")` : ''}, ${n.id}'s: its ${both(lost)} not kept`); }
     // a process's lanes are its participant's members, nested by parent; a flow node is in the deepest lane naming it
     const laneOf = new Map(), depth = new Map(); let flatLane = 0;
+    // every lane naming a flow node, and the lanes read in order (each lane's own after it): a node named by two lanes, neither
+    // inside the other, which BPMN's partition refuses, is read in one and the rest said (audit 80)
+    const namedBy = new Map(), laneUp = new Map(), laneAt = new Map(), lanesRead = [];
     for (const [proc] of queue) {
       if (proc.$type !== 'bpmn:Process') continue;
       const pool = owner.get(proc), stack = (proc.laneSets || []).flatMap(s => (s.lanes || []).map(l => [l, null, 0])).reverse();
@@ -292,8 +296,9 @@ async function readBpmnXml(xml, moddle) {
         (pool.members ??= []).push(m); byId.set(id, m); foreign(l, id); ext(l, id);
         for (const f of l.flowNodeRef || []) {
           if (f.$parent && f.$parent.$type === 'bpmn:Process' && f.$parent !== proc) say(id, 'skipped', `flowNodeRef ${f.id}: a flow node of another process, left in its own`);
-          else if (!(depth.get(f) >= d)) { laneOf.set(f, id); depth.set(f, d); }
+          else { if (!namedBy.has(f)) namedBy.set(f, []); namedBy.get(f).push(l); if (!(depth.get(f) >= d)) { laneOf.set(f, id); depth.set(f, d); } }
         }
+        laneAt.set(l, lanesRead.length); lanesRead.push(l); for (const c of l.childLaneSet?.lanes || []) laneUp.set(c, l);
         const flat = d + 1 >= BX_NEST; // a lane BX_NEST deep: the lanes it holds are read beside it
         if (flat && (l.childLaneSet?.lanes || []).length && !flatLane++) say(id, 'approximated', `lane ${id} is nested ${BX_NEST} deep: the lanes it holds are read flat from there`);
         if (l.childLaneSet) stack.push(...(l.childLaneSet.lanes || []).map(c => flat ? [c, up, d] : [c, id, d + 1]).reverse());
@@ -385,6 +390,13 @@ async function readBpmnXml(xml, moddle) {
       for (let i = tagged.length; i--;) if (tagged[i][1] === n) tagged.splice(i, 1);
       skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
     }
+    // a lane holds the lanes read after it up to its count, as they are read depth first (no walk up a chain per node)
+    const laneCount = new Map(); for (let i = lanesRead.length; i--;) { const l = lanesRead[i], u = laneUp.get(l), k = (laneCount.get(l) || 0) + 1;
+      laneCount.set(l, k); if (u && laneAt.has(u)) laneCount.set(u, (laneCount.get(u) || 0) + k); }
+    const holds = (x, y) => laneAt.get(x) <= laneAt.get(y) && laneAt.get(y) < laneAt.get(x) + laneCount.get(x);
+    for (const [f, ls] of namedBy) { const n = elOf.get(f), at = laneOf.get(f); if (!n || n.parent !== at || ls.length < 2) continue;
+      const read = ls.find(l => idOf(l) === at), also = [...new Set(ls.filter(l => !holds(l, read)).map(idOf))];
+      if (also.length) say(n.id, 'approximated', `${n.id} is in lanes ${both([at, ...also])}: read in ${at} (a flow node is in one lane of a lane set)`); }
     // the groups an element is in: its category values', or for an artifact its umlimator:groups
     const groupOf = new Map(groups);
     for (const [el, n] of tagged) {
@@ -398,6 +410,30 @@ async function readBpmnXml(xml, moddle) {
     const upFind = (x, ok) => { for (let p = x, seen = new Set(); p && !seen.has(p); p = byId.get(laneIn.has(p.id) ? p.parent ?? laneIn.get(p.id) : p.parent)) { seen.add(p); if (ok(p)) return p.id; } return null; };
     const poolOf = x => upFind(x, p => p.type === 'bpmn.Participant'), levelOf = x => upFind(x, p => p !== x && (p.type === 'bpmn.SubProcess' || p.type === 'bpmn.Participant'));
     const isData = x => x.type === 'bpmn.DataObject' || x.type === 'bpmn.DataStoreReference';
+    // a line whose ends validate() refuses (sequence-ends, message-ends, data-ends): the same, after the none event a message flow
+    // leaves or arrives at is read as a message one below (audit 80: a flow into a start or boundary event, out of an end
+    // event, to data or an annotation, a message flow at a gateway or a timer start were read and failed validate())
+    const flowKind = x => BX_ACTIVITY.has(x.type) || x.type.replace('bpmn.', '') in BX_DEFS || x.type === 'bpmn.ExclusiveGateway' || x.type === 'bpmn.ParallelGateway';
+    const what = x => { const d = x.props && x.props.definition, w = `${d && d !== 'none' ? d + ' ' : ''}${x.type.replace('bpmn.', '').replace(/(?<=.)([A-Z])/g, ' $1').toLowerCase()}`;
+      return `the ${w} ${x.id}`; };
+    const msgOr = (x, kinds, none) => kinds.includes(x.type) && x.props && (x.props.definition === 'message' || (none && x.props.definition === 'none'));
+    const badEnds = (type, from, to) => {
+      if (type === 'bpmn.SequenceFlow') {
+        if (!flowKind(from) || !flowKind(to)) return `joining ${what(flowKind(from) ? to : from)} (sequence-ends: a sequence flow joins activities, events and gateways)`;
+        if (to.type === 'bpmn.StartEvent' || to.type === 'bpmn.BoundaryEvent') return `into ${what(to)} (sequence-ends: nothing flows into one)`;
+        if (from.type === 'bpmn.EndEvent') return `out of ${what(from)} (sequence-ends: nothing flows out of one)`;
+      }
+      if (type === 'bpmn.MessageFlow') { const end = x => x.type === 'bpmn.Participant' || BX_ACTIVITY.has(x.type);
+        if (!end(from) && !msgOr(from, ['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'], true)) return `leaving ${what(from)} (message-ends: a message flow leaves a pool, an activity or a message throw or end event)`;
+        if (!end(to) && !msgOr(to, ['bpmn.StartEvent'], true) && !msgOr(to, ['bpmn.IntermediateCatchEvent', 'bpmn.BoundaryEvent'], false)) return `arriving at ${what(to)} (message-ends: a message flow arrives at a pool, an activity or a message start, catch or boundary event)`;
+      }
+      if (type === 'bpmn.DataAssociation') { const d = [from, to].filter(isData), o = isData(from) ? to : from, ev = o.type.replace('bpmn.', '') in BX_DEFS;
+        if (d.length !== 1 || !(BX_ACTIVITY.has(o.type) || ev)) return `joining ${what(from)} and ${what(to)} (data-ends: a data association joins a data object or store with an activity or an event)`;
+        if (o === to && ['bpmn.StartEvent', 'bpmn.IntermediateCatchEvent', 'bpmn.BoundaryEvent'].includes(o.type)) return `into ${what(o)} (data-ends: a catch event only gives data)`;
+        if (o === from && ['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'].includes(o.type)) return `out of ${what(o)} (data-ends: a throw event only takes data)`;
+      }
+      return null;
+    };
     // a line no model holds, which BPMN refuses too, as validate() words it: kept whole under ext.bpmn and said, as a line to an end
     // not read is, so the model read passes validate() (audit 65: a sequence flow across pools, a message flow inside one pool or
     // to a process in no pool, an association with no text annotation were read and the model failed validate(), nothing said)
@@ -414,7 +450,7 @@ async function readBpmnXml(xml, moddle) {
       const id = idOf(el), from = a && elOf.get(a), to = b && elOf.get(b);
       if (!from || !to) { skip(el, null, `whose ${!from ? 'source' : 'target'} is not read`); continue; }
       if (!bxStr(id) || byId.has(id)) { skip(el, null, id ? `has the id ${id}, taken` : 'has no id'); continue; }
-      const why = outOfScope(type, from, to);
+      const why = badEnds(type, from, to) || outOfScope(type, from, to);
       if (why) { skip(el, null, why); continue; }
       const doc = (el.documentation || []).map(x => x.text).filter(bxStr).join('\n'), props = {};
       if (doc) props.documentation = doc;
@@ -494,7 +530,7 @@ async function readBpmnXml(xml, moddle) {
 async function writeBpmnXml(model, viewId, geo, moddle) {
   const report = [];
   let more = 0;
-  const say = (line, message) => { if (report.length < BX_MAX) report.push({ line, status: 'skipped', message: `${message}: not written` }); else more++; };
+  const say = (line, message) => { if (report.length < BX_MAX) report.push({ line: bxTxt(line), status: 'skipped', message: `${message}: not written` }); else more++; };
   const result = xml => {
     if (more) report.push({ line: '', status: 'skipped', message: `${more} more items like these: not listed` });
     return { xml, report };
@@ -502,26 +538,31 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
   try {
     if (!moddle || typeof moddle.create !== 'function') { say('', 'no bpmn-moddle instance given (npm install bpmn-moddle@10.3.1)'); return result(''); }
     const M = (type, props) => { const el = moddle.create(type); for (const [k, v] of Object.entries(props)) if (v != null) el[k] = v; return el; };
-    const all = (model && model.nodes) || [], nodes = all.filter(n => n && typeof n.type === 'string' && n.type.startsWith('bpmn.'));
-    const edges = ((model && model.edges) || []).filter(e => e && typeof e.type === 'string' && e.type.startsWith('bpmn.'));
-    const views = ((model && model.views) || []).filter(v => v && v.diagram === 'bpmn'), root = views.findIndex(v => v.id === model.root);
+    const all = bxList(model && model.nodes), nodes = all.filter(n => n && typeof n === 'object' && typeof n.type === 'string' && n.type.startsWith('bpmn.'));
+    const edges = bxList(model && model.edges).filter(e => e && typeof e === 'object' && typeof e.type === 'string' && e.type.startsWith('bpmn.'));
+    const allViews = bxList(model && model.views), views = allViews.filter(v => v && typeof v === 'object' && v.diagram === 'bpmn'), root = model ? views.findIndex(v => v.id === model.root) : -1;
     if (root > 0) views.unshift(...views.splice(root, 1)); // a reader takes the first diagram for the root
     if (all.length > nodes.length) say('', `elements of other diagrams (${all.length - nodes.length})`);
-    if (model && model.views && model.views.length > views.length) say('', `views of other diagrams (${model.views.length - views.length})`);
+    if (allViews.length > views.length) say('', `views of other diagrams (${allViews.length - views.length})`);
     if (model && model.ext && model.ext.bpmn) say('', 'what the model keeps under ext.bpmn (elements a reader skipped)');
     for (const k of Object.keys(model && typeof model.ext === 'object' && model.ext || {})) if (k !== 'bpmn') say('', `what the model keeps under ext.${k}`);
-    const pools = nodes.filter(n => n.type === 'bpmn.Participant'), members = pools.flatMap(p => bxList(p.members).filter(m => m && m.type === 'bpmn.Lane').map(m => [m, p]));
+    const pools = nodes.filter(n => n.type === 'bpmn.Participant'), members = pools.flatMap(p => bxList(p.members).filter(m => m && typeof m === 'object' && m.type === 'bpmn.Lane').map(m => [m, p]));
     // ids: a model id that is an XML name is the element's; the others escaped, after them, so none takes a model's id
     const used = new Set(), xid = new Map(), ok = id => typeof id === 'string' && /^[A-Za-z_][\w.-]*$/.test(id);
     const free = base => { let id = base, k = 1; while (used.has(id)) id = `${base}-${++k}`; used.add(id); return id; };
     const things = [...nodes, ...members.map(x => x[0]), ...edges, ...views];
     for (const x of things) if (ok(x.id) && !used.has(x.id)) { used.add(x.id); xid.set(x, x.id); }
-    for (const x of things) if (!xid.has(x)) xid.set(x, free('_' + [...String(x.id)].map(c => (/[A-Za-z0-9.-]/.test(c) ? c : `_${c.codePointAt(0).toString(16)}_`)).join('')));
+    for (const x of things) if (!xid.has(x)) xid.set(x, free('_' + [...bxTxt(x.id)].map(c => (/[A-Za-z0-9.-]/.test(c) ? c : `_${c.codePointAt(0).toString(16)}_`)).join('')));
     const els = new Map(), byId = new Map(nodes.map(n => [n.id, n])), laneOf = new Map(members.map(([m, p]) => [m.id, [m, p]]));
+    const setId = (el, x) => {
+      if (el.id === x.id) return;
+      if (typeof x.id === 'string' && x.id.trim()) { el.$attrs['umlimator:id'] = x.id; return; }
+      const blank = typeof x.id === 'string' || x.id == null;
+      say(typeof x.id === 'string' ? x.id : bxTxt(x.id), blank ? 'a blank id, which a reader reads as none' : 'an id that is not text, which a reader reads as none');
+    };
     const mk = (type, x, props = {}) => {
       const el = M(type, { id: xid.get(x), ...props }), doc = x.props && x.props.documentation;
-      if (el.id !== x.id) el.$attrs['umlimator:id'] = String(x.id);
-      if (el.id !== x.id && !String(x.id).trim()) say(x.id, 'a blank id, which a reader reads as none');
+      setId(el, x);
       if (bxStr(doc)) el.documentation = [M('bpmn:Documentation', { text: doc })];
       if (bxOdd(doc)) say(x.id, 'props.documentation, which is not text'); // dropped: said, as every other loss (audit 44)
       for (const k of Object.keys(x)) if (!BX_FIELDS.has(k)) say(x.id, k);
@@ -537,23 +578,45 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
     const proc = p => {
       if (!p) return loose ??= (roots.push(M('bpmn:Process', { id: free('process'), flowElements: [], artifacts: [] })), roots.at(-1));
       if (!procs.has(p)) {
-        const r = p.props && p.props.processRef;
+        const r = p.props && p.props.processRef, has = r != null && r !== '';
         const base = `${xid.get(p)}-process`, id = free(ok(r) ? r : base);
-        if (r && !ok(r)) say(p.id, 'props.processRef, which is not an XML name');
-        else if (r && id !== r) say(p.id, `props.processRef ${r}, an id already taken (written as ${id})`);
-        else if (r && r.startsWith(base + '-') && /^\d+$/.test(r.slice(base.length + 1))) say(p.id, `props.processRef ${r}, which a reader takes for ${base} made unique`);
+        if (has && !ok(r)) say(p.id, 'props.processRef, which is not an XML name');
+        else if (has && id !== r) say(p.id, `props.processRef ${r}, an id already taken (written as ${id})`);
+        else if (has && r.startsWith(base + '-') && /^\d+$/.test(r.slice(base.length + 1))) say(p.id, `props.processRef ${r}, which a reader takes for ${base} made unique`);
         procs.set(p, M('bpmn:Process', { id, flowElements: [], artifacts: [] })); roots.push(procs.get(p));
         els.get(p).processRef = procs.get(p);
       }
       return procs.get(p);
     };
+    const subRing = new Set(), color = new Map();
+    for (const start of nodes) {
+      if (color.has(start)) continue;
+      const path = [];
+      let cur = start;
+      while (cur && !color.has(cur)) {
+        color.set(cur, 1);
+        path.push(cur);
+        const p = cur.parent;
+        if (p == null || laneOf.has(p)) { cur = null; break; }
+        const q = byId.get(p);
+        if (!q || q.type === 'bpmn.Participant') { cur = null; break; }
+        cur = q;
+      }
+      if (cur && color.get(cur) === 1) for (let k = path.indexOf(cur); k < path.length; k++) subRing.add(path[k]);
+      for (const n of path) color.set(n, 2);
+    }
+    for (const n of nodes) if (subRing.has(n)) {
+      say(n.id, `parent ${bxTxt(n.parent)}, which leads round to this ${n.type === 'bpmn.SubProcess' ? 'sub-process' : 'element'} (written at the top of its process)`);
+    }
     const holder = n => { // the process or sub-process n sits in (lanes are its pool's), or null at the top
+      if (subRing.has(n)) return null;
       for (let up = n.parent, k = 0; up != null && k <= all.length; k++) {
         if (laneOf.has(up)) return proc(laneOf.get(up)[1]);
         const q = byId.get(up);
         if (!q) return null;
         if (q.type === 'bpmn.Participant') return proc(q);
         if (q.type === 'bpmn.SubProcess') return els.get(q);
+        if (subRing.has(q)) return null;
         up = q.parent;
       }
       return null;
@@ -561,8 +624,8 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
     for (const n of nodes) {
       const t = n.type, k = t.slice(5), pr = n.props || {};
       if (t === 'bpmn.Task') {
-        const tt = pr.taskType ?? 'none', ok = Object.hasOwn(BX_TASK_OUT, tt); // own keys only: "constructor" is no task type
-        if (!ok) say(n.id, `props.taskType ${tt}`);
+        const tt = pr.taskType ?? 'none', ok = typeof tt === 'string' && Object.hasOwn(BX_TASK_OUT, tt); // own keys only: "constructor" is no task type
+        if (!ok) say(n.id, `props.taskType ${bxTxt(tt)}`);
         els.set(n, mk(ok ? BX_TASK_OUT[tt] : 'bpmn:Task', n, { name: bxText(n.label) }));
       }
       else if (t === 'bpmn.DataObject') els.set(n, mk('bpmn:DataObjectReference', n, { name: bxText(n.label) }));
@@ -573,8 +636,8 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       } else if (BX_SAME.has(k)) {
         const el = mk(`bpmn:${k}`, n, { name: bxText(n.label), ...(k === 'SubProcess' ? { flowElements: [], artifacts: [] } : {}) });
         if (k in BX_DEFS) {
-          const def = pr.definition || 'none';
-          if (!BX_DEFS[k].includes(def)) say(n.id, `the definition ${def}, which a ${k} may not take`);
+          const def = pr.definition ?? 'none';
+          if (!BX_DEFS[k].includes(def)) say(n.id, `the definition ${bxTxt(def)}, which a ${k} may not take`);
           else if (def !== 'none') el.eventDefinitions = [M(BX_DEF_OUT[def], {})];
           if (k === 'BoundaryEvent' && pr.cancelActivity === false) el.cancelActivity = false;
         }
@@ -592,10 +655,10 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
     const el = id => els.get(byId.get(id) || (laneOf.get(id) || [])[0]);
     const ring = new Set(); // lanes whose parents lead round to them, or are no lane of their pool: written at the top of their pool
     for (const [m, p] of members) {
-      if (m.parent != null && !(laneOf.has(m.parent) && laneOf.get(m.parent)[1] === p)) { ring.add(m); say(m.id, `parent ${m.parent}, which is no lane of its pool (written at the top of its pool)`); continue; }
+      if (m.parent != null && !(laneOf.has(m.parent) && laneOf.get(m.parent)[1] === p)) { ring.add(m); say(m.id, `parent ${bxTxt(m.parent)}, which is no lane of its pool (written at the top of its pool)`); continue; }
       let up = m.parent;
       for (let k = 0; k <= members.length && up !== m.id && laneOf.has(up) && laneOf.get(up)[1] === p; k++) up = laneOf.get(up)[0].parent;
-      if (up === m.id) { ring.add(m); say(m.id, `parent ${m.parent}, which leads round to this lane (written at the top of its pool)`); }
+      if (up === m.id) { ring.add(m); say(m.id, `parent ${bxTxt(m.parent)}, which leads round to this lane (written at the top of its pool)`); }
     }
     const upOf = m => (ring.has(m) ? null : m.parent);
     // place each node; a flow node in a lane is named by it and every lane around it
@@ -607,16 +670,20 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       const groups = bxProp(n.type, 'categoryValueRef') ? bxList(refs).map(g => el(g) && el(g).categoryValueRef).filter(Boolean) : [];
       if (groups.length && e.$descriptor.properties.some(p => p.name === 'categoryValueRef')) e.categoryValueRef = groups;
       else if (groups.length) e.$attrs['umlimator:groups'] = groups.map(g => g.id).join(' ');
-      if (n.type === 'bpmn.Participant') { collab.participants.push(e); if (n.props && n.props.processRef || bxList(n.members).length) proc(n); continue; }
-      if (BX_LOOSE.has(n.type) && laneOf.has(n.parent)) say(n.id, `parent ${n.parent}, a lane, which BPMN gives no ${n.type.slice(5)} (written in its pool)`);
+      if (n.type === 'bpmn.Participant') { collab.participants.push(e); const r = n.props && n.props.processRef; if ((r != null && r !== '') || bxList(n.members).length) proc(n); continue; }
+      if (BX_LOOSE.has(n.type) && laneOf.has(n.parent)) say(n.id, `parent ${bxTxt(n.parent)}, a lane, which BPMN gives no ${n.type.slice(5)} (written in its pool)`);
       const c = holder(n), art = n.type === 'bpmn.TextAnnotation' || n.type === 'bpmn.Group';
       if (art) (c || collab || proc(null)).artifacts.push(e);
       else {
         (c || proc(null)).flowElements.push(e);
         if (n.type === 'bpmn.DataObject') { e.dataObjectRef = M('bpmn:DataObject', { id: free(`${e.id}-object`) }); (c || proc(null)).flowElements.push(e.dataObjectRef); }
       }
-      if (n.type === 'bpmn.BoundaryEvent' && n.props && el(n.props.attachedTo)) e.attachedToRef = el(n.props.attachedTo);
-      for (let l = laneOf.get(n.parent), k = 0; l && k <= members.length; l = laneOf.get(upOf(l[0])), k++) els.get(l[0]).flowNodeRef.push(e);
+      if (n.type === 'bpmn.BoundaryEvent') {
+        const at = n.props && n.props.attachedTo, host = at != null ? byId.get(at) : null, target = host && els.get(host);
+        if (target && BX_ACTIVITY.has(host.type)) e.attachedToRef = target;
+        else say(n.id, at != null ? `props.attachedTo ${bxTxt(at)}, which is no activity written` : 'no props.attachedTo (a reader drops an unattached boundary event)');
+      }
+      if (!BX_LOOSE.has(n.type)) for (let l = laneOf.get(n.parent), k = 0; l && k <= members.length; l = laneOf.get(upOf(l[0])), k++) els.get(l[0]).flowNodeRef.push(e);
     }
     for (const p of pools) { // lane sets, nested by parent, in members order
       const ms = members.filter(x => x[1] === p).map(x => x[0]); if (!ms.length) continue;
@@ -635,9 +702,9 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
         if (!collab) { say(e.id, 'a message flow in a model with no participant'); continue; }
         collab.messageFlows.push(x = mk('bpmn:MessageFlow', e, { name: bxText(e.label), sourceRef: A, targetRef: B }));
       } else if (e.type === 'bpmn.Association') {
-        const dir = pr.direction ?? 'none';
-        if (!Object.hasOwn(BX_DIR_OUT, dir)) say(e.id, `props.direction ${dir}`);
-        x = mk('bpmn:Association', e, { sourceRef: A, targetRef: B, associationDirection: Object.hasOwn(BX_DIR_OUT, dir) ? BX_DIR_OUT[dir] : undefined });
+        const dir = pr.direction ?? 'none', okDir = typeof dir === 'string' && Object.hasOwn(BX_DIR_OUT, dir);
+        if (!okDir) say(e.id, `props.direction ${bxTxt(dir)}`);
+        x = mk('bpmn:Association', e, { sourceRef: A, targetRef: B, associationDirection: okDir ? BX_DIR_OUT[dir] : undefined });
         const at = [a, b].find(n => n.type === 'bpmn.TextAnnotation') || a;
         (holder(at) || collab || proc(null)).artifacts.push(x);
       } else if (e.type === 'bpmn.DataAssociation') {
@@ -669,17 +736,18 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       for (const id of bxList(v.nodeIds)) { const f = showing.get(id) || []; if (f.length < 2 && !f.includes(v)) showing.set(id, [...f, v]); }
     }
     for (const v of views) {
-      if (v.subject != null && !sub(v)) say(v.id, `the view's subject ${v.subject}, which is no sub-process written`);
+      if (v.subject != null && !sub(v)) say(v.id, `the view's subject ${bxTxt(v.subject)}, which is no sub-process written`);
       const w = sub(v) && (showing.get(v.subject) || []).find(x => x !== v), parent = w ? w.id : null;
-      if ((v.parent ?? null) !== parent) say(v.id, `the view's parent ${v.parent ?? null} (a reader takes ${parent} from its subject)`);
-      for (const id of bxList(v.nodeIds)) if (!els.get(byId.get(id))) say(v.id, `the view's node ${id}, which is no element written`);
+      if ((v.parent ?? null) !== parent) say(v.id, `the view's parent ${v.parent == null ? null : bxTxt(v.parent)} (a reader takes ${parent == null ? null : bxTxt(parent)} from its subject)`);
+      for (const id of bxList(v.nodeIds)) if (!els.get(byId.get(id))) say(v.id, `the view's node ${bxTxt(id)}, which is no element written`);
     }
     for (const n of nodes) {
-      if ((n.opensView ?? null) !== (opens.get(n.id) ?? null)) say(n.id, `opensView ${n.opensView ?? 'none'} (a reader takes ${opens.get(n.id) ?? null}, the first view with it as subject)`);
-      if (els.get(n) && views.length && !showing.has(n.id)) say(n.id, `in no view (a reader puts it in the first, ${views[0].id})`);
+      if ((n.opensView ?? null) !== (opens.get(n.id) ?? null)) say(n.id, `opensView ${n.opensView == null ? 'none' : bxTxt(n.opensView)} (a reader takes ${opens.get(n.id) == null ? null : bxTxt(opens.get(n.id))}, the first view with it as subject)`);
+      if (els.get(n) && views.length && !showing.has(n.id)) say(n.id, `in no view (a reader puts it in the first, ${bxTxt(views[0].id)})`);
     }
     // diagram interchange: a diagram per view, viewId's from geo, the others on a plain grid
-    const G = new Map(((geo && geo.nodes) || []).map(g => [g.id, g])), GE = new Map(((geo && geo.edges) || []).map(g => [g.id, g]));
+    const G = new Map(bxList(geo && geo.nodes).filter(g => g && typeof g === 'object').map(g => [g.id, g]));
+    const GE = new Map(bxList(geo && geo.edges).filter(g => g && typeof g === 'object').map(g => [g.id, g]));
     const diagrams = views.map(v => {
       for (const k of Object.keys(v)) if (!['id', 'diagram', 'title', 'parent', 'subject', 'nodeIds'].includes(k)) say(v.id, `the view's ${k}`);
       const box = new Map(), ids = new Set(bxList(v.nodeIds)), planeElement = [], mine = v.id === viewId;
@@ -697,11 +765,11 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       }
       for (const [e, x] of lines) {
         const a = box.get(e.from), b = box.get(e.to), g = mine && GE.get(e.id); if (!a || !b) continue;
-        const pts = g && Array.isArray(g.pts) && g.pts.length > 1 ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
+        const pts = g && Array.isArray(g.pts) && g.pts.length > 1 && g.pts.every(p => Array.isArray(p) && p.length >= 2) ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
         planeElement.push(M('bpmndi:BPMNEdge', { id: free(`${x.id}_di`), bpmnElement: x, waypoint: pts.map(([px, py]) => M('dc:Point', { x: px, y: py })) }));
       }
       const subject = v.subject && byId.get(v.subject), d = M('bpmndi:BPMNDiagram', { id: xid.get(v), name: bxText(v.title) });
-      if (d.id !== v.id) d.$attrs['umlimator:id'] = String(v.id);
+      setId(d, v);
       d.plane = M('bpmndi:BPMNPlane', { id: free(`${d.id}-plane`), bpmnElement: (subject && els.get(subject)) || collab || proc(null), planeElement });
       return d;
     });
@@ -724,7 +792,7 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
     }
     // a character XML cannot hold: a space, said for each element whose own text or props hold one (one level: what is written)
     const bad = v => typeof v === 'string' && v.search(BX_BAD) >= 0, holds = x => x && typeof x === 'object' && Object.values(x).some(bad);
-    for (const x of [model, ...things]) if (holds(x) || holds(x.props)) if (report.length < BX_MAX) report.push({ line: x === model ? '' : x.id, status: 'weakened', message: 'a character XML cannot hold: written as a space' }); else more++;
+    for (const x of [model, ...things]) if (holds(x) || (x && holds(x.props))) if (report.length < BX_MAX) report.push({ line: x === model ? '' : bxTxt(x.id), status: 'weakened', message: 'a character XML cannot hold: written as a space' }); else more++;
     // unindented when indented XML would be over the reader's limit; XML still over it cannot be read again, and says so
     // in the report, as the Mermaid writers do (audit 27)
     let xml = (await moddle.toXML(defs, { format: most <= BX_DEEP })).xml;

@@ -4,7 +4,7 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { RULES, classOwner, classOwners, classProblems, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, multProblem, paramTextProblems, printMember, rowMember } from './class.js';
+import { RULES, classOwner, classOwners, classProblems, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
 import { OWN_BOXES, OWNER_RULES, holdsLine, modelLines, ownerProblems, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 
 /* ---------- the object diagram, uml.object (work package 2.3, notes/stage-2.md §9) ----------
@@ -67,7 +67,7 @@ const obWord = kindWord; // one rule for every type (registry.js, audit 30)
 function obNodeName(n, pic) {
   if (n.type === 'uml.Comment') return 'Comment: ' + elName(n);
   const st = obStereo(n), why = st.length ? ` (${st.join(', ')})` : '';
-  if (OWN_BOXES.includes(n.type)) { const b = pic.boxes.find(x => x.id === n.id); return b ? b.aria : `${obWord(n.type)} ${pic.name(n.id)} (${[...st, 'closed'].join(', ')})`; }
+  if (OWN_BOXES.includes(n.type)) { const b = umlPicBox(pic, n.id); return b ? b.aria : `${obWord(n.type)} ${pic.name(n.id)} (${[...st, 'closed'].join(', ')})`; }
   if (!isInstance(n)) { const w = [...st, ...(OB_PROPS(n).isAbstract ? ['abstract'] : [])];
     return [`${obWord(n.type)} ${pic.name(n.id)}${w.length ? ` (${w.join(', ')})` : ''}`, ...classifierBoxes(n).map(c => { const k = c.members.length; return `${k} ${c.name.replace(/s$/, '')}${k === 1 ? '' : 's'}`; })].join(', '); }
   const k = slotsOf(n).length;
@@ -101,8 +101,10 @@ function objectGeo({ model, view, pos, memo }) {
     return { id: e.id, _id: e.id, type: e.type, from, to, label: said || undefined, end: look, aria: `${e.type === 'uml.CommentLink' ? 'Comment link' : e.type === 'uml.Link' ? 'Link' : 'Line'} from ${head(from)}${end('from')} to ${head(to)}${end('to')}${said ? ': ' + said : ''}`,
       ...(OB_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }; });
   // as the class view (class.js typeGeo): laid out right with boxes, the columns spread by the widest label
+  // endSides: a link that still crosses another has an end tried on each other side of its instance (layered.js, audit 81: laid
+  // out right, a ring's back link and the second of two links between one pair crossed, instances one row high)
   const down = view.direction === 'down', wide = !down && pic.boxes.length ? Math.max(0, ...edges.filter(e => e.label).map(labelW)) : 0;
-  const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: down ? 'down' : 'right', gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56 }, memo);
+  const g = layoutTyped({ nodes, edges, ...(pic.boxes.length ? { containers: pic.boxes } : {}), direction: down ? 'down' : 'right', gap: 96 + (wide ? Math.ceil(wide) + 40 : 0), rgap: 56, endSides: true }, memo);
   g.legend = obLegend(g.edges); g.order = [...readingOrder(pic), ...edges.map(e => e.id)]; // Tab: the elements, then the lines
   return placeTabs(g);
 }
@@ -179,8 +181,13 @@ function objectDescribe(model, viewId) {
   const nm = id => { const x = at.get(id).x; return x.type === 'uml.Comment' ? elName(x) : isInstance(x) ? headOf(x, pic.name(id)) : pic.name(id); };
   const k = (n, w) => `${n} ${n === 1 ? w : w + 's'}`;
   const out = [`${labelOr(v.title, v.id)}: an object diagram of ${k(pic.ids.length, 'element')} and ${k(lines.length, 'line')}.`];
+  const byNode = new Map(), pushNode = (id, l) => { let a = byNode.get(id); if (!a) byNode.set(id, a = []); a.push(l); };
+  for (const l of lines) {
+    pushNode(l.from, l);
+    if (l.to !== l.from && (l.e.type === 'uml.Link' || l.e.type === 'uml.Association')) pushNode(l.to, l);
+  }
   readingOrder(pic).forEach(id => { const x = at.get(id).x, said = [], slots = isInstance(x) ? slotsOf(x).map(printSlot) : [];
-    lines.forEach(({ e, from: f, to: t }) => {
+    (byNode.get(id) || []).forEach(({ e, from: f, to: t }) => {
       if (e.type === 'uml.CommentLink') { const l = linkText(e); if (f === id) said.push(`about ${nm(t)}${l ? ` ("${l}")` : ''}`); return; } // its drawn text too, as the class view says it (audit 22)
       if (f !== id && (t !== id || e.type !== 'uml.Link' && e.type !== 'uml.Association')) return; const far = f === id ? 'to' : 'from', r = roleOf(e, far), l = linkText(e);
       // a link is "linked to"; a kind the view lists that it does not draw as its own (the outline's Show), by the class view's
@@ -197,8 +204,11 @@ function obRename(model, view, id, text) {
   const node = OB_ARR(model.nodes).find(y => OB_OBJ(y) && y.id === id), x = node || lineIn(model, view, id), c = x && OB_PROPS(x).classifier;
   let t = String(text ?? '').trim();
   if (node && isInstance(node)) { if (OB_HAS(c) && (t === ': ' + c || t.endsWith(' : ' + c))) t = t.slice(0, -String(c).length - 2).trim(); }
-  else if (x && x.type === 'uml.Link') { const pre = linkText({ ...x, label: undefined }), st = obStereo(x).map(s => `«${s}»`).join(' ');
-    if (pre && t === pre) t = ''; else if (st && t.startsWith(st + ' ')) t = t.slice(st.length).trim(); }
+  else if (x && x.type === 'uml.Link') {
+    const st = obStereo(x).map(s => `«${s}»`).join(' '), as = OB_PROPS(x).association;
+    if (st && (t === st || t.startsWith(st + ' '))) t = t.slice(st.length).trim();
+    if (OB_HAS(as) && t === String(as).trim()) t = '';
+  }
   else return null;
   return t === String(x.label ?? '') ? [] : [{ op: 'set', id, path: 'label', value: t || undefined }];
 }
@@ -217,6 +227,17 @@ function obConnect(model, view, from, to, at, line) {
 /* ---- the type ---- */
 const OB_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const obRole = w => ({ key: `ends.${w}.role`, path: ['ends', w, 'role'], label: `${w === 'from' ? 'From' : 'To'} role`, kind: 'text' });
+const obNodeIdx = umlModelMemo(model => {
+  const byId = new Map();
+  for (const n of OB_ARR(model && model.nodes)) if (OB_OBJ(n) && !Number.isNaN(n.id) && !byId.has(n.id)) byId.set(n.id, n);
+  return byId;
+});
+const obEdgeIdx = umlViewMemo((model, view) => {
+  const byId = new Map();
+  for (const e of OB_ARR(model && model.edges)) if (OB_OBJ(e) && !Number.isNaN(e.id) && !byId.has(e.id)) byId.set(e.id, e);
+  for (const e of OB_ARR(view && view.edges)) if (OB_OBJ(e) && !Number.isNaN(e.id) && !byId.has(e.id)) byId.set(e.id, e);
+  return byId;
+});
 const OBJECT_TYPE = registerDiagramType('uml.object', {
   untyped: 'Instance specification', // an element of no type (or ""): an instance, as named (audit 30)
   untypedAs: x => (isInstance(x) ? 'uml.InstanceSpecification' : null), // and of no UML kind: edited as an instance, its Classifier field (audit 30)
@@ -234,12 +255,12 @@ const OBJECT_TYPE = registerDiagramType('uml.object', {
   rules: { 'member-names': RULES['member-names'], multiplicity: RULES.multiplicity, ...OBJECT_RULES, ...OWNER_RULES }, // of the class rules, member-names (two slots for one feature, §9.3) and a drawn classifier's multiplicity (audit 45)
   describe: objectDescribe,
   // the PDF's Kind: an element of no UML kind is drawn and named an instance specification (audit 28); null: the type's word
-  word: (model, id) => { const x = OB_ARR(model && model.nodes).find(n => OB_OBJ(n) && n.id === id); return x && isInstance(x) ? 'Instance specification' : null; },
+  word: (model, id) => { const x = obNodeIdx(model).get(id); return x && isInstance(x) ? 'Instance specification' : null; },
   // the PDF's Members: what the box draws, an instance's slots, a classifier's compartments (audit 30); null: its members
-  rows: (model, view, id) => { const x = OB_ARR(model && model.nodes).find(n => OB_OBJ(n) && n.id === id); if (!x || x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) return null;
+  rows: (model, view, id) => { const x = obNodeIdx(model).get(id); if (!x || x.type === 'uml.Comment' || OWN_BOXES.includes(x.type)) return null;
     return isInstance(x) ? slotsOf(x).map(printSlot) : classifierBoxes(x).flatMap(c => c.members.map(rowMember)); },
   // a link's text as drawn, for the PDF's Lines table: its «stereotypes» and its name, else its association's (audit 21)
-  text: (model, view, id) => { const e = lineIn(model, view, id); return e && e.type === 'uml.Link' ? linkText(e) || null : null; },
+  text: (model, view, id) => { const e = obEdgeIdx(model, view).get(id); return e && e.type === 'uml.Link' ? linkText(e) || null : null; },
   edits: { rename: obRename, connect: obConnect, owner: classOwner },
 });
 

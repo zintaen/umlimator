@@ -49,6 +49,124 @@ try {
   }
   const wide = await header(1200, 'overview', 'api');
   check('at 1200 px the details header stays one row: the name and the buttons side by side', !!wide && wide.open && wide.titleFits && !wide.out.length && wide.oneRow, wide);
+
+  // audit 82 finding 33: #m-helpbox (?) constrains height to viewport and scrolls on 1280x800, 1366x768, 375x812, and 800x480
+  for (const [vw, vh] of [[1280, 800], [1366, 768], [375, 812], [800, 480]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.src = 'fixtures/integration.html#view=overview';
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 600 && !(f.contentDocument?.getElementById('m-helpbox') && f.contentWindow?.umlimatorMap?.view); i++) await wait(50);
+    await wait(80);
+    const fd = f.contentDocument, box = fd.getElementById('m-helpbox');
+    fd.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true, composed: true, cancelable: true }));
+    await wait(30);
+    const br = box.getBoundingClientRect(), oy = f.contentWindow.getComputedStyle(box).overflowY;
+    const rows = [...box.querySelectorAll('dt, dd')];
+    const reachable = rows.every(el => {
+      if (el.getBoundingClientRect().bottom <= vh + 1) return true;
+      box.scrollTop = Math.max(0, el.offsetTop - box.clientHeight + el.offsetHeight + 12);
+      const r = el.getBoundingClientRect();
+      return r.top >= br.top - 1 && r.bottom <= vh + 1;
+    });
+    check(`audit 82: #m-helpbox at ${vw}x${vh} stays within viewport height, scrolls (${oy}), and every key row is reachable`,
+      !box.hidden && br.bottom <= vh + 1 && (oy === 'auto' || oy === 'scroll') && reachable, { vw, vh, top: Math.round(br.top), bottom: Math.round(br.bottom), oy, reachable });
+    f.remove();
+  }
+
+  // audit 82 finding 32: padded <umlimator-map> embeds and typed editable maps on narrow/phone widths keep .ctl unclipped and .um-editor clear of .ctl
+  const themeHref = new URL('../lib/umlimator-theme.css', location.href).href;
+  const elemHref = new URL('../lib/umlimator-element.js', location.href).href;
+  const allHref = new URL('../lib/umlimator-all.js', location.href).href;
+  const padModel = JSON.stringify({
+    nodes: [{ id: 'a', label: 'API', opensView: 'sub' }, { id: 'b', label: 'DB' }, { id: 'c', label: 'Worker' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [{ id: 'top', nodeIds: ['a', 'b'] }, { id: 'sub', parent: 'top', nodeIds: ['c'] }]
+  });
+  for (const [vw, vh] of [[375, 812], [360, 640], [320, 640]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><script type="module" src="${elemHref}"><\/script>`
+      + `<body style="margin:0"><main style="padding:24px 16px"><umlimator-map id="u" view="sub" height="360" style="border:1px solid #999"><script type="application/json">${padModel}<\/script></umlimator-map></main></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    const u = f.contentDocument.getElementById('u');
+    for (let i = 0; i < 400 && !u.shadowRoot?.querySelector('.umlimator')?.shadowRoot?.querySelector('.ctl'); i++) await wait(25);
+    await wait(50);
+    const sr = u.shadowRoot.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const outBtns = [...sr.querySelectorAll('.ctl button')].filter(b => b.offsetWidth > 0).filter(b => { const r = b.getBoundingClientRect(); return r.left < sR.left - 1 || r.right > sR.right + 1; }).map(b => b.dataset.z);
+    check(`audit 82: padded <umlimator-map> at ${vw}x${vh} keeps every .ctl button (including up) inside stage`, !outBtns.length, { vw, stageW: Math.round(sR.width), outBtns });
+    f.remove();
+  }
+  const typedModel = JSON.stringify({
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'm1', label: '+ total: Money' }] }, { id: 'c2', type: 'uml.Class', label: 'Item' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'c2'] }]
+  });
+  for (const [vw, vh] of [[375, 487], [360, 384], [340, 487], [560, 800]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="m" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${allHref}'; window.__h = render(document.getElementById('m'), ${typedModel}, { editable: true, minimap: true }); window.__h.select({ type: 'node', id: 'c1', view: 'v' });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.um-editor'); i++) await wait(25);
+    await wait(60);
+    const sr = f.contentDocument.querySelector('.umlimator').shadowRoot, st = sr.querySelector('.stage'), sR = st.getBoundingClientRect();
+    const btns = [...sr.querySelectorAll('.ctl button')].filter(b => b.offsetWidth > 0 && b.offsetHeight > 0);
+    const outBtns = btns.filter(b => { const r = b.getBoundingClientRect(); return r.left < sR.left - 1 || r.right > sR.right + 1 || r.top < sR.top - 1 || r.bottom > sR.bottom + 1; }).map(b => b.dataset.z);
+    const edR = sr.querySelector('.um-editor').getBoundingClientRect(), ctlBox = sr.querySelector('.ctl'), ctlR = ctlBox.getBoundingClientRect();
+    const miniR = sr.querySelector('.minimap')?.getBoundingClientRect();
+    const overlap = (a, b) => a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const hitBad = btns.filter(b => { const r = b.getBoundingClientRect(), h = sr.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !h || !ctlBox.contains(h); }).map(b => b.dataset.z);
+    check(`audit 82: typed editable map at ${vw}x${vh} keeps .ctl inside stage and .um-editor clear of .ctl and minimap`,
+      !outBtns.length && !overlap(edR, ctlR) && !overlap(edR, miniR) && !hitBad.length, { vw, vh, outBtns, edCtl: overlap(edR, ctlR), edMini: overlap(edR, miniR), hitBad });
+    f.remove();
+  }
+
+  const navModel = JSON.stringify({
+    title: 'Nav Test', root: 'v0',
+    nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [
+      { id: 'v0', title: 'Top Overview', parent: null, nodeIds: ['a', 'b'] },
+      { id: 'v1', title: 'Billing Subsystem Very Long Title', parent: 'v0', nodeIds: ['a', 'b'] },
+      { id: 'v2', title: 'Invoice Validation Step', parent: 'v1', nodeIds: ['a'] },
+      { id: 'v3', title: 'Payment Step', parent: 'v1', nodeIds: ['b'] },
+    ],
+  });
+  const coreHref = new URL('../lib/umlimator.js', location.href).href;
+  for (const [vw, vh] of [[375, 812], [360, 640], [588, 812]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="m" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${coreHref}'; window.__h = render(document.getElementById('m'), ${navModel}, { nav: true, view: 'v2', ease: false });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.um-navbtn'); i++) await wait(25);
+    await wait(60);
+    const sr = f.contentDocument.querySelector('.umlimator').shadowRoot;
+    const frame = sr.querySelector('.um-frame'), btn = sr.querySelector('.um-navbtn'), ol = sr.querySelector('.outline');
+    const startClosed = !frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'false';
+    btn.click();
+    await wait(300);
+    const opened = frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'true';
+    const olR = ol.getBoundingClientRect(), btnR = btn.getBoundingClientRect();
+    const cols = [...sr.querySelectorAll('.mcol')], lastCol = cols[cols.length - 1], lcR = lastCol?.getBoundingClientRect();
+    const minColW = cols.length ? Math.min(...cols.map(c => Math.round(c.getBoundingClientRect().width))) : 0;
+    const activeFit = !!lcR && lcR.left >= olR.left - 1 && lcR.right <= olR.right + 1;
+    const topBtn = sr.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+    const targetItem = sr.querySelector('.outline .mit[data-v="v3"]');
+    const tiR = targetItem?.getBoundingClientRect();
+    const topItem = tiR ? sr.elementFromPoint(tiR.left + 16, tiR.top + tiR.height / 2) : null;
+    const btnOk = !!(topBtn && btn.contains(topBtn)), itemOk = !!(topItem && ol.contains(topItem));
+    targetItem?.click();
+    await wait(120);
+    const closedAfter = f.contentWindow.__h.view === 'v3' && !frame.classList.contains('tree-open');
+    check(`audit 85 #33: render(nav) at ${vw}x${vh} starts closed, opens unclipped drawer, keeps toggle clickable, closes on pick`,
+      startClosed && opened && olR.width >= 224 && minColW >= 224 && activeFit
+      && btnOk && itemOk && closedAfter,
+      { vw, vh, startClosed, opened, olW: Math.round(olR.width), minColW, activeFit, btnOk, itemOk, view: f.contentWindow.__h.view, closedAfter });
+    f.remove();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

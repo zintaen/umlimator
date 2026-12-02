@@ -16,6 +16,7 @@ import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
+import { tablesOf } from '../src/page/print.js';
 import { layoutTimeAxis } from '../src/layout/timeaxis.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
 import { sqInput } from '../src/uml/sequence.js';
@@ -443,4 +444,57 @@ test('an arranged overview draws its loop-back flow round the main flow: no more
     const at = arrange => ({ ...m, views: m.views.map(v => v.id === id ? { ...v, direction: dir, ...(arrange ? { arrange } : {}) } : v) });
     const ranked = check(at(), id).map(p => p.message), arranged = check(at('flow'), id).map(p => p.message);
     assert.ok(arranged.length <= ranked.length, `${f} ${id} ${dir}: arranged ${JSON.stringify(arranged)}, ranked ${JSON.stringify(ranked)}`); }
+});
+
+test('overview describe() scales linearly for 4x chain and fan-out graphs (timed)', () => {
+  const mkChain = n => { const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, type: 'uml.InteractionUse', label: 'S' + i }); nodeIds.push('n' + i);
+      if (i) edges.push({ id: 'e' + i, type: 'uml.ControlFlow', from: 'n' + (i - 1), to: 'n' + i }); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds }] }; };
+  const mkStar = n => { const nodes = [{ id: 'root', type: 'uml.InitialNode' }], edges = [], nodeIds = ['root'];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, type: 'uml.InteractionUse', label: 'S' + i }); nodeIds.push('n' + i);
+      edges.push({ id: 'e' + i, type: 'uml.ControlFlow', from: 'root', to: 'n' + i }); }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds }] }; };
+  const best = (m, k) => { let b = Infinity, s = ''; for (let i = 0; i < k; i++) { const t = performance.now(); s = describe(m, 'v'); b = Math.min(b, performance.now() - t); } return [b, s]; };
+  describe(mkChain(100), 'v'); describe(mkStar(100), 'v');
+  for (const [name, mk] of [['chain', mkChain], ['star', mkStar]]) {
+    const [tq] = best(mk(2500), 2), [tf, s] = best(mk(10000), 2);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(s.includes('flows.'), name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('overview flow rename rejects trailing text after guard without mentioning / effect', () => {
+  const e = EX.edges.find(x => x.type === 'uml.ControlFlow');
+  const r = ovRename(EX, VIEW(EX), e.id, 'go [g] extra');
+  assert.match(r.error, /nothing may follow the guard$/);
+  assert.doesNotMatch(r.error, /where only \/ effect may follow/);
+});
+
+test('tablesOf() scales near-linearly on uml.interaction-overview (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'init', type: 'uml.InitialNode' }, { id: 'plain', label: 'Plain' }], edges = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `u${i}`, type: 'uml.InteractionUse', label: `Ref ${i}` });
+      edges.push({ id: `e${i}`, type: 'uml.ControlFlow', from: i === 0 ? 'init' : `u${i - 1}`, to: `u${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.interaction-overview', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(2500), f = prep(10000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 10002);
+  assert.match(out[0].rows[1], /<td>Element<\/td>/);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });

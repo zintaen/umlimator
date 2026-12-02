@@ -496,10 +496,22 @@ test('a decision with many labelled exits lays out in near-quadratic time, every
   const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
     for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
   // cubic (before audit 70, c0fa63e2's parent) was about 22x a quarter, 23x on Linux (CI's runner, node 24.22); quadratic is
-  // 16x, and on Linux it is about 16x on 0.46.0's main and 17x since audit 78's side swap, so the bound sits between the two
+  // 16x. Audit 78's side swap took it to 17x on Linux (the bound was 20x since): its 1,600 routings of the 200 exits kept a swap
+  // the view was then laid out once more without. Since audit 81 the swap routes at most 96 lines a layout and none in a view of
+  // over 120 lines, and the 200 exits are 6x a quarter here (macOS), back under the 16x bound
   const [ms, q, g] = fcGrowth(fan, 200);
-  assert.ok(ms < 300 || ms / Math.max(q, 1) < 20, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
+  assert.ok(ms < 300 || ms / Math.max(q, 1) < 16, `${Math.round(ms)} ms, a quarter ${Math.round(q)} ms`);
   assert.ok(g.edges.filter(e => e.label).every(e => e.lbl && e.pts.length >= 2), 'every exit drawn and labelled');
+});
+
+// audit 81: the side swap (dg.sideSwap, audit 78) is bounded by work, not time: at most 96 routings a layout (it was eight a line,
+// 408 for 50 exits, 1,600 for 200), and none in a view of over 120 lines. g.ms.sides counts its routings in the layout drawn
+test('the side swap routes at most 96 lines a layout, and none in a view of over 120 lines (audit 81)', () => {
+  const fan = n => { const nodes = [{ id: 's', type: 'flow.Terminator', label: 'Start' }, { id: 'd', type: 'flow.Decision', label: 'Which?' }], edges = [{ id: 'f0', type: 'flow.Flow', from: 's', to: 'd' }];
+    for (let i = 0; i < n; i++) { nodes.push({ id: 'c' + i, type: 'flow.Connector', label: 'C' + i }); edges.push({ id: 'x' + i, type: 'flow.Flow', from: 'd', to: 'c' + i, label: 'k' + i }); } return fcView(nodes, edges); };
+  const a = layout(fan(50), 'v').ms.sides, b = layout(fan(130), 'v').ms.sides;
+  assert.ok(Number.isInteger(a) && a > 0 && a <= 96, `50 exits: ${a} routings`);
+  assert.equal(b, 0, '130 exits');
 });
 
 test('audit 77: a step and a decision (or connector) joined both ways, a retry loop, draw side by side with no crossing, right and down', async () => {
@@ -536,4 +548,95 @@ test('audit 78: a Mermaid TD loop back into a decision draws with no crossing, d
     'flowchart TD\n A([Request]) --> B{Approved?}\n B -->|No| C[Revise request]\n C --> D[Resubmit]\n D --> B\n B -->|Yes| E([Done])']) {
     const { model } = readMermaidFlowchart(t), v = model.views[0];
     for (const d of ['down', 'right']) { v.direction = d; assert.deepEqual(check(model, v.id).map(p => p.message), [], `${d}: ${t.replace(/\n/g, ' | ')}`); } }
+});
+
+test('audit 83: flowchart storyFlow and fcZoneOf scale near-linearly with non-empty view.nodes (timed)', () => {
+  const makeFc = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      if (withViewNode && i === 0) continue;
+      nodes.push(N(id, i === 0 || i === n - 1 ? 'Terminator' : 'Process', `N${i}`));
+    }
+    for (let i = 0; i < n - 1; i++) edges.push(F(`f${i}`, `p${i}`, `p${i + 1}`, `d${i}`));
+    const v = { id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [N('p0', 'Terminator', 'N0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const makeTerms = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `t${i}`;
+      nodeIds.push(id);
+      if (!(withViewNode && i === 0)) nodes.push(N(id, 'Terminator', `T${i}`));
+      if (i > 0) edges.push(F(`f${i}`, `t${i - 1}`, id, `d${i}`));
+    }
+    const v = { id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [N('t0', 'Terminator', 'T0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  for (const [name, mk, q] of [['chain', makeFc, 1000], ['terminators', makeTerms, 500]]) {
+    mapContext(mk(50, false)).storyFlow('v');
+    mapContext(mk(50, true)).storyFlow('v');
+    const [tq] = best(() => mapContext(mk(q, true)).storyFlow('v'), 3);
+    const [tf, s1] = best(() => mapContext(mk(4 * q, true)).storyFlow('v'), 2);
+    const [t0, s0] = best(() => mapContext(mk(4 * q, false)).storyFlow('v'), 2);
+    assert.deepEqual(s1.main.lineIds, s0.main.lineIds, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name} (1 view.nodes): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+    assert.ok(tf <= 3 * t0 + 10, `${name} (1 vs 0 view.nodes at ${4 * q}): ${tf.toFixed(1)}ms vs ${t0.toFixed(1)}ms`);
+  }
+});
+
+test('audit 85 [16]: validate() arrangeProblems scales near-linearly (<= 8x for 4x size) on arranged flowcharts (timed)', () => {
+  const makeFc = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      nodes.push(N(id, i === 0 || i === n - 1 ? 'Terminator' : 'Process', `Step ${i}`));
+      if (i > 0) edges.push(F(`f${i}`, `p${i - 1}`, id));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds }] };
+  };
+  const best = (m, k) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = validate(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeFc(200)), []);
+  const m1 = makeFc(1800), m2 = makeFc(7200);
+  assert.ok(JSON.stringify(m2).length < 1048576);
+  const [tq, qOut] = best(m1, 3), [tf, fOut] = best(m2, 3);
+  assert.deepEqual(qOut, []);
+  assert.deepEqual(fOut, []);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(ratio <= 8, `flowchart arrange:'flow' validate(): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  // Semantic check: arrangeProblems keeps exact warnings on cyclic main-flow and sequence-mode arranged views
+  const cyc = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', flow: 'main' },
+      { id: 'e2', from: 'b', to: 'c', flow: 'main' },
+      { id: 'e3', from: 'c', to: 'a', flow: 'main' },
+    ],
+    views: [{ id: 'v', arrange: 'flow', render: 'sequence', nodeIds: ['a', 'b', 'c'] }],
+  };
+  assert.deepEqual(
+    validate(cyc).map(p => [p.path, p.message]),
+    [['edges[2]', 'a main-flow line from "C" to "A" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line']]
+  );
+  const seqCyc = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', flow: 'main' },
+      { id: 'e2', from: 'c', to: 'b', flow: 'main' },
+    ],
+    views: [{ id: 'v', arrange: 'flow', render: 'sequence', nodeIds: ['a', 'b', 'c'] }],
+  };
+  assert.deepEqual(
+    validate(seqCyc).map(p => [p.path, p.message]),
+    [
+      ['edges[1]', 'a main-flow line from "C" to "B" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line'],
+    ]
+  );
 });

@@ -514,3 +514,267 @@ test('audit 68: thousands of created and destroyed lifelines are read and valida
   const probs = grows(model, 20000, m => validate(m).filter(p => /create-once|delete-once/.test(p.rule)));
   assert.equal(probs.length, 20000);
 });
+
+test('audit 82 [25]: writeMermaidSequence warns on empty, whitespace, padded, or non-string view.id and lifeline id without writing broken syntax', () => {
+  for (const id of ['', '   ', ' pad ', 42, undefined]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }], edges: [], views: [{ ...(id !== undefined ? { id } : {}), diagram: 'uml.sequence', nodeIds: ['A'], edges: [] }] });
+    assert.doesNotMatch(out, /^%% id:/m, `bad view.id ${JSON.stringify(id)} must not emit %% id:`);
+    assert.match(out, /%% not written: .*the view's id/, `bad view.id ${JSON.stringify(id)} must warn`);
+  }
+  for (const bad of ['', '   ', ' pad ', 99]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: bad, type: 'uml.Lifeline', label: 'Blank' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }], edges: [], views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: [bad, 'B'], edges: [] }] });
+    assert.doesNotMatch(out, /^\s*participant\s*(as|$)/m, `must not emit blank participant for ${JSON.stringify(bad)}`);
+    assert.match(out, /%% not written: .*\(uml\.Lifeline\)/, `bad lifeline id ${JSON.stringify(bad)} must warn`);
+    assert.match(out, /\bparticipant B\b/);
+  }
+});
+
+test('audit 83 [24]: readMermaidSequence sanitizes -> in view %% id: hint and writeMermaidSequence refuses ids holding ->', () => {
+  for (const [hint, want] of [['v->1', 'v-1'], ['a->>b', 'a-b'], ['->', '-']]) {
+    const r = read(`%% id: ${hint}\nsequenceDiagram\n  Alice->>Bob: hi`);
+    assert.equal(r.model.views[0].id, want);
+    assert.equal(r.model.root, want);
+    assert.deepEqual(r.report, [{ line: 2, status: 'approximated', message: `%% id: ${hint}: an id holds no "->", so the view is ${want}` }]);
+  }
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'Alice', type: 'uml.Lifeline', label: 'Alice' },
+      { id: 'Bob->2', type: 'uml.Lifeline', label: 'Bob2' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v->1',
+      diagram: 'uml.sequence',
+      nodeIds: ['Alice', 'Bob->2'],
+      edges: [{ id: 'm->1', type: 'uml.Message', from: 'Alice', to: 'Alice', label: 'ping', props: { sort: 'call' } }],
+    }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /^%% id: v->1/m);
+  assert.doesNotMatch(out, /^\s*(?:participant|actor)\s+Bob->2/m);
+  assert.doesNotMatch(out, /^\s*%% id: Bob->2/m);
+  assert.doesNotMatch(out, /%% id: m->1/);
+  assert.match(out, /%% not written: v->1: the view's id/);
+  assert.match(out, /%% not written: Bob->2 \(uml\.Lifeline\)/);
+  assert.match(out, /%% not written: m->1 \(uml\.Message\)/);
+  assert.deepEqual(read(out).report, []);
+});
+
+test('audit 84 [25]: writeMermaidSequence and readMermaidSequence preserve uml.InteractionUse ids containing " refersTo=" without fabricating refersTo', () => {
+  const mk = (id, refersTo) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id, type: 'uml.InteractionUse', from: 'A', to: 'B', label: 'Login', props: { covers: ['A', 'B'], ...(refersTo !== undefined ? { refersTo } : {}) } }],
+    }],
+  });
+
+  for (const [id, refersTo] of [
+    ['u1 refersTo=R1', undefined],
+    ['u2 refersTo=R1', 'R2'],
+    ['u3 refersTo=', undefined],
+    ['u4', 'R4'],
+    ['u5', 'a refersTo=b'],
+  ]) {
+    const m = mk(id, refersTo);
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], id);
+    const out = write(m);
+    assert.doesNotMatch(out, /%% not written:/, `${id}\n${out}`);
+    const back = read(out);
+    assert.deepEqual(back.report, [], `${id}\n${out}`);
+    const use = back.model.views[0].edges[0];
+    assert.equal(use.id, id);
+    assert.equal(use.props.refersTo, refersTo);
+    assert.deepEqual(use.props.covers, ['A', 'B']);
+    assert.equal(use.label, 'Login');
+  }
+
+  for (const badRef of [' R5 ', 42]) {
+    const out = write(mk('u-bad', badRef));
+    assert.match(out, /%% not written: u-bad: refersTo /, String(badRef));
+    const back = read(out);
+    assert.equal(back.model.views[0].edges[0].id, 'u-bad');
+    assert.equal(back.model.views[0].edges[0].props.refersTo, undefined);
+  }
+});
+
+test('audit 84 [32]: writeMermaidSequence deduplicates repeated view.nodeIds, view.edges, and view.fragments', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A', props: { stereotypes: ['actor', 'extra'] } },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'call' } }],
+    }],
+  };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const txt = write(m);
+  assert.equal(txt.split('\n').filter(l => l.trim() === 'actor A').length, 1, txt);
+  assert.equal(txt.split('\n').filter(l => l.includes('%% not written: A: stereotype extra')).length, 1, txt);
+  assert.doesNotMatch(txt, /%% id: A\n/, txt);
+  assert.deepEqual(read(txt).report, []);
+
+  // unsafe-name unlabeled lifeline repeated must not collide with itself
+  const unsafe = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'Two words', type: 'uml.Lifeline', label: 'Two words' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['Two words', 'Two words', 'B'], edges: [] }],
+  };
+  const unsafeOut = write(unsafe);
+  assert.equal(unsafeOut.split('\n').filter(l => l.includes('participant Two_words')).length, 1, unsafeOut);
+  assert.doesNotMatch(unsafeOut, /Two_words-2/, unsafeOut);
+  assert.equal(read(unsafeOut).model.nodes[0].id, 'Two words');
+
+  // non-adjacent duplicate [A, B, A] with InteractionUse covering [A, B]
+  const nonAdj = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+      { id: 'C', type: 'uml.Class', label: 'C' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B', 'A', 'C', 'C'],
+      edges: [
+        { id: 'u1', type: 'uml.InteractionUse', label: 'Use', props: { covers: ['A', 'B'] } },
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', props: { sort: 'call' } },
+      ],
+    }],
+  };
+  const nonAdjOut = write(nonAdj);
+  assert.match(nonAdjOut, /Note over A,B: ref Use/, nonAdjOut);
+  assert.doesNotMatch(nonAdjOut, /not lifelines next to each other/, nonAdjOut);
+  assert.equal(nonAdjOut.split('\n').filter(l => l.includes('%% not written: C (uml.Class)')).length, 1, nonAdjOut);
+  assert.deepEqual(read(nonAdjOut).report, []);
+
+  // repeated view.edges and view.fragments deduplicate cleanly
+  const e1 = { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', parent: 'f1.1', props: { sort: 'call' } };
+  const f1 = { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'ok' }] };
+  const dupEdgeFrag = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [e1, e1, { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'dup', props: { sort: 'call' } }],
+      fragments: [f1, f1],
+    }],
+  };
+  const dupOut = write(dupEdgeFrag);
+  assert.equal(dupOut.split('\n').filter(l => l.includes('A->>B: go')).length, 1, dupOut);
+  assert.doesNotMatch(dupOut, /A->>B: dup/, dupOut);
+  assert.equal(dupOut.split('\n').filter(l => l.trim() === 'opt ok').length, 1, dupOut);
+  assert.match(dupOut, /%% not written: m1 \(uml\.Message\)/, dupOut);
+  assert.deepEqual(read(dupOut).report, []);
+});
+
+test('audit 85 [22]: writeMermaidSequence handles 4,500+ nested empty fragments iteratively without call-stack overflow', () => {
+  const N = 4500;
+  const frags = [];
+  for (let i = 0; i < N; i++) {
+    frags.push({
+      id: `f${i}`,
+      type: 'uml.CombinedFragment',
+      ...(i > 0 ? { parent: `f${i - 1}.1` } : {}),
+      props: { operator: 'opt' },
+      members: [{ id: `f${i}.1`, type: 'uml.InteractionOperand', label: `g${i}` }],
+    });
+  }
+  const pureEmpty = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: [], fragments: frags }],
+  };
+  assert.deepEqual(validate(pureEmpty).filter(p => p.level === 'error'), []);
+  const pureOut = write(pureEmpty);
+  assert.doesNotMatch(pureOut, /%% not written: the model/, pureOut.slice(0, 300));
+  assert.match(pureOut, /^sequenceDiagram$/m);
+  assert.equal(pureOut.split('\n').filter(l => l.trim().startsWith('opt g')).length, N);
+  assert.equal(pureOut.split('\n').filter(l => l.trim() === 'end').length, N);
+
+  // Also test deeply nested empty fragments inside an alt operand alongside messages
+  const alt = {
+    id: 'outer',
+    type: 'uml.CombinedFragment',
+    props: { operator: 'alt' },
+    members: [
+      { id: 'outer.1', type: 'uml.InteractionOperand', label: 'yes' },
+      { id: 'outer.2', type: 'uml.InteractionOperand', label: 'no' },
+    ],
+  };
+  const nested = frags.map((f, i) => (i === 0 ? { ...f, parent: 'outer.2' } : f));
+  const mixed = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', parent: 'outer.1', props: { sort: 'call' } }],
+      fragments: [alt, ...nested],
+    }],
+  };
+  assert.deepEqual(validate(mixed).filter(p => p.level === 'error'), []);
+  const mixedOut = write(mixed);
+  assert.doesNotMatch(mixedOut, /%% not written: the model/, mixedOut.slice(0, 300));
+  assert.match(mixedOut, /alt yes[\s\S]*A->>B: go[\s\S]*else no[\s\S]*opt g0[\s\S]*opt g4499/);
+  assert.equal(mixedOut.split('\n').filter(l => l.trim() === 'end').length, N + 1);
+
+  // Nested multi-operand empty alt fragments keep exact operand and child order
+  const multiAlt = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'root.1', props: { sort: 'call' } }],
+      fragments: [
+        { id: 'root', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [{ id: 'root.1', type: 'uml.InteractionOperand', label: 'r1' }, { id: 'root.2', type: 'uml.InteractionOperand', label: 'r2' }] },
+        { id: 'k1', type: 'uml.CombinedFragment', parent: 'root.1', props: { operator: 'alt' }, members: [{ id: 'k1.1', type: 'uml.InteractionOperand', label: 'a' }, { id: 'k1.2', type: 'uml.InteractionOperand', label: 'b' }] },
+        { id: 'k2', type: 'uml.CombinedFragment', parent: 'k1.1', props: { operator: 'opt' }, members: [{ id: 'k2.1', type: 'uml.InteractionOperand', label: 'inner' }] },
+      ],
+    }],
+  };
+  const multiOut = write(multiAlt);
+  assert.match(multiOut, /alt r1\n\s+%% id: m1\n\s+A->>B: hi\n\s+%% id: k1\n\s+alt a\n\s+%% id: k2\n\s+opt inner\n\s+end\n\s+else b\n\s+end\n\s+else r2\n\s+end/);
+});
+
+test('audit 85 [25]: readMermaidSequence handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Seq CR\n---\nsequenceDiagram\n  participant A\n  participant B\n  A->>B: ping';
+  const cr = lf.replaceAll('\n', '\r');
+  const mixed = '---\r\ntitle: Seq CR\r---\rsequenceDiagram\r\n  participant A\r  participant B\n  A->>B: ping\r';
+  const base = read(lf);
+  for (const input of [cr, mixed]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

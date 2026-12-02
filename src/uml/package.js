@@ -1,6 +1,6 @@
 import { elName } from '../core/model.js';
 import { registerDiagramType } from '../core/registry.js';
-import { CLASS_DEF, RULES, classOwner, classOwners, classProblems, commentConnect, describeAs, drawnLines, lineLabel, lineRename, typeGeo } from './class.js';
+import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, commentConnect, describeAs, drawnLines, typeGeo } from './class.js';
 import { OWNER_RULES, OWN_BOXES, ownerProblems, ownersOn, viewLines } from './owners.js';
 
 /* ---------- the package diagram, uml.package (work package 2.2, notes/stage-2.md §10.2, §10.3) ----------
@@ -55,7 +55,7 @@ const PACKAGE_TYPE = registerDiagramType('uml.package', {
   validate: (model, view) => [...classProblems(model, view), ...packageProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, PACKAGE_LINES).lines)],
   rules: { ...RULES, ...OWNER_RULES, ...PACKAGE_RULES },
   describe: describeAs(PACKAGE_LOOK),
-  edits: { connect: packageConnect, rename: lineRename(lineLabel), owner: classOwner },
+  edits: { add: classAdd, connect: packageConnect, rename: classRename, field: classNameField, owner: classOwner },
 });
 
 export { PACKAGE_TYPE, PACKAGE_RULES, packageProblems };

@@ -8,6 +8,8 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), api = join(root, 'docs/api');
 const read = p => readFileSync(p, 'utf8');
 const pages = Object.fromEntries(readdirSync(api).filter(f => f.endsWith('.md')).map(f => [f, read(join(api, f))]));
@@ -199,4 +201,116 @@ test('the history() section says what `limit` caps, and its example holds', asyn
   const h = history({ n: 0 }, limit); for (let i = 1; i <= limit + 3; i++) h.push({ n: i });
   let undos = 0; while (h.canUndo) { h.undo(); undos++; }
   assert.equal(undos, said, `history(model, ${limit}) allows ${undos} undos, the page says ${said}`);
+});
+
+test('mountPage options.docs is declared in lib/umlimator.d.ts and documented in docs/api/render.md (audit 83 #34)', () => {
+  const dts = read(join(root, 'lib/umlimator.d.ts'));
+  const md = read(join(root, 'docs/api/render.md'));
+  const dtsLine = dts.split('\n').find(l => l.includes('function mountPage('));
+  assert.ok(dtsLine && /\bdocs\?\s*:\s*string\b/.test(dtsLine), `mountPage in lib/umlimator.d.ts must declare docs?: string: ${dtsLine}`);
+  const secStart = md.indexOf('## mountPage');
+  const sec = secStart >= 0 ? md.slice(secStart) : '';
+  assert.ok(/\bdocs\b/.test(sec) && /mountPage\([^)]*docs\?\s*:\s*string/.test(sec), 'docs/api/render.md mountPage section must document options.docs');
+});
+
+test('lib/umlimator.d.ts does not retain stale (unreleased) markers on shipped fields (audit 83 #37)', () => {
+  const dts = read(join(root, 'lib/umlimator.d.ts'));
+  assert.ok(!/\(unreleased\)/.test(dts), 'shipped 0.46.1 fields associationClass and BpmnElementProps.default should not say (unreleased)');
+});
+
+test('api-docs relative paths resolve from repo root when cwd differs (audit 84 #39)', () => {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const out = execFileSync(process.execPath, ['--test', '--test-reporter=spec', '--test-name-pattern=\\(audit 83 #', fileURLToPath(import.meta.url)], { cwd: tmpdir(), env, encoding: 'utf8' });
+  assert.match(out, /\bpass 2\b/);
+});
+
+test('UmlPresent.collapsed in lib/umlimator.d.ts, lib/umlimator.schema.json, and docs/api/typed-diagrams.md covers every shipped compartment (audit 84 #15)', async () => {
+  const { layout } = await import('../lib/umlimator-all.js');
+  const warn = console.warn; console.warn = () => {};
+  const cases = [
+    [{ schemaVersion: 2, nodes: [
+      { id: 'c', type: 'uml.Class', label: 'C', members: [{ id: 'c.a', type: 'uml.Property', label: 'id' }, { id: 'c.o', type: 'uml.Operation', label: 'save' }] },
+      { id: 'e', type: 'uml.Enumeration', label: 'E', members: [{ id: 'e.l', type: 'uml.EnumerationLiteral', label: 'NEW' }] },
+    ], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c', 'e'] }] }, 'v', [['c', 'attributes'], ['c', 'operations'], ['e', 'literals']]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 'i', type: 'uml.InstanceSpecification', label: 'o', props: { classifier: 'Order' }, members: [{ id: 'i.s', type: 'uml.Slot', label: 'total', props: { value: '10' } }] },
+    ], views: [{ id: 'v', diagram: 'uml.object', nodeIds: ['i'] }] }, 'v', [['i', 'slots']]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 's', type: 'uml.State', label: 'Idle', props: { entry: 'go' } },
+    ], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s'] }] }, 'v', [['s', 'activities']]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 't', type: 'er.Entity', label: 'book', members: [
+        { id: 't.k', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } },
+        { id: 't.c', type: 'er.Column', label: 'title', props: { dataType: 'text' } },
+      ] },
+    ], views: [{ id: 'v', diagram: 'er', nodeIds: ['t'] }] }, 'v', [['t', 'keys'], ['t', 'columns']]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 'r', type: 'sysml.Requirement', label: 'Range', props: { reqId: 'R1', text: 'Need' } },
+    ], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['r'] }] }, 'v', [['r', 'requirement']]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 'vt', type: 'sysml.ValueType', label: 'Energy', props: { unit: 'Wh', quantityKind: 'energy' } },
+      { id: 'blk', type: 'sysml.Block', label: 'Bike', members: [
+        { id: 'b.p', type: 'sysml.PartProperty', label: 'frame' },
+        { id: 'b.r', type: 'sysml.ReferenceProperty', label: 'rider' },
+        { id: 'b.v', type: 'sysml.ValueProperty', label: 'mass' },
+        { id: 'b.c', type: 'sysml.ConstraintProperty', label: 'eq' },
+        { id: 'b.o', type: 'uml.Operation', label: 'ride' },
+        { id: 'b.pt', type: 'sysml.Port', label: 'pwr' },
+        { id: 'b.f', type: 'sysml.FlowProperty', label: 'in dc', props: { direction: 'in' } },
+        { id: 'b.x', type: 'uml.Property', label: 'misc' },
+      ] },
+      { id: 'cb', type: 'sysml.ConstraintBlock', label: 'Eq', members: [{ id: 'cb.a', type: 'sysml.ConstraintParameter', label: 'x' }] },
+    ], views: [{ id: 'v', diagram: 'sysml.block-definition', nodeIds: ['vt', 'blk', 'cb'] }] }, 'v', [
+      ['vt', 'quantity'], ['blk', 'parts'], ['blk', 'references'], ['blk', 'values'], ['blk', 'constraints'],
+      ['blk', 'operations'], ['blk', 'ports'], ['blk', 'flow properties'], ['blk', 'other members'], ['cb', 'parameters'],
+    ]],
+    [{ schemaVersion: 2, nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'st', type: 'uml.Stereotype', label: 'own', parent: 'prof', members: [{ id: 'st.t', type: 'uml.Property', label: 'tag', props: { valueType: 'String' } }] },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'prof' },
+      { id: 'pkg', type: 'uml.Package', label: 'App' },
+      { id: 'ord', type: 'uml.Class', label: 'Order', parent: 'pkg', props: { stereotypes: ['own'], tags: { own: { tag: 'v' } } },
+        members: [{ id: 'ord.m', type: 'uml.Property', label: 'id', props: { stereotypes: ['own'] } }] },
+    ], edges: [
+      { id: 'ext', type: 'uml.Extension', from: 'st', to: 'mc' },
+      { id: 'app', type: 'uml.ProfileApplication', from: 'pkg', to: 'prof' },
+    ], views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['ord'] }] }, 'v', [['ord', '«own»'], ['ord', 'members']]],
+  ];
+  const fixedKeys = [];
+  let hasTagComp = false;
+  try {
+    for (const [base, vid, checks] of cases) {
+      const g0 = layout(base, vid);
+      for (const [id, comp] of checks) {
+        const m1 = structuredClone(base);
+        m1.views[0].present = { [id]: { collapsed: [comp] } };
+        const g1 = layout(m1, vid);
+        assert.ok(g1.byId[id].h < g0.byId[id].h, `${base.views[0].diagram} ${id} collapsed ${comp} lowers height (${g1.byId[id].h} < ${g0.byId[id].h})`);
+        if (comp.startsWith('«') && comp.endsWith('»')) hasTagComp = true;
+        else fixedKeys.push(comp);
+      }
+    }
+  } finally { console.warn = warn; }
+  assert.ok(hasTagComp);
+  const dts = read(join(root, 'lib/umlimator.d.ts'));
+  const dtsMatch = /export (interface UmlPresent \{[^\n]*\}|interface UmlPresent \{\n[\s\S]*?\n\})/.exec(dts);
+  assert.ok(dtsMatch, 'lib/umlimator.d.ts declares UmlPresent');
+  const docMatch = /```ts\n(interface UmlPresent \{[\s\S]*?\})\n```/.exec(pages['typed-diagrams.md']);
+  assert.ok(docMatch, 'docs/api/typed-diagrams.md documents UmlPresent');
+  assert.equal(docMatch[1], dtsMatch[1], 'docs/api/typed-diagrams.md quotes UmlPresent verbatim from lib/umlimator.d.ts');
+  for (const src of [dtsMatch[1], docMatch[1]]) {
+    const lits = new Set([...src.matchAll(/'([^']+)'/g)].map(m => m[1]));
+    const missing = fixedKeys.filter(k => !lits.has(k));
+    assert.deepEqual(missing, [], `UmlPresent.collapsed missing keys: ${missing.join(', ')}`);
+    assert.ok(/`«\$\{string\}»`/.test(src), 'UmlPresent.collapsed includes `«${string}»` for profile stereotype tag compartments');
+  }
+  const schema = JSON.parse(read(join(root, 'lib/umlimator.schema.json')));
+  const col = schema.$defs.view.properties.present.anyOf[0].additionalProperties.anyOf[0].properties.collapsed;
+  assert.ok(col && typeof col.description === 'string', 'schema collapsed property exists');
+  for (const k of fixedKeys) {
+    assert.ok(col.description.includes(`'${k}'`), `schema collapsed description mentions '${k}'`);
+    assert.ok(Array.isArray(col.items?.examples) && col.items.examples.includes(k), `schema collapsed items.examples includes '${k}'`);
+  }
+  assert.match(col.description, /«name»/, 'schema collapsed description mentions stereotype tag compartments');
 });
