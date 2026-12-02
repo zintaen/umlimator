@@ -1390,3 +1390,86 @@ test('audit 87: unreadable(), validate(), rules(), diff(), and Mermaid writers s
     }
   }
 });
+
+test('audit 87 [18]: unreadable() scrubs stealth-Proxy props and rule/view keys and keeps valid siblings across writers and rules()', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { rules: rulesCore } = await import('../lib/umlimator.js');
+  const { writeMermaidClass } = await import('../src/readers/mermaid-class.js');
+  const { writeMermaidSequence } = await import('../src/readers/mermaid-sequence.js');
+  const { writeMermaidState } = await import('../src/readers/mermaid-state.js');
+
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const vals = [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('stealth-s')],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('stealth-boom'); } })],
+  ];
+
+  for (const [vn, vf] of vals) {
+    for (const [key, propPath] of [
+      ['returnType', 'nodes[1].members[0].props.returnType'],
+      ['visibility', 'nodes[1].members[0].props.visibility'],
+      ['multiplicity', 'nodes[1].members[0].props.multiplicity'],
+    ]) {
+      const mClass = {
+        schemaVersion: 2,
+        nodes: [
+          { id: 'OK', type: 'uml.Class', label: 'OK' },
+          { id: 'Bad', type: 'uml.Class', label: 'Bad', members: [{ id: 'Bad.m', type: key === 'returnType' ? 'uml.Operation' : 'uml.Property', label: 'm', props: stealth({}, key, vf) }] },
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad'] }],
+      };
+      assert.deepEqual(unreadable(mClass).paths, [propPath], `${vn} ${key}`);
+      assert.match(writeMermaidClass(mClass), /class OK/, `${vn} ${key} class`);
+      assert.doesNotThrow(() => validateAll(mClass), `${vn} ${key} validateAll`);
+    }
+
+    const mEnd = {
+      schemaVersion: 2,
+      nodes: [{ id: 'OK', type: 'uml.Class', label: 'OK' }, { id: 'B', type: 'uml.Class', label: 'B' }],
+      edges: [{ id: 'e1', type: 'uml.Association', from: 'OK', to: 'B', props: { ends: { from: stealth({}, 'role', vf), to: {} } } }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'B'] }],
+    };
+    assert.deepEqual(unreadable(mEnd).paths, ['edges[0].props.ends.from.role'], `${vn} end role`);
+    assert.match(writeMermaidClass(mEnd), /class OK/, `${vn} end role class`);
+
+    const mSeq = {
+      schemaVersion: 2,
+      nodes: [{ id: 'OK', type: 'uml.Lifeline', label: 'OK' }, { id: 'Bad', type: 'uml.Lifeline', label: 'Bad', props: stealth({}, 'represents', vf) }],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['OK', 'Bad'] }],
+    };
+    assert.deepEqual(unreadable(mSeq).paths, ['nodes[1].props.represents'], `${vn} represents`);
+    assert.match(writeMermaidSequence(mSeq), /participant OK/, `${vn} represents seq`);
+
+    const mState = {
+      schemaVersion: 2,
+      nodes: [{ id: 'OK', type: 'uml.State', label: 'OK' }, { id: 'Bad', type: 'uml.State', label: 'Bad', props: stealth({}, 'entry', vf) }],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK', 'Bad'] }],
+    };
+    assert.deepEqual(unreadable(mState).paths, ['nodes[1].props.entry'], `${vn} entry`);
+    assert.match(writeMermaidState(mState), /\bOK\b/, `${vn} entry state`);
+
+    for (const key of ['container', 'not']) {
+      const mRules = {
+        nodes: [{ id: 'a', label: 'A', kind: 'web' }, { id: 'b', label: 'B', kind: 'db' }],
+        edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [stealth({ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'box', nodeIds: ['a'] }] }, 'keepPairs', vf)],
+        rules: [
+          { id: 'r0', title: 'good', from: { kind: 'frontend' }, to: { kind: 'database' } },
+          { id: 'r1', from: stealth({ kind: 'frontend' }, key, vf), to: { kind: 'database' } },
+        ],
+      };
+      const u = unreadable(mRules);
+      assert.ok(u.paths.includes(`rules[1].from.${key}`), `${vn} ${key} path: ${u.paths}`);
+      assert.ok(u.paths.includes('views[0].keepPairs'), `${vn} keepPairs path: ${u.paths}`);
+      assert.ok(rulesCore(mRules).some(r => r.rule === 'r0'), `${vn} ${key} preserves r0`);
+    }
+  }
+});

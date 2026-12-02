@@ -103,3 +103,94 @@ test('audit 86 [15]: rules() does not throw on Proxy models or prototype-getter 
     rules: [{ id: 'r1', from: { id: 'a' }, to: { id: 'b' } }, new BadRule()],
   }));
 });
+
+test('audit 87 [18]: rules() preserves valid rules despite getter-returned objects, stealth selector/view Proxies, cyclic not, and second-read traps', () => {
+  class ProtoTitleObj { get title() { return { toString: 1 }; } }
+  const nonEnumTitleProxy = Object.defineProperty(
+    { id: 'r-ne', from: { kind: 'frontend' }, to: { kind: 'database' } },
+    'title',
+    { get: () => new Proxy({}, { get() { throw new Error('rule-proxy'); } }) },
+  );
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  // Regression: prototype and non-enumerable getters on rule.title preserve broken rule reporting
+  for (const badRule of [
+    Object.assign(new ProtoTitleObj(), { id: 'r-proto', from: { kind: 'frontend' }, to: { kind: 'database' } }),
+    nonEnumTitleProxy,
+  ]) {
+    const out = rules({
+      nodes: [{ id: 'a', label: 'A', kind: 'web' }, { id: 'b', label: 'B', kind: 'db' }],
+      edges: [{ id: 'e1', from: 'a', to: 'b' }],
+      views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+      rules: [badRule],
+    });
+    assert.deepEqual(out.map(r => r.rule), [badRule.id]);
+  }
+
+  // Stealth Proxy traps on selector.container, selector.not, and view.keepPairs + cyclic not
+  const cycSel = { kind: 'frontend' };
+  cycSel.not = cycSel;
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('r-sym')],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('r-boom'); } })],
+  ]) {
+    for (const key of ['container', 'not']) {
+      const m = {
+        nodes: [{ id: 'a', label: 'A', kind: 'web' }, { id: 'b', label: 'B', kind: 'db' }],
+        edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [stealth({ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'box', nodeIds: ['a'] }] }, 'keepPairs', vf)],
+        rules: [
+          { id: 'r-bad', from: stealth({ kind: 'frontend' }, key, vf), to: { kind: 'database' } },
+          { id: 'r-cyc', from: cycSel, to: { kind: 'database' } },
+          { id: 'r-ok', title: 'Valid rule', from: { kind: 'frontend' }, to: { kind: 'database' } },
+        ],
+      };
+      const got = rules(m);
+      assert.ok(got.some(r => r.rule === 'r-ok'), `${vn} ${key} preserves valid sibling r-ok`);
+    }
+  }
+
+  // Second-read Proxies throwing or returning Symbol / { toString: 1 } / null-proto on rule.title, rule.from, node.label, box.label
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+    ['throwErr', () => { throw new Error('sr-boom'); }],
+  ]) {
+    const m2 = {
+      nodes: [secondRead({ id: 'a', label: 'A', kind: 'web' }, 'label', vf), { id: 'b', label: 'B', kind: 'db' }],
+      edges: [{ id: 'e1', from: 'a', to: 'b' }, { id: 'e2', from: 'b', to: 'a' }],
+      views: [{
+        id: 'v',
+        nodeIds: ['a', 'b'],
+        containers: [
+          secondRead({ id: 'c1', label: 'C1', nodeIds: ['a'] }, 'label', vf),
+          { id: 'c2', label: 'C2', nodeIds: ['b'] },
+        ],
+      }],
+      rules: [
+        secondRead({ id: 'r-sr', title: 'T', from: { kind: 'frontend' }, to: { kind: 'database' } }, 'title', vf),
+        secondRead({ id: 'r-from-sr', title: 'T2', from: { kind: 'frontend' }, to: { kind: 'database' } }, 'from', vf),
+        { id: 'r-ok', title: 'OK', from: { kind: 'frontend' }, to: { kind: 'database' } },
+        { id: 'r-cyc-ok', title: 'NoCyc', noCycles: true },
+      ],
+    };
+    const got = rules(m2);
+    assert.ok(got.some(r => r.rule === 'r-ok'), `${vn} secondRead keeps r-ok: ${JSON.stringify(got)}`);
+    assert.ok(got.some(r => r.rule === 'r-cyc-ok'), `${vn} secondRead keeps r-cyc-ok: ${JSON.stringify(got)}`);
+  }
+});

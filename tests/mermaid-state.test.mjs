@@ -940,3 +940,62 @@ test('audit 86 [18]: writeMermaidState flattens states nested over 64 deep and p
     assert.deepEqual(canon(back.model), canon(cycBaseBack.model));
   }
 });
+
+test('audit 87 [18]: writeMermaidState handles stealth activity props and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('t-sym')],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('t-proxy'); } })],
+  ]) {
+    for (const act of ['entry', 'exit', 'do']) {
+      const mStealth = {
+        schemaVersion: 2,
+        nodes: [
+          { id: 'OK', type: 'uml.State', label: 'OK' },
+          { id: 'Bad', type: 'uml.State', label: 'Bad', props: stealth({}, act, vf) },
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK', 'Bad'] }],
+      };
+      const out = write(mStealth);
+      assert.match(out, /\bOK\b/, `${vn} ${act}`);
+      assert.doesNotMatch(out, /%% not written: the model/, `${vn} ${act}:\n${out}`);
+    }
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.State', label: 'OK' },
+        secondRead({ id: 'Bad', type: 'uml.State', label: 'Bad', parent: 'missing', members: [secondRead({ id: 'Bad.r1', type: 'uml.Region' }, 'id', vf)] }, 'parent', vf),
+        secondRead({ id: 'BadLab', type: 'uml.State', label: 'BadLab' }, 'label', vf),
+        secondRead({ id: 'C1', type: 'uml.Comment', label: 'note line', ext: { mermaid: { description: true } } }, 'label', vf),
+      ],
+      edges: [{ id: 'cl1', type: 'uml.CommentLink', from: 'C1', to: 'OK' }],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK', 'Bad', 'BadLab', 'C1'] }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /\bOK\b/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+});

@@ -1274,3 +1274,91 @@ test('audit 86 [15]: writeMermaidClass survives Proxy models, prototype getters,
   const caught = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A', props: unprobedProxy }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
   assert.match(caught, /^%% not written: the model \(assoc boom\)/);
 });
+
+test('audit 87 [18]: writeMermaidClass handles getter-returned objects, stealth props, and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('c-sym')],
+    ['nullProto', () => Object.create(null)],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('c-proxy'); } })],
+  ]) {
+    const mProps = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Class', label: 'OK' },
+        {
+          id: 'Bad', type: 'uml.Class', label: 'Bad',
+          members: [
+            { id: 'Bad.op', type: 'uml.Operation', label: 'op', props: stealth({}, 'returnType', vf) },
+            { id: 'Bad.p1', type: 'uml.Property', label: 'p1', props: stealth({}, 'visibility', vf) },
+            { id: 'Bad.p2', type: 'uml.Property', label: 'p2', props: stealth({}, 'multiplicity', vf) },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Association', from: 'OK', to: 'Bad', props: { ends: { from: stealth({}, 'multiplicity', vf), to: stealth({}, 'role', vf) } } },
+      ],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad'] }],
+    };
+    const out1 = write(mProps);
+    assert.match(out1, /class OK/, `${vn} stealth props`);
+    assert.doesNotMatch(out1, /%% not written: the model/, `${vn} stealth props:\n${out1}`);
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Class', label: 'OK' },
+        secondRead({
+          id: 'Bad', type: 'uml.Class', label: 'Bad',
+          members: [
+            { id: 'Bad.op', type: 'uml.Operation', label: 'op', props: secondRead({ valueType: 'int' }, 'returnType', vf) },
+            { id: 'Bad.p1', type: 'uml.Property', label: 'p1', props: secondRead({}, 'visibility', vf) },
+            { id: 'Bad.p2', type: 'uml.Property', label: 'p2', props: secondRead({}, 'multiplicity', vf) },
+          ],
+        }, 'parent', vf),
+        secondRead({ id: 'BadLab', type: 'uml.Class', label: 'BadLab' }, 'label', vf),
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Association', from: 'OK', to: 'Bad', props: { ends: { from: secondRead({}, 'multiplicity', vf), to: secondRead({}, 'role', vf) } } },
+      ],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad', 'BadLab'] }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /class OK/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+
+  const mMultiParent = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'OK', type: 'uml.Class', label: 'OK' },
+      { id: 'Bad', type: 'uml.Class', label: 'Bad', parent: 'p\nclass Injected' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad'] }],
+  };
+  const outMulti = write(mMultiParent);
+  assert.doesNotMatch(outMulti, /^class Injected/m);
+  assert.match(outMulti, /%% not written: Bad: its parent p\\nclass Injected/);
+});

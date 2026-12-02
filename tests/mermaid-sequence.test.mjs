@@ -864,3 +864,67 @@ test('audit 87 [17]: writeMermaidSequence filters null, undefined, array, and pr
   assert.match(cycText, /%% not written: f1 \(uml\.CombinedFragment\)/, cycText);
   assert.match(cycText, /%% not written: op1 \(uml\.InteractionOperand\)/, cycText);
 });
+
+test('audit 87 [18]: writeMermaidSequence handles stealth represents props and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('s-sym')],
+    ['nullProto', () => Object.create(null)],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('s-proxy'); } })],
+  ]) {
+    const mStealth = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Lifeline', label: 'OK' },
+        { id: 'Bad', type: 'uml.Lifeline', label: 'Bad', props: stealth({}, 'represents', vf) },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['OK', 'Bad'] }],
+    };
+    const out = write(mStealth);
+    assert.match(out, /participant OK/, `${vn} stealth represents`);
+    assert.doesNotMatch(out, /%% not written: the model/, `${vn} stealth represents:\n${out}`);
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Lifeline', label: 'OK' },
+        secondRead({ id: 'Bad', type: 'uml.Lifeline', label: 'Bad', props: secondRead({}, 'represents', vf) }, 'label', vf),
+      ],
+      edges: [],
+      views: [{
+        id: 'v',
+        diagram: 'uml.sequence',
+        nodeIds: ['OK', 'Bad'],
+        edges: [
+          { id: 'm1', type: 'uml.Message', from: 'OK', to: 'Bad', label: 'hi', props: secondRead({ sort: 'call' }, 'sort', vf) },
+          { id: 'm2', type: 'uml.Message', from: 'Bad', to: 'OK', label: 're', props: secondRead({ sort: 'reply', replyTo: 'missing' }, 'replyTo', vf) },
+        ],
+      }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /participant OK/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+});

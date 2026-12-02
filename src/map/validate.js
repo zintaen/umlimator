@@ -1,4 +1,4 @@
-import { isGone, jsonText, labelOr, labelProblem, lineNames, listOf, markedCopy, typedProblems, unreadable, versionProblem } from '../core/model.js';
+import { isGone, jsonText, labelOr, labelProblem, lineNames, listOf, markedCopy, textOf, typedProblems, unreadable, versionProblem } from '../core/model.js';
 import { TYPED, diagramOf, drawnKind } from '../core/registry.js';
 import { XML_BAD } from '../core/text.js';
 import { held } from '../core/warn.js';
@@ -408,13 +408,25 @@ export function validate(model) {
    a box (#28) is that box: in it, and of no kind. A rule that names a box (a container, or a box's id, in from, to or a
    not) holds only in the views that draw one of the boxes it names, as a box belongs to its view; any other rule holds in
    every view. `views` narrows that further. */
-const boxesNamed = (s, isBox) => !s || typeof s !== 'object' ? []
-  : [...[s.container].flat(), ...[s.id].flat().filter(isBox), ...boxesNamed(s.not, isBox)].filter(x => x != null);
-const picks = (s, end) => !s || ((s.id == null || [s.id].flat().includes(end.id))
-  && (s.kind == null || [s.kind].flat().some(k => end.kind != null && kindOf(k, true) === end.kind))
-  && (s.container == null || [s.container].flat().some(c => end.boxes.includes(c)))
-  && (s.owner == null || [s.owner].flat().includes(end.owner))
-  && (s.not == null || !picks(s.not, end)));
+const safeWord = (v, fallback) => {
+  if (v == null || (typeof v === 'string' && v.trim() === '')) return textOf(fallback);
+  const s = textOf(v);
+  return s === 'undefined' && typeof v !== 'string' ? textOf(fallback) : s;
+};
+const boxesNamed = (s, isBox, seen = new Set()) => {
+  if (!s || typeof s !== 'object' || seen.has(s)) return [];
+  seen.add(s);
+  return [...[s.container].flat(), ...[s.id].flat().filter(isBox), ...boxesNamed(s.not, isBox, seen)].filter(x => x != null);
+};
+const picks = (s, end, seen = new Set()) => {
+  if (!s) return true;
+  if (typeof s === 'object') { if (seen.has(s)) return false; seen.add(s); }
+  return (s.id == null || [s.id].flat().includes(end.id))
+    && (s.kind == null || [s.kind].flat().some(k => end.kind != null && kindOf(k, true) === end.kind))
+    && (s.container == null || [s.container].flat().some(c => end.boxes.includes(c)))
+    && (s.owner == null || [s.owner].flat().includes(end.owner))
+    && (s.not == null || !picks(s.not, end, seen));
+};
 const andList = xs => xs.length > 1 ? xs.slice(0, -1).join(', ') + ' and ' + xs[xs.length - 1] : xs.join(''), arrOf = x => (Array.isArray(x) ? x : []);
 // a map sequence view's step numbers, its lines in run order: on the diff page over the live ones only, as the model after counts
 // them; a line marked removed has no number (null) and is said without a place (audit 55, as the C4 dynamic, sequence and
@@ -428,8 +440,8 @@ function endsIn(ctx, v) {
   const cs = handBoxes(v).filter(c => c && c.id), box = Object.create(null); cs.forEach(c => { box[c.id] ||= c; }); // no prototype (M3, audit 8)
   const home = Object.create(null); cs.forEach(c => arrOf(c.nodeIds).forEach(id => { home[id] ??= c.id; }));
   const chain = b => { const c = []; for (const seen = new Set(); b != null && box[b] && !seen.has(b); b = box[b].parent) { seen.add(b); c.unshift(b); } return c; }; // outermost first
-  const end = id => box[id] ? { id, kind: null, boxes: chain(id), label: box[id].label || id }
-    : (n => ({ id, kind: kindOf(n.kind, true), boxes: chain(home[id]), owner: typeof n.owner === 'string' ? n.owner : undefined, label: n.label || id }))(ctx.nodeIn(id, v.id));
+  const end = id => box[id] ? { id, kind: null, boxes: chain(id), label: safeWord(box[id].label || id, id) }
+    : (n => ({ id, kind: kindOf(n.kind, true), boxes: chain(home[id]), owner: typeof n.owner === 'string' ? n.owner : undefined, label: safeWord(n.label || id, id) }))(ctx.nodeIn(id, v.id));
   return { box, end };
 }
 // on the diff page's model, what the model after has in a view (audit 57: rules(), describe(), paths() and reach() read the
@@ -445,11 +457,14 @@ export function rules(model) {
   const out = [];
   try {
   model = unreadable(model).model; // read as validate() and mapContext read it: no text String() throws on (audit 20)
-  const list = arrOf(model && model.rules).filter(r => r && typeof r === 'object' && (r.from || r.to || r.noCycles));
+  const list = arrOf(model && model.rules).filter(r => { try { return r && typeof r === 'object' && (r.from || r.to || r.noCycles); } catch { return false; } });
   if (!list.length) return [];
   const ctx = mapContext(model), { views, N, viewEdges } = ctx;
   const anyBox = new Set(views.flatMap(v => handBoxes(v).map(c => c && c.id).filter(Boolean)));
-  const named = new Map(list.map(r => [r, [r.from, r.to].flatMap(s => boxesNamed(s, id => anyBox.has(id) && !N[id]))]));
+  const named = new Map(list.map(r => {
+    try { return [r, [r.from, r.to].flatMap(s => boxesNamed(s, id => anyBox.has(id) && !N[id]))]; }
+    catch { return [r, null]; }
+  }));
   views.forEach(v => {
     const live = liveIn(ctx, v), { box, end } = endsIn(ctx, { ...v, containers: handBoxes(v).filter(live.box) }), order = Object.values(box).map(c => c.id); // what the model after has (audit 57)
     // a target names the drawn line, which may stand for several edges: grouped as prepEdges groups them (parallel edges, and
@@ -472,16 +487,21 @@ export function rules(model) {
         found.push([ring, ring.flatMap(a => ring.flatMap(c => (next[a] && next[a].get(c)) || []))]); });
       return found;
     };
+    const vid = textOf(v.id);
     list.forEach(r => {
-      if (Array.isArray(r.views) && !r.views.includes(v.id)) return;
-      if (named.get(r).length && !named.get(r).some(b => box[b])) return; // it names boxes, none of them this view's
-      const breaks = `breaks rule "${labelOr(r.title, r.id)}"`;
-      if (r.noCycles) (rings ||= cycles()).forEach(([ring, via]) => out.push({ rule: r.id, view: v.id,
-        message: `view ${v.id}: boxes ${andList(ring.map(c => `"${box[c].label || c}"`))} form a cycle, which ${breaks}`,
-        targets: [...ring.map(c => ({ type: 'container', id: c, view: v.id })), ...[...new Set(via.map(e => drawn.get(e)))].map(es => line(es[0]))] }));
-      else { const said = new Set(); // parallel edges that break it read as one line, once
-        lines.forEach(e => { const a = end(e.from), b = end(e.to), message = `view ${v.id}: edge ${a.label}→${b.label} ${breaks}`;
-          if (picks(r.from, a) && picks(r.to, b) && !said.has(drawn.get(e))) { said.add(drawn.get(e)); out.push({ rule: r.id, view: v.id, message, targets: [line(e)] }); } }); }
+      try {
+        const nm = named.get(r);
+        if (!nm) return;
+        if (Array.isArray(r.views) && !r.views.includes(v.id)) return;
+        if (nm.length && !nm.some(b => box[b])) return; // it names boxes, none of them this view's
+        const breaks = `breaks rule "${safeWord(r.title, r.id)}"`;
+        if (r.noCycles) (rings ||= cycles()).forEach(([ring, via]) => out.push({ rule: r.id, view: v.id,
+          message: `view ${vid}: boxes ${andList(ring.map(c => `"${safeWord(box[c].label || c, c)}"`))} form a cycle, which ${breaks}`,
+          targets: [...ring.map(c => ({ type: 'container', id: c, view: v.id })), ...[...new Set(via.map(e => drawn.get(e)))].map(es => line(es[0]))] }));
+        else { const said = new Set(); // parallel edges that break it read as one line, once
+          lines.forEach(e => { const a = end(e.from), b = end(e.to), message = `view ${vid}: edge ${a.label}→${b.label} ${breaks}`;
+            if (picks(r.from, a) && picks(r.to, b) && !said.has(drawn.get(e))) { said.add(drawn.get(e)); out.push({ rule: r.id, view: v.id, message, targets: [line(e)] }); } }); }
+      } catch {}
     });
   });
   return out;
