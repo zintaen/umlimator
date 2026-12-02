@@ -1226,3 +1226,226 @@ test('audit 86 [16]: writeBpmnXml skips throwing Proxy and prototype-getter sibl
   assert.equal(rootRes.xml, '');
   assert.ok(rootRes.report.some(r => /the model/.test(r.message)));
 });
+
+test('audit 87 [19]: writeBpmnXml drops unreadable optional geo Proxies and preserves prototype-getter, non-enumerable, and stealth Proxy fields in bxSnap', needs, async () => {
+  const validModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'OK', type: 'bpmn.Task', label: 'OK' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['OK'] }],
+  };
+
+  // Case A: optional geo is ownKeys-throwing Proxy, revoked Proxy, getPrototypeOf-throwing Proxy, or has revoked nested nodes/edges
+  const ownKeysGeo = new Proxy({}, { ownKeys() { throw new Error('geo-ownKeys'); } });
+  const getProtoGeo = new Proxy({}, { getPrototypeOf() { throw new Error('geo-proto'); } });
+  const { proxy: revokedGeo, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const { proxy: revokedArr, revoke: revokeArr } = Proxy.revocable([], {});
+  revokeArr();
+
+  for (const [label, g] of [
+    ['ownKeys Proxy geo', ownKeysGeo],
+    ['getPrototypeOf Proxy geo', getProtoGeo],
+    ['revoked Proxy geo', revokedGeo],
+    ['nested revoked geo.nodes + ownKeys geo.edges', { nodes: revokedArr, edges: ownKeysGeo }],
+  ]) {
+    const w = await write(validModel, 'v', g, BpmnModdle());
+    assert.ok(w.xml.includes('id="OK"'), `${label}: expected valid XML with OK (report=${JSON.stringify(w.report)})`);
+    assert.deepEqual(w.report, [], `${label}: expected empty report`);
+    const back = await read(w.xml, BpmnModdle());
+    assert.ok(back.model.nodes.some(n => n.id === 'OK'), `${label}: round-trip failed`);
+  }
+
+  // GeoProto custom prototype getters for nodes/edges/x/y/w/h/pts are preserved into DI
+  class GeoNodeProto {
+    get id() { return 'OK'; }
+    get x() { return 120; }
+    get y() { return 240; }
+    get w() { return 140; }
+    get h() { return 88; }
+  }
+  class GeoEdgeProto {
+    get id() { return 'f1'; }
+    get pts() { return [[120, 284], [300, 284]]; }
+  }
+  class GeoProto {
+    get nodes() { return [new GeoNodeProto()]; }
+    get edges() { return [new GeoEdgeProto()]; }
+  }
+  const geoModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'OK', type: 'bpmn.Task', label: 'OK' }, { id: 'T2', type: 'bpmn.Task', label: 'T2' }],
+    edges: [{ id: 'f1', type: 'bpmn.SequenceFlow', from: 'OK', to: 'T2' }],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['OK', 'T2'] }],
+  };
+  const wGeo = await write(geoModel, 'v', new GeoProto(), BpmnModdle());
+  assert.deepEqual(wGeo.report, []);
+  const { rootElement: defsGeo } = await BpmnModdle().fromXML(wGeo.xml);
+  const pe = defsGeo.diagrams[0].plane.planeElement;
+  const okShape = pe.find(x => x.$type === 'bpmndi:BPMNShape' && x.bpmnElement.id === 'OK');
+  assert.deepEqual([okShape.bounds.x, okShape.bounds.y, okShape.bounds.width, okShape.bounds.height], [120, 240, 140, 88]);
+  const f1Edge = pe.find(x => x.$type === 'bpmndi:BPMNEdge' && x.bpmnElement.id === 'f1');
+  assert.deepEqual(f1Edge.waypoint.map(p => [p.x, p.y]), [[120, 284], [300, 284]]);
+
+  // Case B: EdgeProto, ModelProto, ViewProto, NodeProto, PropsProto, non-enumerable getters, and stealth Proxy
+  class ExtProto { get bpmn() { return { condition: 'x > 0' }; } }
+  class EdgeProto {
+    get from() { return 't1'; }
+    get to() { return 't2'; }
+    get ext() { return new ExtProto(); }
+  }
+  const edge = Object.assign(new EdgeProto(), { id: 'e1', type: 'bpmn.SequenceFlow' });
+  const siblingThrow = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('sib'); return t[k]; } });
+
+  for (const [label, nodes, expectReport] of [
+    ['EdgeProto with get ext() alone', [{ id: 't1', type: 'bpmn.Task', label: 'T1' }, { id: 't2', type: 'bpmn.Task', label: 'T2' }], ['e1: what it keeps under ext.bpmn: not written']],
+    ['EdgeProto alongside throwing sibling Proxy', [{ id: 't1', type: 'bpmn.Task', label: 'T1' }, { id: 't2', type: 'bpmn.Task', label: 'T2' }, siblingThrow], ['an element that throws when read (sib): not written', 'e1: what it keeps under ext.bpmn: not written']],
+  ]) {
+    const w = await write({ schemaVersion: 2, root: 'v', nodes, edges: [edge], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }] }, 'v', null, BpmnModdle());
+    assert.ok(w.xml.includes('id="e1"'), `${label}: e1 missing from XML\n${w.xml}`);
+    assert.deepEqual(w.report.map(r => `${r.line ? r.line + ': ' : ''}${r.message}`), expectReport, label);
+  }
+
+  class ViewProto {
+    get id() { return 'subV'; }
+    get diagram() { return 'bpmn'; }
+    get title() { return 'Sub View'; }
+    get subject() { return 'sp'; }
+    get parent() { return 'mainV'; }
+    get nodeIds() { return ['st', 'en']; }
+  }
+  class SubPropsProto { get default() { return 'f1'; } get documentation() { return 'Sub doc'; } }
+  class SubProto {
+    get id() { return 'sp'; }
+    get type() { return 'bpmn.SubProcess'; }
+    get label() { return 'Sub'; }
+    get opensView() { return 'subV'; }
+    get props() { return new SubPropsProto(); }
+  }
+  class ModelProto {
+    get root() { return 'mainV'; }
+    get title() { return 'Proto Model'; }
+    get nodes() {
+      return [
+        new SubProto(),
+        { id: 'st', type: 'bpmn.StartEvent', label: 'S', parent: 'sp' },
+        { id: 'en', type: 'bpmn.EndEvent', label: 'E', parent: 'sp' },
+      ];
+    }
+    get edges() { return [{ id: 'f1', type: 'bpmn.SequenceFlow', from: 'sp', to: 'sp' }]; }
+    get views() { return [{ id: 'mainV', diagram: 'bpmn', parent: null, nodeIds: ['sp'] }, new ViewProto()]; }
+  }
+  const nonEnumEdge = { id: 'f2', type: 'bpmn.SequenceFlow' };
+  Object.defineProperty(nonEnumEdge, 'from', { get() { return 'st'; } });
+  Object.defineProperty(nonEnumEdge, 'to', { get() { return 'en'; } });
+  const stealthEdge = new Proxy({ id: 'f3', type: 'bpmn.SequenceFlow' }, {
+    ownKeys(t) { return Reflect.ownKeys(t); },
+    get(t, k) { if (k === 'from') return 'st'; if (k === 'to') return 'en'; return t[k]; },
+  });
+  const protoM = new ModelProto();
+  const wProto = await write({
+    schemaVersion: 2,
+    root: protoM.root,
+    title: protoM.title,
+    nodes: [...protoM.nodes, siblingThrow],
+    edges: [nonEnumEdge, stealthEdge],
+    views: protoM.views,
+  }, 'mainV', null, BpmnModdle());
+  for (const id of ['sp', 'st', 'en', 'f2', 'f3', 'mainV', 'subV']) {
+    assert.ok(wProto.xml.includes(`id="${id}"`), `missing ${id} in XML`);
+  }
+  assert.match(wProto.xml, /name="Proto Model"/);
+  assert.match(wProto.xml, /<bpmn:documentation>Sub doc<\/bpmn:documentation>/);
+  assert.match(wProto.xml, /name="Sub View"/);
+  const wFullProto = await write(new ModelProto(), 'mainV', null, BpmnModdle());
+  assert.match(wFullProto.xml, /id="sp"/);
+  assert.match(wFullProto.xml, /id="subV"/);
+  assert.match(wFullProto.xml, /default="f1"/);
+  assert.deepEqual(wFullProto.report, []);
+});
+
+test('audit 87 [20]: writeBpmnXml reports invalid non-null Participant parents and missing/non-container node parents once each', needs, async () => {
+  // 1) Nested or invalid Participant parents warn and write all pools at top level
+  const mPool = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'p1', type: 'bpmn.Participant', label: 'P1', parent: 'p2' },
+      { id: 'p2', type: 'bpmn.Participant', label: 'P2' },
+      { id: 'p3', type: 'bpmn.Participant', label: 'P3', parent: 'p3' },
+      { id: 'p4', type: 'bpmn.Participant', label: 'P4', parent: '' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['p1', 'p2', 'p3', 'p4'] }],
+  };
+  const [wPool, backPool] = await roundTrip(mPool);
+  assert.deepEqual(wPool.report.map(r => `${r.line}: ${r.message}`), [
+    'p1: parent p2, which BPMN gives no Participant (written at the top level): not written',
+    'p3: parent p3, which BPMN gives no Participant (written at the top level): not written',
+    'p4: parent , which BPMN gives no Participant (written at the top level): not written',
+  ]);
+  assert.deepEqual(backPool.model.nodes.map(n => [n.id, n.parent ?? null]), [['p1', null], ['p2', null], ['p3', null], ['p4', null]]);
+
+  // 2) Missing, unwritten, and non-container parents on flow nodes (including BoundaryEvent) and BX_LOOSE nodes
+  const mNodes = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'P', type: 'bpmn.Participant', label: 'Pool', members: [{ id: 'L1', type: 'bpmn.Lane', label: 'Lane' }] },
+      { id: 't1', type: 'bpmn.Task', label: 'T1', parent: 'ghost', props: { taskType: 'none' } },
+      { id: 't2', type: 'bpmn.Task', label: 'T2', parent: 'L1', props: { taskType: 'none' } },
+      { id: 't3', type: 'bpmn.Task', label: 'T3', parent: 't2', props: { taskType: 'none' } },
+      { id: 'be', type: 'bpmn.BoundaryEvent', label: 'BE', parent: 't2', props: { definition: 'timer', attachedTo: 't2' } },
+      { id: 'sp', type: 'bpmn.SubProcess', label: 'SP', parent: 't2' },
+      { id: 'd1', type: 'bpmn.DataObject', label: 'D1', parent: 'ghost' },
+      { id: 'd2', type: 'bpmn.DataObject', label: 'D2', parent: 't2' },
+      { id: 'a1', type: 'bpmn.TextAnnotation', label: 'A1', parent: 't2' },
+      { id: 'g1', type: 'bpmn.Group', label: 'G1', parent: 'mys' },
+      { id: 'mys', type: 'bpmn.Mystery', label: 'Mys' },
+      { id: 't4', type: 'bpmn.Task', label: 'T4', parent: 't5', props: { taskType: 'none' } },
+      { id: 't5', type: 'bpmn.Task', label: 'T5', parent: 't5', props: { taskType: 'none' } },
+    ],
+    edges: [
+      { id: 'f1', type: 'bpmn.SequenceFlow', from: 't3', to: 't2' },
+      { id: 'ass1', type: 'bpmn.Association', from: 'a1', to: 't3' },
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['P', 't1', 't2', 't3', 'be', 'sp', 'd1', 'd2', 'a1', 'g1', 't4', 't5'] }],
+  };
+  const [wNodes, backNodes] = await roundTrip(mNodes);
+  assert.deepEqual(wNodes.report.map(r => `${r.line}: ${r.message}`), [
+    't5: parent t5, which leads round to this element (written at the top of its process): not written',
+    'mys: bpmn.Mystery, outside the subset: not written',
+    't1: parent ghost, which is no element written (written at the top of its process): not written',
+    't3: parent t2, a Task, which is no container (written outside it): not written',
+    'be: parent t2, a Task, which is no container (written outside it): not written',
+    'sp: parent t2, a Task, which is no container (written outside it): not written',
+    'd1: parent ghost, which is no element written (written at the top of its process): not written',
+    'd2: parent t2, a Task, which is no container (written outside it): not written',
+    'a1: parent t2, a Task, which is no container (written outside it): not written',
+    'g1: parent mys, which is no element written (written at the top of its process): not written',
+    't4: parent t5, a Task, which is no container (written outside it): not written',
+  ]);
+  // t3 and d2 inside t2 (which is in P/L1) sit in P's process (not L1's flowNodeRef)
+  assert.equal(backNodes.model.nodes.find(n => n.id === 't3').parent, 'P');
+  assert.equal(backNodes.model.nodes.find(n => n.id === 'd2').parent, 'P');
+  assert.equal(backNodes.model.nodes.find(n => n.id === 't1').parent, undefined);
+
+  // Valid Participant / Lane / SubProcess parents still report nothing
+  const mValid = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'P', type: 'bpmn.Participant', label: 'Pool', members: [{ id: 'L1', type: 'bpmn.Lane', label: 'Lane' }] },
+      { id: 'sp', type: 'bpmn.SubProcess', label: 'SP', parent: 'L1' },
+      { id: 't1', type: 'bpmn.Task', label: 'T1', parent: 'sp', props: { taskType: 'none' } },
+      { id: 'd1', type: 'bpmn.DataObject', label: 'D1', parent: 'P' },
+      { id: 'd2', type: 'bpmn.DataObject', label: 'D2', parent: 'sp' },
+      { id: 'a1', type: 'bpmn.TextAnnotation', label: 'A1', parent: 'P' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['P', 'sp', 't1', 'd1', 'd2', 'a1'] }],
+  };
+  assert.deepEqual((await write(mValid, 'v', null, BpmnModdle())).report, []);
+});
