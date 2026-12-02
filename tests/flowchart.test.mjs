@@ -589,3 +589,54 @@ test('audit 83: flowchart storyFlow and fcZoneOf scale near-linearly with non-em
     assert.ok(tf <= 3 * t0 + 10, `${name} (1 vs 0 view.nodes at ${4 * q}): ${tf.toFixed(1)}ms vs ${t0.toFixed(1)}ms`);
   }
 });
+
+test('audit 85 [16]: validate() arrangeProblems scales near-linearly (<= 8x for 4x size) on arranged flowcharts (timed)', () => {
+  const makeFc = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      nodes.push(N(id, i === 0 || i === n - 1 ? 'Terminator' : 'Process', `Step ${i}`));
+      if (i > 0) edges.push(F(`f${i}`, `p${i - 1}`, id));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'V', diagram: 'flowchart', arrange: 'flow', nodeIds }] };
+  };
+  const best = (m, k) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = validate(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeFc(200)), []);
+  const m1 = makeFc(1800), m2 = makeFc(7200);
+  assert.ok(JSON.stringify(m2).length < 1048576);
+  const [tq, qOut] = best(m1, 3), [tf, fOut] = best(m2, 3);
+  assert.deepEqual(qOut, []);
+  assert.deepEqual(fOut, []);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(ratio <= 8, `flowchart arrange:'flow' validate(): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  // Semantic check: arrangeProblems keeps exact warnings on cyclic main-flow and sequence-mode arranged views
+  const cyc = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', flow: 'main' },
+      { id: 'e2', from: 'b', to: 'c', flow: 'main' },
+      { id: 'e3', from: 'c', to: 'a', flow: 'main' },
+    ],
+    views: [{ id: 'v', arrange: 'flow', render: 'sequence', nodeIds: ['a', 'b', 'c'] }],
+  };
+  assert.deepEqual(
+    validate(cyc).map(p => [p.path, p.message]),
+    [['edges[2]', 'a main-flow line from "C" to "A" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line']]
+  );
+  const seqCyc = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', flow: 'main' },
+      { id: 'e2', from: 'c', to: 'b', flow: 'main' },
+    ],
+    views: [{ id: 'v', arrange: 'flow', render: 'sequence', nodeIds: ['a', 'b', 'c'] }],
+  };
+  assert.deepEqual(
+    validate(seqCyc).map(p => [p.path, p.message]),
+    [
+      ['edges[1]', 'a main-flow line from "C" to "B" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line'],
+    ]
+  );
+});

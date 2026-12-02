@@ -568,6 +568,75 @@ try {
       { modalAttr, openActive: openActive?.id, d1: ev1.defaultPrevented, d2: ev2.defaultPrevented, t1: afterTab1?.id, t2: afterShiftTab?.id, afterEsc: afterEsc?.id, afterQ: afterQ?.id, afterOut: afterOut?.id });
     pg.destroy(); pg = null;
   }
+  { /* ---------- audit 85 [0, 31]: #m-helpbox modal blocks background shortcuts and canvas/story keys, lets scroll keys work ---------- */
+    box.innerHTML = ''; history.replaceState(null, '', location.pathname); pg = mountAll(box, M, { instant: true, params: new URLSearchParams() });
+    await until(() => pg.view && document.querySelector('#m-canvas .umlimator'));
+    await pg.setView('system'); pg.select({ type: 'node', id: 'trips' }); await until(panel); await wait(30);
+    const hbtn = $('m-help'), hbox = $('m-helpbox');
+    const fire = (k, target = hbox, opts = {}) => key(k, target, opts);
+    hbtn.focus(); click(hbtn); await until(() => !hbox.hidden);
+    const tree0 = document.body.classList.contains('tree-open'), vpop0 = $('m-vpop').hidden, cam0 = JSON.stringify(pg.state.camera);
+    const flow0 = pg.state.flow, overlays0 = JSON.stringify(pg.state.overlays), tab0 = document.querySelector('#m-panel .ptab[aria-selected="true"]')?.dataset.tab;
+    const blocked = ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', '0', '1', '+', '-', 'Enter', 'f', 'e', 'o', 'O', 'i', 'I', '[', ']', '>', '<', 'p', 'P', '/'];
+    const prevented = blocked.filter(k => fire(k, hbox).defaultPrevented);
+    const stayedOpen = !hbox.hidden && $('m-pal').hidden && $('m-vpop').hidden === vpop0 && document.body.classList.contains('tree-open') === tree0
+      && pg.view === 'system' && pg.state.flow === flow0 && JSON.stringify(pg.state.camera) === cam0
+      && JSON.stringify(pg.state.overlays) === overlays0 && document.querySelector('#m-panel .ptab[aria-selected="true"]')?.dataset.tab === tab0;
+    const cNode = card('trips');
+    if (cNode) { fire('ArrowDown', cNode); fire('1', cNode); }
+    const canvasQuiet = pg.view === 'system' && JSON.stringify(pg.state.camera) === cam0;
+    const bsEv = fire('Backspace', hbox); await until(() => hbox.hidden);
+    const backAfterBs = document.activeElement === hbtn;
+    pg.play('ride', { step: 1, auto: false }); await until(() => bar() && pg.state.story?.step === 1 && pg.navigating === null);
+    click(hbtn); await until(() => !hbox.hidden);
+    const storyPrev = ['PageDown', 'PageUp', 'ArrowRight', 'ArrowLeft'].filter(k => fire(k, hbox).defaultPrevented);
+    const storyStepOk = pg.state.story?.step === 1 && !hbox.hidden;
+    const cmdKEv = fire('k', hbox, { metaKey: true }); await until(() => !$('m-pal').hidden && hbox.hidden);
+    fire('Escape', $('m-q')); await until(() => $('m-pal').hidden);
+    check('audit 85 [0, 31]: #m-helpbox modal blocks background shortcuts and canvas/story keys without preventing scroll keys',
+      !prevented.length && stayedOpen && canvasQuiet && bsEv.defaultPrevented && backAfterBs && !storyPrev.length && storyStepOk && cmdKEv.defaultPrevented,
+      { prevented, stayedOpen, canvasQuiet, bsPrev: bsEv.defaultPrevented, backAfterBs: document.activeElement?.id, storyPrev, storyStep: pg.state.story?.step, cmdKPrev: cmdKEv.defaultPrevented });
+    pg.destroy(); pg = null;
+  }
+  { /* ---------- audit 85 [4]: #pdf=1 cover card count matches printed view tables on typed views with undrawn elements ---------- */
+    const libAll = new URL('../lib/umlimator-all.js', location.href).href;
+    const cssHref = new URL('../lib/umlimator-theme.css', location.href).href;
+    const runPdf = async (model, query) => {
+      const f = document.createElement('iframe'); f.style.cssText = 'width:1200px;height:700px;border:0';
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><main id="app"></main>`
+        + `<script type="module">import { mountPage } from '${libAll}'; window.__pg = mountPage(document.getElementById('app'), ${JSON.stringify(model).replace(/</g, '\\u003c')}, { instant: true, params: new URLSearchParams(${JSON.stringify(query)}) });<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentDocument && f.contentDocument.getElementById('um-pdf') && !f.contentDocument.getElementById('app'), 8000);
+      const pdf = f.contentDocument.getElementById('um-pdf');
+      const res = {
+        sum: pdf?.querySelector('.sum')?.textContent,
+        meta: pdf?.querySelector('.sheet[data-key="0"] .meta')?.textContent,
+        h3: pdf?.querySelector('.sheet[data-key="0"] .h3')?.textContent,
+      };
+      f.contentWindow.__pg?.destroy();
+      f.remove();
+      return res;
+    };
+    const mmModel = {
+      schemaVersion: 2,
+      title: 'Cover mismatch',
+      nodes: [
+        { id: 't1', type: 'mindmap.Topic', label: 'Root' },
+        { id: 't2', type: 'mindmap.Topic', parent: 't1', label: 'Leaf' },
+        { id: 'c1', type: 'uml.Class', label: 'ClassNotDrawnInMindmap' },
+      ],
+      edges: [],
+      views: [{ id: 'mm', diagram: 'mindmap', title: 'Mindmap', nodeIds: ['t1', 't2', 'c1'] }],
+    };
+    const r1 = await runPdf(mmModel, 'pdf=1');
+    const twoView = { ...mmModel, views: [...mmModel.views, { id: 'cls', diagram: 'uml.class', title: 'Classes', nodeIds: ['c1'] }] };
+    const r2 = await runPdf(twoView, 'pdf=1');
+    const r3 = await runPdf(twoView, 'pdf=1&views=mm');
+    check('audit 85 [4]: #pdf=1 cover card count matches printed view Elements tables across single, multi, and filtered views',
+      r1.sum === '1 view · 2 cards · 0 lines' && r1.meta === '2 cards · 0 lines' && r1.h3 === 'Elements 2'
+      && r2.sum === '2 views · 3 cards · 0 lines' && r3.sum === '1 view · 2 cards · 0 lines',
+      { r1, r2, r3 });
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>
