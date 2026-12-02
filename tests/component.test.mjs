@@ -1036,3 +1036,196 @@ test('audit 86 [5]: uml.component add, rename, and Name field refuse duplicate s
   const okStep = edit({ tool: 'rename', view: 'v', id: 'iOther', label: 'BillingApi' });
   assert.equal(okStep.error, undefined);
 });
+
+test('audit 87 [5]: uml.component edits.field enforces member-names on classifier ports while allowing component ports', async () => {
+  const { spawnSync } = await import('node:child_process');
+  await import('../src/uml/class.js');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'c1', type: 'uml.Class', label: 'Svc',
+        members: [
+          { id: 'c1.p1', type: 'uml.Port', label: 'in', props: { valueType: 'Req' } },
+          { id: 'c1.p2', type: 'uml.Port', label: 'out', props: { valueType: 'Res' } },
+          { id: 'c1.cfg', type: 'uml.Property', label: 'cfg', props: { valueType: 'Map' } },
+          { id: 'c1.run', type: 'uml.Operation', label: 'run' },
+        ],
+      },
+      {
+        id: 'k1', type: 'uml.Component', label: 'Worker',
+        members: [
+          { id: 'k1.p1', type: 'uml.Port', label: 'in' },
+          { id: 'k1.p2', type: 'uml.Port', label: 'out' },
+        ],
+      },
+    ],
+    edges: [],
+    views: [
+      {
+        id: 'cp', diagram: 'uml.component', nodeIds: ['c1', 'k1', 'vc'],
+        nodes: [{
+          id: 'vc', type: 'uml.Class', label: 'ViewCls',
+          members: [
+            { id: 'vc.p1', type: 'uml.Port', label: 'a' },
+            { id: 'vc.p2', type: 'uml.Port', label: 'b' },
+          ],
+        }],
+      },
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['c1'] },
+    ],
+  };
+  const cpView = m.views[0];
+  assert.deepEqual(validate(m), []);
+
+  const dupErr = 'member-names: "Svc" has a member named "in" already (c1.p1): a classifier\'s members have different names';
+  assert.deepEqual(T.edits.rename(m, cpView, 'c1.p2', 'in'), { error: dupErr });
+  assert.deepEqual(T.edits.field(m, cpView, 'c1.p2', 'label', 'in'), { error: dupErr });
+  assert.deepEqual(T.edits.field(m, cpView, 'c1.p2', ['label'], 'in'), { error: dupErr });
+  assert.deepEqual(T.edits.field(m, cpView, 'c1.p2', 'label', '  in  '), { error: dupErr });
+  assert.deepEqual(
+    T.edits.field(m, cpView, 'c1.p2', 'label', 'cfg'),
+    { error: 'member-names: "Svc" has a member named "cfg" already (c1.cfg): a classifier\'s members have different names' },
+  );
+  assert.deepEqual(
+    T.edits.field(m, cpView, 'vc.p2', 'label', 'a'),
+    { error: 'member-names: "ViewCls" has a member named "a" already (vc.p1): a classifier\'s members have different names' },
+  );
+
+  // Allowed edits: matching an operation (distinct memberKey), same name, unique name, non-label field, or uml.Component ports
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', 'label', 'run'), null);
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', 'label', 'out'), null);
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', 'label', '  out  '), null);
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', 'label', 'reply'), null);
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', 'props.valueType', 'in'), null);
+  assert.equal(T.edits.field(m, cpView, 'c1.p2', ['props', 'valueType'], 'in'), null);
+  assert.equal(T.edits.field(m, cpView, 'k1.p2', 'label', 'in'), null);
+
+  // Canvas typedEditor integration
+  const status = [], emitted = [];
+  const ed = typedEditor({
+    can: () => true, say: () => {}, status: s => status.push(s),
+    emit: cmds => { emitted.push(...cmds); return true; },
+    model: () => m, view: () => 'cp',
+    geo: () => ({ nodes: [], edges: [], byId: {} }),
+    sel: () => ({ type: 'node', id: 'c1.p2' }),
+    picked: () => [], svg: () => null, cam: () => null,
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, focus: () => {}, touch: () => {},
+  });
+  assert.equal(ed.field('c1.p2', 'label', 'in', () => { emitted.push({ op: 'set' }); return true; }), false);
+  assert.deepEqual(emitted, []);
+  assert.deepEqual(status, [dupErr]);
+
+  // umlimator_edit.mjs integration
+  const edit = step => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(edit({ tool: 'rename', view: 'cp', id: 'c1.p2', label: 'in' }).error, /member-names:/);
+  assert.match(edit({ tool: 'set_field', view: 'cp', id: 'c1.p2', path: 'label', value: 'in' }).error, /member-names:/);
+  assert.match(edit({ tool: 'set_field', view: 'cp', id: 'c1.p2', path: 'label', value: '  in  ' }).error, /member-names:/);
+  const okClass = edit({ tool: 'set_field', view: 'cp', id: 'c1.p2', path: 'label', value: 'reply' });
+  assert.equal(okClass.error, undefined);
+  assert.deepEqual(validate(okClass.model), []);
+  const okComp = edit({ tool: 'set_field', view: 'cp', id: 'k1.p2', path: 'label', value: 'in' });
+  assert.equal(okComp.error, undefined);
+});
+
+test('audit 87 [6]: uml.component validate() and cpOwner() scale near-linearly on deeply nested components with connectors (timed)', () => {
+  const mkNested = n => {
+    const h = n >> 1, nodes = [], edges = [];
+    for (let i = 0; i < h; i++) nodes.push({
+      id: 'a' + i, type: 'uml.Component', label: 'A' + i,
+      ...(i ? { parent: 'a' + (i - 1) } : {}),
+      members: [{ id: 'pa' + i, type: 'uml.Port', label: 'p' }],
+    });
+    for (let i = 0; i < h; i++) nodes.push({
+      id: 'b' + i, type: 'uml.Component', label: 'B' + i,
+      ...(i ? { parent: 'b' + (i - 1) } : {}),
+      members: [{ id: 'pb' + i, type: 'uml.Port', label: 'p' }],
+    });
+    for (let i = 0; i < h; i++) edges.push({
+      id: 'e' + i, type: 'uml.Connector', from: 'pa' + i, to: 'pb' + i, props: { kind: 'assembly' },
+    });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const best = (fn, k = 3) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t0 = performance.now(); out = fn(); b = Math.min(b, performance.now() - t0); } return [b, out]; };
+
+  const warm = mkNested(100);
+  validate(warm);
+  T.edits.owner(warm, warm.views[0], 'a25', 'b0');
+
+  const mQ = mkNested(500), mF = mkNested(2000);
+  const [vq, pq] = best(() => validate(mQ)), [vf, pf] = best(() => validate(mF));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const vRatio = vf / Math.max(vq, 0.5);
+  console.log(`# component nested validate 500=${vq.toFixed(1)}ms 2000=${vf.toFixed(1)}ms (${vRatio.toFixed(2)}x)`);
+  assert.ok(vRatio < 8, `expected near-linear validate() growth (< 8x for 4x), got ${vRatio.toFixed(2)}x (${vq.toFixed(1)}ms -> ${vf.toFixed(1)}ms)`);
+
+  // Invalid assembly connector between ancestor and deep descendant is still flagged
+  const bad = mkNested(40);
+  bad.edges.push({ id: 'bad', type: 'uml.Connector', from: 'pa0', to: 'pa19', props: { kind: 'assembly' } });
+  assert.deepEqual(validate(bad).filter(p => p.rule === 'assembly-ends').map(p => p.ids[0]), ['bad']);
+
+  const oQ = mkNested(250), oF = mkNested(1000);
+  const [oq, rq] = best(() => [
+    T.edits.owner(oQ, oQ.views[0], 'a1', 'b0'),
+    T.edits.owner(oQ, oQ.views[0], 'a1', 'b124'),
+  ]);
+  const [of, rf] = best(() => [
+    T.edits.owner(oF, oF.views[0], 'a1', 'b0'),
+    T.edits.owner(oF, oF.views[0], 'a1', 'b499'),
+  ]);
+  assert.equal(rq[0], null);
+  assert.deepEqual(rq[1], { error: 'An assembly joins two components or their ports, neither inside the other' });
+  assert.deepEqual(rf, rq);
+  const oRatio = of / Math.max(oq, 0.5);
+  console.log(`# component nested cpOwner 250=${oq.toFixed(1)}ms 1000=${of.toFixed(1)}ms (${oRatio.toFixed(2)}x)`);
+  assert.ok(oRatio < 8, `expected near-linear cpOwner() growth (< 8x for 4x), got ${oRatio.toFixed(2)}x (${oq.toFixed(1)}ms -> ${of.toFixed(1)}ms)`);
+});
+
+test('audit 87 [6]: cpPlace() scales near-linearly on deeply nested component hierarchies with links (timed)', async () => {
+  const { cpPlace } = await import('../src/uml/component.js');
+  const { ownersOn } = await import('../src/uml/owners.js');
+  const mkPlace = n => {
+    const h = n >> 1, nodes = [], edges = [];
+    for (let i = 0; i < h; i++) nodes.push({ id: 'a' + i, type: 'uml.Component', label: 'A' + i, ...(i ? { parent: 'a' + (i - 1) } : {}) });
+    for (let i = 0; i < h; i++) nodes.push({ id: 'b' + i, type: 'uml.Component', label: 'B' + i, ...(i ? { parent: 'b' + (i - 1) } : {}) });
+    for (let i = 0; i < h; i++) edges.push({ id: 'e' + i, type: 'uml.Connector', from: 'a' + i, to: 'b' + i, props: { kind: 'assembly' } });
+    const m = { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.component', nodeIds: nodes.map(x => x.id) }] };
+    const pic = ownersOn(m, m.views[0], { boxTypes: ['uml.Component', 'uml.Package'] });
+    const lines = edges.map(e => ({ e, f: { at: e.from, port: null }, t: { at: e.to, port: null }, kind: 'assembly' }));
+    return { pic, lines, h };
+  };
+  const best = (fn, k = 3) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t0 = performance.now(); out = fn(); b = Math.min(b, performance.now() - t0); } return [b, out]; };
+
+  const w = mkPlace(60);
+  cpPlace(w.pic, w.lines);
+
+  const q = mkPlace(125), f = mkPlace(500);
+  const [tq, pq] = best(() => cpPlace(q.pic, q.lines));
+  const [tf, pf] = best(() => cpPlace(f.pic, f.lines));
+  const ratio = tf / Math.max(tq, 0.5);
+  console.log(`# component cpPlace 125=${tq.toFixed(1)}ms 500=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear cpPlace() growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  assert.ok(pq['b' + (q.h - 1)][0] > pq['a' + (q.h - 1)][0]);
+  assert.ok(pf['b' + (f.h - 1)][0] > pf['a' + (f.h - 1)][0]);
+
+  const big = mkPlace(2000);
+  const pBig = cpPlace(big.pic, big.lines);
+  assert.ok(pBig['b' + (big.h - 1)][0] > pBig['a' + (big.h - 1)][0]);
+
+  // Verify o.under + o.anchor + o.zone with nested sub-boxes still resolves leaf positions accurately
+  const uPic = {
+    open: new Set(['sub']),
+    holds: g => (g === null ? ['sub', 'end', 'note'] : g === 'sub' ? ['s1', 's2'] : []),
+    owner: x => (x === 's1' || x === 's2' ? 'sub' : null),
+  };
+  const uLines = [{ f: { at: 's1' }, t: { at: 's2' } }, { f: { at: 's2' }, t: { at: 'end' } }];
+  const uPos = cpPlace(uPic, uLines, {}, { anchor: new Set(['s1', 's2', 'end']), zone: { end: 'last' }, under: { note: ['s2'] } });
+  assert.equal(uPos.note[0], uPos.s2[0]);
+  assert.ok(uPos.note[1] > uPos.s2[1]);
+});
