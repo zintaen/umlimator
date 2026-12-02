@@ -89,10 +89,9 @@ const GONE = Object.freeze({ toString: undefined });
    read (a WeakMap, a WeakSet, a Promise). A value that cannot be read is left out, a list's entries after it moved up one;
    mark: what stands in its place instead (GONE, for unreadable() to find) */
 const SEALED = [WeakMap, WeakSet, globalThis.WeakRef, Promise].filter(Boolean);
-const CORE_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype, WeakMap.prototype, WeakSet.prototype, Promise.prototype]);
-const CORE_ROOT_KEYS = ['schemaVersion', 'nodes', 'edges', 'views', 'root', 'title', 'rules', 'lenses', 'stories', 'motion', 'meta', 'shapes', 'ext', 'authors', 'icons'];
-const CORE_ITEM_KEYS = ['id', 'type', 'label', 'parent', 'props', 'members', 'from', 'to', 'diagram', 'nodeIds', 'edges', 'nodes', 'fragments', 'containers', 'timeline', 'title', 'change', 'ext', 'opensView', 'subject', 'direction', 'kind', 'shape', 'owner', 'stereotypes', 'ends', 'attachedTo', 'reqId', 'text', 'guard'];
-const CORE_OBJ_KEYS = new Set(['nodes', 'edges', 'views', 'props', 'members', 'fragments', 'containers', 'timeline', 'ext', 'rules', 'lenses', 'stories', 'motion', 'meta', 'layout', 'nodeOverrides', 'present', 'authors', 'icons', 'ends']);
+const CORE_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype, WeakMap.prototype, WeakSet.prototype, Promise.prototype, globalThis.WeakRef && globalThis.WeakRef.prototype].filter(Boolean));
+const CORE_ROOT_KEYS = ['schemaVersion', 'nodes', 'edges', 'views', 'root', 'title', 'rules', 'lenses', 'stories', 'motion', 'meta', 'shapes', 'ext', 'authors', 'icons', 'caption', 'description', 'note', 'legend'];
+const CORE_ITEM_KEYS = ['id', 'type', 'label', 'parent', 'props', 'members', 'from', 'to', 'diagram', 'nodeIds', 'edges', 'nodes', 'fragments', 'containers', 'timeline', 'title', 'change', 'ext', 'opensView', 'subject', 'direction', 'kind', 'shape', 'owner', 'stereotypes', 'ends', 'attachedTo', 'reqId', 'text', 'guard', 'render', 'layout', 'nodeOverrides', 'present', 'lanes', 'intake', 'stepIds', 'tour', 'browserOrder', 'arrange', 'mainSteps', 'caption', 'legend', 'gap', 'rgap', 'node', 'notation', 'diffMarks', 'sublabel', 'sub', 'author', 'icon', 'badge', 'badges', 'emphasis', 'when', 'what', 'how', 'origin', 'note', 'notes', 'description', 'doc', 'body', 'source', 'verbs', 'w', 'h', 'view', 'opensCount', 'examples', 'thumb', 'full', 'avatar', 'src', 'logo', 'side', 'collapsed', 'valueType', 'tags', 'parameters', 'name', 'lifeline', 'at', 'style', 'edited', 'latency', 'cost', 'weight', 'step', 'flow', 'loop', 'part', 'sentAt', 'duration', 'replyTo', 'trigger', 'effect', 'extensionPoints', 'default', 'value', 'sort', 'covers', 'refersTo', 'operator', 'changes', 'constraints', 'operands', 'steps', 'chapters', 'highlight', 'select', 'camera', 'url', 'href', 'link', 'noCycles', 'marks', 'gone', 'listed', 'pointNames', 'reads', 'readsIn', 'implied'];
 const ownKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
 function copyOf(model, mark) {
   try { return structuredClone(model); } catch { /* not cloneable: copied by hand below */ }
@@ -105,7 +104,7 @@ function copyOf(model, mark) {
         else if (C === WeakSet) WeakSet.prototype.has.call(x, SEALED);
         else if (C === globalThis.WeakRef) WeakRef.prototype.deref.call(x);
         else Object.prototype.toString.call(x);
-        return true;
+        return Object.getOwnPropertyNames(x).length === 0 && Object.getOwnPropertySymbols(x).length === 0 && CORE_PROTOS.has(Object.getPrototypeOf(x));
       } catch { return false; }
     }
     return false;
@@ -151,10 +150,11 @@ const noTextIn = x => { if (typeof x === 'symbol') return true; if (x === null |
   try { const t = x.toString, p = x[Symbol.toPrimitive], j = x.toJSON, v = x.valueOf;
     void x[Symbol.toStringTag];
     if (typeof j === 'function' && !STOCK.has(j)) j.call(x, '');
-    if (typeof p === 'function' || (typeof t === 'function' && (!STOCK.has(t) || (t === Array.prototype.toString && x.join !== Array.prototype.join)))) String(x); // no function: the copy is a plain object (bare)
+    const customStr = typeof t === 'function' && (!STOCK.has(t) || (t === Array.prototype.toString && x.join !== Array.prototype.join));
+    if (typeof p === 'function' || customStr) String(x); // no function: the copy is a plain object (bare)
     // + and == read a value by its valueOf first (the default hint), String() by its toString: a host's own valueOf that
     // throws, its toString fine, threw out of the class writer's parameters and validate()'s parent (audit 32)
-    if (typeof p === 'function' || typeof v === 'function' && !STOCK.has(v)) void ('' + x);
+    if (typeof p === 'function' || (typeof v === 'function' && !STOCK.has(v)) || customStr) void ('' + x);
     return false; } catch { return true; } };
 const INDEX = /^(?:0|[1-9]\d*)$/; // a list's entry, not a key a host put on the list (which is left out as an object's is)
 function unreadable(model) {
@@ -183,7 +183,7 @@ function unreadable(model) {
         try { x = o[k]; } catch { gone = true; }
         const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports'));
         // in the copy, what the model's walk found (a class's instance whose toString throws is a plain object there)
-        const odd = fix ? mute.has(q) : !gone && x !== GONE && !map && !bad(x) && noTextIn(x);
+        const odd = fix ? mute.has(q) : !gone && x !== GONE && (typeof x === 'symbol' || !map && !bad(x) && noTextIn(x));
         if (gone || x === GONE || bad(x) && !map || odd) { at.push(q); if (gone && !fix) thrown.add(q); if (odd && !fix) mute.add(q); if (fix && list && INDEX.test(k)) drop.push(+k); else if (fix) delete o[k]; }
         else if (x !== null && typeof x === 'object') todo.push([x, q, nextRole(list, role, k)]); }
       if (!fix) {
@@ -191,8 +191,9 @@ function unreadable(model) {
         const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
         let checked = null;
         const probeVal = (k, v, q) => {
+          if (v == null || (typeof v !== 'object' && typeof v !== 'symbol')) return;
           const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports'));
-          const odd = v !== GONE && !map && !bad(v) && noTextIn(v);
+          const odd = v !== GONE && (typeof v === 'symbol' || !map && !bad(v) && noTextIn(v));
           if (v === GONE || (bad(v) && !map) || odd) { at.push(q); if (odd) mute.add(q); }
           else if (v !== null && typeof v === 'object' && !seen.has(v)) todo.push([v, q, nextRole(list, role, k)]);
         };
@@ -203,7 +204,9 @@ function unreadable(model) {
             let d; try { d = Object.getOwnPropertyDescriptor(o, k); } catch { at.push(q); thrown.add(q); continue; }
             if (d && typeof d.get === 'function') {
               let v; try { v = o[k]; } catch { at.push(q); thrown.add(q); continue; }
-              if (v !== null && typeof v === 'object' && CORE_OBJ_KEYS.has(k)) probeVal(k, v, q);
+              probeVal(k, v, q);
+            } else if (d && 'value' in d) {
+              probeVal(k, d.value, q);
             }
           }
         }
@@ -220,7 +223,9 @@ function unreadable(model) {
               let d; try { d = Object.getOwnPropertyDescriptor(cur, k); } catch { at.push(q); thrown.add(q); continue; }
               if (d && typeof d.get === 'function') {
                 let v; try { v = o[k]; } catch { at.push(q); thrown.add(q); continue; }
-                if (v !== null && typeof v === 'object' && CORE_OBJ_KEYS.has(k)) probeVal(k, v, q);
+                probeVal(k, v, q);
+              } else if (d && 'value' in d) {
+                probeVal(k, d.value, q);
               }
             }
             for (const s of psyms) {
@@ -239,11 +244,18 @@ function unreadable(model) {
             if ((nameSet ? nameSet.has(k) : names.includes(k)) || (checked && checked.has(k))) continue;
             const q = p ? `${p}.${k}` : k;
             let v; try { v = o[k]; } catch { at.push(q); thrown.add(q); continue; }
-            if (v !== null && typeof v === 'object') probeVal(k, v, q);
+            probeVal(k, v, q);
           }
         }
-        if (list && len > 0 && keys.length === 0) {
-          try { void o[0]; } catch { at.push(`${p}[0]`); thrown.add(`${p}[0]`); }
+        if (list && len > 0 && (len > keys.length || !hasKey('0'))) {
+          const lim = Math.min(len, 8);
+          for (let i = 0; i < lim; i++) {
+            const k = String(i);
+            if (hasKey(k)) continue;
+            const q = `${p}[${k}]`;
+            let v; try { v = o[i]; } catch { at.push(q); thrown.add(q); continue; }
+            probeVal(k, v, q);
+          }
         }
       }
       if (drop.length) { drop.reverse(); let w = 0, d = 0; // a hole stays a hole, as splice kept it
