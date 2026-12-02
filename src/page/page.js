@@ -81,7 +81,7 @@ export function mountPage(container, model, options = {}) {
     ['> <', 'light what a card leads to, what leads to it', ['>', '<'], e => pc.key(e)],
     ['Shift-click · P', 'light every path between two cards', ['p', 'P'], e => pc.key(e)],
     ['← → · PgUp PgDn', 'in a story: previous / next step'],
-    ['?', 'these keys', ['?'], () => toggleHelp()],
+    ['?', 'these keys', ['?'], () => toggleHelp(undefined, true)],
   ];
   const ac = new AbortController(), signal = ac.signal; // the page's listeners on the document and window: destroy() takes them away
 
@@ -127,7 +127,7 @@ export function mountPage(container, model, options = {}) {
       </div>
       <aside class="panel" id="m-panel" aria-label="Node details" hidden></aside>
     </div>
-    <div class="hpop" id="m-helpbox" role="dialog" aria-label="Keys" tabindex="-1" hidden><b>Keys</b>
+    <div class="hpop" id="m-helpbox" role="dialog" aria-modal="true" aria-label="Keys" tabindex="-1" hidden><b>Keys</b>
       <dl>${KEYS.map(([k, d]) => `<dt>${esc(k)}</dt><dd>${esc(d)}</dd>`).join('')}</dl></div>
     <div class="scrim" id="m-pal" hidden><div class="pal" role="dialog" aria-modal="true" aria-label="Search">
       <div class="in"><span aria-hidden="true">⌕</span><input id="m-q" type="text" autocomplete="off" spellcheck="false" placeholder="Search nodes and views" aria-label="Search nodes and views" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="m-res"><span class="kbd">esc</span></div>
@@ -217,10 +217,10 @@ export function mountPage(container, model, options = {}) {
   /* the key list is a dialog (audit 7): focus goes into it as it opens, and back to where it was as it closes, if it was in it.
      Export, Stories and Lenses are disclosure buttons (aria-controls, no aria-haspopup): their buttons follow in Tab order */
   let helpBack = null;
-  const toggleHelp = force => { const b = $('m-helpbox'), was = !b.hidden, on = force ?? !was, inside = b.contains(document.activeElement);
+  const toggleHelp = (force, back = false) => { const b = $('m-helpbox'), was = !b.hidden, on = force ?? !was, inside = b.contains(document.activeElement);
     b.hidden = !on; $('m-help').setAttribute('aria-expanded', on);
     if (on) { openMenu(null); if (!was) { helpBack = document.activeElement; b.focus(); } }
-    else if (was && inside) (helpBack && helpBack.isConnected && helpBack !== document.body ? helpBack : $('m-help')).focus(); };
+    else if (was && (back || inside)) (helpBack && helpBack.isConnected && helpBack !== document.body ? helpBack : $('m-help')).focus(); };
   /* the header's menus, Export, Stories and Lenses (0.14.0): one open at a time, or none. back: focus goes back to the
      button of the menu that closes (Esc) */
   let menuOn = null;
@@ -386,7 +386,7 @@ export function mountPage(container, model, options = {}) {
   function closeTop(e, inCanvas) { // Esc and Backspace: the top open layer closes; else the map's own: the selection clears, then up a level
     const top = layer();
     if (top === 'search') closePal(true);
-    else if (top === 'help') toggleHelp(false);
+    else if (top === 'help') toggleHelp(false, true);
     else if (top === 'menu') openMenu(null, true);
     else if (top === 'pill') togglePill(false);
     else if (top === 'recorder') closeRec(); // asking first when it holds steps not saved
@@ -398,10 +398,11 @@ export function mountPage(container, model, options = {}) {
     if (!X) return;
     const k = e.key, t = e.target, top = layer(), own = () => { e.preventDefault(); e.stopPropagation(); };
     if (top === 'lightbox') { if (pc.key(e)) own(); return; } // it holds every key while open: Esc closes it, Tab keeps to it, Enter and Space press its buttons
-    if (top === 'search' && k === 'Tab') {
-      const dlg = pal.querySelector('.pal');
+    if ((top === 'search' || top === 'help') && k === 'Tab') {
+      const dlg = top === 'search' ? pal.querySelector('.pal') : $('m-helpbox');
       const fs = [...dlg.querySelectorAll('input:not([disabled]), button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')].filter(el => !el.closest('[hidden]') && el.offsetParent !== null);
       if (fs.length) { const i = fs.indexOf(t); fs[e.shiftKey ? (i <= 0 ? fs.length - 1 : i - 1) : (i < 0 || i >= fs.length - 1 ? 0 : i + 1)].focus(); }
+      else dlg.focus();
       own(); return;
     }
     if ((e.metaKey || e.ctrlKey) && (k === 'k' || k === 'K')) { own(); return top === 'search' ? closePal(true) : openPal(); }

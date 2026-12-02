@@ -8,6 +8,8 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..'), api = join(root, 'docs/api');
 const read = p => readFileSync(p, 'utf8');
 const pages = Object.fromEntries(readdirSync(api).filter(f => f.endsWith('.md')).map(f => [f, read(join(api, f))]));
@@ -202,8 +204,8 @@ test('the history() section says what `limit` caps, and its example holds', asyn
 });
 
 test('mountPage options.docs is declared in lib/umlimator.d.ts and documented in docs/api/render.md (audit 83 #34)', () => {
-  const dts = read('lib/umlimator.d.ts');
-  const md = read('docs/api/render.md');
+  const dts = read(join(root, 'lib/umlimator.d.ts'));
+  const md = read(join(root, 'docs/api/render.md'));
   const dtsLine = dts.split('\n').find(l => l.includes('function mountPage('));
   assert.ok(dtsLine && /\bdocs\?\s*:\s*string\b/.test(dtsLine), `mountPage in lib/umlimator.d.ts must declare docs?: string: ${dtsLine}`);
   const secStart = md.indexOf('## mountPage');
@@ -212,6 +214,13 @@ test('mountPage options.docs is declared in lib/umlimator.d.ts and documented in
 });
 
 test('lib/umlimator.d.ts does not retain stale (unreleased) markers on shipped fields (audit 83 #37)', () => {
-  const dts = read('lib/umlimator.d.ts');
+  const dts = read(join(root, 'lib/umlimator.d.ts'));
   assert.ok(!/\(unreleased\)/.test(dts), 'shipped 0.46.1 fields associationClass and BpmnElementProps.default should not say (unreleased)');
+});
+
+test('api-docs relative paths resolve from repo root when cwd differs (audit 84 #39)', () => {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const out = execFileSync(process.execPath, ['--test', '--test-reporter=spec', '--test-name-pattern=\\(audit 83 #', fileURLToPath(import.meta.url)], { cwd: tmpdir(), env, encoding: 'utf8' });
+  assert.match(out, /\bpass 2\b/);
 });

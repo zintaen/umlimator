@@ -164,11 +164,13 @@ function tablesOf({ D, N, nodeIn, viewEdges }, v, g) {
   const boxName = f => { const t = f && typeof f.title === 'string' ? f.title.replace(/^(«[^»]*» )+/, '') : ''; return t.endsWith('::' + f?.label) ? t : undefined; };
   // a typed view's drawn name: sales::Order; one it draws with no name (an unnamed BPMN gateway or event), its kind as the Kind
   // column says it, "Parallel gateway", as its accessible name and describe() do, never its id (audit 30)
-  const drawn = id => (typed && (at[id]?.label ?? boxName((g.families || []).find(f => f.id === id)))) || nodeIn(id, v.id).label || (typed && at[id] && N[id] ? wordOf(D, v, id, nodeIn(id, v.id).type) : id);
+  const famBy = new Map(); arrOf(g.families).forEach(f => { if (f && f.id != null && !famBy.has(f.id)) famBy.set(f.id, f); });
+  const drawn = id => (typed && (at[id]?.label ?? boxName(famBy.get(id)))) || nodeIn(id, v.id).label || (typed && at[id] && N[id] ? wordOf(D, v, id, nodeIn(id, v.id).type) : id);
   // an end that is no element but a box the layout draws (a parametric view's value or constraint property, a part): its
   // drawn name, "usable : UsableEnergy", not its member id (audit 32)
-  const name = (v, id) => esc(N[id] ? drawn(id) : (typed && at[id] && typeof at[id].label === 'string' && at[id].label) || (boxes(v).find(c => c.id === id) || {}).label || id);
-  const held = boxes(v).map(c => [c, arrOf(c.nodeIds).filter(i => ids.includes(i))]).filter(([, ins]) => ins.length);
+  const bs = boxes(v), boxBy = new Map(); bs.forEach(c => { if (!boxBy.has(c.id)) boxBy.set(c.id, c); });
+  const name = (v, id) => esc(N[id] ? drawn(id) : (typed && at[id] && typeof at[id].label === 'string' && at[id].label) || (boxBy.get(id) || {}).label || id);
+  const idSet = new Set(ids), held = bs.map(c => [c, arrOf(c.nodeIds).filter(i => idSet.has(i))]).filter(([, ins]) => ins.length);
   const T = diagramOf(v) || {}, asText = (T.member || {}).print || elName; // a member as its type writes it, else its name ("" too: its id, audit 35)
   return Object.assign([
     { title: `${typed ? 'Elements' : 'Cards'} <span>${ids.length}</span>`, cls: 'cards', head: `<th>Card</th><th>Kind</th><th>${typed ? 'Members' : 'What it is'}</th>`, rows: ids.map(id => { const c = nodeIn(id, v.id), t = KIND[kindOf(c.kind, true)], d = at[id] || {}, sub = c.sublabel ?? c.sub, rs = typed && T.rows?.(D, v, id);

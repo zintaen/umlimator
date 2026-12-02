@@ -153,7 +153,8 @@ test('the PDF (§9, S17): each element\'s kind; an item\'s rows, the flows that 
   const v = IF.views[0];
   assert.deepEqual(['shopper', 'shop-api', 'order-info', 'nowhere'].map(id => T.word(IF, id)), ['Actor', 'Component', 'Information item', null]);
   assert.deepEqual(T.rows(IF, v, 'card-details'), ['Shopper → Storefront', 'Storefront → Payment provider']);
-  assert.equal(T.rows(IF, v, 'shop-api'), null);
+  assert.deepEqual(T.rows(IF, v, 'shop-api'), []);
+  assert.equal(T.rows(IF, v, 'nowhere'), null);
   const cv = structuredClone(IF); flow(cv, 'api-email').props.conveyed.push('warehouse');
   assert.deepEqual(T.rows(cv, v, 'warehouse'), ['Shop API → Email service'], 'a conveyed component: the flows that convey it');
   assert.equal(T.text(IF, v, 'api-email'), 'Order, Receipt');
@@ -552,4 +553,26 @@ test('audit 82: information flow describe(), layout(), and rows() handle duplica
     edges: [], views: [{ id: 'v', diagram: 'uml.information-flow', title: 'Inl', nodeIds: ['a', 'b', 'i0'], edges: [F('f1', 'a', 'b', ['i0'])] }] };
   assert.match(describe(inl, 'v'), /Information item Order, conveyed by 1 flow\./);
   assert.deepEqual(T.rows(inl, inl.views[0], 'i0'), ['A → B']);
+});
+
+test('audit 84 #16: IF_TYPE.rows returns [] (not null) for unconveyed elements in shared multi-view models', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'p1', type: 'uml.Property', label: 'total' }, { id: 'o1', type: 'uml.Operation', label: 'submit' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'Mailer', members: [{ id: 'o2', type: 'uml.Operation', label: 'send' }] },
+      { id: 'k1', type: 'uml.Component', label: 'Gateway', members: [{ id: 'pt1', type: 'uml.Port', label: 'api' }] },
+      { id: 'x1', type: 'uml.Class', label: 'Invoice' },
+    ],
+    edges: [{ id: 'f1', type: 'uml.InformationFlow', from: 'c1', to: 'i1', props: { conveyed: ['x1'] } }],
+    views: [
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['c1', 'i1', 'k1'] },
+      { id: 'ifv', diagram: 'uml.information-flow', nodeIds: ['c1', 'i1', 'k1', 'x1'] },
+    ],
+  };
+  const v = m.views[1];
+  for (const id of ['c1', 'i1', 'k1']) assert.deepEqual(T.rows(m, v, id), [], id);
+  assert.deepEqual(T.rows(m, v, 'x1'), ['Order → Mailer']);
+  assert.equal(T.rows(m, v, 'missing'), null);
+  assert.equal(T.rows(m, v, 'f1'), null);
 });

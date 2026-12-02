@@ -71,7 +71,7 @@ test('a type\'s word and rows: the element\'s kind and what is listed for it, es
 // What printDoc listed before 4.9, for the examples drawn today: pinned as one hash a file over its views' tables, those
 // of a typed view with their old heading, "Cards". A change to one of these examples or to the tables changes its hash.
 const PINNED = {
-  'integration.json': '142ad1c885cce944', 'integration-c4.json': 'c7f6f8f4e268c695', 'monorepo.json': '4e2638724ead87d6', 'shapes.json': '49fdf9fb182b383b',
+  'integration.json': '8e1ff49bb32ff6b4', 'integration-c4.json': 'c7f6f8f4e268c695', 'monorepo.json': '4e2638724ead87d6', 'shapes.json': '49fdf9fb182b383b',
   'sales-classes.json': 'cea8962c5cc55d53', 'order-objects.json': '67b4d8e36a4b59c5', 'bookshop-packages.json': '61f60b0985090f3d', // 6.7: the profile's row and its application's
 }; // audit 1: a typed view's element by its drawn name (catalog::Book, ada : Customer), so sales-classes and order-objects changed
 // integration.json (tests/fixtures/, the integration fixture, a moped share) changed when the rider shop's three views
@@ -167,8 +167,26 @@ test('audit 29: the PDF prints what the view draws: type "" is no type, its Kind
       assert.equal(layout(m, 'v').nodes.find(n => n.id === 'u').aria, 'Element Plain', `${diagram} ${JSON.stringify(type)}`);
       assert.deepEqual(text(m), ['Plain Element'], `${diagram} ${JSON.stringify(type)}: the Kind, as its accessible name`); }
   const money = { id: 'money', type: 'uml.Class', label: 'Money', members: [{ id: 'amt', type: 'uml.Property', label: 'amount', props: { valueType: 'Int' } }, { id: 'add', type: 'uml.Operation', label: 'add' }] };
-  for (const diagram of ['uml.component', 'uml.composite-structure', 'uml.deployment', 'uml.package'])
+  for (const diagram of ['uml.component', 'uml.composite-structure', 'uml.deployment', 'uml.package', 'uml.information-flow'])
     assert.deepEqual(text({ schemaVersion: 2, nodes: [money], edges: [], views: [{ id: 'v', diagram, nodeIds: ['money'] }] }), ['Money Class'], diagram);
+  const ifM = {
+    schemaVersion: 2,
+    nodes: [
+      money,
+      { id: 'mailer', type: 'uml.Interface', label: 'Mailer', members: [{ id: 'send', type: 'uml.Operation', label: 'send' }] },
+      { id: 'gw', type: 'uml.Component', label: 'Gateway', members: [{ id: 'port', type: 'uml.Port', label: 'rides' }] },
+      { id: 'pay', type: 'uml.Class', label: 'Payment', members: [{ id: 'ref', type: 'uml.Property', label: 'ref' }] },
+    ],
+    edges: [{ id: 'f1', type: 'uml.InformationFlow', from: 'money', to: 'gw', props: { conveyed: ['pay'] } }],
+    views: [
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['money', 'mailer', 'gw', 'pay'] },
+      { id: 'v', diagram: 'uml.information-flow', nodeIds: ['money', 'mailer', 'gw', 'pay'] },
+    ],
+  };
+  const clsCtx = mapContext(ifM);
+  const clsRows = tablesOf(clsCtx, clsCtx.V.cls, clsCtx.buildGeo('cls'))[0].rows.map(r => r.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(clsRows, ['Money Class amount: Int add()', 'Mailer Interface send()', 'Gateway Component', 'Payment Class ref']);
+  assert.deepEqual(text(ifM), ['Money Class', 'Mailer Interface', 'Gateway Component', 'Payment Class Money → Gateway']);
   // an interface as a ball draws no compartment; as a box, its operations and attributes
   const I = { id: 'i', type: 'uml.Interface', label: 'Pay', members: [{ id: 'op', type: 'uml.Operation', label: 'pay' }] }, cv = present => ({ schemaVersion: 2, nodes: [I], edges: [], views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['i'], ...present }] });
   assert.deepEqual(text(cv({})), ['Pay Interface pay()']);

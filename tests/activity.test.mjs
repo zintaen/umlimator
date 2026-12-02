@@ -18,6 +18,7 @@ import '../src/uml/overview.js'; // the interaction overview, for audit 69's gen
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
+import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
 import { actProblems, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwners } from '../src/uml/activity.js';
@@ -832,4 +833,32 @@ test('audit 83 [9]: acUntangleLanes keeps partition "null" separate from unparti
       for (const id of ['b1', 'b2']) assert.ok(!meets(g.byId[id], band), `${partId} ${JSON.stringify(extra)}: ${id} outside band`);
     }
   }
+});
+
+test('tablesOf() scales near-linearly on uml.activity with partitions and flows (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'p0', type: 'uml.ActivityPartition', label: 'API' }, { id: 'p1', type: 'uml.ActivityPartition', label: 'Worker' }], edges = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `a${i}`, type: 'uml.OpaqueAction', label: `Act ${i}`, parent: i % 2 ? 'p1' : 'p0' });
+      if (i > 0) edges.push({ id: `e${i}`, type: 'uml.ControlFlow', from: `a${i - 1}`, to: `a${i}`, label: `go${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(500), f = prep(2000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 2002);
+  assert.match(out[0].rows[2], /Act 0.*in API/);
+  assert.equal(out[1].rows.length, 1999);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });

@@ -11,7 +11,7 @@ import { snKindName } from './structure.js';
 import { frame } from './frame.js';
 import { FLOW_RULES, flowOf, flowProblems, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
 import { copyOf, usedIds, jsonText, labelOr, elName } from '../core/model.js';
-import { LINE_SAYS, commentConnect, commentLinkProblems } from './class.js'; // the "Line" key's words, for a line of another kind (audit 28)
+import { LINE_SAYS, commentConnect, commentLinkProblems, umlModelMemo, umlViewMemo } from './class.js'; // the "Line" key's words, for a line of another kind (audit 28)
 
 /* ---------- the activity diagram, uml.activity (work package 4.5, notes/stage-4.md §9) ----------
    Control nodes, actions and flows from src/uml/flow.js; the send and accept signals, the object node, the data store and
@@ -500,6 +500,12 @@ function actZoneOf(x, model, view) {
 
 /* ---- the type ---- */
 const AC_ST = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' }, AC_GUARD = { key: 'guard', label: 'Guard', kind: 'text' };
+const acWordIdx = umlModelMemo(model => {
+  const N = new Map();
+  AC_ARR(model && model.nodes).forEach(n => { if (AC_OBJ(n) && n.id != null && !N.has(n.id)) N.set(n.id, n); });
+  return N;
+});
+const acPdfIdx = umlViewMemo((model, view) => actIndex(model, view));
 const ACT_TYPE = registerDiagramType('uml.activity', {
   title: 'activity diagram',
   elements: [['Action', 'Action'], ['InitialNode', 'Initial', false], ['ActivityFinalNode', 'Activity final', false], ['FlowFinalNode', 'Flow final', false],
@@ -522,8 +528,8 @@ const ACT_TYPE = registerDiagramType('uml.activity', {
   boxes: (model, view) => actIndex(model, view).boxes,
   edits: { connect: actConnect, moveTo: actMoveTo, add: actAdd, remove: actRemove, rename: actRename },
   // the PDF's tables (§15): a node's kind, and its partition
-  word: (model, id) => { const x = AC_ARR(model && model.nodes).find(n => AC_OBJ(n) && n.id === id); return x && (Object.hasOwn(AC_LOOK, x.type) || !x.type) ? acLook(x)[1] : null; }, // no type (or ""): "Element", as named (audits 28, 29)
-  rows: (model, view, id) => { const I = actIndex(model, view), l = I.N.has(id) ? I.laneOf(id) : null; return l != null ? [`in ${acName(I.N.get(l))}`] : null; },
+  word: (model, id) => { const x = acWordIdx(model).get(id); return x && (Object.hasOwn(AC_LOOK, x.type) || !x.type) ? acLook(x)[1] : null; }, // no type (or ""): "Element", as named (audits 28, 29)
+  rows: (model, view, id) => { const I = acPdfIdx(model, view), l = I.N.has(id) ? I.laneOf(id) : null; return l != null ? [`in ${acName(I.N.get(l))}`] : null; },
 });
 
 export { ACT_TYPE, ACT_RULES, actFlowRole, actZoneOf, AC_NODES, actGeo, actProblems, actDescribe, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwners };

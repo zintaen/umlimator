@@ -782,3 +782,34 @@ test('audit 52: a timing view says layout pins and a direction other than right,
   assert.ok(validate(cl).some(p => p.message === 'direction "up" is not right or down: drawn right'));
   assert.equal(TM_TYPE.rules.view, 'a timing view has no layout pins and is drawn left to right');
 });
+
+test('tablesOf() scales near-linearly on uml.timing with lifelines, changes, messages and constraints (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [], changes = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `l${i}`, type: 'uml.Lifeline', label: `L${i}`, props: { states: ['A', 'B'] } });
+      changes.push({ id: `c${i}`, lifeline: `l${i}`, at: 1, state: 'A' });
+    }
+    changes.push({ id: 'c0_b', lifeline: 'l0', at: 1, state: 'B' }, { id: 'c1_e', lifeline: 'l1', at: 5, state: 'B' });
+    const edges = [{ id: 'm0', type: 'uml.Message', from: 'l0', to: 'l1', label: 'ping', props: { sentAt: 1, receivedAt: 5 } }];
+    const constraints = [{ id: 'd0', type: 'uml.DurationConstraint', from: 'c0_b', to: 'c1_e', label: '0..4 ms' }];
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.timing', nodeIds: nodes.map(x => x.id), edges: ['m0'], timeline: { unit: 'ms', changes, constraints } }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(500), f = prep(2000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 2000);
+  assert.match(out[0].rows[0], /1 ms: B.*ping to L1 at 1 ms → 5 ms.*0\.\.4 ms/);
+  assert.ok(!out[0].rows[0].includes('1 ms: A'), 'same-instant dedup preserved');
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});

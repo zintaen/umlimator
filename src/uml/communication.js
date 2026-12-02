@@ -9,6 +9,7 @@ import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout
 import { brLines } from '../typed/draw.js';
 import './frame.js'; // SHAPE.lifeline, the head a lifeline is drawn with
 import { IA_GONE, interactionWalk, messageNumbers, replyCallFor, INTERACTION_RULES, interactionProblems, interactionGone, interactionCounts } from './interaction.js';
+import { umlViewMemo } from './class.js';
 
 /* ---------- the communication diagram, uml.communication (work package 3.5, notes/stage-3.md §6) ----------
    Lifelines joined by connectors; messages are model edges, and the view's `edges` lists the connectors, then the messages
@@ -23,6 +24,12 @@ const CM_HAS = x => x != null && x !== '' && !(typeof x === 'string' && x.trim()
 const CM_SORTS = ['call', 'async', 'reply', 'create', 'delete'];
 const CM_ROW = { h: 16, px: 11, arrow: 16, pad: 5, max: 280, lh: 13 }; // a message row: its height, font, arrow's room, padding, widest stack, each line more
 const CM_STACK = '\u0000'; // a stack's id and its connector's halves': the connector's id after it, never a model id
+const cmEdgeIdx = umlViewMemo((model, view) => {
+  const m = new Map();
+  for (const e of CM_ARR(view && view.edges)) if (CM_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  for (const e of CM_ARR(model && model.edges)) if (CM_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  return m;
+});
 
 /* ---- the view read: lifelines, connectors and messages, each message on the connector that carries it ---- */
 function commIndex(model, view) {
@@ -577,7 +584,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   rules: CM_RULES,
   describe: commDescribe,
   // the PDF's Lines row of a message: «stereotypes», then its label, as the picture writes it after its number (audit 20)
-  text: (model, view, id) => { const e = [...CM_ARR(view && view.edges), ...CM_ARR(model && model.edges)].find(x => CM_OBJ(x) && x.id === id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
+  text: (model, view, id) => { const e = cmEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
   edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename },
 });
 
