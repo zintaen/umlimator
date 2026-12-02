@@ -507,7 +507,8 @@ function mtWrite(model, viewId) {
     for (let j = path.length - 1; j >= 0; j--) if (!depth.has(path[j])) depth.set(path[j], depth.get(outer(path[j])) + 1);
     return depth.get(k0);
   };
-  for (const n of nodes) if (depthOf(keyOf.get(n.id)) > MT_DEEP) { // a cycle of parents, or a nest too deep for the reader, is written at the top
+  // collect all deep/cyclic nodes before mutating keyOf so unvisited descendants do not recompute against reset parents
+  for (const n of nodes.filter(n => depthOf(keyOf.get(n.id)) > MT_DEEP)) { // a cycle of parents, or a nest too deep for the reader, is written at the top
     lose(n.id, `parent ${n.parent}: it is nested over ${MT_DEEP} deep or in itself, so it is written at the top`); keyOf.set(n.id, '');
   }
   const chain = k => { const c = [k]; while (k !== '' && c.length <= MT_DEEP + 1) c.push(k = outer(k)); return c; };

@@ -468,3 +468,107 @@ test('audit 86 [15]: writeMermaidMindmap survives Proxy models, prototype getter
   const caught = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK', ext: unprobedExt }], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
   assert.match(caught, /^%% not written: the model \(mermaid ext boom\)/);
 });
+
+test('audit 86 [13]: unclosed or mismatched Markdown topic does not disable subsequent multiline Markdown topics', () => {
+  const afterMismatched = read([
+    'mindmap',
+    '  root',
+    '    a("`oops`"',
+    '    b("`hello',
+    '      world`")',
+  ].join('\n'));
+  assert.deepEqual(
+    afterMismatched.model.nodes.map(n => ({ id: n.id, parent: n.parent ?? null, label: n.label, ext: n.ext })),
+    [
+      { id: 'root', parent: null, label: 'root', ext: undefined },
+      { id: 'a-oops', parent: 'root', label: 'a("`oops`"', ext: undefined },
+      { id: 'b', parent: 'root', label: 'hello\n      world', ext: { mermaid: { shape: 'rounded', markdown: true } } },
+    ],
+  );
+  assert.deepEqual(lines(afterMismatched), [
+    '3 approximated: a("`oops`": ("` is not closed by `"), read as text',
+    '4 approximated: a rounded rectangle ( ) is kept, drawn as a rounded box',
+    '4 approximated: a Markdown string is kept, drawn as plain text',
+  ]);
+
+  const afterMultilineMissing = read([
+    'mindmap',
+    '  root',
+    '    a("`line1',
+    '      line2`"',
+    '    b("`hello',
+    '      world`")',
+  ].join('\n'));
+  assert.deepEqual(
+    afterMultilineMissing.model.nodes.map(n => ({ id: n.id, parent: n.parent ?? null, label: n.label, ext: n.ext })),
+    [
+      { id: 'root', parent: null, label: 'root', ext: undefined },
+      { id: 'a-line1', parent: 'root', label: 'a("`line1', ext: undefined },
+      { id: 'line2', parent: 'a-line1', label: 'line2`"', ext: undefined },
+      { id: 'b', parent: 'root', label: 'hello\n      world', ext: { mermaid: { shape: 'rounded', markdown: true } } },
+    ],
+  );
+  assert.deepEqual(lines(afterMultilineMissing), [
+    '3 approximated: a("`line1: ("` is not closed by `"), read as text',
+    '5 approximated: a rounded rectangle ( ) is kept, drawn as a rounded box',
+    '5 approximated: a Markdown string is kept, drawn as plain text',
+  ]);
+
+  const shapesAfter = read([
+    'mindmap',
+    '  root',
+    '    a["`bad1',
+    '      bad2`")',
+    '    b["`hello',
+    '      world`"]',
+    '    c(("`circle',
+    '      two`"))',
+    '    d{{"`hex',
+    '      two`"}}',
+    '    e)"`cloud',
+    '      two`"(',
+  ].join('\n'));
+  const shapeById = Object.fromEntries(shapesAfter.model.nodes.map(n => [n.id, n]));
+  assert.deepEqual([shapeById.b.label, shapeById.b.ext], ['hello\n      world', { mermaid: { markdown: true } }]);
+  assert.deepEqual([shapeById.c.label, shapeById.c.ext], ['circle\n      two', { mermaid: { shape: 'circle', markdown: true } }]);
+  assert.deepEqual([shapeById.d.label, shapeById.d.ext], ['hex\n      two', { mermaid: { shape: 'hexagon', markdown: true } }]);
+  assert.deepEqual([shapeById.e.label, shapeById.e.ext], ['cloud\n      two', { mermaid: { shape: 'cloud', markdown: true } }]);
+
+  const withCommentAfter = read([
+    'mindmap',
+    '  root',
+    '    a("`oops`"',
+    '    b["`open',
+    '      bad`"',
+    '    c("`single`"',
+    '    d("`first',
+    '      %% hidden comment',
+    '      second`")',
+  ].join('\n'));
+  const dNode = withCommentAfter.model.nodes.find(n => n.id === 'd');
+  assert.equal(dNode.label, 'first\n      second');
+  assert.deepEqual(dNode.ext, { mermaid: { shape: 'rounded', markdown: true } });
+  assert.ok(withCommentAfter.report.some(r => r.line === 8 && r.message.startsWith('a %% line inside a "string"')));
+
+  const eofUnclosed = read('mindmap\n  root\n    a["`open\n    b\n    c\n');
+  assert.deepEqual(eofUnclosed.model.nodes.map(n => [n.id, n.parent ?? null]), [['root', null], ['a-open', 'root'], ['b', 'root'], ['c', 'root']]);
+  assert.deepEqual(lines(eofUnclosed), ['3 approximated: a["`open: ["` is not closed by `"], read as text']);
+});
+
+test('audit 86 [13]: repeated unclosed Markdown topics before a mismatched closer scan in linear time (timed)', () => {
+  const make = n => 'mindmap\n  root\n' + '    a("`open\n'.repeat(n) + '    x`"]\n';
+  const measure = n => {
+    const s = make(n);
+    let best = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const t0 = performance.now();
+      const r = read(s);
+      best = Math.min(best, performance.now() - t0);
+      assert.ok(r.model.nodes.length >= n);
+    }
+    return best;
+  };
+  measure(50);
+  const quarter = measure(1500), full = measure(6000);
+  assert.ok(full < 10 * Math.max(quarter, 2), `four times lines took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)} ms vs ${full.toFixed(1)} ms)`);
+});
