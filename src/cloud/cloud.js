@@ -112,11 +112,56 @@ SHAPE['cloud-user'] = {
 };
 
 /* ---- the model read ---- */
-function clIndex(model) {
+const CL_AT_BY_MODEL = new WeakMap(), CL_AT_BY_VIEWS = new WeakMap(), CL_ZONE_MEMO = new WeakMap();
+function clAtOf(model) {
   const at = new Map(); CL_ARR(model && model.nodes).forEach(n => { if (CL_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
+  return at;
+}
+function clNodeMap(model) {
+  const ns = CL_ARR(model && model.nodes), nn = ns.length, n0 = ns[0], nMid = ns[nn >> 1], nPen = nn > 1 ? ns[nn - 2] : undefined, nLast = ns[nn - 1];
+  const n0Id = n0 && n0.id, n0T = n0 && n0.type, n0P = n0 && n0.parent, n0I = n0 && CL_OBJ(n0.props) && n0.props.icon;
+  const nLId = nLast && nLast.id, nLT = nLast && nLast.type, nLP = nLast && nLast.parent, nLI = nLast && CL_OBJ(nLast.props) && nLast.props.icon;
+  const hit = e => e.nn === nn && e.n0 === n0 && e.nMid === nMid && e.nPen === nPen && e.nLast === nLast && e.n0Id === n0Id && e.n0T === n0T && e.n0P === n0P && e.n0I === n0I && e.nLId === nLId && e.nLT === nLT && e.nLP === nLP && e.nLI === nLI;
+  const views = CL_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+  if (views) {
+    let list = CL_AT_BY_VIEWS.get(views); if (!list) CL_AT_BY_VIEWS.set(views, list = []);
+    const found = list.find(hit); if (found) return found.at;
+    const at = clAtOf(model), entry = { at, nn, n0, nMid, nPen, nLast, n0Id, n0T, n0P, n0I, nLId, nLT, nLP, nLI };
+    if (list.length >= 4) list.shift();
+    list.push(entry); return at;
+  }
+  const prev = CL_OBJ(model) ? CL_AT_BY_MODEL.get(model) : null;
+  if (prev && prev.nodes === ns && hit(prev)) return prev.at;
+  const at = clAtOf(model);
+  if (CL_OBJ(model)) CL_AT_BY_MODEL.set(model, { at, nodes: ns, nn, n0, nMid, nPen, nLast, n0Id, n0T, n0P, n0I, nLId, nLT, nLP, nLI });
+  return at;
+}
+function clIndex(model) {
+  const at = clAtOf(model);
   // the chain of owners, nearest first; a cycle (the core's error) stops it
   const chain = id => { const out = [], seen = new Set([id]); for (let p = (at.get(id) || {}).parent; p != null && at.has(p) && !seen.has(p); p = at.get(p).parent) { seen.add(p); out.push(p); } return out; };
-  return { at, chain, E: CL_ARR(model && model.edges).filter(e => CL_OBJ(e) && typeof e.id === 'string'), holds: (a, b) => chain(b).includes(a) };
+  let tin = null, tout = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map();
+    const kids = new Map(), roots = [];
+    at.forEach((n, id) => { const p = n.parent;
+      if (p != null && p !== id && at.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+      else if (p == null || !at.has(p)) roots.push(id); });
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); stI[k] = 0; continue; }
+        const ks = kids.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; const c = ks[i]; if (!tin.has(c)) { stN.push(c); stI.push(-1); } }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  const holds = (a, b) => { tour(); return tin.has(b) ? a !== b && tin.has(a) && tin.get(a) < tin.get(b) && tout.get(b) <= tout.get(a) : chain(b).includes(a); };
+  return { at, chain, E: CL_ARR(model && model.edges).filter(e => CL_OBJ(e) && typeof e.id === 'string'), holds };
 }
 // each of the family's views' own lines (view.edges objects of its line type), which clLinesOf draws as it draws the model's,
 // with its path; one a model line's id (or an earlier view's) takes is that one (audit 21, as stProblems since audit 20)
@@ -136,7 +181,7 @@ function clPic(F, model, view) {
 // group to itself, is left out (line-inside: the router refuses it)
 const clInside = (F, I, a, b) => (a === b && (I.at.get(a) || {}).type === F.group) || I.holds(a, b) || I.holds(b, a);
 function clLinesOf(F, model, view, pic, I) {
-  const E = new Map(I.E.map(e => [e.id, e])), shown = new Set(pic.ids), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : I.E.filter(e => e.type === F.line[0]);
+  const E = Array.isArray(view.edges) ? new Map(I.E.map(e => [e.id, e])) : null, shown = new Set(pic.ids), list = E ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : I.E.filter(e => e.type === F.line[0]);
   return list.filter(e => CL_OBJ(e) && typeof e.id === 'string' && e.type === F.line[0] && shown.has(e.from) && shown.has(e.to) && !clInside(F, I, e.from, e.to));
 }
 // accessible names (§5.2): "Product Shop API, Cloud Run"; "Path HTTPS from Shoppers to Load balancer"
@@ -217,7 +262,14 @@ function clProblems(F, model) {
 function clDescribe(F, model, viewId) {
   const v = CL_ARR(model && model.views).find(x => CL_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
   const pic = clPic(F, model, v), I = clIndex(model), lines = clLinesOf(F, model, v, pic, I), box = new Map(pic.boxes.map(b => [b.id, b.aria]));
-  const depth = id => { let d = 0; for (let o = pic.owner(id); o != null; o = pic.owner(o)) d++; return d; };
+  const depths = new Map(), depth = id => {
+    if (depths.has(id)) return depths.get(id);
+    const path = []; let cur = id;
+    while (cur != null && !depths.has(cur)) { path.push(cur); cur = pic.owner(cur); }
+    let d = cur != null ? depths.get(cur) : -1;
+    for (let i = path.length - 1; i >= 0; i--) depths.set(path[i], ++d);
+    return depths.get(id);
+  };
   // as layout() draws it: any card (not a group, not the user) whose icon the host gave
   const legal = !!F.legal && pic.ids.some(id => { const x = pic.at.get(id), ic = !pic.open.has(id) && x.type !== F.group && !clU(F, x) && clIcon(F, model, x); return ic && ic.src; });
   return [`${labelOr(v.title, v.id)}: ${F.title} of ${clPlural(pic.ids.length, 'element')} and ${clPlural(lines.length, 'connection')}.`,
@@ -270,12 +322,12 @@ function clRemove(F, model, view, ids, fromModel) {
   const M = everyOwn(model, V), I = clIndex(M.model), all = fromModel ? ids.filter(id => (I.at.get(id) || {}).type === F.group) : [];
   // a group under another selected one is held by it, and what either holds is counted, selected or not: it goes all the same (audit 33)
   // what goes as apply() deletes: a model element under a view's own node is lifted out, not deleted, so it is not counted (audit 47)
-  const own = new Set(CL_ARR(M.model.nodes).slice(M.k).map(n => n.id));
-  const gs = all.filter(id => !I.chain(id).some(p => all.includes(p)));
-  const under = id => { for (let c = id, ps = I.chain(id), i = 0; i < ps.length; c = ps[i++]) { if (own.has(ps[i]) && !own.has(c)) return false; if (gs.includes(ps[i])) return true; } return false; };
+  const own = new Set(CL_ARR(M.model.nodes).slice(M.k).map(n => n.id)), allSet = new Set(all);
+  const gs = all.filter(id => !I.chain(id).some(p => allSet.has(p))), gsSet = new Set(gs);
+  const under = id => { for (let c = id, ps = I.chain(id), i = 0; i < ps.length; c = ps[i++]) { if (own.has(ps[i]) && !own.has(c)) return false; if (gsSet.has(ps[i])) return true; } return false; };
   const held = gs.length ? [...I.at.keys()].filter(under).length : 0;
   if (!held) return null;
-  const one = gs.length === 1 && I.at.get(gs[0]), more = new Set(ids.filter(id => !gs.includes(id) && !under(id))).size;
+  const one = gs.length === 1 && I.at.get(gs[0]), more = new Set(ids.filter(id => !gsSet.has(id) && !under(id))).size;
   return { commands: ids.map(id => ({ op: 'delete', id })), say: `Deleted ${one ? `${clKindWord(F, one)} ${clName(one)}` : clPlural(gs.length, 'group')} and the ${clPlural(held, 'element')} ${one ? 'it' : 'they'} held${more ? `, and ${clPlural(more, 'other element')}` : ''}` };
 }
 
@@ -288,15 +340,36 @@ const CL_DATA = /sql|database|(^|[-_\s])db([-_\s]|$)|dynamo|aurora|(^|[-_])rds|s
 const clIconId = x => { const id = clProps(x).icon; return typeof id === 'string' ? id : ''; };
 const clClient = (F, x) => clU(F, x) || (Object.hasOwn(F.items, x.type) && CL_CLIENT.test(clIconId(x)));
 const clData = (F, x) => Object.hasOwn(F.items, x.type) && !clClient(F, x) && CL_DATA.test(clIconId(x));
+function clInShownGroup(z, at, id) {
+  if (z.ancGroup.has(id)) return z.ancGroup.get(id);
+  const path = [], seen = new Set([id]);
+  let cur = (at.get(id) || {}).parent, res = null, cyc = false;
+  while (cur != null && at.has(cur)) {
+    if (z.groupSet.has(cur)) { res = true; break; }
+    if (z.ancGroup.has(cur)) { res = z.ancGroup.get(cur); break; }
+    if (seen.has(cur)) { res = false; cyc = true; break; }
+    seen.add(cur); path.push(cur); cur = at.get(cur).parent;
+  }
+  if (res === null) res = false;
+  if (!cyc) { z.ancGroup.set(id, res); for (const p of path) z.ancGroup.set(p, res); }
+  return res;
+}
 function clZoneOf(F, x, model, view) {
   if (!CL_OBJ(x) || !CL_OBJ(view)) return null;
   if (clClient(F, x)) return 'first';
   if (clData(F, x)) return 'under';
   if (!Object.hasOwn(F.items, x.type)) return null;
-  const I = clIndex(model), shown = new Set(CL_ARR(view.nodeIds)), group = id => (I.at.get(id) || {}).type === F.group && shown.has(id);
-  return [...shown].some(group) && !I.chain(x.id).some(group) ? 'last' : null;
+  const at = clNodeMap(model), rArr = view.nodeIds, arr = CL_ARR(rArr), len = arr.length, s0 = arr[0], sM = arr[len >> 1], sL = arr[len - 1];
+  let z = CL_ZONE_MEMO.get(view);
+  if (!z || z.F !== F || z.at !== at || z.rArr !== rArr || z.len !== len || z.s0 !== s0 || z.sM !== sM || z.sL !== sL) {
+    const groupSet = new Set();
+    for (const id of arr) if ((at.get(id) || {}).type === F.group) groupSet.add(id);
+    z = { F, at, rArr, len, s0, sM, sL, hasGroup: groupSet.size > 0, groupSet, ancGroup: new Map() };
+    CL_ZONE_MEMO.set(view, z);
+  }
+  return z.hasGroup && !clInShownGroup(z, at, x.id) ? 'last' : null;
 }
-const clFlowRole = (F, e, model) => { if (!CL_OBJ(e)) return null; const I = clIndex(model); return [e.from, e.to].some(id => I.at.has(id) && clData(F, I.at.get(id))) ? 'dep' : 'branch'; };
+const clFlowRole = (F, e, model) => { if (!CL_OBJ(e)) return null; const at = clNodeMap(model); return [e.from, e.to].some(id => at.has(id) && clData(F, at.get(id))) ? 'dep' : 'branch'; };
 
 /* ---- a family's definition ---- */
 function clDef(pack, F) {
@@ -326,9 +399,9 @@ function clDef(pack, F) {
     rules: CL_RULES,
     describe: (model, viewId) => clDescribe(F, model, viewId),
     // the PDF's tables (§5.7): a service's kind, a group's kind; a service's full name, icon id and group
-    word: (model, id) => { const x = clIndex(model).at.get(id); return mine(x) ? clWord(F, x) : null; },
-    rows: (model, view, id) => { const I = clIndex(model), x = I.at.get(id); if (!x || !Object.hasOwn(F.items, x.type)) return null;
-      const ic = clIcon(F, model, x), up = x.parent != null && I.at.get(x.parent);
+    word: (model, id) => { const x = clNodeMap(model).get(id); return mine(x) ? clWord(F, x) : null; },
+    rows: (model, view, id) => { const at = clNodeMap(model), x = at.get(id); if (!x || !Object.hasOwn(F.items, x.type)) return null;
+      const ic = clIcon(F, model, x), up = x.parent != null && at.get(x.parent);
       return [...(ic ? [ic.name, `icon ${ic.id}`] : ['no icon']), ...(up ? [`in ${clName(up)} [${clWord(F, up)}]`] : [])]; },
     edits: { connect: (m, v, from, to) => clConnect(F, m, v, from, to), add: (m, v, entry, label, at) => clAdd(F, m, v, entry, label, at), remove: (m, v, ids, fromModel) => clRemove(F, m, v, ids, fromModel),
       owner: (m, v, id, parent) => clOwner(F, m, v, id, parent) },

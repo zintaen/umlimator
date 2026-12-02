@@ -28,7 +28,7 @@ function prIndex(model) {
   const at = new Map(), mem = new Map();
   PR_ARR(model && model.nodes).forEach(n => { if (PR_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) { at.set(n.id, n); PR_ARR(n.members).forEach(m => { if (PR_OBJ(m) && typeof m.id === 'string') mem.set(m.id, m); }); } });
   const E = modelLines(model).filter(e => PR_OBJ(e) && typeof e.id === 'string');
-  let byType = null, fromBy = null, toBy = null, kidsBy = null;
+  let byType = null, fromBy = null, toBy = null, kidsBy = null, prep = null;
   const indexEdges = () => { if (byType) return; byType = new Map(); fromBy = new Map(); toBy = new Map();
     const put = (m, t, id, e) => { let g = m.get(t); if (!g) m.set(t, g = new Map()); let a = g.get(id); if (!a) g.set(id, a = []); a.push(e); };
     E.forEach(e => { let l = byType.get(e.type); if (!l) byType.set(e.type, l = []); l.push(e);
@@ -37,9 +37,58 @@ function prIndex(model) {
   const from = (t, id) => (indexEdges(), fromBy.get(t)?.get(id) || []);
   const to = (t, id) => (indexEdges(), toBy.get(t)?.get(id) || []);
   const kids = pid => { if (!kidsBy) { kidsBy = new Map(); at.forEach(n => { if (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') { let a = kidsBy.get(n.parent); if (!a) kidsBy.set(n.parent, a = []); a.push(n); } }); } return kidsBy.get(pid) || []; };
-  return { at, mem, E, of, from, to, kids, ty: id => (at.get(id) || {}).type };
+  const ty = id => (at.get(id) || {}).type;
+  const readsPrep = () => {
+    if (prep) return prep;
+    const lineMap = new Map(E.map(e => [e.id, e])), liveCache = new Map(), liveMemMap = new Map(), stCache = new Map(), profCache = new Map();
+    const isLive = id => { let r = liveCache.get(id); if (r === undefined) liveCache.set(id, r = !prGone(at.get(id) || mem.get(id) || lineMap.get(id))); return r; };
+    const liveMem = id => { let r = liveMemMap.get(id); if (r) return r; const n = at.get(id);
+      r = !n || prGone(n) ? [] : PR_ARR(n.members).filter(m => PR_OBJ(m) && typeof m.id === 'string').map(m => m.id); liveMemMap.set(id, r); return r; };
+    const addTo = (m, k, v) => { let a = m.get(k); if (!a) m.set(k, a = []); a.push(v); };
+    const appByFrom = new Map(), genExtraFrom = new Map(), genFrom = new Map(), extByFrom = new Map(), extByProf = new Map();
+    for (const e of of('uml.ProfileApplication')) if (ty(e.to) === 'uml.Profile') addTo(appByFrom, e.from, [e.id, e.to]);
+    for (const e of of('uml.Generalization')) { if (typeof e.to === 'string' && at.has(e.to)) addTo(genFrom, e.from, e); else addTo(genExtraFrom, e.from, e); }
+    for (const e of of('uml.Extension')) { addTo(extByFrom, e.from, e); const p = (at.get(e.from) || {}).parent; if (p != null) addTo(extByProf, p, e); }
+    const pack = ids => { const live = new Set(); for (const id of ids) if (isLive(id)) live.add(id); return { arr: [...live], set: live }; };
+    const stPack = sid => {
+      let hit = stCache.get(sid); if (hit) return hit;
+      const stOn = new Set([sid]), q = [sid], subPacks = [], ids = [];
+      for (let i = 0; i < q.length; i++) for (const e of (genFrom.get(q[i]) || [])) {
+        ids.push(e.id);
+        const sub = stCache.get(e.to);
+        if (sub) subPacks.push(sub);
+        else if (!stOn.has(e.to)) { stOn.add(e.to); q.push(e.to); }
+      }
+      for (const u of stOn) {
+        ids.push(u); for (const mid of liveMem(u)) ids.push(mid);
+        for (const e of (genExtraFrom.get(u) || [])) if (stOn.has(e.to)) ids.push(e.id);
+        for (const e of (extByFrom.get(u) || [])) { ids.push(e.id); if (typeof e.to === 'string') ids.push(e.to); }
+      }
+      if (subPacks.length) {
+        let best = subPacks[0]; for (let i = 1; i < subPacks.length; i++) if (subPacks[i].arr.length > best.arr.length) best = subPacks[i];
+        const set = new Set(best.set), arr = best.arr.slice();
+        for (const p of subPacks) if (p !== best) for (const id of p.arr) if (!set.has(id)) { set.add(id); arr.push(id); }
+        for (const id of ids) if (!set.has(id) && isLive(id)) { set.add(id); arr.push(id); }
+        hit = { arr, set };
+      } else hit = pack(ids);
+      stCache.set(sid, hit); return hit;
+    };
+    const profPack = pid => {
+      let hit = profCache.get(pid); if (hit) return hit;
+      const ids = new Set([pid]);
+      for (const e of (extByProf.get(pid) || [])) {
+        ids.add(e.id); if (typeof e.to === 'string') ids.add(e.to);
+        if (at.has(e.from)) { ids.add(e.from); for (const mid of liveMem(e.from)) ids.add(mid); }
+      }
+      hit = pack(ids); profCache.set(pid, hit); return hit;
+    };
+    return (prep = { isLive, appByFrom, stPack, profPack });
+  };
+  return { at, mem, E, of, from, to, kids, ty, readsPrep };
 }
 const prPdfIdx = umlModelMemo(prIndex);
+const PR_PIC_IDX = new WeakMap();
+const prIdxFor = (model, pic) => { let I = pic && PR_PIC_IDX.get(pic); if (!I) { I = prIndex(model); if (pic) PR_PIC_IDX.set(pic, I); } return I; };
 
 // a stereotype as an element has it: «key», required, and its tags `name = value` (a default when unset; `?` for a value a
 // tag of lower bound 1 needs; an optional one unset is left out). A list or a map is written as jsonText() writes it, so a host's
@@ -90,24 +139,38 @@ function prAria(model, x, drawn, I) {
 // its profile's scope, marked them changed on the diff page, drawn as before)
 const prGone = x => PR_OBJ(x) && typeof x.change === 'string' && x.change.toLowerCase() === 'removed';
 function prReads(model, I, x) {
-  const mine = new Set([x.id, ...PR_ARR(x.members).filter(m => PR_OBJ(m) && typeof m.id === 'string').map(m => m.id)]), on = new Set(), prof = new Set(), out = new Set();
-  mine.forEach(id => appliedOf(model, id).forEach(e => { if (PR_OBJ(e.stereotype)) on.add(e.stereotype.id); if (PR_OBJ(e.profile)) prof.add(e.profile.id); }));
-  const apps = I.of('uml.ProfileApplication'), gens = I.of('uml.Generalization'), exts = I.of('uml.Extension');
-  for (let p = x.id, seen = new Set(); p != null && !seen.has(p); p = (I.at.get(p) || {}).parent) { seen.add(p); if (p !== x.id) out.add(p); apps.forEach(e => { if (e.from === p && I.ty(e.to) === 'uml.Profile') { out.add(e.id); prof.add(e.to); } }); }
-  for (let more = true; more;) { more = false; gens.forEach(e => { if (on.has(e.from) && typeof e.to === 'string' && I.at.has(e.to) && !on.has(e.to)) { on.add(e.to); out.add(e.id); more = true; } }); }
-  gens.forEach(e => { if (on.has(e.from) && on.has(e.to)) out.add(e.id); });
-  exts.forEach(e => { if (on.has(e.from) || prof.has((I.at.get(e.from) || {}).parent)) { out.add(e.id); if (typeof e.to === 'string') out.add(e.to); if (I.at.has(e.from)) on.add(e.from); } });
-  [...on].forEach(id => { out.add(id); if (!prGone(I.at.get(id))) PR_ARR((I.at.get(id) || {}).members).forEach(m => { if (PR_OBJ(m) && typeof m.id === 'string') out.add(m.id); }); });
-  prof.forEach(id => out.add(id));
-  mine.forEach(id => out.delete(id)); const line = new Map(I.E.map(e => [e.id, e]));
-  return [...out].filter(id => !prGone(I.at.get(id) || I.mem.get(id) || line.get(id)));
+  const { isLive, appByFrom, stPack, profPack } = I.readsPrep();
+  const mine = new Set([x.id, ...PR_ARR(x.members).filter(m => PR_OBJ(m) && typeof m.id === 'string').map(m => m.id)]);
+  const on0 = new Set(), prof0 = new Set(), direct = [];
+  mine.forEach(id => appliedOf(model, id).forEach(e => { if (PR_OBJ(e.stereotype)) on0.add(e.stereotype.id); if (PR_OBJ(e.profile)) prof0.add(e.profile.id); }));
+  for (let p = x.id, seen = new Set(); p != null && !seen.has(p); p = (I.at.get(p) || {}).parent) {
+    seen.add(p); if (p !== x.id && isLive(p)) direct.push(p);
+    for (const [eid, pid] of (appByFrom.get(p) || [])) { if (isLive(eid)) direct.push(eid); prof0.add(pid); }
+  }
+  const packs = [];
+  on0.forEach(sid => packs.push(stPack(sid)));
+  prof0.forEach(pid => packs.push(profPack(pid)));
+  if (packs.length) {
+    let best = packs[0]; for (let i = 1; i < packs.length; i++) if (packs[i].arr.length > best.arr.length) best = packs[i];
+    if (![...mine].some(id => best.set.has(id))) {
+      const arr = best.arr.slice(), seenExtra = new Set();
+      for (const pk of packs) if (pk !== best) for (const id of pk.arr) if (!mine.has(id) && !best.set.has(id) && !seenExtra.has(id)) { seenExtra.add(id); arr.push(id); }
+      for (const id of direct) if (!mine.has(id) && !best.set.has(id) && !seenExtra.has(id)) { seenExtra.add(id); arr.push(id); }
+      return arr;
+    }
+  }
+  const out = new Set();
+  for (const pk of packs) for (const id of pk.arr) out.add(id);
+  for (const id of direct) out.add(id);
+  for (const id of mine) out.delete(id);
+  return [...out];
 }
-const prRead = (d, rd) => { const all = [...new Set([...PR_ARR(d.reads), ...rd])]; return all.length ? { ...d, reads: all } : d; };
+const prRead = (d, rd) => { if (!rd.length) return d; const cur = PR_ARR(d.reads), all = cur.length ? [...new Set([...cur, ...rd])] : rd; return all.length ? { ...d, reads: all } : d; };
 SHAPE.profiled = { ...SHAPE.classifier, draw: (n, c, f) => SHAPE.classifier.draw(n, c, f).replace(/aria-label="[^"]*"/, () => `aria-label="${esc(n.aria)}"`) };
 const row = text => ({ type: 'uml.Property', label: text }); // a compartment row as the classifier prints it: its text alone
 function prNode(d, n, model, pic, view) {
   if (d.shape === 'note') return d;
-  const I = prIndex(model), aria = prAria(model, n, pic.name(n.id), I);
+  const I = prIdxFor(model, pic), aria = prAria(model, n, pic.name(n.id), I);
   // a closed package: over its name the stereotypes it has, the required ones supplied too (prBox's); its tags in its accessible name
   if (d.shape === 'package') { const st = PR_ARR(d.stereotypes); return { ...prRead(d, prReads(model, I, n)), aria, stereotypes: [...st, ...appliedOf(model, n.id).map(e => e.key).filter(k => !st.includes(k))] }; }
   if (d.shape !== 'classifier') return { ...d, aria };
@@ -121,8 +184,8 @@ function prNode(d, n, model, pic, view) {
   return { ...d, shape: 'profiled', aria, compartments: [...tags, ...(ms.length ? [{ name: 'members', members: ms }] : [])] };
 }
 // an open package's or profile's box: over its name the stereotypes it has, the required ones too; its tags in its accessible name
-function prBox(b, model, pic) {
-  const x = pic.at.get(b.id), A = appliedOf(model, b.id); b = prRead(b, prReads(model, prIndex(model), x)); if (!A.length) return b;
+function prBox(b, model, pic, idx) {
+  const x = pic.at.get(b.id), A = appliedOf(model, b.id); b = prRead(b, prReads(model, idx || prIdxFor(model, pic), x)); if (!A.length) return b;
   const st = PR_ARR(PR_OBJ(x.props) ? x.props.stereotypes : null).filter(t => t != null && t !== '').map(String), all = [...st, ...A.map(e => e.key).filter(k => !st.includes(k))];
   return boxHead({ ...b, title: [...(x.type === 'uml.Profile' ? ['«profile»'] : []), ...all.map(t => `«${t}»`), pic.name(b.id)].join(' '), aria: `${b.aria}: ${A.map(prSay).join('; ')}` }); // its header room as its title's lines need (audit 23)
 }
@@ -163,7 +226,8 @@ function prProblems(model, view) {
 function prDescribe(model, viewId) {
   const v = PR_ARR(model && model.views).find(x => PR_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
   const { at, pic, lines: all } = drawnLines(model, v, PR_LINES), lines = all.filter(({ from, to }) => !holdsLine(pic, from, to)), I = prIndex(model), ids = readingOrder(pic);
-  const pl = (k, w) => `${k} ${k === 1 ? w : w + 's'}`, box = new Map(pic.boxes.map(b => [b.id, prBox(b, model, pic).aria]));
+  PR_PIC_IDX.set(pic, I);
+  const pl = (k, w) => `${k} ${k === 1 ? w : w + 's'}`, box = new Map(pic.boxes.map(b => [b.id, prBox(b, model, pic, I).aria]));
   const said = id => { const x = at.get(id).x; return box.get(id) ?? (x.type === 'uml.Comment' ? 'Comment: ' + prName(x) : prAria(model, x, pic.name(id), I)); };
   return [`${labelOr(v.title, v.id)}: a profile diagram of ${pl(ids.length, 'element')} and ${pl(lines.length, 'line')}.`, ...ids.map(id => said(id) + '.'), ...lines.map(({ e }) => lineName(e, at, pic) + '.')].join('\n');
 }
@@ -248,7 +312,7 @@ const PR_TYPE = registerDiagramType('uml.profile', {
   // the metaclass ranks first, above the stereotypes that extend it, as a general is above its specializations (§4.1)
   rankFlip: e => e.type === 'uml.Generalization' || e.type === 'uml.InterfaceRealization' || e.type === 'uml.Extension',
   layout: prGeo,
-  boxes: (model, view) => { const pic = ownersOn(model, view); return pic.boxes.map(b => prBox(b, model, pic)); },
+  boxes: (model, view) => { const pic = ownersOn(model, view), I = prIndex(model); PR_PIC_IDX.set(pic, I); return pic.boxes.map(b => prBox(b, model, pic, I)); },
   owners: classOwners,
   // a stereotype's rows are its tag definitions, in the class type's member syntax; an enumeration's its literals
   // (audit 19): a stereotype takes no operation, which this view would never draw, name or print
@@ -263,7 +327,10 @@ const PR_TYPE = registerDiagramType('uml.profile', {
       for (const s = [at.get(id)], seen = new Set(); s.length;) { const x = s.pop(); if (!PR_OBJ(x) || seen.has(x)) continue; seen.add(x); (Array.isArray(x.members) ? x.members : []).forEach(m => { if (PR_OBJ(m)) { if (typeof m.id === 'string') ids.add(m.id); s.push(m); } }); } });
     ids.forEach(id => appliedOf(model, id).forEach(e => [e.stereotype, e.profile].forEach(x => x && on.add(x.id))));
     const ls = (Array.isArray(model.edges) ? model.edges : []).filter(e => e && typeof e === 'object'); // and their generals, whose extensions they take
-    for (let more = true; more;) { more = false; ls.forEach(e => { if (e.type === 'uml.Generalization' && on.has(e.from) && typeof e.to === 'string' && !on.has(e.to)) more = !!on.add(e.to); }); }
+    const genFrom = new Map();
+    for (const e of ls) if (e.type === 'uml.Generalization' && typeof e.to === 'string') { let a = genFrom.get(e.from); if (!a) genFrom.set(e.from, a = []); a.push(e.to); }
+    const q = [...on];
+    for (let i = 0; i < q.length; i++) for (const to of (genFrom.get(q[i]) || [])) if (!on.has(to)) { on.add(to); q.push(to); }
     return [...on, ...ls.filter(e => on.has(e.from) || on.has(e.to)).map(e => e.id)]; },
   rules: { ...RULES, ...OWNER_RULES, ...PR_RULES, ...STY_RULES },
   describe: prDescribe,

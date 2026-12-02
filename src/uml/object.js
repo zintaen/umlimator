@@ -199,8 +199,11 @@ function obRename(model, view, id, text) {
   const node = OB_ARR(model.nodes).find(y => OB_OBJ(y) && y.id === id), x = node || lineIn(model, view, id), c = x && OB_PROPS(x).classifier;
   let t = String(text ?? '').trim();
   if (node && isInstance(node)) { if (OB_HAS(c) && (t === ': ' + c || t.endsWith(' : ' + c))) t = t.slice(0, -String(c).length - 2).trim(); }
-  else if (x && x.type === 'uml.Link') { const pre = linkText({ ...x, label: undefined }), st = obStereo(x).map(s => `«${s}»`).join(' ');
-    if (pre && t === pre) t = ''; else if (st && t.startsWith(st + ' ')) t = t.slice(st.length).trim(); }
+  else if (x && x.type === 'uml.Link') {
+    const st = obStereo(x).map(s => `«${s}»`).join(' '), as = OB_PROPS(x).association;
+    if (st && (t === st || t.startsWith(st + ' '))) t = t.slice(st.length).trim();
+    if (OB_HAS(as) && t === String(as).trim()) t = '';
+  }
   else return null;
   return t === String(x.label ?? '') ? [] : [{ op: 'set', id, path: 'label', value: t || undefined }];
 }

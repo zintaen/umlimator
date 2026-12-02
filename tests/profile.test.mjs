@@ -732,3 +732,90 @@ test('tablesOf() scales near-linearly on uml.profile with stereotypes, extension
   assert.ok(tsf[0].rows[0].includes('«Tag0»') && tsf[0].rows[1].includes('extends Class') && tsf[0].rows[2].includes('extended by «Tag0»'));
   assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('audit 84 #6: uml.profile boxes(), describe(), touches(), and layout() scale sub-quadratically (timed)', () => {
+  const T = diagramOf({ diagram: 'uml.profile' });
+  const best = (mk, q, f, fn, k = 3) => {
+    fn(mk(Math.min(25, q)));
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < k; i++) {
+      const mq = mk(q); const t0 = performance.now(); outQ = fn(mq); bq = Math.min(bq, performance.now() - t0);
+      const mf = mk(f); const t1 = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t1);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outQ, outF];
+  };
+  const mkFlatBoxes = n => {
+    const nodes = [{ id: 'p0', type: 'uml.Profile', label: 'P0' }, { id: 'mc', type: 'uml.Class', label: 'Package', parent: 'p0' }], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'uml.Stereotype', label: `S${i}`, parent: 'p0' });
+      edges.push({ id: `ex${i}`, type: 'uml.Extension', from: `s${i}`, to: 'mc', props: { isRequired: true } });
+      nodes.push({ id: `pkg${i}`, type: 'uml.Package', label: `Pkg${i}` }, { id: `c${i}`, type: 'uml.Class', label: `C${i}`, parent: `pkg${i}` });
+      edges.push({ id: `ap${i}`, type: 'uml.ProfileApplication', from: `pkg${i}`, to: 'p0' });
+      nodeIds.push(`pkg${i}`, `c${i}`);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.profile', nodeIds }] };
+  };
+  const mkChain = (n, withPkgs, sharedTop = false) => {
+    const nodes = [
+      { id: 'p0', type: 'uml.Profile', label: 'P0' },
+      { id: 'mc', type: 'uml.MetaclassReference', label: withPkgs ? 'Package' : 'Class', parent: 'p0' },
+      ...(withPkgs ? [] : [{ id: 'root', type: 'uml.Package', label: 'Root' }]),
+    ];
+    const edges = withPkgs ? [] : [{ id: 'ap_root', type: 'uml.ProfileApplication', from: 'root', to: 'p0' }], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'uml.Stereotype', label: `S${i}`, parent: 'p0' });
+      edges.push(i > 0 ? { id: `g${i}`, type: 'uml.Generalization', from: `s${i}`, to: `s${i - 1}` } : { id: 'ex0', type: 'uml.Extension', from: 's0', to: 'mc' });
+    }
+    const cCount = sharedTop === 'touches' ? 4 : n;
+    for (let i = 0; i < cCount; i++) {
+      const stIdx = sharedTop ? Math.max(0, n - 1 - (i % 4)) : i;
+      if (withPkgs) {
+        nodes.push({ id: `pkg${i}`, type: 'uml.Package', label: `Pkg${i}`, props: { stereotypes: [`S${stIdx}`] } }, { id: `c${i}`, type: 'uml.Class', label: `C${i}`, parent: `pkg${i}` });
+        edges.push({ id: `ap${i}`, type: 'uml.ProfileApplication', from: `pkg${i}`, to: 'p0' });
+        nodeIds.push(`pkg${i}`, `c${i}`);
+      } else {
+        nodes.push({ id: `c${i}`, type: 'uml.Class', label: `C${i}`, parent: 'root', props: { stereotypes: [`S${stIdx}`] } });
+        nodeIds.push(`c${i}`);
+      }
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.profile', nodeIds }] };
+  };
+  const [fbQ, fbF, fbR, , fbOut] = best(mkFlatBoxes, 100, 400, m => T.boxes(m, m.views[0]));
+  const [fdQ, fdF, fdR, , fdOut] = best(mkFlatBoxes, 100, 400, m => describe(m, 'v'));
+  const [cbQ, cbF, cbR, , cbOut] = best(n => mkChain(n, true), 50, 200, m => T.boxes(m, m.views[0]));
+  const [cdQ, cdF, cdR] = best(n => mkChain(n, true), 50, 200, m => describe(m, 'v'));
+  const [ctQ, ctF, ctR, , ctOut] = best(n => mkChain(n, false, 'touches'), 250, 1000, m => T.touches(m, m.views[0]));
+  const [clQ, clF, clR, , clOut] = best(n => mkChain(n, false, true), 100, 400, m => layout(m, 'v'));
+  console.log(`# profile flat-boxes=${fbQ.toFixed(1)}->${fbF.toFixed(1)}ms(${fbR.toFixed(1)}x) flat-desc=${fdQ.toFixed(1)}->${fdF.toFixed(1)}ms(${fdR.toFixed(1)}x) chain-boxes=${cbQ.toFixed(1)}->${cbF.toFixed(1)}ms(${cbR.toFixed(1)}x) chain-desc=${cdQ.toFixed(1)}->${cdF.toFixed(1)}ms(${cdR.toFixed(1)}x) touches=${ctQ.toFixed(1)}->${ctF.toFixed(1)}ms(${ctR.toFixed(1)}x) layout=${clQ.toFixed(1)}->${clF.toFixed(1)}ms(${clR.toFixed(1)}x)`);
+  assert.equal(fbOut.length, 400);
+  assert.ok(fbOut[0].reads.includes('p0') && fbOut[0].reads.includes('s399') && !fbOut[0].reads.includes('pkg0'));
+  assert.equal(cbOut.length, 200);
+  assert.ok(fdOut.includes('0 lines') && fdOut.includes('Pkg399'));
+  assert.ok(ctOut.includes('g999') && ctOut.includes('ex0') && clOut.nodes.length === 400 && clOut.byId.c399.reads.includes('ex0'));
+  assert.ok(fbR < 8, `flat boxes ratio ${fbR.toFixed(2)}x (${fbQ.toFixed(1)}->${fbF.toFixed(1)}ms)`);
+  assert.ok(fdR < 8, `flat describe ratio ${fdR.toFixed(2)}x (${fdQ.toFixed(1)}->${fdF.toFixed(1)}ms)`);
+  assert.ok(cbR < 12, `chain boxes ratio ${cbR.toFixed(2)}x (${cbQ.toFixed(1)}->${cbF.toFixed(1)}ms)`);
+  assert.ok(cdR < 12, `chain describe ratio ${cdR.toFixed(2)}x (${cdQ.toFixed(1)}->${cdF.toFixed(1)}ms)`);
+  assert.ok(ctR < 6, `touches ratio ${ctR.toFixed(2)}x (${ctQ.toFixed(1)}->${ctF.toFixed(1)}ms)`);
+  assert.ok(clR < 15, `chain layout ratio ${clR.toFixed(2)}x (${clQ.toFixed(1)}->${clF.toFixed(1)}ms)`);
+
+  // Edge correctness: removed stereotypes/extensions excluded from reads; dangling extension target retained
+  const edgeModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p0', type: 'uml.Profile', label: 'P0' },
+      { id: 's1', type: 'uml.Stereotype', label: 'S1', parent: 'p0', members: [{ id: 't1', type: 'uml.Property', label: 'tag1' }, { id: 'tDel', type: 'uml.Property', label: 'tagDel', change: 'removed' }] },
+      { id: 'sDel', type: 'uml.Stereotype', label: 'SDel', parent: 'p0', change: 'removed' },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'c', type: 'uml.Class', label: 'C', parent: 'pkg', props: { appliedStereotypes: ['P0::S1'] } },
+    ],
+    edges: [
+      { id: 'ex1', type: 'uml.Extension', from: 's1', to: 'danglingMeta' },
+      { id: 'ap1', type: 'uml.ProfileApplication', from: 'pkg', to: 'p0' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['pkg', 'c'] }],
+  };
+  const gEdge = layout(edgeModel, 'v'), bPkg = T.boxes(edgeModel, edgeModel.views[0])[0], nC = gEdge.byId.c;
+  assert.ok(bPkg.reads.includes('danglingMeta') && !bPkg.reads.includes('sDel') && !bPkg.reads.includes('tDel'));
+  assert.ok(nC.reads.includes('danglingMeta') && nC.reads.includes('t1') && !nC.reads.includes('tDel') && !nC.reads.includes('c'));
+});

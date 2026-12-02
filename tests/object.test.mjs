@@ -505,3 +505,33 @@ test('audit 81: a ring of instances and two links between one pair draw with no 
     if (check(m, 'v').some(p => / cross$/.test(p.message))) bad.push(es.map(e => e.join('-')).join(' ')); }
   assert.deepEqual(bad, []);
 });
+
+test('audit 84 #8: obRename() clears label when clearing a stereotyped uml.Link that has props.association', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [I('o1', 'a', 'A'), I('o2', 'b', 'B')],
+    edges: [
+      L('l1', 'o1', 'o2', { stereotypes: ['s'], association: 'places' }, 'old'),
+      L('l2', 'o1', 'o2', { stereotypes: ['s'] }, 'old'),
+      L('l3', 'o1', 'o2', { stereotypes: ['s1', 's2'], association: 'places' }, 'old'),
+      L('l4', 'o1', 'o2', { association: 'places' }, 'old'),
+      L('l5', 'o1', 'o2', { stereotypes: ['s'], association: 'places' }),
+    ],
+    views: [{ id: 'v', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+  };
+  const v = m.views[0];
+  for (const input of ['«s»', '«s» places', '«s»   places', 'places', '']) {
+    const cmds = T.edits.rename(m, v, 'l1', input);
+    assert.deepEqual(cmds, [{ op: 'set', id: 'l1', path: 'label', value: undefined }], `l1 rename(${JSON.stringify(input)})`);
+    const next = apply(m, cmds);
+    assert.equal(layout(next, 'v').edges.find(e => e.id === 'l1').label, '«s» places');
+  }
+  assert.deepEqual(T.edits.rename(m, v, 'l1', '«s» next'), [{ op: 'set', id: 'l1', path: 'label', value: 'next' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l1', 'next'), [{ op: 'set', id: 'l1', path: 'label', value: 'next' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l2', '«s»'), [{ op: 'set', id: 'l2', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l3', '«s1» «s2»'), [{ op: 'set', id: 'l3', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l3', '«s1» «s2» places'), [{ op: 'set', id: 'l3', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l4', 'places'), [{ op: 'set', id: 'l4', path: 'label', value: undefined }]);
+  assert.deepEqual(T.edits.rename(m, v, 'l5', '«s»'), []);
+  assert.deepEqual(T.edits.rename(m, v, 'l5', '«s» places'), []);
+});

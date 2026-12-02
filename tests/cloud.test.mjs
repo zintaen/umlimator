@@ -19,6 +19,7 @@ import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
+import { tablesOf } from '../src/page/print.js';
 import { CL_NAMES, CLOUD_AWS, CLOUD_DEFS, GCP_LEGAL, AWS_LEGAL } from '../src/cloud/cloud.js';
 
 const read = f => JSON.parse(readFileSync(new URL(f, import.meta.url)));
@@ -838,4 +839,109 @@ test('audit 80: a cloud element is not moved into a service (Owner field, drop, 
   assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-public-b', box: 'aws-alb' }]).error, `move_to_box: ${nest}`);
   assert.equal(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-queue' }]).error, `move_to_box: ${noGroup('aws-queue', { type: 'aws.Service' }).error}`);
   assert.deepEqual(mcp([{ tool: 'move_to_box', view: V, id: 'aws-worker', box: 'aws-private-a' }]).commands, [{ op: 'reparent', id: 'aws-worker', parent: 'aws-private-a' }]);
+});
+
+test('audit 84 #20: cloud zoneOf, flowRole, tablesOf, deep-group validate and describe scale near-linearly (timed)', () => {
+  const best = (mk, q, f, fn, k = 3) => {
+    fn(mk(Math.min(30, q)));
+    let bq = Infinity, bf = Infinity, outQ, outF;
+    for (let i = 0; i < k; i++) {
+      const mq = mk(q); const t0 = performance.now(); outQ = fn(mq); bq = Math.min(bq, performance.now() - t0);
+      const mf = mk(f); const t1 = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t1);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outQ, outF];
+  };
+  const D = CLOUD_DEFS.aws;
+  const mkFlow = n => {
+    const nodes = [
+      { id: 'u', type: 'aws.Service', label: 'User', props: { icon: 'users' } },
+      { id: 'g0', type: 'aws.Group', label: 'VPC', props: { groupType: 'vpc' } },
+      { id: 'db', type: 'aws.Service', label: 'DB', props: { icon: 'database' } },
+    ];
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      const inG = i % 3 === 0;
+      nodes.push({ id: `s${i}`, type: 'aws.Service', label: `Svc${i}`, props: { icon: 'lambda' }, ...(inG ? { parent: 'g0' } : {}) });
+      edges.push({ id: `e${i}`, type: 'aws.Connection', from: i === 0 ? 'u' : `s${i - 1}`, to: i % 4 === 0 ? 'db' : `s${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'aws', arrange: 'flow', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const mkFlatTable = (n, own = false) => {
+    const nodes = [{ id: 'g0', type: 'gcp.Zone', label: 'Main', props: { zoneType: 'project' } }];
+    const nodeIds = ['g0'];
+    for (let i = 1; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'gcp.Product', label: `Svc${i}`, parent: 'g0', props: { icon: 'cloud-run' } });
+      nodeIds.push(`s${i}`);
+    }
+    return own
+      ? { schemaVersion: 2, nodes: [], edges: [], views: [{ id: 'v', diagram: 'gcp', nodeIds, nodes }] }
+      : { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'gcp', nodeIds }] };
+  };
+  const mkDeepValid = depth => {
+    const nodes = [];
+    for (let i = 0; i < depth; i++) nodes.push({ id: `g${i}`, type: 'aws.Group', label: `G${i}`, props: { groupType: 'generic' }, ...(i > 0 ? { parent: `g${i - 1}` } : {}) });
+    const leaf = `g${depth - 1}`, sCount = depth;
+    const edges = [];
+    for (let i = 0; i < sCount; i++) {
+      nodes.push({ id: `s${i}`, type: 'aws.Service', label: `S${i}`, parent: leaf, props: { icon: 'lambda' } });
+      nodes.push({ id: `x${i}`, type: 'aws.Service', label: `X${i}`, props: { icon: 'sqs' } });
+      edges.push({ id: `c${i}`, type: 'aws.Connection', from: `s${i}`, to: `x${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'aws', nodeIds: nodes.map(n => n.id) }] };
+  };
+
+  const [zq, zf, zRatio] = best(mkFlow, 300, 1200, m => {
+    const v = m.views[0], zones = m.nodes.map(n => D.zoneOf(n, m, v)), roles = m.edges.map(e => D.flowRole(e, m, v));
+    return { zones, roles };
+  });
+  const [tq, tf, tRatio, , tOut] = best(n => mkFlatTable(n, false), 500, 2000, m => {
+    const ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: [] };
+    return tablesOf(ctx, v, g);
+  });
+  const [vq, vf, vRatio, , vOut] = best(mkDeepValid, 200, 800, m => validate(m));
+  const [dq, df, dRatio, , dOut] = best(mkDeepValid, 150, 600, m => describe(m, 'v'));
+  console.log(`# cloud zone+flow=${zq.toFixed(1)}->${zf.toFixed(1)}ms(${zRatio.toFixed(2)}x) tablesOf=${tq.toFixed(1)}->${tf.toFixed(1)}ms(${tRatio.toFixed(2)}x) deep-val=${vq.toFixed(1)}->${vf.toFixed(1)}ms(${vRatio.toFixed(2)}x) deep-desc=${dq.toFixed(1)}->${df.toFixed(1)}ms(${dRatio.toFixed(2)}x)`);
+
+  assert.equal(tOut[0].rows.length, 2000);
+  assert.ok(tOut[0].rows[1].includes('in Main [Project]') && tOut[0].rows[1].includes('icon cloud-run'));
+  assert.deepEqual(vOut, []);
+  assert.ok(dOut.split('\n').length > 1800);
+  assert.ok(zRatio < 6, `zone+flow ratio ${zRatio.toFixed(2)}x`);
+  assert.ok(tRatio < 6, `tablesOf ratio ${tRatio.toFixed(2)}x`);
+  assert.ok(vRatio < 6, `deep validate ratio ${vRatio.toFixed(2)}x`);
+  assert.ok(dRatio < 6, `deep describe ratio ${dRatio.toFixed(2)}x`);
+
+  // Correctness & cache invalidation: view.nodes own-node cloning + in-place mutation + view.nodeIds mutation + cycle fallback
+  const mOwn = mkFlatTable(4, true), cOwn = mapContext(mOwn), vOwn = cOwn.V.v;
+  const gOwn0 = { nodes: vOwn.nodeIds.map(id => ({ id, label: cOwn.N[id].label })), edges: [] };
+  assert.ok(tablesOf(cOwn, vOwn, gOwn0)[0].rows[1].includes('in Main [Project]'));
+  const extraProd = { id: 'extraProd', type: 'gcp.Product', label: 'Extra', parent: 'g0', props: { icon: 'cloud-sql' } };
+  vOwn.nodes.push(extraProd); vOwn.nodeIds.push('extraProd'); cOwn.N.extraProd = extraProd;
+  const gOwn1 = { nodes: vOwn.nodeIds.map(id => ({ id, label: cOwn.N[id].label })), edges: [] };
+  assert.ok(tablesOf(cOwn, vOwn, gOwn1)[0].rows[4].includes('icon cloud-sql'));
+
+  // Correctness & cache invalidation: view.nodeIds mutation, view.nodes cloning, and cyclic parent fallback
+  const mFlow = mkFlow(6), vFlow = mFlow.views[0];
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 'u'), mFlow, vFlow), 'first');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 'db'), mFlow, vFlow), 'under');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's0'), mFlow, vFlow), null); // in g0
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's1'), mFlow, vFlow), 'last'); // outside g0 while g0 shown
+  vFlow.nodeIds = vFlow.nodeIds.filter(id => id !== 'g0');
+  assert.equal(D.zoneOf(mFlow.nodes.find(n => n.id === 's1'), mFlow, vFlow), null); // g0 no longer shown
+  assert.equal(D.flowRole(mFlow.edges[0], mFlow, vFlow), 'dep');
+  assert.equal(D.flowRole(mFlow.edges[1], mFlow, vFlow), 'branch');
+
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'ga', type: 'aws.Group', label: 'GA', props: { groupType: 'vpc' }, parent: 'gb' },
+      { id: 'gb', type: 'aws.Group', label: 'GB', props: { groupType: 'vpc' }, parent: 'ga' },
+      { id: 'sa', type: 'aws.Service', label: 'SA', parent: 'ga', props: { icon: 'lambda' } },
+    ],
+    edges: [{ id: 'e_cyc', type: 'aws.Connection', from: 'ga', to: 'sa' }],
+    views: [{ id: 'v', diagram: 'aws', nodeIds: ['ga', 'gb', 'sa'] }],
+  };
+  assert.ok(validate(cyc).some(p => p.rule === 'line-inside'));
+  assert.equal(D.zoneOf(cyc.nodes[0], cyc, cyc.views[0]), null); // cycle: gb is shown group ancestor of ga
 });
