@@ -205,3 +205,162 @@ test('audit bh1: critical() on a ladder whose lines loop stops after a budget of
   // a small view whose lines loop is still walked whole: the exact path, not marked
   const r = critical(ladder(5, true), 'v', { from: 'a0' }); assert.equal(r.approximate, undefined); assert.equal(r.total, 8);
 });
+
+test('audit 84 #0: critical() reads latency, cost, and change on inline view.edges in typed views', async () => {
+  const A = await import('../lib/umlimator-all.js');
+  const seq = {
+    schemaVersion: 2,
+    title: 'Checkout',
+    root: 'seq',
+    nodes: [
+      { id: 'u', type: 'uml.Lifeline', label: 'Client' },
+      { id: 'c', type: 'uml.Lifeline', label: 'Cache' },
+      { id: 'd', type: 'uml.Lifeline', label: 'DB' },
+    ],
+    edges: [],
+    views: [{
+      id: 'seq',
+      diagram: 'uml.sequence',
+      title: 'Checkout sequence',
+      nodeIds: ['u', 'c', 'd'],
+      edges: [
+        { id: 'fast', type: 'uml.Message', from: 'u', to: 'd', label: 'fast', latency: 5, cost: 1, props: { sort: 'call' } },
+        { id: 'hop1', type: 'uml.Message', from: 'u', to: 'c', label: 'hop 1', latency: 100, cost: 20, props: { sort: 'call' } },
+        { id: 'hop2', type: 'uml.Message', from: 'c', to: 'd', label: 'hop 2', latency: 120, cost: 30, props: { sort: 'call' } },
+        { id: 'dead', type: 'uml.Message', from: 'u', to: 'd', label: 'removed', latency: 999, cost: 999, change: 'removed', props: { sort: 'call' } },
+      ],
+    }],
+  };
+  assert.deepEqual(validateAll(seq).filter(p => p.level === 'error'), []);
+  const seqLat = A.critical(seq, 'seq', { from: 'u', to: 'd', by: 'latency' });
+  assert.deepEqual([brief(seqLat.refs), seqLat.total], [['u', 'c', 'd', 'hop1', 'hop2'], 220]);
+  const seqCost = A.critical(seq, 'seq', { from: 'u', to: 'd', by: 'cost' });
+  assert.deepEqual([brief(seqCost.refs), seqCost.total], [['u', 'c', 'd', 'hop1', 'hop2'], 50]);
+  assert.equal(A.critical(seq, 'seq').total, 220);
+
+  const fcInline = {
+    schemaVersion: 2,
+    title: 'Flow',
+    root: 'fc',
+    nodes: [
+      { id: 's', type: 'flow.Terminator', label: 'Start' },
+      { id: 'a', type: 'flow.Decision', label: 'Route?' },
+      { id: 'b', type: 'flow.Process', label: 'Middle' },
+      { id: 'c', type: 'flow.Terminator', label: 'End' },
+    ],
+    views: [{
+      id: 'fc',
+      diagram: 'flowchart',
+      nodeIds: ['s', 'a', 'b', 'c'],
+      edges: [
+        { id: 'e_in', type: 'flow.Flow', from: 's', to: 'a' },
+        { id: 'e_fast', type: 'flow.Flow', from: 'a', to: 'c', label: 'fast', latency: 5, cost: 2 },
+        { id: 'e_s1', type: 'flow.Flow', from: 'a', to: 'b', label: 'slow1', latency: 80, cost: 15 },
+        { id: 'e_s2', type: 'flow.Flow', from: 'b', to: 'c', label: 'slow2', latency: 90, cost: 25 },
+      ],
+    }],
+  };
+  const fcTop = { ...fcInline, edges: fcInline.views[0].edges, views: [{ id: 'fc', diagram: 'flowchart', nodeIds: ['s', 'a', 'b', 'c'] }] };
+  assert.deepEqual(validateAll(fcInline), []);
+  assert.deepEqual(A.critical(fcInline, 'fc', { from: 'a', to: 'c', by: 'latency' }), A.critical(fcTop, 'fc', { from: 'a', to: 'c', by: 'latency' }));
+  assert.equal(A.critical(fcInline, 'fc', { from: 'a', to: 'c', by: 'latency' }).total, 170);
+  assert.equal(A.critical(fcInline, 'fc', { by: 'cost' }).total, 40);
+
+  const tm = {
+    schemaVersion: 2,
+    title: 'Timing',
+    nodes: [
+      { id: 'l1', type: 'uml.Lifeline', label: 'A', props: { states: ['Idle', 'Busy'] } },
+      { id: 'l2', type: 'uml.Lifeline', label: 'B', props: { states: ['Idle', 'Busy'] } },
+      { id: 'l3', type: 'uml.Lifeline', label: 'C', props: { states: ['Idle', 'Busy'] } },
+    ],
+    edges: [],
+    views: [{
+      id: 'tm',
+      diagram: 'uml.timing',
+      nodeIds: ['l1', 'l2', 'l3'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'l1', to: 'l2', label: 'call', latency: 30, cost: 4, props: { sort: 'call', sentAt: 10, receivedAt: 20 } },
+        { id: 'm2', type: 'uml.Message', from: 'l2', to: 'l3', label: 'next', latency: 45, cost: 6, props: { sort: 'async', sentAt: 30, receivedAt: 40 } },
+        { id: 'm3', type: 'uml.Message', from: 'l1', to: 'l3', label: 'direct', latency: 10, cost: 1, props: { sort: 'async', sentAt: 50, receivedAt: 60 } },
+      ],
+      timeline: {
+        unit: 'ms',
+        changes: [
+          { id: 'c1', lifeline: 'l1', at: 0, state: 'Idle' },
+          { id: 'c2', lifeline: 'l2', at: 0, state: 'Idle' },
+          { id: 'c3', lifeline: 'l3', at: 0, state: 'Idle' },
+        ],
+      },
+    }],
+  };
+  assert.deepEqual(validateAll(tm), []);
+  assert.deepEqual(
+    [brief(A.critical(tm, 'tm', { from: 'l1', to: 'l3' }).refs), A.critical(tm, 'tm', { from: 'l1', to: 'l3' }).total],
+    [['l1', 'l2', 'l3', 'm1', 'm2'], 75]
+  );
+
+  const comp = {
+    schemaVersion: 2,
+    title: 'Components',
+    nodes: [
+      { id: 'a', type: 'uml.Component', label: 'A', members: [{ id: 'a.p', type: 'uml.Port', label: 'p' }] },
+      { id: 'b', type: 'uml.Component', label: 'B', members: [{ id: 'b.p', type: 'uml.Port', label: 'p' }] },
+      { id: 'c', type: 'uml.Component', label: 'C', members: [{ id: 'c.p', type: 'uml.Port', label: 'p' }] },
+    ],
+    edges: [],
+    views: [{
+      id: 'cp',
+      diagram: 'uml.component',
+      nodeIds: ['a', 'b', 'c'],
+      edges: [
+        { id: 'ab', type: 'uml.Dependency', from: 'a.p', to: 'b.p', latency: 40, cost: 8 },
+        { id: 'bc', type: 'uml.Dependency', from: 'b.p', to: 'c.p', latency: 60, cost: 12 },
+        { id: 'ac', type: 'uml.Dependency', from: 'a.p', to: 'c.p', latency: 5, cost: 1 },
+      ],
+    }],
+  };
+  assert.deepEqual(validateAll(comp), []);
+  const compCrit = A.critical(comp, 'cp', { from: 'a', to: 'c', by: 'cost' });
+  assert.deepEqual([brief(compCrit.refs), compCrit.total], [['a', 'b', 'c', 'ab', 'bc'], 20]);
+});
+
+test('audit 84 #2: whatIf(), reach(), and paths() scale near-linearly on large graphs and remove sets (timed)', { timeout: 120000 }, async () => {
+  const { reach, paths } = await import('../lib/umlimator.js');
+  const makeDag = n => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) nodes.push({ id: 'n' + i, label: 'N' + i });
+    for (let i = 0; i < n - 1; i++) {
+      edges.push({ id: 'e' + i, from: 'n' + i, to: 'n' + (i + 1), latency: 5 });
+      if (i + 2 < n) edges.push({ id: 'f' + i, from: 'n' + i, to: 'n' + (i + 2), latency: 5 });
+    }
+    return { title: 'DAG', nodes, edges, views: [{ id: 'v', title: 'V', nodeIds: nodes.map(x => x.id) }] };
+  };
+  const runWhatIf = n => () => {
+    const m = makeDag(n), remove = Array.from({ length: Math.floor(n / 2) }, (_, i) => 'n' + (i * 2));
+    const r = whatIf(m, 'v', { remove });
+    assert.equal(r.unreachable.length, 3 * n - 6);
+  };
+  const qWhat = timeOf(runWhatIf(250)), fWhat = timeOf(runWhatIf(1000));
+  assert.ok(fWhat < 12 * Math.max(qWhat, 2), `whatIf 4x size took ${(fWhat / Math.max(qWhat, 2)).toFixed(1)}x (${qWhat.toFixed(1)} ms -> ${fWhat.toFixed(1)} ms)`);
+
+  const runRP = n => () => {
+    const m = makeDag(n);
+    assert.equal(reach(m, 'v', 'n' + (n - 1), { backward: true }).filter(x => x.type === 'node').length, n);
+    assert.equal(paths(m, 'v', 'n0', 'n' + (n - 1)).filter(x => x.type === 'node').length, n);
+  };
+  const qRP = timeOf(runRP(500)), fRP = timeOf(runRP(2000));
+  assert.ok(fRP < 12 * Math.max(qRP, 2), `reach/paths 4x size took ${(fRP / Math.max(qRP, 2)).toFixed(1)}x (${qRP.toFixed(1)} ms -> ${fRP.toFixed(1)} ms)`);
+
+  // edge cases: duplicate remove ids, string remove, empty remove, and box endpoints
+  const bx = {
+    nodes: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bBox', from: 'b', to: 'box' }, { id: 'boxC', from: 'box', to: 'c' }, { id: 'dc', from: 'd', to: 'c' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b', 'c', 'd'], containers: [{ id: 'box', label: 'Box', nodeIds: ['d'] }] }],
+  };
+  assert.deepEqual(brief(whatIf(bx, 'v', { remove: ['c', 'c'] }).unreachable), ['c@0', 'd@1', 'b@2', 'a@3', 'boxC@1', 'dc@1', 'bBox@2', 'ab@3']);
+  assert.deepEqual(whatIf(bx, 'v', { remove: 'd' }), { unreachable: [{ type: 'node', id: 'd', view: 'v', distance: 0 }] });
+  assert.deepEqual(whatIf(bx, 'v', { remove: [] }), { unreachable: [] });
+  assert.deepEqual(whatIf(bx, 'nope', { remove: [] }), { unreachable: [] });
+  assert.throws(() => whatIf(bx, 'nope', { remove: ['ghost'] }), /no view/);
+});
