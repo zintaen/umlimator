@@ -2,11 +2,11 @@ import { Camera } from './camera.js';
 import { typedEditor } from './edit.js';
 import { hintHTML, hinter, pieces } from './pieces.js';
 import { STYLES } from './styles.js';
-import { esc, hostMeasure, sansW } from '../core/text.js';
+import { esc, hostMeasure, linesW, measured, sansW } from '../core/text.js';
 import { cardLook, drawnPts, num, sidePorts, tabAfter, tabLine } from '../draw/shapes.js';
 import { hit } from '../layout/layered.js';
 import { edgeRefIds } from '../map/api.js';
-import { badgesOf, mapTabs, toneOf } from '../map/cards.js';
+import { badgesOf, boxTitleW, mapTabs, tabW, toneOf } from '../map/cards.js';
 import { warn } from '../core/warn.js';
 import { diagramOf, idTable } from '../core/registry.js';
 import { copyOf, unreadable, labelOr } from '../core/model.js';
@@ -245,12 +245,12 @@ export function render(container, model, options = {}) {
     const cards = Object.fromEntries([...svg.querySelectorAll('.node')].map(g => [g.dataset.id, g]));
     svg.querySelectorAll('.family [data-badge]').forEach(t => { if (on) { t.setAttribute('tabindex', '0'); t.setAttribute('role', 'button'); } else { t.removeAttribute('tabindex'); t.removeAttribute('role'); } });
     const look = looker();
-    if (on && geo.map) geo.nodes.forEach(n => { let tx = n.x + 12, html = ''; const card = cards[n.id], ty = tabLine(n, look(n)); if (!card) return;
+    if (on && geo.map) measured(measure, () => geo.nodes.forEach(n => { let tx = n.x + 12, html = ''; const card = cards[n.id], ty = tabLine(n, look(n)); if (!card) return;
       mapTabs(n).forEach(t => { if (t.badge != null) html += `<g class="um-key tab-key" data-node="${esc(n.id)}" data-badge="${t.badge}" tabindex="0" role="button" aria-label="${esc(t.text)}"><rect x="${tx - 2}" y="${ty - 10}" width="${t.w + 4}" height="19" rx="6" class="key-ring"/></g>`; tx += t.w + 4; });
       card.querySelectorAll('rect.verb-chip').forEach(r => { const i = +r.dataset.chip, { value } = chipRef(card, i), at = k => +r.getAttribute(k), verb = (n.verbs || [])[i];
         const name = value === verb ? value : `${value} (more: ${(n.verbs || []).slice(i).join(', ')})`; // the last chip may stand for the rest
         html += `<g class="um-key chip-key" data-node="${esc(n.id)}" data-chip="${i}" tabindex="0" role="button" aria-label="${esc(name)}"><rect x="${at('x') - 2}" y="${at('y') - 2}" width="${at('width') + 4}" height="${at('height') + 4}" rx="9" class="key-ring"/></g>`; });
-      if (html) card.insertAdjacentHTML('afterend', html); });
+      if (html) card.insertAdjacentHTML('afterend', html); }));
   }
   const badgeRef = (node, box, i) => { const b = badgesOf(box != null ? boxDef(box) : ctx.nodeIn(node, cur))[i];
     return { type: 'badge', ...(box != null ? { container: box } : { node }), index: i, value: b ? b.text : '', view: cur }; };
@@ -820,7 +820,12 @@ export function render(container, model, options = {}) {
       if (cs.textTransform === 'uppercase' && !d.childElementCount) d.textContent = d.textContent.toUpperCase(); }); } // tab text, as drawn
     finally { stage.classList.remove('um-still'); hov.forEach(x => x.classList.add('hov')); kon.forEach(x => x.classList.add('key-on')); if (flowing) stage.classList.add('flowing'); sel = s0; paint(); if (off) off.remove(); }
     clone.querySelectorAll('title, .flowline, .um-edit, .um-ghost, .um-link, .keys, .um-key, .um-trip').forEach(t => t.remove());
-    clone.setAttribute('role', 'img'); clone.querySelectorAll('[tabindex], [aria-pressed]').forEach(t => ['tabindex', 'role', 'aria-pressed'].forEach(a => t.removeAttribute(a)));
+    clone.setAttribute('role', 'img');
+    clone.querySelectorAll('[tabindex], [aria-pressed], [role], [aria-label]').forEach(t => {
+      t.removeAttribute('tabindex'); t.removeAttribute('aria-pressed');
+      const lab = (t.getAttribute('aria-label') || '').trim();
+      if (lab) t.setAttribute('role', 'img'); else { t.removeAttribute('role'); t.removeAttribute('aria-label'); }
+    });
     clone.setAttribute('viewBox', `${b.x} ${b.y} ${b.w} ${b.h}`); clone.setAttribute('width', b.w * scale); clone.setAttribute('height', b.h * scale);
     const bg = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
     Object.entries({ x: b.x, y: b.y, width: b.w, height: b.h, fill: getComputedStyle(stage).backgroundColor }).forEach(([k2, v]) => bg.setAttribute(k2, v));
@@ -964,6 +969,7 @@ export function render(container, model, options = {}) {
     const markOf2 = get => markOf(get, here, dims);
     if (s === svg) stage.classList.toggle('um-lit', dims.size > 0);
     if (!here.length) return;
+    measured(measure, () => {
     const tone = t => 'var(--um-' + String(t || 'accent').replace(/[^\w-]/g, '') + ')', op = m => m.level < 1 ? ` opacity="${m.level}"` : '';
     const cards = new Map([...s.querySelectorAll('.node')].map(x => [x.dataset.id, x]));
     const fams = new Map([...s.querySelectorAll('.family[data-family]')].map(x => [x.dataset.family, x]));
@@ -974,14 +980,20 @@ export function render(container, model, options = {}) {
       const sh = (m.tone || m.pulse) && L; // a shape's ring: its outline, 5 px out (0.15.0)
       if (m.tone || m.pulse) under += `<g${op(m)}>${sh ? `<path d="${sh.S.out(sh, 5)}"` : `<rect x="${num(n.x - 5)}" y="${num(n.y - 5)}" width="${num(n.w + 10)}" height="${num(n.h + 10)}" rx="14"`} class="um-ring${m.pulse ? ' um-pulse' : ''}" stroke="${tone(m.tone)}"/></g>`;
       const b = m.badge == null ? null : badgesOf({ badges: [m.badge] })[0]; if (!b) return; // a tab after the card's own
-      const ty = tabLine(n, L), w = b.text.toUpperCase().length * 6.4 + 10; // on the card's tab line, clear of a head and a folder's tab
+      const ty = tabLine(n, L), w = measured(null, () => tabW(b.text)); // on the card's tab line, clear of a head and a folder's tab (.tab-tx uses --um-mono, not --um-sans)
       const x = L ? tabAfter(n, L, w) : Math.max(tabAfter(n, null, w), ...(n.tabs || []).filter(t => t.x < n.x + n.w / 2).map(t => t.x + t.w + 4));
       over += `<g class="um-tab"${op(m)}><rect x="${x}" y="${ty - 8}" width="${w}" height="15" rx="4" fill="${toneOf(b)}"/><text x="${x + w / 2}" y="${ty + 3}" text-anchor="middle" class="tab-tx">${esc(b.text)}</text></g>`;
       el.setAttribute('aria-description', b.text); };
     g.nodes.forEach(n => markBox(n, cards.get(n.id), look(n)));
     (g.families || []).forEach(f => { if (f && !Object.hasOwn(g.byId, f.id)) markBox(f, fams.get(f.id), null); });
-    const heads = (g.families || []).flatMap(f => [{ x: f.x + 8, y: f.y + 3, w: String(f.label || f.id).length * 6.6 + 8, h: 22 }, // a box's title, 11 px mono
-      ...(f.tabs || []).map(t => ({ x: t.x, y: f.y - 8, w: t.w, h: 16 }))]); // and its tabs
+    const famBoxes = [...s.querySelectorAll('.family-title')].flatMap(t => {
+      if (typeof t.getBBox !== 'function') return [];
+      try { const b = t.getBBox(); return b && b.width > 0 && b.height > 0 ? [{ x: b.x - 4, y: b.y - 2, w: b.width + 8, h: b.height + 4 }] : []; } catch { return []; }
+    });
+    const heads = [...(g.families || []).flatMap(f => [
+      { x: f.x + 8, y: f.y + 3, w: g.map ? boxTitleW(String(f.label || f.id), 6.6) + 8 : linesW(String(f.title || f.label || f.id), f.head ? 12 : 11) + 8, h: 22 + (!g.map && f.head || 0) }, // a box's title, 11 px mono (map) or typed header
+      ...(f.tabs || []).map(t => ({ x: t.x, y: f.y - 8, w: t.w, h: 16 }))]), // and its tabs
+      ...famBoxes];
     const pills = [], free = r => !g.nodes.some(n => hit(r, n, 8) || (n.tag && hit(r, n.tag, 2))) && !heads.some(h => hit(r, h, 2)) && !g.edges.some(o => o.lbl && hit(r, o.lbl, 2)) && !pills.some(p => hit(r, p, 2));
     g.edges.forEach((e, i) => { const m = markOf2(L => strongest(edgeRefIds(e).map(x => own(L.edges, x)))), eg = s.querySelector(`.edge-g[data-i="${i}"]`); if (!m || !eg) return;
       const path = eg.querySelector('.edge'), flows = eg.querySelectorAll('.flowline'); // a heavy line's two (svgOf)
@@ -1006,6 +1018,7 @@ export function render(container, model, options = {}) {
     const cardsG = s.querySelector('.nodes');
     if (under && cardsG) cardsG.insertAdjacentHTML('beforebegin', `<g class="um-rings" aria-hidden="true">${under}</g>`);
     if (over) s.insertAdjacentHTML('beforeend', `<g class="um-marks" aria-hidden="true">${over}</g>`);
+    });
   }
   const dimAt = new Map(); let dimClock = 0; // layer name -> when it was last set (a story's step dims alone over older layers, see drawMarks)
   function overlay(name, layer, views = null) { // views: the views the layer is about (highlight()'s); none: every view

@@ -129,7 +129,7 @@ its rendered page. Each file was opened and looked at.
 | An unnamed merge or decision | **Gap:** drawn with its id inside the diamond ("stock-ready" in example 9), as the type draws it everywhere; its accessible name and `describe()` read the same id ("Merge stock-ready, 2 entries") | The same | The same, and its row reads its id |
 | The legend of line kinds and control glyphs | No: the legend is a piece of the page | No | Yes, under the picture |
 | Text | Text, in the page's font family; the font is not embedded unless `fontCSS` is given | Pixels | Selectable text |
-| Accessible names | Each node's and partition's `aria-label` kept; the flows' `<title>` removed, as for maps | None | None |
+| Accessible names | Each node's and partition's `aria-label` and `role="img"` kept (also in exported SVGs); the flows' `<title>` removed, as for maps | None | None |
 | Theme | The page's, every colour resolved | The page's | `--theme`, light by default |
 | Tables | None | None | "Elements": each partition and node by its kind ("Decision", "Data store", "Call behaviour action"), its partition as its row ("in Warehouse"); "Lines": each flow from → to and its kind. **Gap:** a flow's guard is not in its row (the table reads a line's `label` only; `risks.md` R9). The called activity's view has pages of its own |
 
