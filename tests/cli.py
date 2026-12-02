@@ -265,6 +265,15 @@ with tempfile.TemporaryDirectory() as tmp:
            r3.get("summary") == SAID and r3.get("stories") == ["diff-system"] and told3 and '"caption": "1. ' in page3
            and "Removed: " in page3 and "diff-system" not in page and "stories" not in r, (r3, len(told3)))
 
+        c4_b = ROOT / "tests" / "fixtures" / "bookshop-c4.json"
+        c4_after = json.loads(c4_b.read_text(encoding="utf-8"))
+        next(n for n in c4_after["nodes"] if n["id"] == "c4-bookshop")["label"] = "Bookshop v2"
+        (t / "c4-after.json").write_text(json.dumps(c4_after), encoding="utf-8")
+        r_c4 = cli("diff", str(c4_b), str(t / "c4-after.json"), "--out", str(t / "diff-c4-story.html"), "--story") or {}
+        page_c4 = (t / "diff-c4-story.html").read_text(encoding="utf-8") if (t / "diff-c4-story.html").is_file() else ""
+        ok("diff --story · typed C4 boundary box rename emits diff-c4-containers story (audit 87 [14])",
+           "diff-c4-containers" in (r_c4.get("stories") or []) and "renamed from Bookshop" in page_c4, (r_c4, len(page_c4)))
+
         (t / "seen.json").write_text(json.dumps({"data": [{"parent": "ops-console", "child": "trips-db", "callCount": 1500}, {"parent": "rider-app", "child": "trips", "callCount": 9}]}))
         (t / "match.json").write_text(json.dumps({"trips-db": "tripsdb"}))
         r = cli("drift", str(t / "before.json"), str(t / "seen.json"), "--match", str(t / "match.json"), "--out", str(t / "drift.html")) or {}

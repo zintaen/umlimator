@@ -1473,3 +1473,29 @@ test('audit 87 [18]: unreadable() scrubs stealth-Proxy props and rule/view keys 
     }
   }
 });
+
+test('audit 87 [28]: MapView.tour accepts drawn container boxes and marks .family.tour-stop in svgOf(), while stepIds remains cards-only', async () => {
+  const { svgOf } = await import('../src/draw/svg.js');
+  const m = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [{ id: 'e1', from: 'a', to: 'grp' }, { id: 'e2', from: 'grp', to: 'c' }],
+    views: [{
+      id: 'v',
+      nodeIds: ['a', 'b', 'c'],
+      containers: [{ id: 'grp', label: 'Group', nodeIds: ['b'] }, { id: 'empty', label: 'Empty', nodeIds: [] }],
+      tour: ['a', 'grp', 'c'],
+    }],
+  };
+  const diags = validate(m).filter(p => p.path !== 'views[0].containers[1]');
+  assert.deepEqual(diags, []);
+  const s = svgOf(layout(m, 'v'));
+  assert.match(s, /<g class="family[^"]*tour-stop"[^>]*data-family="grp"/);
+
+  const badEmpty = structuredClone(m);
+  badEmpty.views[0].tour = ['a', 'empty'];
+  assert.ok(validate(badEmpty).some(p => p.level === 'error' && p.path === 'views[0].tour[1]' && /empty/.test(p.message)));
+
+  const badStep = structuredClone(m);
+  badStep.views[0].stepIds = ['a', 'grp', 'c'];
+  assert.ok(validate(badStep).some(p => p.level === 'error' && p.path === 'views[0].stepIds[1]' && /"grp" is not one of the view's cards/.test(p.message)));
+});

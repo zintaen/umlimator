@@ -121,13 +121,13 @@ export function render(container, model, options = {}) {
   let said = '[]'; // the selection last reported: a select event means it changed, or a click asked again (again)
   const emitSel = (again = false) => {
     const now = JSON.stringify(picked()); if (now === said && !again) return; said = now;
-    say(!sel ? 'Nothing selected' : (sel.type === 'node' ? (geo.byId[sel.id] || (geo.families || []).find(f => f.id === sel.id) || {}).aria || nameOf(sel.id) : sel.type === 'edge' ? (e => e ? e.aria || `Line from ${nameOf(e.from)} to ${nameOf(e.to)}` : 'Line')(geo.edges[edgeIndex(sel)])
+    say(!sel ? 'Nothing selected' : (sel.type === 'node' ? ((Object.hasOwn(geo.byId, sel.id) && geo.byId[sel.id]) || (geo.families || []).find(f => f.id === sel.id) || {}).aria || nameOf(sel.id) : sel.type === 'edge' ? (e => e ? e.aria || `Line from ${nameOf(e.from)} to ${nameOf(e.to)}` : 'Line')(geo.edges[edgeIndex(sel)])
       : `Box ${[...svg.querySelectorAll('.family')].filter(x => x.dataset.family === sel.id).flatMap(f => [...f.querySelectorAll('.family-title')]).map(t => t.textContent).join(' ') || sel.id}`) + (more.length ? `, ${more.length + 1} ${picked().every(r => r.type === 'node') ? 'cards ' : ''}selected` : ', selected'));
     emit('select', { target: copyRef(sel), targets: picked() });
   };
   const edgeRef = e => ({ type: 'edge', ids: edgeRefIds(e), view: cur });
   const edgeIndex = ref => geo.edges.findIndex(e => { const ids = edgeRefIds(e); return ids.length === ref.ids.length && ids.every((x, i) => x === ref.ids[i]); });
-  const exists = ref => !ref ? true : ref.type === 'node' ? !!geo.byId[ref.id] : ref.type === 'edge' ? edgeIndex(ref) >= 0
+  const exists = ref => !ref ? true : ref.type === 'node' ? Object.hasOwn(geo.byId, ref.id) : ref.type === 'edge' ? edgeIndex(ref) >= 0
     : ref.type === 'container' ? (geo.families || []).some(f => f.id === ref.id) : false;
 
   // focus in the map goes back on the same card or line in a new picture, else on the canvas; focus outside the map stays there
@@ -435,7 +435,7 @@ export function render(container, model, options = {}) {
       const n0 = f ? geo.nodes.filter(inside).sort((a, b) => a.x - b.x || a.y - b.y)[0] : null; focusMap(n0 ? nodeRef(n0.id) : sel); } // keys go on inside, or on the card
     return true;
   }
-  function flash(nid) { const g = nodeG(nid); if (!g) return; g.classList.add('flash'); later(() => g.classList.remove('flash'), 1400); }
+  function flash(nid) { const g = nodeG(nid) || famG(nid); if (!g) return; g.classList.add('flash'); later(() => g.classList.remove('flash'), 1400); }
   function setFlow(on, save = true) { // save: the page keeps it as the reader's choice
     stage.classList.toggle('flowing', on);
     const b = q('[data-z="flow"]'); if (b) { b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }
@@ -1195,10 +1195,12 @@ export function render(container, model, options = {}) {
   const storyEvent = st => emit('story', { story: st.s.id, step: story === st ? st.at : null, steps: st.steps.length, playing: story === st && !!st.auto, ...(story === st ? chapterOf(st) : {}) }, dead);
   // a step's card or line: a string names a card of the view, else a line by its id (the drawn line that has it); an
   // object is a Ref already
-  const stepRef = x => typeof x !== 'string' ? (x && typeof x === 'object' ? x : null) : (geo.byId[x] || boxHere(x)) ? idRef(x)
+  const stepRef = x => typeof x !== 'string' ? (x && typeof x === 'object' ? x : null) : (Object.hasOwn(geo.byId, x) || boxHere(x)) ? idRef(x)
     : (e => e ? edgeRef(e) : null)(geo.edges.find(e => edgeRefIds(e).includes(x)));
-  function stepLit(list) { // highlight: what it names, and every line between two cards it names
-    const refs = [].concat(list || []).map(stepRef).filter(Boolean), ids = new Set(refs.filter(r => r.type === 'node' || r.type === 'container').map(r => r.id));
+  const refExists = r => !r ? false : (!r.view || r.view === cur ? (r.type === 'chip' || r.type === 'badge'
+    ? exists(r.container != null ? { type: 'container', id: r.container } : nodeRef(r.node)) : exists(r)) : true);
+  function stepLit(list) { // highlight: what it names, and every line between two cards or boxes it names
+    const refs = [].concat(list || []).map(stepRef).filter(refExists), ids = new Set(refs.filter(r => r.type === 'node' || r.type === 'container').map(r => r.id));
     geo.edges.forEach(e => { if (ids.has(e.from) && ids.has(e.to)) refs.push(edgeRef(e)); });
     return refs.length ? refs : null;
   }
@@ -1252,7 +1254,7 @@ export function render(container, model, options = {}) {
       return n ? { cx: n.x + n.w / 2, cy: n.y + n.h / 2, k: +c.zoom || 1.5 }
         : c && Number.isFinite(+c.x) && Number.isFinite(+c.y) ? { cx: +c.x, cy: +c.y, k: +c.zoom || cam.s.k } : startView(); }; // 'fit', or none
     const moved = cam.animate(aim()); cam.touched = !!(c && (stopOf(c.card) || Number.isFinite(+c.x)));
-    select(step.select == null ? null : stepRef(step.select), { reveal: false, story: true });
+    if (!select(step.select == null ? null : stepRef(step.select), { reveal: false, story: true })) select(null, { reveal: false, story: true });
     highlight(stepLit(step.highlight), 'story');
     say(`Step ${k + 1} of ${st.steps.length}${step.caption ? ': ' + step.caption : ''}`); // after select(), which says what it selected
     if (await moved === false && live() && st.taken !== seq) await cam.animate(aim()); // cut short, not by the reader (an update()): the step gets its framing still

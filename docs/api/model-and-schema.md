@@ -214,7 +214,7 @@ interface MapView {
 | `zones` | `false`: no default zones in an arranged view; a card's own `zone` still holds. |
 
 Other view fields: `gap` and `rgap` (space between columns and rows), `keepPairs` (A→B and B→A drawn as two lines),
-`render: "sequence"` (a numbered run-order view) and `tour` (a path for a dot to ride). A typed view also has `diagram`;
+`render: "sequence"` (a numbered run-order view) and `tour` (a path of cards or boxes for a dot to ride). A typed view also has `diagram`;
 see [Typed diagrams](./typed-diagrams.md#views).
 
 ## Ref
@@ -322,10 +322,10 @@ interface StoryStep {
 |---|---|
 | `view` | The view the step shows. |
 | `caption` | Text in the story's bar, also said to screen readers. |
-| `select` | A card id, a line id, or a [`Ref`](#ref). |
-| `highlight` | Card ids, line ids or [`Lit`](./events-and-state.md#lit)s. The lines between two cards it names light too. |
-| `tour` | Card ids: the path the tour dot rides once the step shows. |
-| `camera` | `'fit'` (the default), a point and zoom, or a card to frame. |
+| `select` | A card or box id, a line id, or a [`Ref`](#ref). |
+| `highlight` | Card or box ids, line ids or [`Lit`](./events-and-state.md#lit)s. The lines between two cards or boxes it names light too. |
+| `tour` | Card or box ids: the path the tour dot rides once the step shows. |
+| `camera` | `'fit'` (the default), a point and zoom, or a card or box to frame. |
 | `duration` | The step's time in ms when playing (default 4000). Its tour runs to its end first. |
 
 ```json

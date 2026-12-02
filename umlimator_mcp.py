@@ -57,9 +57,9 @@ TOOLS = [
           "title": {"type": "string"}, "chapters": {"type": "boolean", "description": "false: no chapters"},
           "audience": {"type": "string", "description": "who it is told to, kept on the story; business: the captions leave out the stores a step reads or writes"}}, "view"),
     tool("story_from_diff", "A story of what changed on a view from another model file to this one (a pull request's base, say), returned "
-         "and not saved: a step per card and line the change adds, changes or removes, along the view's main flow (else in its order), "
-         "each captioned Added, Changed or Removed. It plays on this model as it is now (play_story with story): a removed card or "
-         "line is named in its caption, and the cards it was joined to are lit.",
+         "and not saved: a step per card, box and line the change adds, changes or removes, along the view's main flow (else in its order), "
+         "each captioned Added, Changed or Removed. It plays on this model as it is now (play_story with story): a removed card, box or "
+         "line is named in its caption, and the cards or boxes it was joined to are lit.",
          {"other_model_path": {"type": "string", "description": "the model before the change: absolute, or relative to the model's folder (else to where the server runs)"},
           "view": VIEW, "id": {"type": "string", "description": "the story's id (default diff-<view>)"}, "title": {"type": "string"},
           "audience": {"type": "string"}}, "other_model_path", "view"),
@@ -409,7 +409,7 @@ def typed_drawn(m):
             "edges = Object.create(null), seen = Object.create(null); "
             "for (const n of g.nodes || []) { if (n && typeof n.id === 'string') { "
             "if (n.shape === 'part' || n.shape === 'sysml-constraint') mem.push(n.id); nodes.push(n.id); } } "
-            "for (const f of g.families || []) { if (f && typeof f.id === 'string') boxes.push(f.id); } "
+            "for (const f of g.families || []) { if (f && typeof f.id === 'string' && !f.id.includes('->')) boxes.push(f.id); } "
             "for (const e of g.edges || []) { if (!e || typeof e !== 'object') continue; "
             "const k = String(e.from ?? '') + '->' + String(e.to ?? ''); "
             "const idx = seen[k] = (seen[k] === undefined ? -1 : seen[k]) + 1; "

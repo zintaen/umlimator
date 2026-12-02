@@ -1640,7 +1640,7 @@
      "items": {
       "type": "string"
      },
-     "description": "Cards a dot rides through, in order."
+     "description": "Cards or boxes a dot rides through, in order."
     },
     "browserOrder": {
      "type": "array",
@@ -2199,7 +2199,7 @@
      "description": "What the step says, in the caption bar and to screen readers."
     },
     "select": {
-     "description": "The card or line selected: an id, or a Ref.",
+     "description": "The card, box or line selected: an id, or a Ref.",
      "anyOf": [
       {
        "type": "string"
@@ -2242,7 +2242,7 @@
     "highlight": {
      "type": "array",
      "items": {
-      "description": "A card or line by id, or a Ref (as events name things).",
+      "description": "A card, box or line by id, or a Ref (as events name things).",
       "anyOf": [
        {
         "type": "string"
@@ -2282,17 +2282,17 @@
        }
       ]
      },
-     "description": "Cards and lines lit, the rest dimmed: ids or Refs; the lines between two cards it names light too."
+     "description": "Cards, boxes and lines lit, the rest dimmed: ids or Refs; the lines between two cards or boxes it names light too."
     },
     "tour": {
      "type": "array",
      "items": {
       "type": "string"
      },
-     "description": "Card ids: the path a dot rides, once the step is shown."
+     "description": "Card or box ids: the path a dot rides, once the step is shown."
     },
     "camera": {
-     "description": "Where the camera goes: \"fit\" (the default), a point and zoom, or a card to frame.",
+     "description": "Where the camera goes: \"fit\" (the default), a point and zoom, or a card or box to frame.",
      "anyOf": [
       {
        "const": "fit"

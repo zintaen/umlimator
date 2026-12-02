@@ -64,11 +64,11 @@ const STYLES = `
   svg .tour-glow { fill: none; stroke-width: 7; stroke-linecap: round; filter: blur(2.5px); }
   svg .tour-dot { fill: var(--um-w-feeds); stroke: var(--um-bg-2); stroke-width: 1.5; filter: drop-shadow(0 0 6px var(--um-w-feeds)); }
   svg .tour-packet { fill: var(--um-w-feeds); }
-  .flowing svg .node.tour-stop { transform-box: fill-box; transform-origin: center; animation: tour-pulse 8s ease-in-out infinite; }
+  .flowing svg .node.tour-stop, .flowing svg .family.tour-stop { transform-box: fill-box; transform-origin: center; animation: tour-pulse 8s ease-in-out infinite; }
   @keyframes tour-pulse { 0%, 9%, 100% { transform: none; filter: none; } 4% { transform: scale(1.04); filter: drop-shadow(0 0 10px color-mix(in srgb, var(--um-w-feeds) 60%, transparent)); } }
   .flowing svg .edge-g.back .edge { animation: march calc(1.1s / var(--um-speed, 1)) linear infinite; }
   @keyframes march { to { stroke-dashoffset: -22; } }
-  @media (prefers-reduced-motion: reduce) { svg .tour, svg .tour-glow { display: none !important; } .flowing svg .node.tour-stop, .flowing svg .edge-g.back .edge { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { svg .tour, svg .tour-glow { display: none !important; } .flowing svg .node.tour-stop, .flowing svg .family.tour-stop, .flowing svg .edge-g.back .edge { animation: none; } }
   /* reduced motion: no flow is drawn, so ≋ isn't offered (as the page hides its ❚❚); the stage's class outranks :host .flowing below */
   @media (prefers-reduced-motion: reduce) { :host .stage.flowing svg .flowline { animation: none; opacity: 0; } .flowing svg .edge { opacity: 1; } .ctl [data-z="flow"] { display: none; } }
   .ctl button.on { color: var(--um-cyan); background: var(--um-cyan-f); }
@@ -120,11 +120,13 @@ const STYLES = `
   svg .node.main-step .n-label { font-weight: 800; }
   @media (prefers-reduced-motion: reduce) {
     svg .node, svg .edge-g, svg .e-lab, svg .n-port { transition: none; }
-    svg .node.sel .n-body, svg .node.flash .n-mask { animation: none; }
+    svg .node.sel .n-body, svg .node.flash .n-mask, svg .family.flash .family-box { animation: none; }
     :host .focusing svg .edge-g.hot .flowline { animation: none; opacity: .8; }
     .panel { animation: none !important; }
   }
   svg .node.flash .n-mask { animation: flash 1.3s ease-out; }
+  svg .family.flash .family-box { animation: box-flash 1.3s ease-out; }
+  @keyframes box-flash { 0%, 40% { stroke: var(--um-amber); stroke-width: 4; } }
   /* card shapes (0.15.0): their details, and their motion: what arrives lights a shape's accent (a head, a lid, a title bar,
      a fold); a queue's floor moves with the flow. Neither under reduced motion, nor in a picture at rest (an export) */
   svg .n-det { fill: none; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }

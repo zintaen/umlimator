@@ -1,5 +1,6 @@
 import { canon, isGone, jsonText, labelOr, unreadable } from '../core/model.js';
 import { diagramOf } from '../core/registry.js';
+import { held } from '../core/warn.js';
 import { mainFlow } from '../layout/layered.js';
 import { mapContext } from './context.js';
 import { diff } from './diff.js';
@@ -33,8 +34,8 @@ function storyView(model, viewId) {
   const g = ctx.buildGeo(viewId), mine = new Set(arrOf(v.nodeIds)), byId = g.byId || {};
   const modelLine = new Map(arrOf(ctx.D.edges).filter(e => e && e._id != null).map(e => [e._id, e]));
   arrOf(v.edges).forEach(e => { if (e && typeof e === 'object' && e._id != null && !modelLine.has(e._id)) modelLine.set(e._id, e); });
-  // a typed view's drawn box (an expanded sub-process) is a card a line runs to, a main flow's step too (audit 68)
-  const box = T ? new Map(arrOf(g.families).filter(f => f && f.id != null && !byId[f.id]).map(f => [f.id, f])) : new Map(), at = id => byId[id] || box.get(id);
+  // a typed view's drawn box (an expanded sub-process, C4 boundary, deployment node, package, region) is a card a line runs to, a main flow's step too (audit 68, audit 87)
+  const box = T ? new Map(arrOf(g.families).filter(f => f && f.id != null && !Object.hasOwn(byId, f.id) && !String(f.id).includes('->')).map(f => [f.id, f])) : new Map(), at = id => Object.hasOwn(byId, id) ? byId[id] : box.get(id);
   // a card's name: its label, else in a typed view the kind its picture says ("the initial node", "the merge"), else its id (audit 68)
   const labelIn = id => { const n = at(id), c = ctx.nodeIn(id, viewId); return c && c.label != null ? c.label : n && n.label; };
   const kindOf = id => { const n = at(id); return T && labelOr(labelIn(id), null) == null && n && typeof n.aria === 'string' ? n.aria.split(',')[0].trim() : ''; };
@@ -52,7 +53,7 @@ function storyView(model, viewId) {
   const bpmn = !!T && /^bpmn/.test(String(v.diagram)), TF = T ? ctx.storyFlow(viewId) : null;
   // read once a line: a typed view's rule asks its type, so a story asks it once, not once a card (audit 69)
   const depOnce = new WeakMap(), dep = e => { if (!depOnce.has(e)) depOnce.set(e, STORY_ROLES.includes(e.flow) ? e.flow === 'dep' : bpmn ? !STORY_SEQ_FLOW.test(String(e.type || '')) : TF ? TF.dep(e) : !T && ['state', 'guard'].includes(e.drawn.wk)); return depOnce.get(e); };
-  const cards = [...new Set([...arrOf(v.nodeIds), ...Object.keys(byId)])].filter(id => byId[id]);
+  const cards = [...new Set([...arrOf(v.nodeIds), ...Object.keys(byId)])].filter(id => Object.hasOwn(byId, id));
   // the lines that close a loop: marked loop, else found depth-first from the cards no line comes into (as the layout reads them),
   // each card's lines out read from an index, never a scan of every line (audit 69)
   const back = new Set(), st = new Map(), outK = new Map(), into = new Set(); lines.forEach((e, k) => { if (e.loop) back.add(k); storyPut(outK, e.from, k); if (e.from !== e.to && !e.loop && !dep(e)) into.add(e.to); });
@@ -70,7 +71,7 @@ function storyView(model, viewId) {
   const lineSays = e => { if (e.what != null && String(e.what).trim()) return storyPlain(e.what);
     const w = words(e); if (!w) return `${name(e.from)} leads to ${name(e.to)}`;
     return verbal(e) ? `${name(e.from)} ${verb(w)} ${name(e.to)}` : /DataFlow$/.test(String(e.type || '')) ? `${name(e.from)} sends ${w} to ${name(e.to)}` : `${name(e.from)} to ${name(e.to)} (${w})`; };
-  return { ctx, v, T, TF, g, mine, byId, at, kindOf, modelLine, name, lines, gone, joined, bpmn, dep, cards, back, idOf, words, verbal, verb, lineSays };
+  return { ctx, v, T, TF, g, mine, byId, box, at, kindOf, modelLine, name, lines, gone, joined, bpmn, dep, cards, back, idOf, words, verbal, verb, lineSays };
 }
 
 /** A story generated from the main flow of a view (#flow-stories): one step per main card, each with select, highlight,
@@ -218,20 +219,99 @@ const DIFF_MARKS = ['added', 'changed', 'removed'];
 export function storyFromDiff(before, after, viewId, options = {}) {
   const o = options && typeof options === 'object' ? options : {}, onDiff = o.on === 'diff';
   const B = unreadable(before).model || {}, A = unreadable(after).model || {}, D = diff(B, A).model;
-  const { ctx, v, mine, byId, name, lines, gone, joined, dep, cards, back, idOf, lineSays } = storyView(D, viewId);
+  const { ctx, v, mine, byId, box, at: elAt, name, lines, gone, joined, dep, cards, back, idOf, lineSays } = storyView(D, viewId);
   const vAfter = arrOf(A.views).find(x => x && x.id === viewId);
   if (!onDiff && !vAfter) throw new Error(`umlimator: view ${jsonText(viewId)} is not in the model after the change: tell its story with on: 'diff'`);
   const markOf = x => DIFF_MARKS.includes(x && x.change) ? x.change : null;
-  const idx = (m, k) => new Map(arrOf(m[k]).filter(x => x && typeof x === 'object' && x.id != null).map(x => [String(x.id), x]));
-  const N0 = idx(B, 'nodes'), N1 = idx(A, 'nodes'), E0 = idx(B, 'edges'), E1 = idx(A, 'edges');
+  const nodesFor = m => {
+    const map = new Map(), w = arrOf(m.views).find(x => x && x.id === viewId) || {};
+    const ovs = w.nodeOverrides && typeof w.nodeOverrides === 'object' && !Array.isArray(w.nodeOverrides) ? w.nodeOverrides : null;
+    const walk = list => {
+      const seen = new Set();
+      for (const s = [...arrOf(list)]; s.length;) {
+        const x = s.pop();
+        if (!x || typeof x !== 'object' || Array.isArray(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (x.id != null) {
+          const k = String(x.id);
+          if (!map.has(k)) {
+            const ov = ovs && Object.hasOwn(ovs, k) && ovs[k] && typeof ovs[k] === 'object' && !Array.isArray(ovs[k]) ? ovs[k] : null;
+            map.set(k, ov ? { ...x, ...ov } : x);
+          }
+        }
+        arrOf(x.members).forEach(z => s.push(z));
+      }
+    };
+    walk(w.nodes); walk(m.nodes);
+    return map;
+  };
+  const edgesFor = m => {
+    const map = new Map(), w = arrOf(m.views).find(x => x && x.id === viewId) || {};
+    [...arrOf(w.edges), ...arrOf(m.edges)].forEach(x => {
+      if (x && typeof x === 'object' && !Array.isArray(x) && x.id != null && !map.has(String(x.id))) map.set(String(x.id), x);
+    });
+    return map;
+  };
+  const N0 = nodesFor(B), N1 = nodesFor(A), E0 = edgesFor(B), E1 = edgesFor(A);
   const same = (a, b) => { try { return canon(a) === canon(b); } catch { return false; } };
   const fields = (was, now) => was && now ? [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(k => !['change', 'edited', 'style'].includes(k) && !same(was[k], now[k])) : [];
   const plainName = x => x && x.label != null && typeof x.label !== 'object' ? String(x.label).replace(/\s+/g, ' ').trim() : null;
-  // what changed: the cards the view draws marked, and its drawn lines marked (each model line once)
+  const drawnIds = new Set([...Object.keys(byId), ...box.keys()]);
+  const stripDrawn = n => {
+    const seen = new Set();
+    const clean = x => {
+      if (!x || typeof x !== 'object' || Array.isArray(x) || seen.has(x)) return x;
+      seen.add(x);
+      const { change, edited, style, members, ...rest } = x;
+      if (!Array.isArray(members)) return rest;
+      const kept = members.filter(m => !(m && typeof m === 'object' && !Array.isArray(m) && m.id != null && drawnIds.has(String(m.id)))).map(clean);
+      return kept.length ? { ...rest, members: kept } : rest;
+    };
+    return clean(n);
+  };
+  const kidsOfBox = new Map();
+  box.forEach((f, id) => { if (f.parent != null && box.has(f.parent)) storyPut(kidsOfBox, f.parent, id); });
+  const depthOf = b => { let d = 0, p = box.get(b)?.parent; const seen = new Set([b]); while (p != null && box.has(p) && !seen.has(p)) { seen.add(p); d++; p = box.get(p).parent; } return d; };
+  const heldOf = new Map();
+  const heldIds = id => {
+    if (heldOf.has(id)) return heldOf.get(id);
+    const out = new Set(), q = [id], seen = new Set();
+    while (q.length) {
+      const b = q.shift();
+      if (seen.has(b)) continue;
+      seen.add(b);
+      const f = box.get(b);
+      if (f) arrOf(f.nodeIds).forEach(x => { if (x != null) out.add(String(x)); });
+      (kidsOfBox.get(b) || []).forEach(k => { out.add(k); q.push(k); });
+    }
+    heldOf.set(id, out);
+    return out;
+  };
+  // what changed: the cards and typed boxes the view draws marked, and its drawn lines marked (each model line once)
   const items = [];
+  const cardPos = new Map(cards.map((c, i) => [c, i]));
   cards.forEach((c, i) => { const h = markOf(byId[c]) || markOf(ctx.nodeIn(c, viewId)); if (h) items.push({ card: c, h, i }); });
+  const vPos = new Map(arrOf(v.nodeIds).map((id, i) => [id, i]));
+  let boxFallback = cards.length;
+  box.forEach((f, c) => {
+    const h = markOf(f) || markOf(ctx.nodeIn(c, viewId));
+    if (!h) return;
+    if (h === 'changed') {
+      const was = N0.get(String(c)), now = N1.get(String(c));
+      if (was && now && same(stripDrawn(was), stripDrawn(now))) return;
+    }
+    const childPos = [...heldIds(c)].filter(x => cardPos.has(x)).map(x => cardPos.get(x));
+    let i;
+    if (childPos.length) i = Math.min(...childPos) - 0.1 + Math.min(depthOf(c), 9) * 0.005;
+    else if (vPos.has(c)) {
+      const vp = vPos.get(c), nx = arrOf(v.nodeIds).slice(vp + 1).find(x => cardPos.has(x));
+      const pv = arrOf(v.nodeIds).slice(0, vp).reverse().find(x => cardPos.has(x));
+      i = nx != null ? cardPos.get(nx) - 0.1 : pv != null ? cardPos.get(pv) + 0.1 : (boxFallback += 0.001);
+    } else i = (boxFallback += 0.001);
+    items.push({ card: c, h, i });
+  });
   const seenL = new Set();
-  [...lines, ...gone].forEach((e, k) => { const h = markOf(e) || (gone.includes(e) ? 'removed' : null), key = idOf(e); if (!h || seenL.has(key)) return; seenL.add(key); items.push({ line: e, h, i: cards.length + k }); });
+  [...lines, ...gone].forEach((e, k) => { const h = markOf(e) || (gone.includes(e) ? 'removed' : null), key = idOf(e); if (!h || seenL.has(key)) return; seenL.add(key); items.push({ line: e, h, i: cards.length + 1 + k }); });
   if (!items.length) throw new Error(`umlimator: view ${jsonText(viewId)} shows no change`);
   // the order: along the main flow when the view has one, else the view's own
   let rank = null;
@@ -240,12 +320,21 @@ export function storyFromDiff(before, after, viewId, options = {}) {
     if (main && main.cards.length > 1) { rank = new Map(main.cards.map((c, i) => [c, i]));
       const todo = [...main.cards]; // a card off the main flow: after the main card its lines reach first (either way), a store too
       while (todo.length) { const c = todo.shift(); all.forEach(e => { const x = e.from === c ? e.to : e.to === c ? e.from : null;
-        if (x != null && !rank.has(x)) { rank.set(x, Math.floor(rank.get(c)) + 0.5 + (rank.get(c) % 1 ? 0.001 : 0)); todo.push(x); } }); } } } catch { rank = null; }
-  const at = c => rank && rank.has(c) ? rank.get(c) : Infinity;
-  const place = it => it.card != null ? at(it.card) : Math.max(at(it.line.from), at(it.line.to)) - 0.25;
+        if (x != null && !rank.has(x)) { rank.set(x, Math.floor(rank.get(c)) + 0.5 + (rank.get(c) % 1 ? 0.001 : 0)); todo.push(x); } }); }
+      box.forEach((_, b) => { if (rank.has(b)) return;
+        const rs = [...heldIds(b)].filter(x => rank.has(x)).map(x => rank.get(x));
+        if (rs.length) rank.set(b, Math.min(...rs) - 0.1 + Math.min(depthOf(b), 9) * 0.005); }); } } catch { rank = null; }
+  const rankAt = c => rank && rank.has(c) ? rank.get(c) : Infinity;
+  const place = it => it.card != null ? rankAt(it.card) : Math.max(rankAt(it.line.from), rankAt(it.line.to)) - 0.25;
   items.sort((a, b) => { const pa = place(a), pb = place(b); return pa === pb || (!Number.isFinite(pa) && !Number.isFinite(pb)) ? a.i - b.i : !Number.isFinite(pa) ? 1 : !Number.isFinite(pb) ? -1 : pa - pb; });
-  // the cards a removed card or line was joined to, that the story's model still shows
-  const shows = c => mine.has(c) && !(markOf(byId[c]) === 'removed') && (onDiff || arrOf(vAfter.nodeIds).includes(c));
+  // the cards or boxes a removed card or line was joined to, that the story's model still shows
+  const afterIds = new Set(arrOf(vAfter && vAfter.nodeIds));
+  let afterDrew = null;
+  const inAfter = x => afterIds.has(x) || !!(afterDrew ||= (() => { try {
+    const [g1] = held(() => mapContext(A).buildGeo(viewId));
+    return new Set([...Object.keys(g1.byId || {}), ...arrOf(g1.families).filter(f => f && f.id != null && !String(f.id).includes('->')).map(f => f.id)]);
+  } catch { return new Set(); } })()).has(x);
+  const shows = c => (mine.has(c) || !!elAt(c)) && !(markOf(elAt(c)) === 'removed' || markOf(ctx.nodeIn(c, viewId)) === 'removed') && (onDiff || inAfter(c));
   const word = { added: 'Added', changed: 'Changed', removed: 'Removed' };
   const id = typeof o.id === 'string' && o.id ? o.id : `diff-${viewId}`;
   const title = typeof o.title === 'string' && o.title.trim() ? o.title : `${String(labelOr(v.title, viewId))}: what changed`;
@@ -257,11 +346,11 @@ export function storyFromDiff(before, after, viewId, options = {}) {
       else { s.select = c; s.highlight = [c];
         const was = N0.get(String(c)), now = N1.get(String(c)), f = it.h === 'changed' ? fields(was, now) : [];
         body = name(c) + (f.includes('label') && plainName(was) ? `, renamed from ${plainName(was)}` : '') + (f.filter(x => x !== 'label').length ? ` (${f.filter(x => x !== 'label').join(', ')})` : '');
-        const node = ctx.nodeIn(c, viewId); if (it.h === 'added' && node && node.what != null && String(node.what).trim()) body += `: ${storyPlain(node.what)}`; } }
+        const node = now || ctx.nodeIn(c, viewId); if (it.h === 'added' && node && node.what != null && String(node.what).trim()) body += `: ${storyPlain(node.what)}`; } }
     else { const e = it.line, lid = idOf(e), ends = [e.from, e.to].filter((x, i, a) => a.indexOf(x) === i);
       if (lost) { const lit = ends.filter(shows); if (lit.length) s.highlight = lit; }
-      else { s.select = lid; s.highlight = [lid, ...ends.filter(x => mine.has(x) && (onDiff || shows(x)))];
-        if (it.h !== 'removed' && e.from !== e.to && mine.has(e.from) && mine.has(e.to) && joined(e.from, e.to) && shows(e.from) && shows(e.to)) s.tour = [e.from, e.to]; }
+      else { s.select = lid; s.highlight = [lid, ...ends.filter(x => onDiff ? (mine.has(x) || !!elAt(x)) : shows(x))];
+        if (it.h !== 'removed' && e.from !== e.to && joined(e.from, e.to) && shows(e.from) && shows(e.to)) s.tour = [e.from, e.to]; }
       const f = it.h === 'changed' ? fields(E0.get(String(e.id)), E1.get(String(e.id))) : [];
       body = lineSays(e) + (f.length ? ` (${f.join(', ')})` : ''); }
     s.caption = `${n}. ${word[it.h]}: ${body}`; if (!/[.!?]$/.test(s.caption)) s.caption += '.';

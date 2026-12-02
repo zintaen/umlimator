@@ -132,3 +132,64 @@ test("a story's audience and chapters: validate() checks each chapter's steps as
   ]);
   assert.deepEqual(validate({ ...m, stories: [{ ...m.stories[0], chapters: {} }] }).map(p => p.path), ['stories[0].chapters']);
 });
+
+test('audit 87 [28]: validate() accepts drawn container boxes and typed member parts in story steps and flags unknown or empty container Refs', () => {
+  const readFix = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+
+  // 1. Map view drawn box (`handle` in atlas-overview) accepted across select, highlight, tour, camera.card, badge Ref; stepIds remains cards-only
+  const atlas = readFix('atlas-overview.json');
+  const mvIdx = atlas.views.findIndex(v => v.id === 'machines');
+  const atlasOk = structuredClone(atlas);
+  atlasOk.views[mvIdx].tour = ['page', 'handle', 'mapstate'];
+  atlasOk.views[mvIdx].containers.push({ id: 'emptyBox', label: 'Empty', nodeIds: [] });
+  atlasOk.stories.push({
+    id: 'box-story',
+    steps: [
+      { view: 'machines', select: 'handle', highlight: ['page', 'handle', { type: 'badge', container: 'handle', index: 0, value: 'x' }], tour: ['page', 'handle', 'mapstate'], camera: { card: 'handle', zoom: 1.4 } },
+      { view: 'machines', select: { type: 'container', id: 'handle', view: 'machines' }, highlight: [{ type: 'container', id: 'handle', view: 'machines' }] },
+    ],
+  });
+  const okMsgs = validate(atlasOk).filter(p => !p.path.endsWith('.emptyBox') && !/holds no cards: it is not drawn, nor its lines/.test(p.message));
+  assert.deepEqual(okMsgs.filter(p => p.path.startsWith('stories') || p.path.startsWith(`views[${mvIdx}].tour`)), [], JSON.stringify(okMsgs));
+
+  const atlasBad = structuredClone(atlasOk);
+  atlasBad.views[mvIdx].stepIds = ['page', 'handle', 'mapstate'];
+  atlasBad.views[mvIdx].tour = ['page', 'emptyBox'];
+  atlasBad.stories.push({
+    id: 'bad-refs',
+    steps: [
+      { view: 'machines', select: { type: 'container', id: 'NOPE' }, highlight: [{ type: 'container', id: 'page' }, { type: 'badge', container: 'NOPE', index: 0, value: 'x' }, { type: 'node', id: 'handle' }, 'emptyBox'], tour: ['page', 'emptyBox'], camera: { card: 'NOPE' } },
+      { view: 'machines', select: { type: 'container', id: '' }, highlight: [{ type: 'container', id: 'emptyBox' }] },
+    ],
+  });
+  const bad = validate(atlasBad);
+  assert.ok(bad.some(p => p.level === 'error' && p.path === `views[${mvIdx}].stepIds[1]` && /"handle" is not one of the view's cards/.test(p.message)), JSON.stringify(bad));
+  assert.ok(bad.some(p => p.level === 'error' && p.path === `views[${mvIdx}].tour[1]` && /emptyBox/.test(p.message)), JSON.stringify(bad));
+  for (const wantPath of [
+    'stories[3].steps[0].select',
+    'stories[3].steps[0].highlight[0]',
+    'stories[3].steps[0].highlight[1]',
+    'stories[3].steps[0].highlight[2]',
+    'stories[3].steps[0].highlight[3]',
+    'stories[3].steps[0].tour[1]',
+    'stories[3].steps[1].select',
+    'stories[3].steps[1].highlight[0]',
+  ]) assert.ok(bad.some(p => p.level === 'error' && p.path === wantPath), `missing error at ${wantPath}: ${JSON.stringify(bad)}`);
+  assert.ok(bad.some(p => p.level === 'warning' && p.path === 'stories[3].steps[0].camera.card'), JSON.stringify(bad));
+
+  // 2. Typed views: drawn member parts (composite/IBD) and drawn boxes not listed in v.nodeIds (uml.Region, sysml.Block frame)
+  for (const [fix, view, stops] of [
+    ['uml-composite-structure.json', 'inside', ['order-service.checkout', 'order-service.pricing']],
+    ['sysml-internal-block.json', 'inside-ebike', ['ebike.battery', 'ebike.dock']],
+    ['order-states.json', 'order-life', ['fulfilling.parcel', 'fulfilling']],
+    ['sysml-block-definition.json', 'ebike-blocks', ['delivery-fleet', 'ebike']],
+  ]) {
+    const m = readFix(fix);
+    m.stories = [{ id: 's', steps: [{ view, select: stops[0], highlight: stops, tour: stops, camera: { card: stops[0], zoom: 1.5 } }] }];
+    assert.deepEqual(validateAll(m).filter(p => p.path.startsWith('stories')), [], `${fix} ${view}`);
+    const badM = readFix(fix);
+    badM.stories = [{ id: 's', steps: [{ view, select: { type: 'container', id: 'NOPE' }, highlight: [{ type: 'badge', container: 'NOPE', index: 0, value: 'x' }] }] }];
+    const b = validateAll(badM).filter(p => p.path.startsWith('stories'));
+    assert.equal(b.filter(p => p.level === 'error').length, 2, `${fix} rejects NOPE container Ref`);
+  }
+});

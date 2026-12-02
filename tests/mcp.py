@@ -2120,6 +2120,48 @@ try:
            and all(isinstance(msg, str) and "no view shows all these cards and lines" in msg and wv == "v_other" for msg, wv in hl_fail26)
            and me_tloop["v_m"] == set() and "t_self" in me_tloop["v_sm"] and vf_tloop == "v_sm",
            (val26, drawn_vmap26, me_loop26, vf_loop26, me_valid26, vf_valid26, hl_fail26, me_tloop, vf_tloop))
+
+        # audit 87 [14]: story_from_diff on typed C4 boundary box rename emits diff-c4-containers and play_story accepts it
+        c4_base = ROOT / "tests" / "fixtures" / "bookshop-c4.json"
+        c4_mod = json.loads(c4_base.read_text(encoding="utf-8"))
+        next(n for n in c4_mod["nodes"] if n["id"] == "c4-bookshop")["label"] = "Bookshop v2"
+        p_c4m = d85p / "c4_after.json"
+        p_c4m.write_text(json.dumps(c4_mod), encoding="utf-8")
+        mcp.MODEL = p_c4m
+        sd14 = mcp.call("story_from_diff", {"other_model_path": str(c4_base), "view": "c4-containers"})
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": sd14})
+        ok("audit 87 [14] · story_from_diff emits C4 boundary box step and play_story accepts it",
+           sd14["id"] == "diff-c4-containers" and sd14["steps"][0]["select"] == "c4-bookshop"
+           and "renamed from Bookshop" in sd14["steps"][0]["caption"]
+           and (mcp.want.get("story") or {}).get("story", {}).get("id") == "diff-c4-containers", (sd14, mcp.want.get("story")))
+
+        # audit 87 [28]: play_story accepts container box & composite member part stops, and rejects empty box & unknown container Refs
+        mcp.MODEL = p_box87
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": {"id": "box-s", "steps": [{"view": "v2", "select": "box1", "highlight": ["a", "box1"], "tour": ["a", "box1"], "camera": {"card": "box1"}}]}})
+        want_box28 = (mcp.want.get("story") or {}).get("story", {}).get("id")
+        errs28 = []
+        for bad_st in [
+            {"id": "bad-box", "steps": [{"view": "v2", "select": {"type": "container", "id": "NOPE"}}]},
+            {"id": "empty-box", "steps": [{"view": "v1", "select": "box1"}]},
+        ]:
+            try:
+                mcp.call("play_story", {"story": bad_st})
+                errs28.append(None)
+            except mcp.Fail as e:
+                errs28.append(str(e))
+        comp_m = json.loads((ROOT / "tests" / "fixtures" / "uml-composite-structure.json").read_text(encoding="utf-8"))
+        p_comp28 = d85p / "comp28.json"
+        p_comp28.write_text(json.dumps(comp_m), encoding="utf-8")
+        mcp.MODEL = p_comp28
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": {"id": "part-s", "steps": [{"view": "inside", "select": "order-service.checkout", "highlight": ["order-service.checkout", "order-service.pricing"], "tour": ["order-service.checkout", "order-service.pricing"], "camera": {"card": "order-service.checkout"}}]}})
+        want_comp28 = (mcp.want.get("story") or {}).get("story", {}).get("id")
+        ok("audit 87 [28] · play_story accepts container box & composite member part stops and rejects empty box & NOPE container Refs",
+           want_box28 == "box-s" and len(errs28) == 2 and all(isinstance(x, str) for x in errs28)
+           and "NOPE" in errs28[0] and "box1" in errs28[1] and want_comp28 == "part-s",
+           (want_box28, errs28, want_comp28))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])

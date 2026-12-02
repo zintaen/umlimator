@@ -648,7 +648,7 @@ print(json.dumps({
   assert.deepEqual(ridesFn({ layout }, [pyCheck.map_box, ['v'], ['a', 'box1']]), { v: null });
 });
 
-test('audit 87 [29]: render.md, stories-lenses-live.md, and lib/umlimator.d.ts document cards or boxes for Handle.tour(), while MapView.tour and StoryStep.tour stay cards-only per validate()', async () => {
+test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md, lib/umlimator.d.ts, and lib/umlimator.schema.json align tour and step docs to cards or boxes, matching validate(), svgOf(), and render()', async () => {
   const { render, validate, layout } = await import('../lib/umlimator-all.js');
   const { svgOf } = await import('../src/draw/svg.js');
   const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -778,28 +778,33 @@ test('audit 87 [29]: render.md, stories-lenses-live.md, and lib/umlimator.d.ts d
     assert.equal(await hIbd.tour(['ebike.battery', 'ebike.controller']), true);
     hIbd.destroy();
 
-    // 2. MapView.tour and StoryStep.tour validate() strictly against view.nodeIds cards (not container boxes or un-listed parts), and svgOf() marks only .node
-    const atlasBad = structuredClone(atlas);
-    const mvIdx = atlasBad.views.findIndex(v => v.id === 'machines');
-    atlasBad.views[mvIdx].tour = ['page', 'handle', 'mapstate'];
-    atlasBad.stories = [{ id: 's', steps: [{ view: 'machines', tour: ['page', 'handle', 'mapstate'] }] }];
-    const atlasMsgs = validate(atlasBad).map(p => `${p.path}: ${p.message}`);
-    assert.ok(atlasMsgs.includes(`views[${mvIdx}].tour[1]: "handle" is not one of the view's cards`), atlasMsgs.join('\n'));
-    assert.ok(atlasMsgs.includes('stories[0].steps[0].tour[1]: "handle" is not one of the view\'s cards'), atlasMsgs.join('\n'));
-    assert.doesNotMatch(svgOf(layout(atlasBad, 'machines')), /class="family[^"]*tour-stop/);
+    // 2. MapView.tour and StoryStep validate() accept drawn container boxes and drawn member parts (while stepIds remains cards-only and unknown container Refs error), and svgOf() marks .family.tour-stop
+    const atlasGood = structuredClone(atlas);
+    const mvIdx = atlasGood.views.findIndex(v => v.id === 'machines');
+    atlasGood.views[mvIdx].tour = ['page', 'handle', 'mapstate'];
+    atlasGood.stories.push({ id: 'box-s', steps: [{ view: 'machines', select: 'handle', highlight: ['page', 'handle'], tour: ['page', 'handle', 'mapstate'], camera: { card: 'handle' } }] });
+    assert.deepEqual(validate(atlasGood), []);
+    assert.match(svgOf(layout(atlasGood, 'machines')), /<g class="family[^"]*tour-stop"[^>]*data-family="handle"/);
 
-    const compBad = structuredClone(comp);
-    compBad.stories = [{ id: 's', steps: [{ view: 'inside', tour: ['order-service.checkout', 'order-service.orders'] }] }];
-    assert.ok(validate(compBad).some(p => p.path === 'stories[0].steps[0].tour[0]' && /not one of the view's cards/.test(p.message)));
+    const atlasStepBad = structuredClone(atlas);
+    atlasStepBad.views[mvIdx].stepIds = ['page', 'handle', 'mapstate'];
+    atlasStepBad.stories.push({ id: 'bad-ref', steps: [{ view: 'machines', select: { type: 'container', id: 'NOPE' } }] });
+    const atlasStepMsgs = validate(atlasStepBad).map(p => `${p.path}: ${p.message}`);
+    assert.ok(atlasStepMsgs.includes(`views[${mvIdx}].stepIds[1]: "handle" is not one of the view's cards`), atlasStepMsgs.join('\n'));
+    assert.ok(validate(atlasStepBad).some(p => p.level === 'error' && p.path === 'stories[2].steps[0].select'), atlasStepMsgs.join('\n'));
 
-    const ibdBad = structuredClone(ibd);
-    ibdBad.stories = [{ id: 's', steps: [{ view: 'inside-ebike', tour: ['ebike.battery', 'ebike.controller'] }] }];
-    assert.ok(validate(ibdBad).some(p => p.path === 'stories[0].steps[0].tour[0]' && /not one of the view's cards/.test(p.message)));
+    const compGood = structuredClone(comp);
+    compGood.stories = [{ id: 's', steps: [{ view: 'inside', select: 'order-service.checkout', highlight: ['order-service.checkout', 'order-service.pricing'], tour: ['order-service.checkout', 'order-service.pricing'], camera: { card: 'order-service.checkout' } }] }];
+    assert.deepEqual(validate(compGood), []);
+
+    const ibdGood = structuredClone(ibd);
+    ibdGood.stories = [{ id: 's', steps: [{ view: 'inside-ebike', select: 'ebike.battery', highlight: ['ebike.battery', 'ebike.dock'], tour: ['ebike.battery', 'ebike.dock'], camera: { card: 'ebike.battery' } }] }];
+    assert.deepEqual(validate(ibdGood), []);
   } finally {
     for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
   }
 
-  // 3. Docs, TS types, and JSON Schema match runtime Handle.tour() (cards or boxes) vs MapView.tour / StoryStep.tour (cards only)
+  // 3. Docs, TS types, and JSON Schema match runtime Handle.tour(), MapView.tour, and StoryStep (cards or boxes)
   const renderMd = read('../docs/api/render.md');
   const renderTourSec = renderMd.slice(renderMd.indexOf('### tour'), renderMd.indexOf('### replay'));
   assert.doesNotMatch(renderTourSec, /pair of cards(?! or boxes)/);
@@ -811,7 +816,7 @@ test('audit 87 [29]: render.md, stories-lenses-live.md, and lib/umlimator.d.ts d
   assert.doesNotMatch(storiesTourBullet, /pair of cards(?! or boxes)/);
   assert.match(storiesTourBullet, /between each pair of cards or boxes in turn/);
   const storiesStepTourRow = storiesMd.split('\n').find(l => l.startsWith('| `tour` |'));
-  assert.match(storiesStepTourRow, /card ids/);
+  assert.match(storiesStepTourRow, /card or box ids/);
 
   const dts = read('../lib/umlimator.d.ts');
   const handleTourDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf('tour(path:')), dts.indexOf('tour(path:'));
@@ -819,13 +824,14 @@ test('audit 87 [29]: render.md, stories-lenses-live.md, and lib/umlimator.d.ts d
   assert.match(handleTourDoc, /between each pair of cards or boxes in turn/);
   assert.match(handleTourDoc, /its cards or boxes ringed and numbered in turn/);
   const storyStepDoc = dts.slice(dts.lastIndexOf('/**', dts.indexOf('export interface StoryStep')), dts.indexOf('export interface StoryStep'));
-  assert.match(storyStepDoc, /tour: card ids, the dot's path\./);
+  assert.match(storyStepDoc, /tour: card or box ids, the dot's path\./);
 
   const schema = JSON.parse(read('../lib/umlimator.schema.json'));
-  assert.equal(schema.$defs.view.properties.tour.description, 'Cards a dot rides through, in order.');
-  assert.equal(schema.$defs.storyStep.properties.tour.description, 'Card ids: the path a dot rides, once the step is shown.');
+  assert.equal(schema.$defs.view.properties.tour.description, 'Cards or boxes a dot rides through, in order.');
+  assert.equal(schema.$defs.storyStep.properties.tour.description, 'Card or box ids: the path a dot rides, once the step is shown.');
   const modelMd = read('../docs/api/model-and-schema.md');
-  assert.match(modelMd.split('\n').find(l => l.startsWith('| `tour` |')), /Card ids: the path the tour dot rides once the step shows\./);
+  assert.match(modelMd.split('\n').find(l => l.startsWith('| `tour` |')), /Card or box ids: the path the tour dot rides once the step shows\./);
+  assert.match(modelMd, /`tour` \(a path of cards or boxes for a dot to ride\)/);
 
   const mcpMd = read('../docs/use/mcp.md');
   assert.match(mcpMd.split('\n').find(l => l.startsWith('| `connect(')), /on a map view, either end may be a card or a box/);
