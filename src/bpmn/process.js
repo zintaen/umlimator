@@ -198,7 +198,7 @@ function bzPic(model, view) {
   // either needs a route of the type's own
   const lines = list.filter(e => BZ_OBJ(e) && typeof e.id === 'string').map(e => ({ e, f: end(e.from, e.type === BZ_MSG), t: end(e.to, e.type === BZ_MSG) }))
     .filter(l => l.f && l.t && !(l.f.pool && l.t.pool) && !(l.f.at != null && l.f.at === l.t.at && (l.f.port || l.t.port)));
-  const bandOf = id => { const l = I.laneIn(id); if (l != null && band.has(l)) return l; const p = I.poolOf(id); return p != null && band.has(p) ? p : null; };
+  const bandOf = id => { const l = I.ty(id) === BZ_POOL ? null : I.laneIn(id); if (l != null && band.has(l)) return l; const p = I.poolOf(id); return p != null && band.has(p) ? p : null; };
   // decision 23: data and annotations in the lane of the first flow node they are associated with, else their pool's own run
   const dataOf = ls => { const m = new Map(), adj = new Map();
     for (const l of ls) { if (l.e.type !== BZ_ASSOC && l.e.type !== BZ_DATA_ASSOC) continue;
@@ -588,7 +588,7 @@ const BZ_RULES = {
   'boundary-out': 'a boundary event has a sequence flow out',
   'flow-start': 'a process with flow nodes has a start and an end event; each activity has a sequence flow in',
   'gateway-flows': 'a gateway splits or joins; a diverging exclusive gateway names each way out',
-  'lane-owner': 'a lane is in a lane of its pool or none; a flow node in a lane, pool or sub-process; data in a pool or none',
+  'lane-owner': 'a pool has no owner; a lane is in a lane of its pool or none; a flow node in a lane, pool or sub-process; data in a pool or none',
   'in-lane': 'in a pool with lanes, every flow node is in one',
   'data-ends': 'a data association joins data with an activity or event of its own pool (any pool for data in none) in BPMN\'s direction; an association has a text annotation at one end',
   'group-ref': 'every categoryValueRef names a group',
@@ -658,6 +658,8 @@ function bzProblems(model, view) {
       else if (e.type !== BZ_SEQ || e.from !== id) say('error', 'default-flow', id, [id, d], `${q(id)}'s default flow ${q(d)} is no sequence flow out of it`, '.props.default');
       else if (bzCond(e)) say('warning', 'default-flow', id, [id, d], `${q(id)}'s default flow ${q(d)} has a condition: the default flow is the one taken when no other condition holds, so it has none`, '.props.default'); }
     const pa = x.parent;
+    if (pa != null && t === BZ_POOL)
+      say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${I.el(pa) ? bzA(bzWord(I.el(pa)).toLowerCase()) : 'no element'}: a pool sits at the top level and has no owner`, '.parent');
     if (pa != null && (flow(id) || BZ_DATA.includes(t))) { const ok = BZ_DATA.includes(t) ? ty(pa) === BZ_POOL : I.L.has(pa) || ty(pa) === BZ_POOL || ty(pa) === BZ_SUB;
       if (!ok) say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${I.el(pa) ? bzA(bzWord(I.el(pa)).toLowerCase()) : 'no element'}: ${BZ_DATA.includes(t) ? 'data sits in a pool or none' : 'a flow node sits in a lane, a pool or a sub-process'}`, '.parent'); }
     if (flow(id) && t !== BZ_BE) { const p0 = I.poolOf(id); if (p0 != null && I.level(id) === p0 && I.lanesOf(p0).length && I.laneIn(id) == null) say('warning', 'in-lane', id, [id, p0], `${q(id)} is in pool ${q(p0)}, which has lanes, but in none of them`); }
@@ -789,8 +791,13 @@ function bzReown(model, view, I, id, dest) {
 // anything else the field offers is left to the default
 function bzOwner(model, view, id, parent) {
   if (!BZ_OBJ(view)) return null;
-  const I = bzIndex(model, view), x = I.el(id); if (!x || I.L.has(id) || !(BZ_FLOW.includes(x.type) || BZ_DATA.includes(x.type))) return null;
+  const I = bzIndex(model, view), x = I.el(id); if (!x || I.L.has(id)) return null;
   if ((parent ?? null) === (x.parent ?? null)) return [];
+  if (x.type === BZ_POOL || x.type === BZ_GROUP || x.type === BZ_NOTE) {
+    if (parent != null) return { error: `${x.type === BZ_POOL ? 'A pool' : x.type === BZ_GROUP ? 'A group' : 'A text annotation'} sits at the top level and has no owner` };
+    return null;
+  }
+  if (!(BZ_FLOW.includes(x.type) || BZ_DATA.includes(x.type))) return null;
   if (x.type === BZ_BE) { const a = bzProps(x).attachedTo, act = I.el(a);
     return act && (act.parent ?? null) === (parent ?? null) ? null : { error: `A boundary event moves with its activity${act ? `: move ${bzLabel(act)}` : ''}` }; }
   if (parent != null && !I.el(parent)) return { error: `No owner ${jsonText(parent)}` };

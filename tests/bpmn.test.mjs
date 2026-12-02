@@ -1427,3 +1427,85 @@ test('audit 83 [19]: BPMN describe(), validate(), and tablesOf() scale <= 8x for
     assert.ok(ratio <= 8, `${label}: ${qN}=${bq.toFixed(2)}ms ${fN}=${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
   }
 });
+
+test('audit 85 [20]: BPMN Participant cannot be nested via bzOwner or pass validate() lane-owner, and Group/TextAnnotation reject non-null owners', () => {
+  const L = (id, label, more = {}) => ({ id, type: 'bpmn.Lane', label, ...more });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Bookshop', { members: [L('l1', 'Sales'), L('l2', 'Online', { parent: 'l1' })] }),
+      N('p2', 'Participant', 'Payment provider'),
+      N('s1', 'StartEvent', 'Start', { parent: 'l2', props: { definition: 'none' } }),
+      N('t1', 'Task', 'Take payment', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'Done', { parent: 'l2', props: { definition: 'none' } }),
+      N('sp', 'SubProcess', 'Pack', { parent: 'l1' }),
+      N('s2', 'StartEvent', null, { parent: 'sp', props: { definition: 'none' } }),
+      N('t2', 'Task', 'Wrap', { parent: 'sp' }),
+      N('e2', 'EndEvent', null, { parent: 'sp', props: { definition: 'none' } }),
+      N('g1', 'Group', 'Dispatch'),
+      N('a1', 'TextAnnotation', 'Note'),
+    ],
+    edges: [
+      F('f1', 's1', 't1'),
+      F('f2', 't1', 'e1'),
+      F('f3', 's2', 't2'),
+      F('f4', 't2', 'e2'),
+      F('f5', 'a1', 't1', 'Association'),
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 'p2', 's1', 't1', 'e1', 'sp', 's2', 't2', 'e2', 'g1', 'a1'] }],
+  };
+  const v = V(m, 'v');
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+
+  // bzOwner refuses nesting a Participant into Task, Lane, SubProcess, another Participant, Group, TextAnnotation, or unknown id
+  for (const box of ['t1', 'l1', 'l2', 'sp', 'p1', 'g1', 'a1', 'missing']) {
+    const r = bzOwner(m, v, 'p2', box);
+    assert.ok(r && typeof r.error === 'string' && r.error.length > 0, `bzOwner Participant into ${box} must return error, got ${JSON.stringify(r)}`);
+  }
+  assert.deepEqual(bzOwner(m, v, 'p2', null), [], 'Participant already at top level with null is no-op');
+
+  // bzOwner refuses nesting Group or TextAnnotation into non-null boxes
+  for (const id of ['g1', 'a1']) {
+    for (const box of ['t1', 'l1', 'sp', 'p1']) {
+      const r = bzOwner(m, v, id, box);
+      assert.ok(r && typeof r.error === 'string' && r.error.length > 0, `bzOwner ${id} into ${box} must return error, got ${JSON.stringify(r)}`);
+    }
+    assert.deepEqual(bzOwner(m, v, id, null), []);
+    const nestedArt = structuredClone(m);
+    nestedArt.nodes.find(n => n.id === id).parent = 'p1';
+    assert.equal(bzOwner(nestedArt, v, id, null), null, `bzOwner clears ${id} back to top level`);
+  }
+
+  // validate() / bzProblems() reports lane-owner error whenever a Participant has a non-null parent
+  for (const [box, kindRx] of [
+    ['t1', /a task/],
+    ['l1', /a lane/],
+    ['sp', /a sub-process/],
+    ['p1', /a pool/],
+    ['missing', /no element/],
+  ]) {
+    const bad = structuredClone(m);
+    const p2Idx = bad.nodes.findIndex(n => n.id === 'p2');
+    bad.nodes[p2Idx].parent = box;
+    const ps = validate(bad).filter(p => p.level === 'error' && p.rule === 'lane-owner' && p.ids.includes('p2'));
+    assert.equal(ps.length, 1, `expected 1 lane-owner error for Participant in ${box}: ${JSON.stringify(ps)}`);
+    assert.equal(ps[0].path, `nodes[${p2Idx}].parent`);
+    assert.match(ps[0].message, kindRx);
+    assert.equal(bzOwner(bad, V(bad, 'v'), 'p2', null), null, `bzOwner allows clearing nested Participant in ${box} back to null`);
+  }
+
+  // tablesOf() never prints "in <Lane>" for a malformed Pool with a Lane parent
+  const nestedInLane = structuredClone(m);
+  nestedInLane.nodes.find(n => n.id === 'p2').parent = 'l1';
+  const ctx = mapContext(nestedInLane);
+  const [els] = tablesOf(ctx, ctx.V.v, layout(nestedInLane, 'v'));
+  const p2Row = els.rows.find(r => r.includes('Payment provider'));
+  assert.ok(p2Row, 'Payment provider row exists in tablesOf');
+  assert.doesNotMatch(p2Row, /\bin Sales\b/);
+
+  // TextAnnotation / Group with a Pool or Lane parent keep zero validate() errors (BPMN XML compatibility)
+  const artWithParent = structuredClone(m);
+  artWithParent.nodes.find(n => n.id === 'g1').parent = 'l1';
+  artWithParent.nodes.find(n => n.id === 'a1').parent = 'l2';
+  assert.deepEqual(validate(artWithParent).filter(p => p.level === 'error'), []);
+});

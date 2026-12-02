@@ -637,3 +637,89 @@ test('audit 84 [34]: pin and unpin drawn member cards on composite-structure, in
   assert.match(runEdit(comm, [{ tool: 'pin', view: 'checkout', id: 'cm1', col: 1, row: 1 }]).error, /is not a card on view/);
   assert.match(runEdit(ibd, [{ tool: 'pin', view: 'inside-ebike', id: 'ebike.battery' }]).error, /has no pin on view/);
 });
+
+test('audit 85 [14]: C4 move_to_box ignores prototype-key view.diagram and c4.dynamic subject types without crashing', () => {
+  const baseC4 = fixture('bookshop-c4.json');
+  const protoKeys = ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'];
+
+  for (const key of protoKeys) {
+    const m = structuredClone(baseC4);
+    m.nodes.push(
+      { id: 'mail', type: 'c4.SoftwareSystem', label: 'Mail', props: { description: 'Email' } },
+      { id: 'weird', type: key, label: 'Weird' },
+    );
+    m.views.push(
+      { id: 'badDiagram', title: 'Bad', diagram: key, nodeIds: ['c4-api', 'c4-payments'] },
+      { id: 'badDyn', title: 'BadDyn', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['c4-api', 'c4-payments', 'weird'] },
+    );
+    // Valid move into Mail succeeds (not listed with c4-api in any view)
+    const ok = runEdit(m, [{ tool: 'move_to_box', view: 'c4-containers', id: 'c4-api', box: 'mail' }]);
+    assert.equal(ok.error, undefined, `move_to_box valid (${key}): ${ok.error}`);
+    assert.equal(ok.model.nodes.find(n => n.id === 'c4-api')?.parent, 'mail');
+
+    // Invalid move into Payments (listed with Storefront in c4-containers) refuses with c4-level domain message, never TypeError
+    const bad = runEdit(m, [{ tool: 'move_to_box', view: 'c4-containers', id: 'c4-storefront', box: 'c4-payments' }]);
+    assert.match(bad.error, /^move_to_box: An element is not listed with its owner/, `move_to_box invalid (${key})`);
+  }
+
+  // Deployment view move_to_box with hostile views in model
+  const mDep = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'Shop' },
+      { id: 'c1', type: 'c4.Container', label: 'API', parent: 's1', props: { description: 'd', technology: 'Node' } },
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'EU' },
+      { id: 'dn2', type: 'c4.DeploymentNode', label: 'US' },
+      { id: 'ci1', type: 'c4.ContainerInstance', label: 'API', parent: 'dn1', props: { container: 'c1' } },
+      { id: 'weird', type: 'constructor', label: 'Weird' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vd', title: 'Deploy', diagram: 'c4.deployment', nodeIds: ['dn1', 'dn2', 'ci1'] },
+      { id: 'badDiagram', title: 'Bad', diagram: 'constructor', nodeIds: ['ci1', 'dn2'] },
+      { id: 'badDyn', title: 'BadDyn', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['ci1', 'dn2', 'weird'] },
+    ],
+  };
+  const depOk = runEdit(mDep, [{ tool: 'move_to_box', view: 'vd', id: 'ci1', box: 'dn2' }]);
+  assert.equal(depOk.error, undefined, depOk.error);
+  assert.equal(depOk.model.nodes.find(n => n.id === 'ci1')?.parent, 'dn2');
+});
+
+test('audit 85 [20]: BPMN add_card with box and move_to_box refuse nesting Participant, Group, and TextAnnotation', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const bz = fixture('bookshop-order-to-shipment.json');
+
+  // add_card with box on Participant, Group, TextAnnotation is refused
+  for (const [type, label] of [
+    ['bpmn.Participant', 'Nested Pool'],
+    ['bpmn.Group', 'Nested Group'],
+    ['bpmn.TextAnnotation', 'Nested Note'],
+  ]) {
+    for (const box of ['bp-take-payment', 'bp-sales', 'bp-shopper', 'pick-pack']) {
+      const r = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type, label, box }]);
+      assert.ok(r.error && r.error.startsWith('move_to_box: '), `${type} add_card box=${box}: expected error, got ${JSON.stringify(r.error)}`);
+    }
+  }
+
+  // move_to_box of existing Participant into Lane, Participant, Task, SubProcess is refused
+  for (const box of ['bp-sales', 'bp-shopper', 'bp-take-payment', 'pick-pack']) {
+    const r = runEdit(bz, [{ tool: 'move_to_box', view: 'order-to-shipment', id: 'bp-payment-provider', box }]);
+    assert.ok(r.error && r.error.startsWith('move_to_box: '), `move_to_box Participant box=${box}: expected error, got ${JSON.stringify(r.error)}`);
+  }
+
+  // add_card of Participant without box still succeeds cleanly
+  const topPool = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.Participant', label: 'Courier' }]);
+  assert.equal(topPool.error, undefined, topPool.error);
+  const addedPool = topPool.model.nodes.find(n => n.id === topPool.steps[0].id);
+  assert.equal(addedPool?.type, 'bpmn.Participant');
+  assert.equal(addedPool?.parent, undefined);
+
+  // move_to_box with box: null clears a pre-existing nested Participant back to top level cleanly
+  const malformed = structuredClone(bz);
+  malformed.nodes.find(n => n.id === 'bp-payment-provider').parent = 'bp-sales';
+  assert.ok(validate(malformed).some(p => p.level === 'error' && p.rule === 'lane-owner' && p.ids.includes('bp-payment-provider')));
+  const unnest = runEdit(malformed, [{ tool: 'move_to_box', view: 'order-to-shipment', id: 'bp-payment-provider', box: null }]);
+  assert.equal(unnest.error, undefined, unnest.error);
+  assert.equal(unnest.model.nodes.find(n => n.id === 'bp-payment-provider')?.parent, undefined);
+  assert.deepEqual(validate(unnest.model).filter(p => p.level === 'error'), []);
+});
