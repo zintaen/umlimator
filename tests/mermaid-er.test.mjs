@@ -597,3 +597,13 @@ test('audit 84 [28]: writeMermaidEr reports distinct missing-id inline view.edge
     '%% not written: undefined (er.Relationship)',
   ]);
 });
+
+test('audit 85 [25]: readMermaidEr handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: ER CR\n---\nerDiagram\n  ORDER {\n    int id PK\n  }\n  ITEM {\n    int id PK\n  }\n  ORDER ||--o{ ITEM : contains';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), lf.split('\n').map((l, k) => l + (k % 2 ? '\r' : '\r\n')).join('')]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

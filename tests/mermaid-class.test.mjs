@@ -1220,3 +1220,36 @@ test('audit 84 [27]: writeMermaidClass rejects non-string, empty, padded, and mu
   assert.equal(back.model.edges[0].props?.stereotypes, undefined);
   assert.deepEqual(back.model.edges[1].props?.stereotypes, ['use', 'a«b»c']);
 });
+
+test('audit 85 [25]: mermaidScrub and all seven JS Mermaid readers handle standalone CR and mixed CR/CRLF/LF line endings', async () => {
+  const { mermaidScrub } = await import('../src/readers/mermaid-front.js');
+  const scrubCalls = [];
+  const scrubbed = mermaidScrub('classDiagram\r  class A["\x01"]\r\n  class B["\x02"]\n', (line, status, message) => scrubCalls.push({ line, status, message }));
+  assert.equal(scrubbed, 'classDiagram\r  class A["\uFFFD"]\r\n  class B["\uFFFD"]\n');
+  assert.deepEqual(scrubCalls.map(x => x.line), [2, 3]);
+
+  const cases = [
+    ['class', read, '---\ntitle: C\n---\nclassDiagram\n  class A["\x01"]\n  class B["\x02"]\n  A --> B'],
+    ['sequence', readMermaidSequence, '---\ntitle: S\n---\nsequenceDiagram\n  participant A\n  participant B\n  A->>B: "\x01"\n  B-->>A: "\x02"'],
+    ['state', readMermaidState, '---\ntitle: T\n---\nstateDiagram-v2\n  A : "\x01"\n  B : "\x02"\n  A --> B'],
+    ['er', readMermaidEr, '---\ntitle: E\n---\nerDiagram\n  A ||--o{ B : "\x01"\n  B ||--o{ C : "\x02"'],
+    ['requirement', readMermaidRequirement, '---\ntitle: R\n---\nrequirementDiagram\n  requirement R1 {\n    id: "1"\n    text: "\x01"\n  }\n  requirement R2 {\n    id: "2"\n    text: "\x02"\n  }'],
+    ['flowchart', readMermaidFlowchart, 'flowchart TD\n  A["\x01"] --> B["ok"]\n  B --> C["\x02"]'],
+    ['flowchart-front', readMermaidFlowchart, '---\ntitle: F\n---\nflowchart TD\n  A --> B\n  B --> C'],
+    ['mindmap', readMermaidMindmap, '---\ntitle: M\n---\nmindmap\n  root\n    child["\x01"]\n    leaf["\x02"]'],
+  ];
+
+  for (const [name, reader, lf] of cases) {
+    const base = reader(lf);
+    assert.ok(base.model.nodes.length >= 2, `${name} baseline nodes`);
+    const cr = lf.replaceAll('\n', '\r');
+    const crGot = reader(cr);
+    assert.deepEqual(crGot.model, base.model, `${name} CR model mismatch`);
+    assert.deepEqual(crGot.report, base.report, `${name} CR report mismatch`);
+    const lines = lf.split('\n');
+    const mixed = lines.map((l, idx) => l + (idx % 2 === 0 ? '\r\n' : '\r')).join('');
+    const mixedGot = reader(mixed);
+    assert.deepEqual(mixedGot.model, base.model, `${name} mixed model mismatch`);
+    assert.deepEqual(mixedGot.report, base.report, `${name} mixed report mismatch`);
+  }
+});

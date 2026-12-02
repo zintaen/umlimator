@@ -128,11 +128,12 @@ function usedIds(model, into = new Set()) {
 // out as unreadable() leaves out a toString that is no function (audit 31: validate(), describe(), diff() and the Mermaid writers
 // threw). Only a host's own conversion is run: Object's and Array's toString (which reads the entries, each checked) and Date's
 // toJSON are not
-const STOCK = new Set([Object.prototype.toString, Array.prototype.toString, Date.prototype.toJSON, Object.prototype.valueOf]);
+const STOCK = new Set([Array.prototype.toString, Date.prototype.toJSON, Object.prototype.valueOf]);
 const noTextIn = x => { if (typeof x === 'symbol') return true; if (x === null || typeof x !== 'object') return false;
   try { const t = x.toString, p = x[Symbol.toPrimitive], j = x.toJSON, v = x.valueOf;
+    void x[Symbol.toStringTag];
     if (typeof j === 'function' && !STOCK.has(j)) j.call(x, '');
-    if (typeof p === 'function' || (typeof t === 'function' && !STOCK.has(t))) String(x); // no function: the copy is a plain object (bare)
+    if (typeof p === 'function' || (typeof t === 'function' && (!STOCK.has(t) || (t === Array.prototype.toString && x.join !== Array.prototype.join)))) String(x); // no function: the copy is a plain object (bare)
     // + and == read a value by its valueOf first (the default hint), String() by its toString: a host's own valueOf that
     // throws, its toString fine, threw out of the class writer's parameters and validate()'s parent (audit 32)
     if (typeof p === 'function' || typeof v === 'function' && !STOCK.has(v)) void ('' + x);

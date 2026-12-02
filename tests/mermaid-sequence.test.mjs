@@ -691,3 +691,90 @@ test('audit 84 [32]: writeMermaidSequence deduplicates repeated view.nodeIds, vi
   assert.match(dupOut, /%% not written: m1 \(uml\.Message\)/, dupOut);
   assert.deepEqual(read(dupOut).report, []);
 });
+
+test('audit 85 [22]: writeMermaidSequence handles 4,500+ nested empty fragments iteratively without call-stack overflow', () => {
+  const N = 4500;
+  const frags = [];
+  for (let i = 0; i < N; i++) {
+    frags.push({
+      id: `f${i}`,
+      type: 'uml.CombinedFragment',
+      ...(i > 0 ? { parent: `f${i - 1}.1` } : {}),
+      props: { operator: 'opt' },
+      members: [{ id: `f${i}.1`, type: 'uml.InteractionOperand', label: `g${i}` }],
+    });
+  }
+  const pureEmpty = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: [], fragments: frags }],
+  };
+  assert.deepEqual(validate(pureEmpty).filter(p => p.level === 'error'), []);
+  const pureOut = write(pureEmpty);
+  assert.doesNotMatch(pureOut, /%% not written: the model/, pureOut.slice(0, 300));
+  assert.match(pureOut, /^sequenceDiagram$/m);
+  assert.equal(pureOut.split('\n').filter(l => l.trim().startsWith('opt g')).length, N);
+  assert.equal(pureOut.split('\n').filter(l => l.trim() === 'end').length, N);
+
+  // Also test deeply nested empty fragments inside an alt operand alongside messages
+  const alt = {
+    id: 'outer',
+    type: 'uml.CombinedFragment',
+    props: { operator: 'alt' },
+    members: [
+      { id: 'outer.1', type: 'uml.InteractionOperand', label: 'yes' },
+      { id: 'outer.2', type: 'uml.InteractionOperand', label: 'no' },
+    ],
+  };
+  const nested = frags.map((f, i) => (i === 0 ? { ...f, parent: 'outer.2' } : f));
+  const mixed = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', parent: 'outer.1', props: { sort: 'call' } }],
+      fragments: [alt, ...nested],
+    }],
+  };
+  assert.deepEqual(validate(mixed).filter(p => p.level === 'error'), []);
+  const mixedOut = write(mixed);
+  assert.doesNotMatch(mixedOut, /%% not written: the model/, mixedOut.slice(0, 300));
+  assert.match(mixedOut, /alt yes[\s\S]*A->>B: go[\s\S]*else no[\s\S]*opt g0[\s\S]*opt g4499/);
+  assert.equal(mixedOut.split('\n').filter(l => l.trim() === 'end').length, N + 1);
+
+  // Nested multi-operand empty alt fragments keep exact operand and child order
+  const multiAlt = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'root.1', props: { sort: 'call' } }],
+      fragments: [
+        { id: 'root', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [{ id: 'root.1', type: 'uml.InteractionOperand', label: 'r1' }, { id: 'root.2', type: 'uml.InteractionOperand', label: 'r2' }] },
+        { id: 'k1', type: 'uml.CombinedFragment', parent: 'root.1', props: { operator: 'alt' }, members: [{ id: 'k1.1', type: 'uml.InteractionOperand', label: 'a' }, { id: 'k1.2', type: 'uml.InteractionOperand', label: 'b' }] },
+        { id: 'k2', type: 'uml.CombinedFragment', parent: 'k1.1', props: { operator: 'opt' }, members: [{ id: 'k2.1', type: 'uml.InteractionOperand', label: 'inner' }] },
+      ],
+    }],
+  };
+  const multiOut = write(multiAlt);
+  assert.match(multiOut, /alt r1\n\s+%% id: m1\n\s+A->>B: hi\n\s+%% id: k1\n\s+alt a\n\s+%% id: k2\n\s+opt inner\n\s+end\n\s+else b\n\s+end\n\s+else r2\n\s+end/);
+});
+
+test('audit 85 [25]: readMermaidSequence handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Seq CR\n---\nsequenceDiagram\n  participant A\n  participant B\n  A->>B: ping';
+  const cr = lf.replaceAll('\n', '\r');
+  const mixed = '---\r\ntitle: Seq CR\r---\rsequenceDiagram\r\n  participant A\r  participant B\n  A->>B: ping\r';
+  const base = read(lf);
+  for (const input of [cr, mixed]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});
