@@ -2127,3 +2127,133 @@ test('audit 86: diff indexes views[].nodes and members for change marks, restora
   const df = diffAll(f1, f2);
   assert.deepEqual(df.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['svc.idle', 'removed']]);
 });
+
+test('audit 87: diff() onCard() tracks separate before/after member owners when a member moves across views or cards', async () => {
+  const { diff: diffSrc } = await import('../src/map/diff.js');
+  const { layout: layoutAll, describe: describeAll } = await import('../lib/umlimator-all.js');
+
+  for (const [label, runDiff] of [['src', diffSrc], ['bundle', diffAll]]) {
+    // (a) outS: p1 moves from c1 (hidden from v) to c2 (still in v), while e1 stays listed in v.edges -> stays live and unmarked
+    const mA = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3'], edges: ['e1'] }],
+    };
+    const mB = applyAll(mA, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'hide', id: 'c1', view: 'v' }]);
+    const dOut = runDiff(mA, mB);
+    assert.deepEqual(dOut.model.views[0].edges, ['e1'], `${label} outS: live e1 stays string in view.edges`);
+    assert.equal(dOut.model.views[0].diffMarks, undefined, `${label} outS: no diffMarks.listed`);
+    assert.equal(layoutAll(dOut.model, 'v').edges.find(e => (e._id ?? e.id) === 'e1')?.change, undefined, `${label} outS: layout edge unmarked`);
+    assert.equal(describeAll(dOut.model, 'v'), describeAll(mB, 'v'), `${label} outS: describe matches after`);
+
+    // (b) inS: p1 moves from off-view c1 to newly-shown c2 while e1 stays listed in v.edges -> marked added
+    const mC = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c3'], edges: ['e1'] }],
+    };
+    const mD = applyAll(mC, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'set', view: 'v', path: 'nodeIds', value: ['c3', 'c2'] }]);
+    const dIn = runDiff(mC, mD);
+    assert.equal(dIn.model.views[0].edges[0].change, 'added', `${label} inS: listed edge marked added`);
+    assert.equal(layoutAll(dIn.model, 'v').edges.find(e => (e._id ?? e.id) === 'e1')?.change, 'added', `${label} inS: layout edge added`);
+
+    // (c) kept -> left: p1 moves from kept c1 to c2 which is hidden from v
+    const mE = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3'], edges: ['e1'] }],
+    };
+    const mF = applyAll(mE, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'hide', id: 'c2', view: 'v' }]);
+    const dLeft = runDiff(mE, mF);
+    assert.equal(dLeft.model.views[0].edges[0].change, 'removed', `${label} kept->left hide: edge marked removed`);
+    assert.equal(describeAll(dLeft.model, 'v'), describeAll(mF, 'v'), `${label} kept->left hide: describe matches after`);
+    const mF2 = structuredClone(mF);
+    mF2.views[0].edges = ['e1'];
+    const dLeftListed = runDiff(mE, mF2);
+    assert.equal(dLeftListed.model.views[0].edges[0].change, 'removed', `${label} kept->left listed: edge marked removed`);
+    assert.deepEqual(dLeftListed.model.views[0].diffMarks?.listed, ['e1'], `${label} kept->left listed: listed mark set`);
+    assert.equal(describeAll(dLeftListed.model, 'v'), describeAll(mF2, 'v'), `${label} kept->left listed: describe matches after`);
+
+    // (d) 2-level nested member (Part -> Port) and views[].nodes move where deleted c1 precedes live vc2
+    const mG = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'part1', type: 'uml.Property', label: 'Part1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] }] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{
+        id: 'v', diagram: 'uml.component',
+        nodes: [{ id: 'vc2', type: 'uml.Component', label: 'VComp2', members: [] }],
+        nodeIds: ['c1', 'vc2', 'c3'],
+        edges: ['e1'],
+      }],
+    };
+    const mH = structuredClone(mG);
+    mH.views[0].nodes[0].members = mH.nodes[0].members;
+    mH.nodes = [mH.nodes[1]];
+    mH.views[0].nodeIds = ['vc2', 'c3'];
+    const dDel = runDiff(mG, mH);
+    assert.deepEqual(dDel.model.views[0].edges, ['e1'], `${label} deleted owner -> view-own owner: e1 stays live`);
+    assert.equal(describeAll(dDel.model, 'v'), describeAll(mH, 'v'), `${label} deleted owner -> view-own owner: describe matches after`);
+  }
+});
+
+test('audit 87: diff() survives Symbol and throwing conversion values via non-enumerable, prototype, and stealth Proxy getters', async () => {
+  const { diff: diffSrc } = await import('../src/map/diff.js');
+  class ProtoSymbolEdge { get from() { return Symbol('sym-from'); } get to() { return 'a'; } }
+  const nonEnumThrowEdge = { to: 'a' };
+  Object.defineProperty(nonEnumThrowEdge, 'from', { enumerable: false, get: () => ({ toString() { throw new Error('nonenum-boom'); } }) });
+  const nonEnumDataSymbolEdge = { to: 'a' };
+  Object.defineProperty(nonEnumDataSymbolEdge, 'from', { enumerable: false, value: Symbol('sym-data') });
+  class ProtoDataEdge {}
+  ProtoDataEdge.prototype.from = Symbol('proto-data-sym');
+  ProtoDataEdge.prototype.to = 'a';
+  const stealthEdge = new Proxy({ to: 'a' }, {
+    ownKeys: () => ['to'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'from' ? Symbol('stealth-from') : Reflect.get(t, k)),
+  });
+  class ProtoBadIdEdge {
+    get id() { return { toString() { throw new Error('id-boom'); } }; }
+    get from() { return 'a'; }
+    get to() { return 'a'; }
+  }
+  class ProtoBadTitleModel {
+    get title() { return { toString() { throw new Error('title-boom'); } }; }
+  }
+  const toStrSym = { toString: () => Symbol('toStr-sym') };
+
+  const cases = [
+    ['ProtoSymbolEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoSymbolEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['nonEnumThrowEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumThrowEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['nonEnumDataSymbolEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumDataSymbolEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoDataEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoDataEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['stealthEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [stealthEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoBadIdEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoBadIdEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoBadTitleModel', Object.assign(new ProtoBadTitleModel(), { nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] })],
+    ['toStringReturnsSymbol', { title: toStrSym, nodes: [{ id: 'a', label: toStrSym }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }],
+  ];
+  for (const [name, m] of cases) {
+    for (const [tag, fn] of [['src', diffSrc], ['core', diff], ['all', diffAll]]) {
+      let res;
+      assert.doesNotThrow(() => { res = fn(m, m); }, `${tag} ${name}`);
+      assert.ok(Array.isArray(res.summary), `${tag} ${name} summary`);
+    }
+  }
+});

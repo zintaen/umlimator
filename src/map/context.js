@@ -101,7 +101,10 @@ function ownImages(D, allow, say) {
 
 /* The model's views and everything that lays one out. Works on its own copy of the model, needs no DOM. */
 function mapContext(model, opts = {}) {
-  const D = copyOf(unreadable(migrate(model)).model || {}); // a newer schemaVersion throws: drawn wrongly otherwise (F6); no text String() throws on (audit 19)
+  const clean = unreadable(model).model; // sanitize Proxies and throwing schemaVersion getters before migrate() reads schemaVersion (audit 87)
+  let D = copyOf(migrate(clean && typeof clean === 'object' && !Array.isArray(clean) ? clean : {})); // a newer schemaVersion throws: drawn wrongly otherwise (F6); no text String() throws on (audit 19)
+  const dp = D && typeof D === 'object' ? Object.getPrototypeOf(D) : null;
+  if (!D || typeof D !== 'object' || Array.isArray(D) || (dp !== Object.prototype && dp !== null)) D = {};
   ownImages(D, opts.images, !!opts.say); // no address the model names is fetched unless the host allows it (audit bh1)
   const ob = x => x && typeof x === 'object' && !Array.isArray(x);
   D.authors = byId(ob(D.authors) ? Object.entries(D.authors) : []);

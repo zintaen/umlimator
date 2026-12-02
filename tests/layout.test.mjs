@@ -933,3 +933,64 @@ test('svgOf renders deeply nested families linearly (timed)', async () => {
   console.log(`# svgOf nested families 400=${tq.toFixed(1)}ms 1600=${tf.toFixed(1)}ms (${(tf / Math.max(tq, 1)).toFixed(2)}x)`);
   assert.ok(tf / Math.max(tq, 1) <= 12, `expected <= 12x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('audit 87: mapContext(), layout(), and check() sanitize Proxy and throwing schemaVersion getters before migrate() while preserving schemaVersion > 2 rejection', async () => {
+  const { layout: layoutAll, check: checkAll } = await import('../lib/umlimator-all.js');
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy-bomb'); } });
+  const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const selectiveProxy = new Proxy({ nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] }, {
+    get(t, k) { if (k === 'schemaVersion') throw new Error('selective-schema-bomb'); return Reflect.get(t, k); },
+  });
+  const stealthSchemaProxy = new Proxy({ nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] }, {
+    ownKeys: () => ['nodes', 'views'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'schemaVersion' ? Symbol('sym-ver') : Reflect.get(t, k)),
+  });
+  class ProtoSchemaBomb { get schemaVersion() { throw new Error('proto-schema-bomb'); } }
+  const nonEnumSchemaBomb = { nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b' }], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+  Object.defineProperty(nonEnumSchemaBomb, 'schemaVersion', { enumerable: false, get() { throw new Error('nonenum-schema-bomb'); } });
+  const schemaBomb = {
+    get schemaVersion() { throw new Error('schema-bomb'); },
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+  };
+
+  for (const [name, m] of [
+    ['schemaBomb', schemaBomb],
+    ['nonEnumSchemaBomb', nonEnumSchemaBomb],
+    ['protoSchemaBomb', Object.assign(new ProtoSchemaBomb(), { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] })],
+    ['selectiveProxy', selectiveProxy],
+    ['stealthSchemaProxy', stealthSchemaProxy],
+  ]) {
+    assert.doesNotThrow(() => mapContext(m), `${name} mapContext`);
+    assert.equal(layout(m, 'v').nodes.length >= 1, true, `${name} layout`);
+    assert.equal(layoutAll(m, 'v').nodes.length >= 1, true, `${name} layoutAll`);
+    assert.ok(Array.isArray(check(m, 'v')), `${name} check`);
+    assert.ok(Array.isArray(checkAll(m, 'v')), `${name} checkAll`);
+  }
+
+  for (const [name, m] of [
+    ['proxyBomb', proxyBomb],
+    ['revokedProxy', revokedProxy],
+    ['Symbol', Symbol('m')],
+    ['number', 42],
+    ['array', []],
+  ]) {
+    assert.doesNotThrow(() => mapContext(m), `${name} mapContext`);
+    assert.throws(() => layout(m, 'v'), /no view "v"/, `${name} layout`);
+    assert.throws(() => check(m, 'v'), /no view "v"/, `${name} check`);
+    assert.throws(() => layoutAll(m, 'v'), /no view "v"/, `${name} layoutAll`);
+    assert.throws(() => checkAll(m, 'v'), /no view "v"/, `${name} checkAll`);
+  }
+
+  const tooNewWithBadLabel = {
+    schemaVersion: 3,
+    nodes: [{ id: 'a', get label() { throw new Error('label-boom'); } }],
+    views: [{ id: 'v', nodeIds: ['a'] }],
+  };
+  assert.throws(() => mapContext(tooNewWithBadLabel), /schemaVersion 3 is newer than this release reads \(2\)/);
+  assert.throws(() => layout(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
+  assert.throws(() => layoutAll(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
+});

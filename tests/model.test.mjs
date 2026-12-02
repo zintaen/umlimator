@@ -1287,3 +1287,106 @@ test('audit 86 [15]: unreadable(), nameTable(), validate(), and all Mermaid writ
     }
   }
 });
+
+test('audit 87: unreadable(), validate(), rules(), diff(), and Mermaid writers scrub Symbol, throwing conversion objects, and non-enumerable/prototype/Proxy values on any property', async () => {
+  const { unreadable, textOf } = await import('../src/core/model.js');
+  const { rules: rulesCore, diff: diffCore } = await import('../lib/umlimator.js');
+  const { rules: rulesAll, diff: diffAll } = await import('../lib/umlimator-all.js');
+
+  class ProtoSymbolEdge { get from() { return Symbol('sym-from'); } get to() { return 'a'; } }
+  const nonEnumThrowEdge = { to: 'a' };
+  Object.defineProperty(nonEnumThrowEdge, 'from', { enumerable: false, get: () => ({ toString() { throw new Error('nonenum-toString-boom'); } }) });
+  const nonEnumDataSymEdge = { to: 'a' };
+  Object.defineProperty(nonEnumDataSymEdge, 'from', { enumerable: false, value: Symbol('nonenum-data-sym') });
+  class ProtoDataEdge {}
+  ProtoDataEdge.prototype.from = Symbol('proto-data-sym');
+  ProtoDataEdge.prototype.to = 'a';
+  const stealthEdge = new Proxy({ to: 'a' }, {
+    ownKeys: () => ['to'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'from' ? Symbol('stealth-from') : Reflect.get(t, k)),
+  });
+  const stealthSublabelEdge = new Proxy({ id: 'e1', from: 'a', to: 'a' }, {
+    ownKeys: () => ['id', 'from', 'to'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'sublabel' ? Symbol('stealth-sublabel') : Reflect.get(t, k)),
+  });
+  const stealthArr = new Proxy([Symbol('stealth-arr')], {
+    ownKeys: () => ['length'],
+    getOwnPropertyDescriptor: (t, k) => (k === '0' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k) => Reflect.get(t, k),
+  });
+  class ProtoBadIdEdge {
+    get id() { return { toString() { throw new Error('edge-id-boom'); } }; }
+    get from() { return 'a'; }
+    get to() { return 'a'; }
+  }
+  class ProtoBadTitleRule { get title() { return { toString() { throw new Error('rule-title-boom'); } }; } }
+  class ProtoBadLabelNode { get label() { return { toString() { throw new Error('node-label-boom'); } }; } }
+  const toStrSym = { toString: () => Symbol('toString-sym') };
+  const decoratedWM = new WeakMap();
+  Object.defineProperty(decoratedWM, 'from', { enumerable: false, get: () => Symbol('wm-sym') });
+  class SubclassWM extends WeakMap { get from() { return Symbol('sub-wm-sym'); } }
+
+  assert.equal(textOf(toStrSym), 'undefined');
+
+  const edgeModels = [
+    ['ProtoSymbolEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoSymbolEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['nonEnumThrowEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumThrowEdge], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['nonEnumDataSymEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumDataSymEdge], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['ProtoDataEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoDataEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['stealthEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [stealthEdge], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['stealthSublabelEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [stealthSublabelEdge], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].sublabel'],
+    ['stealthArr', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: stealthArr, views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0]'],
+    ['ProtoBadIdEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoBadIdEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].id'],
+    ['decoratedWM', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [decoratedWM], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+    ['SubclassWM', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new SubclassWM()], views: [{ id: 'v', nodeIds: ['a'] }] }, 'edges[0].from'],
+  ];
+  for (const [name, m, wantPath] of edgeModels) {
+    const u = unreadable(m);
+    assert.ok(u.paths.includes(wantPath), `${name} paths: ${JSON.stringify(u.paths)}`);
+    assert.notEqual(u.model, m, `${name} returns sanitized copy`);
+    assert.doesNotThrow(() => validate(m), `${name} validate`);
+    assert.doesNotThrow(() => validateAll(m), `${name} validateAll`);
+    assert.doesNotThrow(() => diffCore(m, m), `${name} diffCore`);
+    assert.doesNotThrow(() => diffAll(m, m), `${name} diffAll`);
+  }
+
+  const ruleModel = {
+    nodes: [{ id: 'a', label: 'A', kind: 'frontend' }, { id: 'b', label: 'B', kind: 'database' }],
+    edges: [{ id: 'e', from: 'a', to: 'b' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+    rules: [Object.assign(new ProtoBadTitleRule(), { id: 'r1', from: { kind: 'frontend' }, to: { kind: 'database' } })],
+  };
+  assert.ok(unreadable(ruleModel).paths.includes('rules[0].title'));
+  assert.equal(rulesCore(ruleModel).length, 1);
+  assert.equal(rulesAll(ruleModel).length, 1);
+
+  const writers = [
+    ['mermaid-class', 'uml.class', 'uml.Class', /class OK/],
+    ['mermaid-sequence', 'uml.sequence', 'uml.Lifeline', /participant OK/],
+    ['mermaid-state', 'uml.state-machine', 'uml.State', /\bOK\b/],
+    ['mermaid-er', 'er', 'er.Entity', /\bOK\b/],
+    ['mermaid-flowchart', 'flowchart', 'flow.Process', /\bOK\b/],
+    ['mermaid-requirement', 'sysml.requirement', 'sysml.Requirement', /requirement OK/],
+    ['mermaid-mindmap', 'mindmap', 'mindmap.Topic', /OK/],
+  ];
+  for (const [file, diagram, nodeType, wantOk] of writers) {
+    const mod = await import(`../src/readers/${file}.js`);
+    const write = Object.values(mod).find(fn => typeof fn === 'function' && /^write/.test(fn.name));
+    const okNode = nodeType === 'sysml.Requirement' ? { id: 'OK', type: nodeType, label: 'OK', props: { reqId: 'R1', text: 'need' } } : { id: 'OK', type: nodeType, label: 'OK' };
+    for (const [kind, badNode] of [
+      ['ProtoBadLabelNode', Object.assign(new ProtoBadLabelNode(), { id: 'Bad', type: nodeType, ...(nodeType === 'sysml.Requirement' ? { props: { reqId: 'R2', text: 'need' } } : {}) })],
+      ['toStringReturnsSymbol', { id: 'Bad', type: nodeType, label: toStrSym, ...(nodeType === 'sysml.Requirement' ? { props: { reqId: 'R2', text: 'need' } } : {}) }],
+    ]) {
+      const m = { schemaVersion: 2, nodes: [okNode, badNode], edges: [], views: [{ id: 'v', diagram, nodeIds: ['OK', 'Bad'] }] };
+      const u = unreadable(m);
+      assert.ok(u.paths.includes('nodes[1].label'), `${file} ${kind} unreadable`);
+      const probs = validateAll(m);
+      assert.ok(probs.some(p => p.path === 'nodes[1].label' && /left out/.test(p.message)), `${file} ${kind} validateAll`);
+      const out = write(m);
+      assert.match(out, wantOk, `${file} ${kind} preserves valid sibling:\n${out}`);
+      assert.doesNotMatch(out, /%% not written: the model/, `${file} ${kind} must not discard:\n${out}`);
+    }
+  }
+});
