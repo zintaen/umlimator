@@ -118,3 +118,35 @@ test('end labels keep clear of every segment of their line and of both nodes: a 
   assert.equal(b.length, 4); assert.ok(clear(b, loop, [n]), JSON.stringify(b));
   b.forEach(k => { const p = k.end === 'from' ? loop[0] : loop[loop.length - 1]; assert.ok(Math.max(k.x - p[0], p[0] - k.x - k.w, k.y - p[1], p[1] - k.y - k.h, 0) < 60, `${k.text} stays by its end`); });
 });
+
+test('audit 83 [18]: endLabels() with large obstacle lists and svgOf() with many end-labeled edges scale <= 8x (timed)', () => {
+  const mkAlso = n => Array.from({ length: n }, (_, i) => ({ x: (i % 40) * 180, y: Math.floor(i / 40) * 120, w: 96, h: 48 }));
+  const sampleEdge = { s: { x: 0, y: 0, w: 80, h: 40 }, t: { x: 200, y: 0, w: 80, h: 40 }, end: { labels: { from: { role: 'src', mult: '1' }, to: { role: 'dst', mult: '*' } } } };
+  const samplePts = [[80, 20], [200, 20]];
+  const expected = endLabels(sampleEdge, samplePts, mkAlso(20));
+  assert.deepEqual(endLabels(sampleEdge, samplePts, [...mkAlso(20), ...Array.from({ length: 40 }, (_, i) => ({ x: 9000 + i * 20, y: 9000, w: 10, h: 10 }))]), expected);
+
+  const mkScene = n => {
+    const nodes = Array.from({ length: n + 1 }, (_, i) => placed(order({ id: `c${i}`, label: `C${i}` })));
+    nodes.forEach((nd, i) => { nd.x = (i % 40) * 260; nd.y = Math.floor(i / 40) * 200; });
+    const edges = Array.from({ length: n }, (_, i) => {
+      const a = nodes[i], b = nodes[i + 1];
+      return {
+        id: `e${i}`, from: a.id, to: b.id, s: a, t: b, style: 'muted',
+        end: { from: 'none', to: 'arrow', labels: { from: { role: 'a', mult: '1' }, to: { role: 'b', mult: '*' } } },
+        pts: [[a.x + a.w, a.y + 40], [b.x, b.y + 40]],
+      };
+    });
+    return geo(nodes, edges);
+  };
+  const q = mkScene(250), f = mkScene(1000);
+  svgOf(q); svgOf(f);
+  let bq = Infinity, bf = Infinity, svgF;
+  for (let i = 0; i < 3; i++) {
+    let t = performance.now(); svgF = svgOf(f); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); svgOf(q); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  assert.ok(svgF.includes('class="end-lab"'));
+  assert.ok(ratio <= 8, `svgOf endLabels 250->1000: ${bq.toFixed(2)}ms -> ${bf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+});

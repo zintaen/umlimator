@@ -2,7 +2,8 @@ import { jsonText, labelOr, elName, oneNamed, isGone } from '../core/model.js';
 import { registerDiagramType, idTable } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { r2 } from '../draw/shapes.js';
-import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename } from '../uml/composite.js';
+import { SN_SAY } from '../uml/structure.js';
+import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
 import { bdField, bdTypeGuard } from './blocks.js';
 import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE } from './sysml.js';
 
@@ -25,22 +26,42 @@ const SYS_IB_FLOWS = ['from-to', 'to-from'];
 
 /* ---- the model read: elements and members by id (the first of an id), the subject, a port's type and its flow ---- */
 function SYS_IB_INDEX(model, view) {
-  const at = new Map(), mem = new Map();
-  SYS_IB_ARR(model && model.nodes).forEach(n => { if (SYS_IB_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
+  const at = new Map(), mem = new Map(), ifaces = new Map(), ifaceInfo = new Map();
+  SYS_IB_ARR(model && model.nodes).forEach(n => {
+    if (SYS_IB_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) {
+      at.set(n.id, n);
+      if (n.type === 'sysml.InterfaceBlock') {
+        const k = elName(n);
+        let a = ifaces.get(k);
+        if (!a) ifaces.set(k, a = []);
+        a.push(n);
+      }
+    }
+  });
   at.forEach(n => SYS_IB_ARR(n.members).forEach(m => { if (SYS_IB_OBJ(m) && typeof m.id === 'string' && !at.has(m.id) && !mem.has(m.id)) mem.set(m.id, { m, owner: n }); }));
   const E = new Map(); SYS_LINES(model, view).forEach(([e]) => { if (SYS_IB_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); // the view's own lines too (audit 23)
   const S = view && at.has(view.subject) ? at.get(view.subject) : null;
-  return { at, mem, E, S, el: id => at.get(id) || (mem.get(id) || {}).m || null };
+  return { at, mem, E, S, ifaces, ifaceInfo, el: id => at.get(id) || (mem.get(id) || {}).m || null };
 }
 // a port's type: its name, and whether ~ conjugates it (§8.2)
 const SYS_IB_TYPE = p => { const t = String(SYS_IB_PROPS(p).valueType ?? '').trim(), name = t.replace(/^~\s*/, ''); return { conj: t.startsWith('~') && name !== '', name }; }; // a lone ~ conjugates nothing
-const SYS_IB_IFACES = (I, name) => (name ? [...I.at.values()].filter(n => n.type === 'sysml.InterfaceBlock' && elName(n) === name) : []), SYS_IB_IFACE = (I, name) => oneNamed(SYS_IB_IFACES(I, name));
+const SYS_IB_IFACES = (I, name) => (name ? (I.ifaces ? I.ifaces.get(name) || [] : [...I.at.values()].filter(n => n.type === 'sysml.InterfaceBlock' && elName(n) === name)) : []), SYS_IB_IFACE = (I, name) => oneNamed(SYS_IB_IFACES(I, name));
+function SYS_IB_IFACE_INFO(I, B) {
+  if (!B) return { dir: null, allInout: false };
+  let info = I.ifaceInfo ? I.ifaceInfo.get(B) : undefined;
+  if (info !== undefined) return info;
+  const ds = new Set();
+  SYS_IB_ARR(B.members).forEach(m => { if (SYS_IB_OBJ(m) && m.type === 'sysml.FlowProperty') ds.add(SYS_IB_PROPS(m).direction); });
+  const dir = !ds.size ? null : ds.size === 1 && (ds.has('in') || ds.has('out')) ? [...ds][0] : 'inout';
+  info = { dir, allInout: ds.size === 1 && ds.has('inout') };
+  if (I.ifaceInfo) I.ifaceInfo.set(B, info);
+  return info;
+}
 // the way a port's items flow, seen from its owner: in, out or inout (both), from the flow properties of the interface block
 // that types it, turned round by ~; null when no interface block with flow properties types it
 function SYS_IB_FLOW(I, p) {
-  const t = SYS_IB_TYPE(p), B = SYS_IB_IFACE(I, t.name), ds = new Set(B ? SYS_IB_ARR(B.members).filter(m => SYS_IB_OBJ(m) && m.type === 'sysml.FlowProperty').map(m => SYS_IB_PROPS(m).direction) : []);
-  if (!ds.size) return null;
-  const d = ds.size === 1 && (ds.has('in') || ds.has('out')) ? [...ds][0] : 'inout';
+  const t = SYS_IB_TYPE(p), d = SYS_IB_IFACE_INFO(I, SYS_IB_IFACE(I, t.name)).dir;
+  if (!d) return null;
   return t.conj && d !== 'inout' ? (d === 'in' ? 'out' : 'in') : d;
 }
 const SYS_IB_FLOW_SAY = { in: 'in', out: 'out', inout: 'in and out' };
@@ -66,12 +87,15 @@ function SYS_IB_LINE_SAY(I, e) {
   const say = name(a) === name(b) ? SYS_IB_END : (I2, e2, k) => name(k); // two ends of one name: each with its part
   return `Connector from ${SYS_IB_END(I, e, 'from')} to ${SYS_IB_END(I, e, 'to')}${f ? `, carrying ${f.item} from ${say(I, e, a)} to ${say(I, e, b)}` : SYS_IB_HAS(e.label) ? ': ' + e.label : ''}`;
 }
-function SYS_IB_SAY(I, g, id, gone = () => false) {
+function SYS_IB_SAY(I, g, id, gone = () => false, portCounts = null) {
   const n = I.at.get(id); if (n && n.type === 'sysml.Block') { const c = g.byId && Object.hasOwn(g.byId, id) && g.byId[id]; return c && c.aria ? String(c.aria).replace(/^Class\b/, 'Block') : null; } // a block's card: not "Class"
   const k = String(id).indexOf('->'), m = I.mem.get(k < 0 ? id : String(id).slice(k + 2));
   if (m && m.m.type === 'sysml.Port') return SYS_IB_PORT_SAY(I, m.m, k < 0 ? m.owner : I.el(String(id).slice(0, k)));
-  if (m && I.S && m.owner === I.S && Object.hasOwn(SYS_IB_PROP, m.m.type)) { const ports = SYS_IB_ARR(g.nodes).filter(n => n.owner === id && n.shape === 'port' && (isGone(m.m) || !gone(n.id))).length; // the model after's count on the diff page (audit 56)
-    return `${SYS_IB_PROP[m.m.type]} ${SYS_IB_TEXT(m.m)}, in ${SYS_IB_NAME(I.S)}${ports ? ', ' + SYS_IB_PLURAL(ports, 'port') : ''}`; }
+  if (m && I.S && m.owner === I.S && Object.hasOwn(SYS_IB_PROP, m.m.type)) {
+    const ps = portCounts ? (portCounts.get(id) || []) : SYS_IB_ARR(g.nodes).filter(n => n.owner === id && n.shape === 'port');
+    let ports = 0; for (let i = 0; i < ps.length; i++) if (isGone(m.m) || !gone(ps[i].id)) ports++; // the model after's count on the diff page (audit 56)
+    return `${SYS_IB_PROP[m.m.type]} ${SYS_IB_TEXT(m.m)}, in ${SYS_IB_NAME(I.S)}${ports ? ', ' + SYS_IB_PLURAL(ports, 'port') : ''}`;
+  }
   const e = I.at.has(id) || m ? null : I.E.get(id);
   return e && e.type === 'sysml.Connector' ? SYS_IB_LINE_SAY(I, e) : null;
 }
@@ -127,7 +151,16 @@ function SYS_IB_PROJ(model, view, I) {
 function SYS_IB_GEO({ model, view, pos, memo }) {
   const I = SYS_IB_INDEX(model, view), P = SYS_IB_PROJ(model, view, I);
   const raw = csGeo({ model: P.model, view: P.view, pos, memo, head: SYS_HEAD(model, view).title });
-  const d = SYS_DRESS(raw, model, view, id => SYS_IB_SAY(I, raw, id, SYS_PORT_GONE(view, I.el)));
+  const portCounts = new Map();
+  SYS_IB_ARR(raw.nodes).forEach(n => {
+    if (n.shape === 'port' && n.owner != null) {
+      let a = portCounts.get(n.owner);
+      if (!a) portCounts.set(n.owner, a = []);
+      a.push(n);
+    }
+  });
+  const gone = SYS_PORT_GONE(view, I.el);
+  const d = SYS_DRESS(raw, model, view, id => SYS_IB_SAY(I, raw, id, gone, portCounts));
   const memberOf = id => { const k = String(id).indexOf('->'); return k < 0 ? id : String(id).slice(k + 2); };
   // a port reads the interface block that types it, whose flow properties its arrow draws: what diff() marks it by (audit 49),
   // and each namesake, which leaves it no arrow when it comes (audit 53)
@@ -173,8 +206,7 @@ function SYS_IB_PROBLEMS(model, view) {
       const B = ta.name && ta.name === tb.name ? SYS_IB_IFACE(I, ta.name) : null;
       if (![a, b].every(x => SYS_IB_PROPS(x.m).kind === 'proxy') || !B) return;
       // conjugated alike, each flow property flows the same way at both ends: opposite only when every one is inout (SysML 1.7)
-      const ds = SYS_IB_ARR(B.members).filter(m => SYS_IB_OBJ(m) && m.type === 'sysml.FlowProperty').map(m => SYS_IB_PROPS(m).direction);
-      if (ta.conj === tb.conj && !(ds.length && ds.every(d => d === 'inout')))
+      if (ta.conj === tb.conj && !SYS_IB_IFACE_INFO(I, B).allInout)
         say('warning', 'port-compatible', path, [e.id, a.m.id, b.m.id], `${e.id} joins ${q(a.m.id)} of ${q(a.part)} and ${q(b.m.id)} of ${q(b.part)}, proxy ports typed ${ta.name} ${ta.conj ? 'both conjugated' : 'neither conjugated'}: one end is conjugated (~), so what flows out of one flows into the other`);
     } else if ((a.part == null) !== (b.part == null)) { // delegation: the frame's port to a part's port
       const [fr, pt] = a.part == null ? [a, b] : [b, a];
@@ -188,9 +220,49 @@ function SYS_IB_PROBLEMS(model, view) {
 /* ---- describe(): the frame, then what it holds in reading order, then the connectors, each by its name ---- */
 function SYS_IB_DESCRIBE(model, viewId) {
   const v = SYS_IB_ARR(model && model.views).find(x => SYS_IB_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
-  const g = SYS_IB_GEO({ model, view: v, pos: SYS_IB_OBJ(v.layout) ? v.layout : {}, memo: {} }), lines = new Set(g.edges.map(e => e.id));
-  const said = new Map([...SYS_IB_ARR(g.families), ...g.nodes, ...g.edges].map(x => [x.id, x.aria])), ids = SYS_IB_ARR(g.order).filter(id => said.has(id));
-  return [`${labelOr(v.title, v.id)}: an internal block diagram of ${SYS_IB_PLURAL(ids.filter(id => !lines.has(id)).length, 'element')} and ${SYS_IB_PLURAL(ids.filter(id => lines.has(id)).length, 'line')}.`,
+  const I = SYS_IB_INDEX(model, v), P = SYS_IB_PROJ(model, v, I), C = csPic(P.model, P.view), h = SYS_HEAD(model, v), gone = SYS_PORT_GONE(v, I.el);
+  const shownSet = new Set(C.ids), said = new Map(), seen = new Set(), nonBoxed = [];
+  if (shownSet.has(C.sid)) said.set(C.sid, h.aria);
+  C.collabs.forEach(c => said.set(c.x.id, csNodeName(C, c.x.id)));
+  const collect = id => { if (!C.boxed.has(id)) { seen.add(id); nonBoxed.push(id); } };
+  if (C.boxed.has(C.sid)) { C.parts.forEach(m => collect(m.id)); C.uses.forEach(collect); }
+  C.collabs.forEach(c => c.roles.forEach(m => collect(m.id)));
+  C.rest.forEach(collect);
+  nonBoxed.forEach(id => {
+    if (id === C.sid) return;
+    const n = I.at.get(id);
+    if (n && n.type === 'sysml.Block') { said.set(id, String(csNodeName(C, id)).replace(/^Class\b/, 'Block')); return; }
+    const m = I.mem.get(id);
+    if (m && I.S && m.owner === I.S && Object.hasOwn(SYS_IB_PROP, m.m.type)) {
+      let ports = 0;
+      (C.partPorts.get(id) || []).forEach(q => {
+        const pid = `${id}->${q.id}`;
+        if (!seen.has(pid) && (isGone(m.m) || !gone(pid))) ports++;
+      });
+      said.set(id, `${SYS_IB_PROP[m.m.type]} ${SYS_IB_TEXT(m.m)}, in ${SYS_IB_NAME(I.S)}${ports ? ', ' + SYS_IB_PLURAL(ports, 'port') : ''}`);
+      return;
+    }
+    said.set(id, csNodeName(C, id));
+  });
+  const addPort = (pid, q, owner) => {
+    if (seen.has(pid)) return;
+    seen.add(pid);
+    const k = String(pid).indexOf('->'), m = I.mem.get(k < 0 ? pid : String(pid).slice(k + 2));
+    if (m && m.m.type === 'sysml.Port') { said.set(pid, SYS_IB_PORT_SAY(I, m.m, k < 0 ? m.owner : I.el(String(pid).slice(0, k)))); return; }
+    const st = SYS_IB_ARR(SYS_IB_PROPS(q).stereotypes).filter(SYS_IB_HAS).map(String), o = C.el(owner);
+    said.set(pid, SN_SAY.port(elName(q), o ? csName(o) : '', { valueType: SYS_IB_PROPS(q).valueType, stereotypes: st }));
+  };
+  if (C.S) C.sPorts.forEach(q => addPort(q.id, q, C.sid));
+  C.partPorts.forEach((qs, part) => qs.forEach(q => addPort(`${part}->${q.id}`, q, part)));
+  const lineSet = new Set();
+  C.lines.forEach(l => {
+    const id = l.e.id; lineSet.add(id);
+    const e = I.at.has(id) || I.mem.has(id) ? null : I.E.get(id);
+    said.set(id, e && e.type === 'sysml.Connector' ? SYS_IB_LINE_SAY(I, e) : csLineName(C, l));
+  });
+  const ids = csOrder(C).filter(id => said.has(id));
+  const nEl = ids.filter(id => !lineSet.has(id)).length, nLn = ids.filter(id => lineSet.has(id)).length;
+  return [`${labelOr(v.title, v.id)}: an internal block diagram of ${SYS_IB_PLURAL(nEl, 'element')} and ${SYS_IB_PLURAL(nLn, 'line')}.`,
     ...ids.map(id => said.get(id) + '.')].join('\n');
 }
 
@@ -255,12 +327,13 @@ const SYS_IB_MEMBERS = {
 };
 
 /* ---- the PDF (§13): a word for each element, its rows, a connector's item flow ---- */
+const SYS_IB_WORD_IDX = csModelMemo(m => SYS_IB_INDEX(m, null)), SYS_IB_VIEW_IDX = csViewMemo((m, v) => SYS_IB_INDEX(m, v));
 function SYS_IB_WORDS(model, id) {
-  const I = SYS_IB_INDEX(model, null), x = I.el(id); if (!x) return null;
+  const I = SYS_IB_WORD_IDX(model), x = I.el(id); if (!x) return null;
   return SYS_IB_PROP[x.type] || (x.type === 'sysml.Port' ? SYS_IB_PORT_WORD(x) : x.type === 'sysml.Block' ? 'Block' : x.type === 'sysml.InterfaceBlock' ? 'Interface block' : !x.type ? 'Element' : null); // no type: "Element", as named (audit 29)
 }
 function SYS_IB_ROWS(model, view, id) {
-  const I = SYS_IB_INDEX(model, view), x = I.el(id); if (!x) return null;
+  const I = SYS_IB_VIEW_IDX(model, view), x = I.el(id); if (!x) return null;
   if (Object.hasOwn(SYS_IB_PROP, x.type)) return [SYS_IB_TEXT(x)];
   if (x.type === 'sysml.Port') { const t = SYS_IB_TYPE(x), f = SYS_IB_FLOW(I, x); return [...(t.name ? [t.name + (t.conj ? ', conjugated' : '')] : []), ...(f ? ['flow ' + SYS_IB_FLOW_SAY[f]] : [])]; }
   if (x !== I.S) return null;
@@ -271,7 +344,7 @@ function SYS_IB_ROWS(model, view, id) {
 }
 // "DCPower, battery to dock": the item, then the parts (or ports) it flows from and to
 function SYS_IB_LINE_TEXT(model, view, id) {
-  const I = SYS_IB_INDEX(model, view), e = I.E.get(id), f = e && e.type === 'sysml.Connector' ? SYS_IB_IF(e) : null; if (!f) return null;
+  const I = SYS_IB_VIEW_IDX(model, view), e = I.E.get(id), f = e && e.type === 'sysml.Connector' ? SYS_IB_IF(e) : null; if (!f) return null;
   const at = k => { const p = (SYS_IB_PROPS(e).ends || {})[k], x = I.el(SYS_IB_OBJ(p) && p.part != null ? p.part : e[k]); return x ? SYS_IB_NAME(x) : String(e[k]); }, [a, b] = f.direction === 'to-from' ? ['to', 'from'] : ['from', 'to'];
   return `${f.item}, ${at(a)} to ${at(b)}`;
 }

@@ -18,7 +18,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
-import { csParse, csRow } from '../src/uml/composite.js';
+import { csGeo, csParse, csRow } from '../src/uml/composite.js';
 import '../src/uml/component.js'; // the spreadPorts tests lay out component views too
 import '../src/uml/object.js';
 import '../src/uml/deployment.js';
@@ -1091,4 +1091,68 @@ test('audit 78: the gallery example lays out clean in Node, and with the browser
   assert.ok(claim && /in Node/.test(claim) && /`inside-down` drew one crossing there till audit 78's second layout try/.test(claim), claim);
   const api = readFileSync(new URL('../docs/module-api.md', import.meta.url), 'utf8');
   assert.ok(api.split('\n').some(l => l.startsWith('- **Known gaps (audit 78).**') && l.includes('`inside-down` is clean with the browser\'s widths too')));
+});
+
+test('audit 83 [18]: csGeo() with port-bearing parts and composite validate()/describe()/tablesOf() scale <= 8x (timed)', () => {
+  const mkCs = (n, withEdges = true) => ({
+    schemaVersion: 2,
+    id: 'm',
+    title: 'm',
+    nodes: [
+      { id: 's', type: 'uml.Class', label: 'S', members: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, type: 'uml.Property', label: `p${i}`, props: { valueType: 'B' } })) },
+      { id: 'b', type: 'uml.Class', label: 'B', members: [{ id: 'pa', type: 'uml.Port', label: 'a' }, { id: 'pb', type: 'uml.Port', label: 'b' }] },
+    ],
+    edges: withEdges ? Array.from({ length: n - 1 }, (_, i) => ({
+      id: `c${i}`, type: 'uml.Connector', from: 'pa', to: 'pb', props: { ends: { from: { part: `p${i}` }, to: { part: `p${i + 1}` } } },
+    })) : [],
+    views: [{ id: 'v', title: 'V', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s'] }],
+  });
+  const interleavedBest = (mkQ, mkF, fn, runs = 3) => {
+    const q = mkQ(), f = mkF();
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < runs; i++) {
+      let t = performance.now(); outF = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5), outF];
+  };
+  const [cq, cf, cRatio, cOut] = interleavedBest(() => mkCs(400, false), () => mkCs(1600, false), m => csGeo({ model: m, view: m.views[0], pos: {}, memo: {} }), 3);
+  assert.equal(cOut.nodes.filter(n => n.shape === 'port').length, 3200);
+  assert.ok(cRatio <= 8, `csGeo noEdge withPorts 400->1600: ${cq.toFixed(2)}ms -> ${cf.toFixed(2)}ms (${cRatio.toFixed(2)}x)`);
+
+  const [vq, vf, vRatio, vOut] = interleavedBest(() => mkCs(1000, true), () => mkCs(4000, true), m => validate(m), 4);
+  assert.deepEqual(vOut, []);
+  assert.ok(vRatio <= 8, `CS validate 1000->4000: ${vq.toFixed(2)}ms -> ${vf.toFixed(2)}ms (${vRatio.toFixed(2)}x)`);
+
+  const [dq, df, dRatio, dOut] = interleavedBest(() => mkCs(500, true), () => mkCs(2000, true), m => describe(m, 'v'), 4);
+  assert.ok(dOut.split('\n').length > 6000);
+  assert.ok(dRatio <= 8, `CS describe 500->2000: ${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms (${dRatio.toFixed(2)}x)`);
+
+  const mkTablesCs = n => ({
+    schemaVersion: 2,
+    id: 'mt',
+    title: 'mt',
+    nodes: [
+      { id: 's', type: 'uml.Class', label: 'S', members: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, type: 'uml.Property', label: `p${i}`, props: { valueType: 'B' } })) },
+      { id: 'b', type: 'uml.Class', label: 'B', members: [{ id: 'pa', type: 'uml.Port', label: 'a' }, { id: 'pb', type: 'uml.Port', label: 'b' }] },
+      { id: 'col', type: 'uml.Collaboration', label: 'Col', members: [{ id: 'r0', type: 'uml.Property', label: 'role' }] },
+      ...Array.from({ length: n }, (_, i) => ({ id: `u${i}`, type: 'uml.CollaborationUse', label: `u${i}`, parent: 's', props: { collaboration: 'Col' } })),
+    ],
+    edges: [
+      ...Array.from({ length: n - 1 }, (_, i) => ({ id: `c${i}`, type: 'uml.Connector', from: 'pa', to: 'pb', props: { ends: { from: { part: `p${i}` }, to: { part: `p${i + 1}` } } } })),
+      ...Array.from({ length: n }, (_, i) => ({ id: `rb${i}`, type: 'uml.RoleBinding', from: `p${i}`, to: `u${i}`, label: 'role' })),
+    ],
+    views: [{ id: 'v', title: 'V', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', ...Array.from({ length: n }, (_, i) => `u${i}`)] }],
+  });
+  const runTables = m => {
+    const ctx = mapContext(m), v = ctx.V.v;
+    const gNodes = [{ id: 's', label: 'S' }, ...Array.from({ length: m.nodes.length - 3 }, (_, i) => ({ id: `u${i}`, label: `u${i}` }))];
+    const gEdges = m.edges.map(e => ({ _id: e.id, id: e.id, from: e.type === 'uml.Connector' ? e.props.ends.from.part : e.from, to: e.type === 'uml.Connector' ? e.props.ends.to.part : e.to, wk: 'calls' }));
+    return tablesOf(ctx, v, { nodes: gNodes, edges: gEdges });
+  };
+  const [tq, tf, tRatio, tOut] = interleavedBest(() => mkTablesCs(300), () => mkTablesCs(1200), runTables, 3);
+  assert.equal(tOut[0].rows.length, 1201);
+  assert.equal(tOut[1].rows.length, 2399);
+  assert.ok(tRatio <= 8, `CS tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
 });

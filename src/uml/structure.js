@@ -1,7 +1,7 @@
 import { jsonText } from '../core/model.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
-import { brLines, endLabels } from '../typed/draw.js';
+import { brLines, endLabels, tdBoxGrid } from '../typed/draw.js';
 import { countOf, diagramOf, drawnKind, idTable, kindWord } from '../core/registry.js';
 import { OWNER_RULES, viewLines } from './owners.js';
 
@@ -165,32 +165,49 @@ function portsHeld(nodes, g, run, ports) {
    of the copy (shape 'port'), with its name `name : Type` placed by the end labels' search (endLabels) beside its first
    line out, or where a line straight out would be: clear of lines, nodes, ports, line labels and the names before it */
 function portsDrawn(g, ports, held0 = null) {
-  const fams = SN_ARR(g.families), has = id => SN_OBJ(g.byId) && Object.hasOwn(g.byId, id), owner = id => (has(id) ? g.byId[id] : fams.find(f => f.id === id)), isBox = id => !has(id);
+  const fams = SN_ARR(g.families), famById = new Map();
+  fams.forEach(f => { if (SN_OBJ(f) && !famById.has(f.id)) famById.set(f.id, f); });
+  const has = id => SN_OBJ(g.byId) && Object.hasOwn(g.byId, id), owner = id => (has(id) ? g.byId[id] : famById.get(id)), isBox = id => !has(id);
   const slide = (p, s) => [r2(p[0] + 6 * SN_OUT[s][0]), r2(p[1] + 6 * SN_OUT[s][1])];
   const edges = SN_ARR(g.edges).map(e => { if (!e.pts || !(e.fromPort || e.toPort)) return e; const pts = e.pts.map(p => p.slice());
     if (e.fromPort && SN_OUT[e.fs]) pts[0] = slide(pts[0], e.fs); if (e.toPort && SN_OUT[e.ts]) pts[pts.length - 1] = slide(pts[pts.length - 1], e.ts); return { ...e, pts }; });
   const union = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }; };
-  const lined = p => { let r = null; // the union of the boxes its lines record: one port, longer for more lines on its face
-    SN_ARR(g.edges).forEach(e => [[e.fromPort, e.fpb, e.pts && e.pts[0]], [e.toPort, e.tpb, e.pts && e.pts[e.pts.length - 1]]].forEach(([id, b, end]) => {
-      const q = id !== p.id ? null : SN_OBJ(b) ? b : end ? { x: end[0] - 6, y: end[1] - 6, w: 12, h: 12 } : null; if (q) r = r ? union(r, q) : { ...q }; }));
-    return r; };
+  const portBox = new Map(); // the union of the boxes each port's lines record: one port, longer for more lines on its face
+  SN_ARR(g.edges).forEach(e => {
+    for (const [id, b, end] of [[e.fromPort, e.fpb, e.pts && e.pts[0]], [e.toPort, e.tpb, e.pts && e.pts[e.pts.length - 1]]]) {
+      if (id == null) continue;
+      const q = SN_OBJ(b) ? b : end ? { x: end[0] - 6, y: end[1] - 6, w: 12, h: 12 } : null;
+      if (q) { const cur = portBox.get(id); portBox.set(id, cur ? union(cur, q) : { ...q }); }
+    }
+  });
   const at = new Map(), onSide = new Map(), boxesOn = (o, s) => onSide.get(o + '|' + s) || onSide.set(o + '|' + s, []).get(o + '|' + s); // a port's box; each owner's side's
   const seen = new Set(SN_OBJ(g.byId) ? Object.keys(g.byId) : []), list = SN_ARR(ports).filter(p => SN_OBJ(p) && owner(p.owner) && Object.hasOwn(SN_OUT, p.side) && !seen.has(p.id) && seen.add(p.id));
-  list.forEach(p => { const r = lined(p); if (r) { at.set(p.id, r); boxesOn(p.owner, p.side).push(r); } });
+  const unlined = new Map(), byOwner = new Map();
+  list.forEach(p => {
+    let bo = byOwner.get(p.owner); if (!bo) byOwner.set(p.owner, bo = []); bo.push(p);
+    const r = p.id != null ? portBox.get(p.id) : null;
+    if (r) { at.set(p.id, r); boxesOn(p.owner, p.side).push(r); }
+    else { const k = p.owner + '|' + p.side; let u = unlined.get(k); if (!u) unlined.set(k, u = []); u.push(p); }
+  });
   // a line that names no port ends on its owner's side too: a port with no line keeps off its end (0.22.0, 5.8's fixtures)
   SN_ARR(g.edges).forEach(e => e.pts && [[e.fromPort, e.from, e.fs, e.pts[0]], [e.toPort, e.to, e.ts, e.pts[e.pts.length - 1]]].forEach(([q, id, s, p]) => {
-    if (q == null && s && p) boxesOn(id, s).push({ x: p[0] - 1, y: p[1] - 1, w: 2, h: 2 }); }));
+    if (q == null && s && p && unlined.has(id + '|' + s)) boxesOn(id, s).push({ x: p[0] - 1, y: p[1] - 1, w: 2, h: 2 }); }));
   // and off where a line crosses a box's side (audit 70: a line from inside a box out ran over a port with no line on its border)
-  fams.forEach(f => ['L', 'R', 'T', 'B'].forEach(s => { const v = s === 'L' || s === 'R', c = s === 'L' ? f.x : s === 'R' ? f.x + f.w : s === 'T' ? f.y : f.y + f.h, lo = v ? f.y : f.x, hi = lo + (v ? f.h : f.w);
-    edges.forEach(e => e.pts && e.pts.slice(1).forEach((q, k) => { const p = e.pts[k], i = v ? 0 : 1, t = p[1 - i]; if (p[1 - i] !== q[1 - i] || t <= lo || t >= hi || Math.min(p[i], q[i]) >= c || Math.max(p[i], q[i]) <= c) return;
-      boxesOn(f.id, s).push(v ? { x: c - 1, y: t - 1, w: 2, h: 2 } : { x: t - 1, y: c - 1, w: 2, h: 2 }); })); }));
+  const famSides = [];
+  fams.forEach(f => ['L', 'R', 'T', 'B'].forEach(s => { if (unlined.has(f.id + '|' + s)) famSides.push([f, s]); }));
+  if (famSides.length) {
+    famSides.forEach(([f, s]) => { const v = s === 'L' || s === 'R', c = s === 'L' ? f.x : s === 'R' ? f.x + f.w : s === 'T' ? f.y : f.y + f.h, lo = v ? f.y : f.x, hi = lo + (v ? f.h : f.w), i = v ? 0 : 1;
+      edges.forEach(e => { const pts = e.pts; if (!pts) return; for (let k = 0; k < pts.length - 1; k++) { const p = pts[k], q = pts[k + 1], t = p[1 - i];
+        if (p[1 - i] !== q[1 - i] || t <= lo || t >= hi || Math.min(p[i], q[i]) >= c || Math.max(p[i], q[i]) <= c) continue;
+        boxesOn(f.id, s).push(v ? { x: c - 1, y: t - 1, w: 2, h: 2 } : { x: t - 1, y: c - 1, w: 2, h: 2 }); } }); });
+  }
   // the ports with no line, side by side: evenly over the span in members order, then pushed forwards and, at the span's end,
   // back, 20 px centre to centre (12 + 8), each past a port with lines it would come within 8 px of; a side too short for them
   // narrows the gaps down to 4 px (§4.4, step 3), and what still does not fit is held at the span's start, marked over
-  [...new Set(list.filter(p => !at.has(p.id)).map(p => p.owner + '|' + p.side))].forEach(key => {
-    const mine = list.filter(p => !at.has(p.id) && p.owner + '|' + p.side === key), o = owner(mine[0].owner), s = mine[0].side, v = s === 'L' || s === 'R', held = boxesOn(mine[0].owner, s);
+  unlined.forEach(mine => {
+    const o = owner(mine[0].owner), s = mine[0].side, v = s === 'L' || s === 'R', held = boxesOn(mine[0].owner, s);
     // a port that keeps clear of its owner's header (p.clear: px from its left, on its top; a SysML frame's tag, audit 78)
-    const cl = s === 'T' ? Math.max(0, ...mine.map(p => (Number.isFinite(p.clear) ? p.clear : 0))) : 0;
+    let cl = 0; if (s === 'T') for (let i = 0; i < mine.length; i++) if (Number.isFinite(mine[i].clear) && mine[i].clear > cl) cl = mine[i].clear;
     const [a, b] = isBox(mine[0].owner) ? (v ? [o.y + 40, o.y + o.h - 16] : [Math.max(o.x + 20, o.x + cl), o.x + o.w - 20]) : (v ? [o.y + 8, o.y + o.h - 8] : [Math.max(o.x + 8, o.x + cl), o.x + o.w - 8]);
     const end = r => (v ? r.y + r.h : r.x + r.w);
     let ts = [];
@@ -204,18 +221,31 @@ function portsDrawn(g, ports, held0 = null) {
   });
   // one held over another port of a node (not one that only meets a line's end) is said to the caller, whose node then grows (portRoom)
   if (Array.isArray(held0)) list.forEach(p => { const r = at.get(p.id); if (!r || !r.over || isBox(p.owner)) return;
-    if (list.some(q => q !== p && q.owner === p.owner && at.has(q.id) && (z => r.x < z.x + z.w && z.x < r.x + r.w && r.y < z.y + z.h && z.y < r.y + r.h)(at.get(q.id)))) held0.push({ owner: p.owner, side: p.side }); });
+    if ((byOwner.get(p.owner) || []).some(q => q !== p && at.has(q.id) && (z => r.x < z.x + z.w && z.x < r.x + r.w && r.y < z.y + z.h && z.y < r.y + r.h)(at.get(q.id)))) held0.push({ owner: p.owner, side: p.side }); });
   // the names: obstacles are the nodes, the ports, every box's border and 24 px header room, every line's segments and labels,
   // and the names placed before
-  const segs = edges.filter(e => e.pts).flatMap(e => e.pts.slice(1).map((q, k) => { const p = e.pts[k]; return { x: Math.min(p[0], q[0]) - 3, y: Math.min(p[1], q[1]) - 3, w: Math.abs(q[0] - p[0]) + 6, h: Math.abs(q[1] - p[1]) + 6 }; }));
-  const keep = [...SN_ARR(g.nodes).map(n => ({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 })), ...[...at.values()].map(r => ({ x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 })), ...segs, ...edges.filter(e => e.lbl).map(e => e.lbl),
-    ...fams.flatMap(f => [{ x: f.x - 2, y: f.y - 2, w: f.w + 4, h: 26 }, { x: f.x - 2, y: f.y, w: 4, h: f.h }, { x: f.x + f.w - 2, y: f.y, w: 4, h: f.h }, { x: f.x - 2, y: f.y + f.h - 2, w: f.w + 4, h: 4 }])];
+  const grid = tdBoxGrid(), edgeByPortSide = new Map();
+  SN_ARR(g.nodes).forEach(n => grid.add({ x: n.x - 2, y: n.y - 2, w: n.w + 4, h: n.h + 4 }));
+  at.forEach(r => grid.add({ x: r.x - 2, y: r.y - 2, w: r.w + 4, h: r.h + 4 }));
+  edges.forEach(e => {
+    if (e.lbl) grid.add(e.lbl);
+    if (!e.pts) return;
+    if (e.fromPort != null && e.fs) { const k = e.fromPort + '|' + e.fs; if (!edgeByPortSide.has(k)) edgeByPortSide.set(k, e); }
+    if (e.toPort != null && e.ts) { const k = e.toPort + '|' + e.ts; if (!edgeByPortSide.has(k)) edgeByPortSide.set(k, e); }
+    for (let k = 1; k < e.pts.length; k++) { const p = e.pts[k - 1], q = e.pts[k]; grid.add({ x: Math.min(p[0], q[0]) - 3, y: Math.min(p[1], q[1]) - 3, w: Math.abs(q[0] - p[0]) + 6, h: Math.abs(q[1] - p[1]) + 6 }); }
+  });
+  fams.forEach(f => {
+    grid.add({ x: f.x - 2, y: f.y - 2, w: f.w + 4, h: 26 });
+    grid.add({ x: f.x - 2, y: f.y, w: 4, h: f.h });
+    grid.add({ x: f.x + f.w - 2, y: f.y, w: 4, h: f.h });
+    grid.add({ x: f.x - 2, y: f.y + f.h - 2, w: f.w + 4, h: 4 });
+  });
   const nodes = list.map(p => { const r = at.get(p.id), o = owner(p.owner), s = p.side, text = [...SN_ARR(p.stereotypes).map(t => `«${t}»`), `${p.label ?? ''}${p.valueType ? ' : ' + p.valueType : ''}`].join(' ');
-    const out = edges.find(e => e.pts && ((e.fromPort === p.id && e.fs === s) || (e.toPort === p.id && e.ts === s)));
+    const out = edgeByPortSide.get(p.id + '|' + s);
     const v = s === 'L' || s === 'R', face = [r.x + r.w / 2 + (v ? r.w / 2 * SN_OUT[s][0] : 0), r.y + r.h / 2 + (v ? 0 : r.h / 2 * SN_OUT[s][1])];
     const pts = out ? (out.fromPort === p.id && out.fs === s ? out.pts : out.pts.slice().reverse()) : [face, [face[0] + 30 * SN_OUT[s][0], face[1] + 30 * SN_OUT[s][1]]];
-    const [nameBox] = text.trim() ? endLabels({ end: { labels: { from: { role: text } } }, s: o, t: null }, pts, keep) : [];
-    if (nameBox) keep.push(nameBox);
+    const [nameBox] = text.trim() ? endLabels({ end: { labels: { from: { role: text } } }, s: o, t: null }, pts, grid) : [];
+    if (nameBox) grid.add(nameBox);
     return { id: p.id, label: p.label, type: 'uml.Port', shape: 'port', kind: 'file', k: 'file', owner: p.owner, side: s, col: o.col ?? 0, row: o.row ?? 0, ...r, aria: p.aria || SN_SAY.port(p.label, o.label, { valueType: p.valueType }), ...(nameBox ? { nameBox } : {}) }; });
   const all = [g.bounds, ...nodes, ...nodes.map(n => n.nameBox)].filter(Boolean);
   return { ...g, nodes: [...SN_ARR(g.nodes), ...nodes], byId: idTable({ ...g.byId, ...Object.fromEntries(nodes.map(n => [n.id, n])) }), edges, ...(all.length ? { bounds: all.reduce(union) } : {}) };
