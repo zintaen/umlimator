@@ -527,6 +527,126 @@ async function readBpmnXml(xml, moddle) {
   return result();
 }
 
+const BX_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype]);
+const BX_PROBE = ['id', 'type', 'label', 'parent', 'props', 'members', 'opensView', 'ext', 'from', 'to', 'diagram', 'title', 'subject', 'nodeIds', 'nodes', 'edges', 'views', 'root', 'documentation', 'taskType', 'default', 'processRef', 'calledElement', 'direction', 'definition', 'attachedTo', 'cancelActivity', 'dataStoreRef', 'categoryValueRef', 'pts', 'x', 'y', 'w', 'h', 'bpmn'];
+const BX_COLL = new Set(['nodes', 'members', 'edges', 'views']);
+const bxOwnKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
+function bxNeedsCopy(root) {
+  if (!root || typeof root !== 'object') return false;
+  const todo = [root], seen = new Set();
+  while (todo.length) {
+    const o = todo.pop();
+    if (seen.has(o)) continue; seen.add(o);
+    let list, keys, names, proto, len = 0;
+    try { list = Array.isArray(o); keys = Object.keys(o); names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); if (list) { len = o.length; void o[Symbol.iterator]; } } catch { return true; }
+    if (list && (!Number.isInteger(len) || len < 0 || len > 0xffffffff)) return true;
+    const keySet = keys.length > 12 ? new Set(keys) : null;
+    const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
+    if (names.length > keys.length + (list ? 1 : 0)) {
+      for (const k of names) {
+        if ((list && k === 'length') || hasKey(k)) continue;
+        let d; try { d = Object.getOwnPropertyDescriptor(o, k); } catch { return true; }
+        if (d && typeof d.get === 'function') { let v; try { v = o[k]; } catch { return true; } if (v && typeof v === 'object') todo.push(v); }
+      }
+    }
+    if (proto !== null && !BX_PROTOS.has(proto)) {
+      const seenP = new Set(), checked = new Set(names);
+      for (let cur = proto; cur && !BX_PROTOS.has(cur) && !seenP.has(cur);) {
+        seenP.add(cur);
+        let pnames; try { pnames = Object.getOwnPropertyNames(cur); } catch { return true; }
+        for (const k of pnames) {
+          if (k === 'constructor' || checked.has(k)) continue;
+          checked.add(k);
+          let d; try { d = Object.getOwnPropertyDescriptor(cur, k); } catch { return true; }
+          if (d && typeof d.get === 'function') { let v; try { v = o[k]; } catch { return true; } if (v && typeof v === 'object') todo.push(v); }
+        }
+        try { cur = Object.getPrototypeOf(cur); } catch { return true; }
+      }
+    }
+    if (!list) {
+      const nameSet = names.length > 12 ? new Set(names) : null;
+      for (const k of BX_PROBE) {
+        if (nameSet ? nameSet.has(k) : names.includes(k)) continue;
+        let v; try { v = o[k]; } catch { return true; }
+        if (v && typeof v === 'object') return true;
+      }
+    } else if (len > 0 && keys.length === 0) {
+      try { void o[0]; } catch { return true; }
+    }
+    for (let i = keys.length - 1; i >= 0; i--) {
+      let x; try { x = o[keys[i]]; } catch { return true; }
+      if (x && typeof x === 'object') todo.push(x);
+    }
+  }
+  return false;
+}
+function bxSnap(root, say, isModel) {
+  if (!bxNeedsCopy(root)) return root;
+  if (isModel) {
+    Array.isArray(root); Object.keys(root); Object.getPrototypeOf(root);
+    void root.nodes; void root.edges; void root.views;
+  }
+  const obj = x => x !== null && typeof x === 'object', made = new Map(), todo = [], DROP = {}, index = /^(?:0|[1-9]\d*)$/;
+  const badElem = (x, coll) => {
+    try {
+      if (Array.isArray(x)) return null;
+      Object.keys(x); Object.getPrototypeOf(x);
+      void x.id; void (coll === 'views' ? x.diagram : x.type);
+      return null;
+    } catch (e) { return e; }
+  };
+  const take = (x, elId, path) => {
+    if (!obj(x)) return x;
+    if (made.has(x)) return made.get(x);
+    let list, keys, proto, n;
+    try { list = Array.isArray(x); proto = Object.getPrototypeOf(x); keys = Object.keys(x); n = list ? x.length : 0; } catch (e) {
+      if (path) say(elId, `${path} (${bxMsg(e)})`);
+      return DROP;
+    }
+    if (list && (!Number.isInteger(n) || n < 0 || n > 0xffffffff)) return DROP;
+    if (!list && proto !== null && !BX_PROTOS.has(proto)) {
+      const extra = [];
+      for (const k of ['id', 'type', 'label', 'parent', 'diagram', 'nodeIds', 'members', 'props']) {
+        if (!keys.includes(k)) { try { if (x[k] !== undefined) extra.push(k); } catch {} }
+      }
+      if (extra.length) keys = [...keys, ...extra];
+    }
+    const y = list ? new Array(n) : {};
+    made.set(x, y); todo.push([x, y, keys, list, elId, path]);
+    return y;
+  };
+  const out = take(root, '', '');
+  if (out === DROP) throw new Error('the model cannot be read');
+  while (todo.length) {
+    const [x, y, keys, list, elId, path] = todo.pop();
+    let off = 0;
+    const isColl = list && BX_COLL.has(path);
+    for (const k of keys) {
+      const at = list && index.test(k);
+      if (isColl && at) {
+        let el; try { el = x[k]; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); continue; }
+        if (obj(el)) {
+          const err = badElem(el, path);
+          if (err) { off++; say('', `an element that throws when read (${bxMsg(err)})`); continue; }
+        }
+        let eid = ''; try { eid = obj(el) && typeof el.id === 'string' ? el.id : ''; } catch {}
+        const v = take(el, eid, '');
+        if (v === DROP) { off++; continue; }
+        bxOwnKey(y, off ? String(+k - off) : k, v);
+        continue;
+      }
+      const nextPath = list ? path : path ? `${path}.${k}` : k;
+      let val; try { val = x[k]; } catch (e) { if (at) off++; else say(elId, `${nextPath} (${bxMsg(e)})`); continue; }
+      const nextId = !list && path === '' && k === 'id' ? '' : elId;
+      const v = take(val, nextId, list ? k : nextPath);
+      if (v === DROP) { if (at) off++; continue; }
+      bxOwnKey(y, at && off ? String(+k - off) : k, v);
+    }
+    if (off) y.length -= off;
+  }
+  return out;
+}
+
 async function writeBpmnXml(model, viewId, geo, moddle) {
   const report = [];
   let more = 0;
@@ -537,6 +657,8 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
   };
   try {
     if (!moddle || typeof moddle.create !== 'function') { say('', 'no bpmn-moddle instance given (npm install bpmn-moddle@10.3.1)'); return result(''); }
+    model = bxSnap(model, say, true);
+    geo = bxSnap(geo, () => {}, false);
     const M = (type, props) => { const el = moddle.create(type); for (const [k, v] of Object.entries(props)) if (v != null) el[k] = v; return el; };
     const all = bxList(model && model.nodes), nodes = all.filter(n => n && typeof n === 'object' && typeof n.type === 'string' && n.type.startsWith('bpmn.'));
     const edges = bxList(model && model.edges).filter(e => e && typeof e === 'object' && typeof e.type === 'string' && e.type.startsWith('bpmn.'));
@@ -791,7 +913,7 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       most = Math.max(most, d);
     }
     // a character XML cannot hold: a space, said for each element whose own text or props hold one (one level: what is written)
-    const bad = v => typeof v === 'string' && v.search(BX_BAD) >= 0, holds = x => x && typeof x === 'object' && Object.values(x).some(bad);
+    const bad = v => typeof v === 'string' && v.search(BX_BAD) >= 0, holds = x => { try { return !!x && typeof x === 'object' && Object.values(x).some(bad); } catch { return false; } };
     for (const x of [model, ...things]) if (holds(x) || (x && holds(x.props))) if (report.length < BX_MAX) report.push({ line: x === model ? '' : bxTxt(x.id), status: 'weakened', message: 'a character XML cannot hold: written as a space' }); else more++;
     // unindented when indented XML would be over the reader's limit; XML still over it cannot be read again, and says so
     // in the report, as the Mermaid writers do (audit 27)

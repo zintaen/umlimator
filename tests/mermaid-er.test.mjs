@@ -607,3 +607,24 @@ test('audit 85 [25]: readMermaidEr handles standalone CR and mixed CR/CRLF/LF li
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidEr survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedView = new Proxy({ id: 'v', diagram: 'er', nodeIds: ['OK'] }, {
+    get(t, k) { if (k === 'notation') throw new Error('notation boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('er')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['OK'] }] });
+    assert.match(out, /\bOK\b/);
+  }
+  const caught = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }], edges: [], views: [unprobedView] });
+  assert.match(caught, /^%% not written: the model \(notation boom\)/);
+});

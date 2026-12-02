@@ -1188,3 +1188,41 @@ test('audit 85 [24]: writeBpmnXml reports falsy props.definition ("", false, 0) 
     if (!withChild) assert.doesNotMatch(wEmpty.xml, /processRef=/, 'black-box pool stays black-box for empty processRef');
   }
 });
+
+test('audit 86 [16]: writeBpmnXml skips throwing Proxy and prototype-getter siblings without discarding valid BPMN XML', needs, async () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  const ownKeysProxy = new Proxy({ id: 'bad', type: 'bpmn.Task' }, { ownKeys() { throw new Error('ownKeys boom'); } });
+  const propsOwnKeysProxy = new Proxy({}, { ownKeys() { throw new Error('props ownKeys boom'); } });
+  class BadTask { get type() { return 'bpmn.Task'; } get id() { throw new Error('task id boom'); } }
+  class BadLane { get type() { return 'bpmn.Lane'; } get id() { throw new Error('lane id boom'); } }
+  const enumLabelThrow = { id: 't_lbl', type: 'bpmn.Task', get label() { throw new Error('label boom'); } };
+  const enumPropThrow = { id: 't_prop', type: 'bpmn.Task', label: 'WithProp', props: { get g() { throw new Error('prop g boom'); } } };
+  const propsProxyTask = { id: 't_ppx', type: 'bpmn.Task', label: 'WithPropsProxy', props: propsOwnKeysProxy };
+
+  const siblingCases = [
+    ['sibling Proxy node', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, proxyBomb], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }] }, null],
+    ['sibling BadTask getter', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, new BadTask()], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }] }, null],
+    ['sibling BadLane getter', { schemaVersion: 2, root: 'v', nodes: [{ id: 'P', type: 'bpmn.Participant', label: 'P', members: [{ id: 'L1', type: 'bpmn.Lane', label: 'L1' }, new BadLane()] }, { id: 'ok', type: 'bpmn.Task', label: 'OK', parent: 'L1' }], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['P', 'ok'] }] }, null],
+    ['sibling ownKeys Proxy node', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, ownKeysProxy], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }] }, null],
+    ['sibling throwing label getter', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, enumLabelThrow], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok', 't_lbl'] }] }, null],
+    ['sibling throwing props getter', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }, enumPropThrow, propsProxyTask], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok', 't_prop', 't_ppx'] }] }, null],
+    ['throwing geo Proxy', { schemaVersion: 2, root: 'v', nodes: [{ id: 'ok', type: 'bpmn.Task', label: 'OK' }], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['ok'] }] }, proxyBomb],
+  ];
+
+  for (const [label, m, geo] of siblingCases) {
+    const w = await write(m, 'v', geo, BpmnModdle());
+    assert.ok(w.xml.includes('OK'), `${label}: expected valid XML with OK (report=${JSON.stringify(w.report)})`);
+    assert.ok(w.report.every(r => typeof r.line === 'string' && typeof r.message === 'string'), `${label}: string report fields`);
+    const back = await read(w.xml, BpmnModdle());
+    assert.ok(back.model.nodes.some(n => n.label === 'OK'), `${label}: round-trip failed`);
+  }
+
+  // BadLane case still keeps the valid sibling lane L1
+  const laneRes = await write(siblingCases[2][1], 'v', null, BpmnModdle());
+  assert.ok(laneRes.xml.includes('L1'), 'valid sibling lane L1 must be kept');
+
+  // Top-level throwing Proxy model does not throw uncaught
+  const rootRes = await write(proxyBomb, 'v', null, BpmnModdle());
+  assert.equal(rootRes.xml, '');
+  assert.ok(rootRes.report.some(r => /the model/.test(r.message)));
+});

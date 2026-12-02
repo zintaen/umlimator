@@ -662,3 +662,25 @@ test('audit 85 [25]: readMermaidFlowchart handles standalone CR and mixed CR/CRL
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidFlowchart survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'flow.Process', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'flowchart', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('flowchart')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'flow.Process', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['OK'] }] });
+    assert.match(out, /\bOK\b/);
+  }
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'flowchart', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
+});

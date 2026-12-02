@@ -110,6 +110,7 @@ export function validate(model) {
   // an object with a toString key is no text (String() throws on it): said, and the rest checked without it (audit 19)
   const read = unreadable(model), left = new Set(read.paths); model = read.model; read.paths.forEach(at => err(at, read.thrown.has(at) ? 'a value that throws when it is read (a getter, a Proxy): left out'
     : read.mute.has(at) ? 'a value no text is read from (a Symbol, or a toString, valueOf, toJSON or Symbol.toPrimitive that throws): left out' : 'an object with a "toString" key, which no text is read from: left out'));
+  try {
   const arr = x => (Array.isArray(x) ? x : []), m = model && typeof model === 'object' ? model : {}, VIEWS = arr(m.views).map((v, i) => [v, i]).filter(([v]) => v && typeof v === 'object'), views = VIEWS.map(([v]) => v);
   const ver = versionProblem(m); if (ver) (ver.level === 'error' ? err : warn)('schemaVersion', ver.message); // a model this release cannot read is drawn wrongly: say so (F6)
   if (!Array.isArray(m.nodes)) err('nodes', 'the model needs a list of cards');
@@ -381,7 +382,9 @@ export function validate(model) {
      path (audit 53: a native model's label drew it raw and the export was no XML, with no warning). A walk with a list; a value
      another problem is said of already (a gap that is no number), and what it holds, is not said again */
   { const said = new Set(out.map(q => q.path)), s = [[m, '']], seen = new Set(); for (let k = 0; k < s.length; k++) { const [y, p] = s[k]; if (seen.has(y)) continue; seen.add(y);
-      const list = Array.isArray(y); for (const key of Object.keys(y)) { const x = y[key], at = list ? `${p}[${key}]` : p ? `${p}.${key}` : key; if (said.has(at)) continue;
+      let list, ykeys; try { list = Array.isArray(y); ykeys = Object.keys(y); } catch { err(p, 'a value that throws when it is read (a getter, a Proxy): left out'); continue; }
+      for (const key of ykeys) { const at = list ? `${p}[${key}]` : p ? `${p}.${key}` : key; if (said.has(at)) continue;
+        let x; try { x = y[key]; } catch { err(at, 'a value that throws when it is read (a getter, a Proxy): left out'); continue; }
         // an icon's glyph (text.js glyph) reads one as a space, which its markup holds as white space (audit 54)
         if (typeof x === 'string') { if (XML_BAD.test(x)) warn(at, `holds a character XML cannot hold (a control character, U+FFFE, U+FFFF or a lone surrogate): ${key === 'g' && p.startsWith('icons.') && m.icons && typeof m.icons === 'object' && Object.hasOwn(m.icons, p.slice(6)) && m.icons[p.slice(6)] === y ? 'read as a space' : 'drawn as U+FFFD'}`); }
         else if (x && typeof x === 'object') s.push([x, at]); } } }
@@ -393,6 +396,7 @@ export function validate(model) {
   const back = p => { const q = read.back(p.path), also = / \(also ([^()]*)\)$/.exec(p.message);
     return q === p.path && !also ? p : { ...p, path: q, ...also && { message: p.message.slice(0, also.index) + ` (also ${read.back(also[1])})` } }; };
   return out.map((p, i) => i < read.paths.length ? p : back(p)).filter((p, i) => i < read.paths.length || !left.has(p.path));
+  } catch { err('', 'a value that throws when it is read (a getter, a Proxy): left out'); return out; }
 }
 
 /* ================= rules (#70): what a model says must hold =================
@@ -438,10 +442,12 @@ function liveIn(ctx, v) {
 }
 /** Every rule the model breaks, in each view that draws it broken: a line a rule forbids, or a cycle of boxes. */
 export function rules(model) {
+  const out = [];
+  try {
   model = unreadable(model).model; // read as validate() and mapContext read it: no text String() throws on (audit 20)
   const list = arrOf(model && model.rules).filter(r => r && typeof r === 'object' && (r.from || r.to || r.noCycles));
   if (!list.length) return [];
-  const ctx = mapContext(model), { views, N, viewEdges } = ctx, out = [];
+  const ctx = mapContext(model), { views, N, viewEdges } = ctx;
   const anyBox = new Set(views.flatMap(v => handBoxes(v).map(c => c && c.id).filter(Boolean)));
   const named = new Map(list.map(r => [r, [r.from, r.to].flatMap(s => boxesNamed(s, id => anyBox.has(id) && !N[id]))]));
   views.forEach(v => {
@@ -479,6 +485,7 @@ export function rules(model) {
     });
   });
   return out;
+  } catch { return out; }
 }
 
 export { WIRE_KINDS, boxesNamed, picks, andList, arrOf, endsIn, handBoxes, liveIn, runSteps };

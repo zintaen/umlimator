@@ -621,3 +621,24 @@ test('audit 85 [25]: readMermaidRequirement handles standalone CR and mixed CR/C
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidRequirement survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedProps = new Proxy({}, {
+    get(t, k) { if (k === 'verifyMethod') throw new Error('verify boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('sysml.requirement')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'sysml.Requirement', label: 'OK', props: { reqId: 'R1', text: 't' } }, hostile], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['OK'] }] });
+    assert.match(out, /requirement OK/);
+  }
+  const caught = write({ schemaVersion: 2, nodes: [{ id: 'R1', type: 'sysml.Requirement', label: 'R1', props: unprobedProps }], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['R1'] }] });
+  assert.match(caught, /^%% not written: the model \(verify boom\)/);
+});

@@ -1253,3 +1253,24 @@ test('audit 85 [25]: mermaidScrub and all seven JS Mermaid readers handle standa
     assert.deepEqual(mixedGot.report, base.report, `${name} mixed report mismatch`);
   }
 });
+
+test('audit 86 [15]: writeMermaidClass survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedProxy = new Proxy({ id: 'A', type: 'uml.Class', label: 'A', props: {} }, {
+    get(t, k) { if (k === 'associationClass') throw new Error('assoc boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('uml.class')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'uml.Class', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK'] }] });
+    assert.match(out, /class OK/);
+  }
+  const caught = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A', props: unprobedProxy }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(assoc boom\)/);
+});

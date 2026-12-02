@@ -90,3 +90,16 @@ test('audit 12: rules() leaves out a self-loop the view does not draw', () => {
     rules: [{ id: 'no-db-out', title: 'a database calls nothing', from: { kind: 'db' } }] };
   assert.deepEqual(rules(m), []);
 });
+
+test('audit 86 [15]: rules() does not throw on Proxy models or prototype-getter nodes and rules', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadRule { get from() { throw new Error('rule from boom'); } }
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  assert.deepEqual(rules(proxyBomb), []);
+  assert.doesNotThrow(() => rules({
+    nodes: [{ id: 'a', label: 'A', kind: 'web' }, { id: 'b', label: 'B', kind: 'db' }, new BadNode()],
+    edges: [{ id: 'e1', from: 'a', to: 'b' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+    rules: [{ id: 'r1', from: { id: 'a' }, to: { id: 'b' } }, new BadRule()],
+  }));
+});
