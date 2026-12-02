@@ -29,6 +29,7 @@ const AC_HAS = x => x != null && String(x).trim() !== '', AC_PART = x => (AC_HAS
 const AC = { rgap: 64, gap: 64, cut: 280, sig: 14, rake: 10, line: 'var(--um-muted)' };
 const AC_FLOWS = ['uml.ControlFlow', 'uml.ObjectFlow'], AC_LINES = [...AC_FLOWS, 'uml.CommentLink'];
 const AC_OBJECTS = ['uml.ObjectNode', 'uml.DataStoreNode'], AC_CONTROL = ['uml.DecisionNode', 'uml.MergeNode', 'uml.ForkNode', 'uml.JoinNode'];
+const AC_OBJ_SET = new Set(AC_OBJECTS), AC_CTRL_SET = new Set(AC_CONTROL);
 // each node type: its shape and its word (accessible names, the PDF)
 const AC_LOOK = {
   'uml.InitialNode': ['initial', 'Initial node'], 'uml.ActivityFinalNode': ['final', 'Activity final'], 'uml.FlowFinalNode': ['flow-final', 'Flow final'],
@@ -38,6 +39,7 @@ const AC_LOOK = {
   'uml.ActivityPartition': ['partition', 'Partition'], 'uml.Comment': ['note', 'Comment'],
 };
 const AC_NODES = Object.keys(AC_LOOK).filter(t => t !== 'uml.ActivityPartition' && t !== 'uml.Comment'); // what a flow may end on
+const AC_NODE_SET = new Set(AC_NODES);
 // another kind in words, as the use case view says one: "Data type", "Element" for no type (audit 28)
 // a type of no notation as written ("toString", audit 26)
 const acLook = x => (Object.hasOwn(AC_LOOK, x.type) ? AC_LOOK[x.type] : ['rounded', !x.type || String(x.type).includes('.') ? snKindName(x.type) : String(x.type)]);
@@ -83,15 +85,15 @@ function actIndex(model, view) {
   // a call behaviour action unfolded in place (src/map/context.js unfold): a box holding its activity's nodes, in the call's
   // lane, the call's lines ending on its border (notes/milestone-2.md §6.3, audit 6); a partition
   // its activity brought in is no lane of this view, so what it holds sits in the box's lane (audit 7)
-  const boxes = AC_ARR(view && view.containers).filter(b => AC_OBJ(b) && b.unfolds != null && N.has(b.id) && !shown.has(b.id)), inBox = new Map();
-  boxes.forEach(b => { AC_ARR(b.nodeIds).forEach(i => inBox.set(i, b.id)); if (boxes.some(c => c.id === b.parent)) inBox.set(b.id, b.parent); });
+  const boxes = AC_ARR(view && view.containers).filter(b => AC_OBJ(b) && b.unfolds != null && N.has(b.id) && !shown.has(b.id)), boxIds = new Set(boxes.map(b => b.id)), inBox = new Map();
+  boxes.forEach(b => { AC_ARR(b.nodeIds).forEach(i => inBox.set(i, b.id)); if (boxIds.has(b.parent)) inBox.set(b.id, b.parent); });
   const isPart = id => N.has(id) && N.get(id).type === 'uml.ActivityPartition', parts = ids.filter(id => isPart(id) && !inBox.has(id)), lanes = new Set(parts);
   // the nearest shown partition above an element (§9.2), or null; a cycle of owners stops where it closes
   const once = f => { const c = new Map(); return id => (c.has(id) ? c.get(id) : c.set(id, f(id)).get(id)); }; // each worked out once: partitions nested to any depth
   const up = once(id => { const seen = new Set([id]); for (let p = (N.get(id) || {}).parent; p != null && N.has(p) && !seen.has(p); p = N.get(p).parent) { if (lanes.has(p)) return p; seen.add(p); } return null; });
   // a lane's own owner lane, or null at the top: a lane whose chain of shown owners comes back to it is at the top (laneRows')
   const outer = once(id => { const seen = new Set(); for (let l = up(id); l != null && !seen.has(l); l = up(l)) { if (l === id) return null; seen.add(l); } return up(id); });
-  const laneOf = id => { if (lanes.has(id)) return null; for (let x = id, k = 0; k <= boxes.length; k++, x = inBox.get(x)) { const u = up(x); if (u != null || !inBox.has(x)) return u; } return null; };
+  const laneOf = once(id => { if (lanes.has(id)) return null; for (let x = id, k = 0; k <= boxes.length; k++, x = inBox.get(x)) { const u = up(x); if (u != null || !inBox.has(x)) return u; } return null; });
   const drawn = ids.filter(id => !isPart(id)), on = new Set([...drawn, ...boxes.map(b => b.id)]);
   const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => AC_LINES.includes(e.type));
   const lines = list.filter(e => AC_OBJ(e) && typeof e.id === 'string' && on.has(e.from) && on.has(e.to));
@@ -100,8 +102,10 @@ function actIndex(model, view) {
   // of the view (audit 56)
   const gone = goneIn(view, id => N.get(id));
   drawn.forEach(id => { if (!gone(id)) for (let l = laneOf(id); l != null; l = outer(l)) n.set(l, under(l) + 1); });
+  let views;
+  const viewById = id => { if (!views) { views = new Map(); for (const w of AC_ARR(model && model.views)) if (AC_OBJ(w) && !views.has(w.id)) views.set(w.id, w); } return views.get(id); };
   // an unfolded call's box: its title a line each where the author broke it (svgOf, 14 px apart), its header room grown for them (audit 23)
-  return { N, E, path, ids, shown, parts, drawn, lines, up, laneOf, isPart, under, gone, boxes: boxes.map(b => ({ id: b.id, label: acName(N.get(b.id)), title: acName(N.get(b.id)),
+  return { N, E, path, ids, shown, parts, drawn, lines, up, laneOf, isPart, under, gone, viewById, boxes: boxes.map(b => ({ id: b.id, label: acName(N.get(b.id)), title: acName(N.get(b.id)),
       ...(brLines(acName(N.get(b.id))).length > 1 ? { head: (brLines(acName(N.get(b.id))).length - 1) * 14 } : {}),
       nodeIds: AC_ARR(b.nodeIds).filter(i => on.has(i)), ...(inBox.has(b.id) ? { parent: inBox.get(b.id) } : {}), aria: `Call behaviour ${acName(N.get(b.id))}, unfolded` })),
     // a name the author broke (a Mermaid <br>): its header strip as wide as its lines (laneBands, audit 22)
@@ -118,7 +122,7 @@ const acPlural = (k, w, ws = w + 's') => `${k} ${k === 1 ? w : ws}`;
 const AC_GLYPHS = ['initial', 'final', 'flow-final', 'bar'], acById = x => !AC_HAS(x.label) && !AC_GLYPHS.includes(acLook(x)[0]);
 // a node as a line's end names it: its label, else as drawn (an action's id), else its word ("merge")
 const acCalled = x => (x ? (AC_HAS(x.label) ? String(x.label) : acById(x) ? acName(x) : acLook(x)[1].toLowerCase()) : '?');
-const acViewName = (model, id) => { const v = AC_ARR(model && model.views).find(w => AC_OBJ(w) && w.id === id); return v ? String(labelOr(v.title, v.id)) : null; }; // a view titled "" by its id (audit 33)
+const acViewName = (model, id, I) => { const v = I ? I.viewById(id) : AC_ARR(model && model.views).find(w => AC_OBJ(w) && w.id === id); return v ? String(labelOr(v.title, v.id)) : null; }; // a view titled "" by its id (audit 33)
 
 // incident flow & line maps cached on I for I.lines so acNodeName, actGeo, and actDescribe stay linear
 const acByNode = (I, lines) => {
@@ -147,7 +151,7 @@ function acNodeName(model, I, x, lines) {
   if (x.type === 'uml.ActivityPartition') return `Partition ${acName(x)}${st.length ? ` (${st.join(', ')})` : ''}, ${acPlural(I.under(x.id), 'node')}`;
   const named = !AC_GLYPHS.includes(acLook(x)[0]) && AC_HAS(x.label) ? ' ' + String(x.label).trim() : acById(x) ? ' ' + acName(x) : '';
   const count = { __proto__: null, 'uml.DecisionNode': acPlural(outs, 'exit'), 'uml.MergeNode': acPlural(ins, 'entry', 'entries'), 'uml.ForkNode': acPlural(outs, 'branch', 'branches'), 'uml.JoinNode': acPlural(ins, 'branch', 'branches') }[x.type];
-  const opens = x.type === 'uml.CallBehaviorAction' ? `opens ${acViewName(model, x.opensView) ?? 'no view'}` : null;
+  const opens = x.type === 'uml.CallBehaviorAction' ? `opens ${acViewName(model, x.opensView, I) ?? 'no view'}` : null;
   return [`${word}${named}${st.length ? ` (${st.join(', ')})` : ''}`, count, opens, lane != null ? `in ${acName(I.N.get(lane))}` : null].filter(Boolean).join(', ');
 }
 const AC_LINE_WORDS = { 'uml.ControlFlow': ['Control flow', 'the next step, once the one before ends'], 'uml.ObjectFlow': ['Object flow', 'an object or data passed on'], 'uml.CommentLink': ['Comment link', 'what a comment is about'] };
@@ -362,23 +366,45 @@ function actProblems(model, view) {
   // the model's flows and the view's own, as flowProblems weighs them (viewFlows, audit 22)
   // an object flow reaches an object node or a data store through decisions, merges, forks and joins, whose flows carry its
   // tokens on as object flows (UML 2.5.1 15.3, 15.4.3.1; audit 28)
-  const flows = viewFlows(model, view), objOut = new Map(); flows.forEach(([e]) => { if (e.type === 'uml.ObjectFlow') [[e.from, e.to], [e.to, e.from]].forEach(([a, b]) => objOut.set(a, [...(objOut.get(a) || []), b])); });
-  const reaches = e => { const seen = new Set(), st = [e.from, e.to]; while (st.length) { const id = st.pop(); if (seen.has(id) || !I.N.has(id)) continue; seen.add(id);
-    const t = I.N.get(id).type; if (AC_OBJECTS.includes(t)) return true; if (AC_CONTROL.includes(t)) st.push(...(objOut.get(id) || [])); } return false; };
-  flows.forEach(([e, path]) => { const id = e.id, objs = [e.from, e.to].filter(x => I.N.has(x) && AC_OBJECTS.includes(I.N.get(x).type));
-    if (e.type === 'uml.ObjectFlow' && !objs.length && !reaches(e)) say('object-flow', path, [id, e.from, e.to], `object flow ${id} joins ${q(e.from)} and ${q(e.to)}, neither an object node nor a data store`);
-    if (e.type === 'uml.ControlFlow' && objs.length) say('object-flow', path, [id, ...objs], `control flow ${id} ends on ${objs.map(q).join(' and ')}: a flow to or from an object node is an object flow`); });
-  I.N.forEach((x, id) => { if (!seen(id) || !(AC_NODES.includes(x.type) || x.type === 'uml.ActivityPartition') || x.parent == null || !I.N.has(x.parent)) return;
+  const flows = viewFlows(model, view), objOut = new Map();
+  const pushObj = (a, b) => { let list = objOut.get(a); if (!list) objOut.set(a, list = []); list.push(b); };
+  for (const [e] of flows) if (e.type === 'uml.ObjectFlow') { pushObj(e.from, e.to); pushObj(e.to, e.from); }
+  // multi-source traversal from all object/datastore endpoints across control nodes only: exact undirected reachability in O(V + F)
+  const good = new Set(), st = [];
+  for (const id of objOut.keys()) { const x = I.N.get(id); if (x && AC_OBJ_SET.has(x.type)) { good.add(id); st.push(id); } }
+  while (st.length) {
+    const nbs = objOut.get(st.pop());
+    if (!nbs) continue;
+    for (const nb of nbs) {
+      if (good.has(nb)) continue;
+      const x = I.N.get(nb);
+      if (x && AC_CTRL_SET.has(x.type)) { good.add(nb); st.push(nb); }
+    }
+  }
+  for (const [e, path] of flows) { const id = e.id;
+    if (e.type === 'uml.ObjectFlow') { if (!good.has(e.from) && !good.has(e.to)) say('object-flow', path, [id, e.from, e.to], `object flow ${id} joins ${q(e.from)} and ${q(e.to)}, neither an object node nor a data store`); }
+    else if (e.type === 'uml.ControlFlow') { const objs = [e.from, e.to].filter(x => I.N.has(x) && AC_OBJ_SET.has(I.N.get(x).type));
+      if (objs.length) say('object-flow', path, [id, ...objs], `control flow ${id} ends on ${objs.map(q).join(' and ')}: a flow to or from an object node is an object flow`); } }
+  I.N.forEach((x, id) => { if (!seen(id) || !(AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') || x.parent == null || !I.N.has(x.parent)) return;
     const p = I.N.get(x.parent); if (p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
   I.N.forEach((x, id) => { if (x.type !== 'uml.CallBehaviorAction' || !seen(id)) return;
-    const v = AC_ARR(model.views).find(w => AC_OBJ(w) && w.id === x.opensView);
+    const v = I.viewById(x.opensView);
     if (!v || v.diagram !== 'uml.activity') say('calls-view', I.path.get(id), [id], `${q(id)} ${x.opensView == null ? 'opens no view' : `opens ${jsonText(x.opensView)}, which is ${v ? 'not an activity view' : 'no view of the model'}`}`); });
   if (view && I.parts.length) { const vi = AC_ARR(model.views).indexOf(view);
     I.drawn.forEach(id => { if (I.N.get(id).type !== 'uml.Comment' && I.laneOf(id) == null) say('in-lane', `views[${vi}].nodeIds`, [id, view.id], `${q(id)} is in no partition view ${jsonText(view.id)} shows: it is drawn after the lanes`); }); }
   // a comment link the view draws with no comment at either end: connect refuses one (audit 45), and a hand-written one is said (audit 47)
-  if (view) { const vi = AC_ARR(model.views).indexOf(view), es = AC_ARR(model.edges), ves = AC_ARR(view.edges);
-    const at = e => (es.includes(e) ? `edges[${es.indexOf(e)}]` : ves.includes(e) ? `views[${vi}].edges[${ves.indexOf(e)}]` : I.path.get(e.id) || 'edges');
-    out.push(...commentLinkProblems(I.lines.map(e => [e, at(e)]), id => (I.N.get(id) || {}).type, id => JSON.stringify(I.N.has(id) && AC_HAS(I.N.get(id).label) ? String(I.N.get(id).label) : String(id)))); }
+  if (view) {
+    const cLinks = I.lines.filter(e => e.type === 'uml.CommentLink');
+    if (cLinks.length) {
+      const vi = AC_ARR(model.views).indexOf(view), es = AC_ARR(model.edges), ves = AC_ARR(view.edges);
+      let esIdx, vesIdx;
+      const idxIn = (xs, map) => { if (!map) { map = new Map(); for (let i = 0; i < xs.length; i++) if (!map.has(xs[i])) map.set(xs[i], i); } return map; };
+      const at = e => { esIdx = idxIn(es, esIdx); if (esIdx.has(e)) return `edges[${esIdx.get(e)}]`;
+        vesIdx = idxIn(ves, vesIdx); if (vesIdx.has(e)) return `views[${vi}].edges[${vesIdx.get(e)}]`;
+        return I.path.get(e.id) || 'edges'; };
+      out.push(...commentLinkProblems(cLinks.map(e => [e, at(e)]), id => (I.N.get(id) || {}).type, id => JSON.stringify(I.N.has(id) && AC_HAS(I.N.get(id).label) ? String(I.N.get(id).label) : String(id))));
+    }
+  }
   return out;
 }
 
@@ -459,12 +485,12 @@ function actRemove(model, view, ids, fromModel) {
   const N = new Map(AC_ARR(everyOwn(model, view).model.nodes).filter(AC_OBJ).map(n => [n.id, n])), gone = new Set(AC_ARR(ids));
   const own = new Set(), put = x0 => { for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop(); if (AC_OBJ(x) && typeof x.id === 'string' && !seen.has(x)) { seen.add(x); own.add(x.id); for (const y of AC_ARR(x.members)) s.push(y); } } }; // as the canvas's Delete reads them
   [...AC_ARR(view.nodes), ...AC_ARR(view.edges)].forEach(put);
-  const del = fromModel ? gone : new Set([...gone].filter(id => own.has(id))), parts = [...del].filter(id => (N.get(id) || {}).type === 'uml.ActivityPartition');
+  const del = fromModel ? gone : new Set([...gone].filter(id => own.has(id))), parts = [...del].filter(id => (N.get(id) || {}).type === 'uml.ActivityPartition'), partSet = new Set(parts);
   if (!parts.length) return null;
   const keep = p => { const seen = new Set(); while (p != null && del.has(p) && !seen.has(p)) { seen.add(p); p = (N.get(p) || {}).parent; } return p != null && N.has(p) && !del.has(p) ? p : null; };
   // the rest of a Delete as the canvas's: a model element is hidden, a model line only from a view that lists its lines, the subject never
   const lines = new Set(AC_ARR(model.edges).filter(AC_OBJ).map(e => e.id)), rest = fromModel ? [] : [...gone].filter(id => !del.has(id) && id !== view.subject && (!lines.has(id) || Array.isArray(view.edges)));
-  return [...[...N.values()].filter(n => !del.has(n.id) && parts.includes(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) })),
+  return [...[...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) })),
     ...[...del].map(id => ({ op: 'delete', id })), ...rest.map(id => ({ op: 'hide', id, view: view.id }))];
 }
 // rename: F2 on a flow reads "name [guard]" (§7.2) and sets each part that changed; on anything else, null (set label)
