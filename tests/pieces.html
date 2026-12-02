@@ -402,31 +402,44 @@ try {
     await wait(50);
     const pickId = (q('.node[data-id="trips"]') || q('.node[data-id="api"]') || q('.node')).dataset.id;
     h.select({ type: 'node', id: pickId });
-    const cam0 = JSON.stringify(h.state.camera), step0 = h.state.story.step;
     const navEl = q('.outline .mit[data-v]'), tabEl = q('.panel [role="tab"]'), navBtn = q('.um-navbtn'), foldBtn = q('#m-lfold');
-    const firstTab = tabEl?.dataset.tab;
-    for (const target of [navEl, tabEl, navBtn, foldBtn]) {
-      target.focus();
-      for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) key(k, target);
+    const bad = [];
+    const controls = [
+      ['nav', () => navEl],
+      ['tab', () => q('.panel [role="tab"][aria-selected="true"]')],
+      ['navBtn', () => navBtn],
+      ['foldBtn', () => foldBtn]
+    ];
+    for (const [name, getEl] of controls) {
+      getEl()?.focus();
+      for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) {
+        const elNow = getEl();
+        if (!elNow) { bad.push(`${name}:${k}:missing`); continue; }
+        const camBefore = JSON.stringify(h.state.camera), stepBefore = h.state.story.step;
+        const ev = key(k, elNow);
+        if (JSON.stringify(h.state.camera) !== camBefore) bad.push(`${name}:${k}:cam`);
+        if (h.state.story.step !== stepBefore) bad.push(`${name}:${k}:step`);
+        if ((name !== 'tab' || /^(ArrowUp|ArrowDown|Page)/.test(k)) && ev.defaultPrevented) bad.push(`${name}:${k}:prevented`);
+      }
     }
-    await wait(50);
-    const camAfterChrome = JSON.stringify(h.state.camera), stepAfterChrome = h.state.story.step;
     st.stop();
     navBtn.focus(); key('o', navBtn);
     const treeToggled = !q('.um-frame').classList.contains('tree-open');
     if (treeToggled) key('o', navBtn);
+    const tabBeforeStep = q('[role="tab"][aria-selected="true"]')?.dataset.tab;
     navEl.focus(); key(']', navEl);
-    const tabStepped = q('[role="tab"][aria-selected="true"]')?.dataset.tab !== firstTab;
+    const tabStepped = !!tabBeforeStep && q('[role="tab"][aria-selected="true"]')?.dataset.tab !== tabBeforeStep;
     key('Escape', q('[data-close]')); await wait(0);
     const escClosed = q('.panel').hidden && h.selection === null;
-    q('.stage').focus(); key('ArrowRight', q('.stage'));
-    await wait(50);
-    const stagePanned = JSON.stringify(h.state.camera) !== cam0;
+    q('.stage').focus();
+    const camBeforeStage = JSON.stringify(h.state.camera);
+    key('ArrowRight', q('.stage'));
+    const stagePanned = JSON.stringify(h.state.camera) !== camBeforeStage;
     check('audit 85 #32: Arrow/Page/Home/End on framed UI controls do not pan camera or step story, while o, ], Esc, and stage keys still work',
       !!navEl && !!tabEl && !!navBtn && !!foldBtn
-      && camAfterChrome === cam0 && stepAfterChrome === step0
+      && bad.length === 0
       && treeToggled && tabStepped && escClosed && stagePanned,
-      { sameCam: camAfterChrome === cam0, step0, stepAfterChrome, treeToggled, tabStepped, escClosed, stagePanned });
+      { bad, treeToggled, tabStepped, escClosed, stagePanned });
     h.destroy();
   }
 
@@ -515,24 +528,31 @@ try {
       { tabs, afterRight, afterEnd, afterWrapFwd, afterWrapBack, afterHome, afterDown });
     h.destroy();
 
-    const pf = Object.assign(document.createElement('iframe'), { src: 'fixtures/integration.html#view=system&node=trips' });
+    const pf = Object.assign(document.createElement('iframe'), { src: 'fixtures/integration.html#view=system&node=trips&shot=1' });
     pf.style.cssText = 'position:fixed;left:0;top:0;width:1200px;height:800px;border:0';
+    const pfLoaded = new Promise(r => pf.addEventListener('load', r, { once: true }));
     document.body.appendChild(pf);
+    await pfLoaded;
     const win = pf.contentWindow;
-    await until(() => win.document.querySelector('#m-panel [role="tab"]'), 20000);
+    await until(() => win.umlimatorMap?.view && win.document.querySelector('#m-panel [role="tab"]'), 20000);
     const doc = win.document, pTabs = [...doc.querySelectorAll('#m-panel [role="tab"]')].map(b => b.dataset.tab);
-    const pKey = (k, at) => { const e = new win.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }); at.dispatchEvent(e); return e; };
-    pf.focus();
-    doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).click();
-    doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).focus();
-    pKey('ArrowRight', doc.activeElement);
-    const pr = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
-    pKey('ArrowLeft', doc.activeElement); pKey('ArrowLeft', doc.activeElement);
-    const pl = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
-    const pDown = pKey('ArrowDown', doc.activeElement);
-    check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
-      pr[0] === pTabs[1] && pr[1] === pTabs[1] && pl[0] === pTabs[pTabs.length - 1] && pl[1] === pTabs[pTabs.length - 1] && !pDown.defaultPrevented,
-      { pTabs, pr, pl, downPrevented: pDown.defaultPrevented });
+    if (pTabs.length < 3) {
+      check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
+        false, { pTabs, ready: !!win.umlimatorMap?.view });
+    } else {
+      const pKey = (k, at) => { const e = new win.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }); at.dispatchEvent(e); return e; };
+      pf.focus();
+      doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).click();
+      doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).focus();
+      pKey('ArrowRight', doc.activeElement);
+      const pr = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+      pKey('ArrowLeft', doc.activeElement); pKey('ArrowLeft', doc.activeElement);
+      const pl = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+      const pDown = pKey('ArrowDown', doc.activeElement);
+      check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
+        pr[0] === pTabs[1] && pr[1] === pTabs[1] && pl[0] === pTabs[pTabs.length - 1] && pl[1] === pTabs[pTabs.length - 1] && !pDown.defaultPrevented,
+        { pTabs, pr, pl, downPrevented: pDown.defaultPrevented });
+    }
     pf.remove();
   }
 } catch (err) {
