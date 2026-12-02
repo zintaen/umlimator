@@ -43,7 +43,7 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6})
 
 
 def ok(name, cond, info=""):
@@ -3167,5 +3167,101 @@ if part("audit 85 fix85-cli-packs-gal"):
            and "nodes[0].examples[1].thumb names an address the page would fetch" in pr.stderr
            and "Traceback" not in pr.stderr + pd.stderr + pt.stderr,
            (pr.stderr[-400:], pd.stderr[-300:], pt.stderr[-300:], r_data.get("authors"), r_data.get("views", [{}])[0].get("intake"), r_data.get("nodes", [{}])[0].get(ex_key)))
+if part("audit 87 fix87-cli-page"):
+    import argparse
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp).resolve()
+        far = t / "far"; far.mkdir(); (far / "untouched.html").write_text("ORIG", encoding="utf-8")
+        g = t / "g"; g.mkdir(); (g / "real").mkdir()
+        sh = lambda *x: subprocess.run(["git", "-C", str(g), "-c", "user.name=t", "-c", "user.email=t@t", *x], capture_output=True, text=True)
+        m87 = {"title": "Sym87", "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+               "edges": [{"from": "a", "to": "b", "label": "calls"}],
+               "views": [{"id": "main", "title": "Main", "nodeIds": ["a", "b"]}],
+               "stories": [{"id": "s", "title": "S", "steps": [{"view": "main", "select": "a"}]}]}
+        (g / "m.json").write_text(json.dumps(m87), encoding="utf-8")
+        (g / "obs.json").write_text(json.dumps([{"from": "a", "to": "b", "count": 1}]), encoding="utf-8")
+        (g / "tr.json").write_text(json.dumps({"resourceSpans": [
+            {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "a"}}]},
+             "scopeSpans": [{"spans": [{"traceId": "1" * 32, "spanId": "1" * 16, "name": "op1", "startTimeUnixNano": "1000000", "endTimeUnixNano": "3000000"}]}]},
+            {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "b"}}]},
+             "scopeSpans": [{"spans": [{"traceId": "1" * 32, "spanId": "2" * 16, "parentSpanId": "1" * 16, "name": "op2", "startTimeUnixNano": "1500000", "endTimeUnixNano": "2500000"}]}]},
+        ]}), encoding="utf-8")
+        (g / "foo.mmd").write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
+        sh("init", "-q"); sh("add", "."); sh("commit", "-qm", "one")
+        (g / "docs").symlink_to(far, target_is_directory=True)
+        (g / "real" / "leaf.html").symlink_to(far / "untouched.html")
+        page = t / "page.html"
+        made = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "render", str(g / "m.json"), "--out", str(page), "--no-check"], capture_output=True, text=True)
+        run_in = lambda cwd, *x: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *x], cwd=cwd, capture_output=True, text=True)
+        elsewhere = t / "elsewhere"; elsewhere.mkdir()
+        blocked = {
+            "render": run_in(g, "render", "m.json", "--out", "docs/page.html", "--no-check"),
+            "render nested": run_in(g, "render", "m.json", "--out", "docs/sub/page.html", "--no-check"),
+            "render ..": run_in(g, "render", "m.json", "--out", "docs/../x/page.html", "--no-check"),
+            "render sub/..": run_in(g, "render", "m.json", "--out", "docs/sub/..", "--no-check"),
+            "render docs/.": run_in(g, "render", "m.json", "--out", "docs/.", "--no-check"),
+            "render abs outside": run_in(elsewhere, "render", str(g / "m.json"), "--out", str(g / "docs" / "abs.html"), "--no-check"),
+            "diff": run_in(g, "diff", "m.json", "m.json", "--out", "docs/diff.html"),
+            "drift": run_in(g, "drift", "m.json", "obs.json", "--out", "docs/drift.html"),
+            "trace": run_in(g, "trace", "m.json", "tr.json", "--view", "tr", "--out", "docs/traced.json"),
+            "timelapse": run_in(g, "timelapse", "m.json", "--out", "docs/tl.html"),
+            "import": run_in(g, "import", "foo.mmd", "--out", "docs/imp.json"),
+            "pdf": run_in(g, "pdf", str(page), "--out", "docs/map.pdf"),
+            "record": run_in(g, "record", str(page), "--story", "s", "--out", "docs/story.png"),
+        }
+        try:
+            with u.replacing(g / "docs" / "out.bpmn"):
+                exp_err = ""
+        except SystemExit as e:
+            exp_err = str(e.code)
+        plain = t / "plain"; plain.mkdir()
+        (t / "L").symlink_to(far, target_is_directory=True)
+        ok_leaf = run_in(g, "render", "m.json", "--out", "real/leaf.html", "--no-check")
+        ok_out = run_in(plain, "render", str(g / "m.json"), "--out", "../L/ok.html", "--no-check")
+        tmp_out = Path(tempfile.gettempdir()) / f"um87-{os.getpid()}.html"
+        try:
+            ok_tmp = run_in(g, "render", "m.json", "--out", str(tmp_out), "--no-check")
+            tmp_wrote = tmp_out.is_file()
+        finally:
+            tmp_out.unlink(missing_ok=True)
+        sym_bad = {k: (r.returncode, r.stderr.strip()) for k, r in blocked.items()
+                   if r.returncode != 1 or "Traceback" in r.stderr
+                   or not (("is a symbolic link" in r.stderr) or (k in ("render sub/..", "render docs/.") and "is a folder" in r.stderr))}
+        ok("replacing · single-file --out through a checkout directory symlink is refused across CLI commands; leaf symlink and outside-checkout /tmp work (audit 87)",
+           made.returncode == 0 and not sym_bad and "is a symbolic link" in exp_err
+           and sorted(p.name for p in far.iterdir()) == ["ok.html", "untouched.html"]
+           and (far / "untouched.html").read_text(encoding="utf-8") == "ORIG"
+           and not (t / "x").exists() and ok_leaf.returncode == 0 and not (g / "real" / "leaf.html").is_symlink()
+           and (g / "real" / "leaf.html").is_file() and ok_out.returncode == 0 and ok_tmp.returncode == 0 and tmp_wrote,
+           (sym_bad, exp_err, [p.name for p in far.iterdir()], ok_leaf.stderr[-300:], ok_out.stderr[-300:], ok_tmp.stderr[-300:]))
+
+        bad_docs = ["//evil.example/phish", "///evil.example/phish", "/\\evil.example/phish", "\\\\evil.example/phish",
+                    "\\/evil.example/phish", "j\x01avascript:alert(1)", "\x01../docs.html", "docs/a\x1fb.html",
+                    "docs/a\x7fb.html", "java\tscript:alert(1)", "http:evil.example", "https://", "https:///evil"]
+        bad_res = {}
+        for href in bad_docs:
+            out_p = t / "bad-docs.html"
+            out_p.unlink(missing_ok=True)
+            r = run_in(g, "render", "m.json", "--out", str(out_p), "--no-check", "--docs", href)
+            if r.returncode != 1 or "is not a web address" not in r.stderr or out_p.exists() or "Traceback" in r.stderr:
+                bad_res[repr(href)] = (r.returncode, out_p.exists(), r.stderr.strip())
+        try:
+            u.cmd_render(argparse.Namespace(model=str(g / "m.json"), out=str(t / "nul-docs.html"), docs="docs/a\x00b.html", no_check=True))
+            nul_err = ""
+        except SystemExit as e:
+            nul_err = str(e.code)
+        good_docs = ["../types/uml-class.html", "/docs/guide.html", "./guide.html", "docs/v1:2.html", "https://example.com/docs", "http://localhost:8080/docs"]
+        good_res = {}
+        for idx, href in enumerate(good_docs):
+            out_p = t / f"good-{idx}.html"
+            r = run_in(g, "render", "m.json", "--out", str(out_p), "--no-check", "--docs", href)
+            txt = out_p.read_text(encoding="utf-8") if out_p.is_file() else ""
+            m_doc = re.search(r'<script id="umlimator-docs" type="application/json">(.*?)</script>', txt, re.S)
+            val = json.loads(m_doc.group(1).replace("<\\/", "</")) if m_doc else None
+            if r.returncode != 0 or val != href:
+                good_res[href] = (r.returncode, val, r.stderr.strip())
+        ok("render --docs · rejects protocol-relative hosts, C0/DEL control bytes and empty-host http(s) URLs while keeping relative and http(s) links (audit 87)",
+           not bad_res and "is not a web address" in nul_err and not (t / "nul-docs.html").exists() and not good_res,
+           (bad_res, nul_err, good_res))
 part.done()
 sys.exit(1 if failed else 0)

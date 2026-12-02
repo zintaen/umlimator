@@ -107,10 +107,12 @@
   .mbrand { display: flex; align-items: center; gap: 8px; margin: 0; font: 650 14.5px var(--um-sans); white-space: nowrap; min-width: 0; }
   .mbrand i { width: 9px; height: 9px; border-radius: 50%; background: var(--um-accent); flex: none; }
   .crumbs { display: flex; align-items: center; gap: 4px; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; padding-left: 10px; border-left: 1px solid var(--um-border); }
+  .crumbs:focus-visible { outline: 2px solid var(--um-cyan); outline-offset: -2px; border-radius: 6px; }
   .crumb { font: 500 12.5px var(--um-sans); color: var(--um-muted); background: none; border: 0; padding: 3px 8px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
   button.crumb:hover { color: var(--um-text); background: var(--um-panel-2); }
   .crumb.cur { color: var(--um-text); font-weight: 600; background: var(--um-accent-f, var(--um-cyan-f)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--um-accent) 40%, transparent); cursor: default; }
-  .crumb-sep { color: var(--um-dim); font-size: 12px; }
+  .crumb.cur:only-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .crumb-sep { color: var(--um-muted); font-size: 12px; }
   @media (prefers-reduced-motion: reduce) { #m-pause { display: none; } }
   .ibtn.txt { width: auto; padding: 0 11px; font-size: 13px; white-space: nowrap; }
   /* umlimator.py render --docs: the docs page this page belongs to, at the header's end, in either theme */
@@ -276,7 +278,7 @@
   .q { padding: 14px 18px; border-top: 1px solid var(--um-border); } .q:first-child { border-top: none; }
   .q .qq { font-weight: 600; } .q .qd { color: var(--um-muted); font-size: 14px; margin-top: 4px; }
   .q .qd b { color: var(--um-green); font-weight: 600; }
-  footer { padding: 34px 0 44px; color: var(--um-dim); font: 12px var(--um-mono); }
+  footer { padding: 34px 0 44px; color: var(--um-muted); font: 12px var(--um-mono); }
   .empty { color: var(--um-dim); padding: 14px 18px; }
 </style>
 </head>
