@@ -795,3 +795,105 @@ test('audit 86 [20]: rename without view locates and renames map container boxes
   assert.deepEqual(rNoView.summary, rWithView.summary);
   assert.deepEqual(validate(rNoView.model).filter(p => p.level === 'error'), []);
 });
+
+test('audit 87 [23]: connect() on map views accepts container box endpoints in view.containers', async () => {
+  const { validate, layout, check, describe } = await import('../lib/umlimator-all.js');
+
+  // Inline map model: card -> box, box -> card, box -> box (with label, kind, custom id)
+  const base = {
+    title: 'Map With Boxes',
+    nodes: [
+      { id: 'api', label: 'API', kind: 'backend' },
+      { id: 'db', label: 'DB', kind: 'database' },
+      { id: 'redis', label: 'Redis', kind: 'database' },
+      { id: 'off', label: 'OffView', kind: 'backend' },
+    ],
+    edges: [{ id: 'e0', from: 'api', to: 'db', label: 'writes' }],
+    views: [
+      {
+        id: 'v1',
+        title: 'Main',
+        nodeIds: ['api', 'db', 'redis'],
+        containers: [
+          { id: 'data', label: 'Data', nodeIds: ['db'] },
+          { id: 'cache', label: 'Cache', nodeIds: ['redis'] },
+        ],
+      },
+      {
+        id: 'v2',
+        title: 'Other',
+        nodeIds: ['off'],
+        containers: [{ id: 'other-box', label: 'Other Box', nodeIds: ['off'] }],
+      },
+    ],
+  };
+
+  for (const [step, expected] of [
+    [{ tool: 'connect', view: 'v1', from: 'api', to: 'data', label: 'reads', kind: 'state' }, { from: 'api', to: 'data', label: 'reads', kind: 'state' }],
+    [{ tool: 'connect', view: 'v1', from: 'data', to: 'api', label: 'notifies', kind: 'triggers', id: 'data-api' }, { id: 'data-api', from: 'data', to: 'api', label: 'notifies', kind: 'triggers' }],
+    [{ tool: 'connect', view: 'v1', from: 'data', to: 'cache', label: 'syncs', id: 'box-to-box' }, { id: 'box-to-box', from: 'data', to: 'cache', label: 'syncs' }],
+  ]) {
+    const res = runEdit(base, [step]);
+    assert.equal(res.error, undefined, `${step.from}->${step.to}: ${res.error}`);
+    const edge = res.model.edges.at(-1);
+    for (const [k, v] of Object.entries(expected)) assert.equal(edge[k], v, `${step.from}->${step.to} ${k}`);
+    if (step.id) assert.equal(res.steps[0].id, step.id);
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), [], `${step.from}->${step.to} validate`);
+    assert.ok(layout(res.model, 'v1').edges.some(e => e._id === edge.id), `${step.from}->${step.to} layout`);
+    assert.ok(Array.isArray(check(res.model, 'v1')), `${step.from}->${step.to} check`);
+    assert.match(describe(res.model, 'v1'), new RegExp(expected.label), `${step.from}->${step.to} describe`);
+  }
+
+  // SchemaVersion 2 map view with diagram: 'map' and explicit edges list appends new edge id to view.edges
+  const v2Map = {
+    schemaVersion: 2,
+    title: 'Explicit Map',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e0', from: 'a', to: 'b', label: 'init' }],
+    views: [{
+      id: 'm',
+      diagram: 'map',
+      title: 'M',
+      nodeIds: ['a', 'b'],
+      edges: ['e0'],
+      containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['b'] }],
+    }],
+  };
+  const v2Res = runEdit(v2Map, [{ tool: 'connect', view: 'm', from: 'a', to: 'box1', label: 'feeds', kind: 'feeds', id: 'e-box' }]);
+  assert.equal(v2Res.error, undefined, v2Res.error);
+  assert.deepEqual(v2Res.model.views[0].edges, ['e0', 'e-box']);
+  assert.deepEqual(validate(v2Res.model), []);
+  assert.ok(layout(v2Res.model, 'm').edges.some(e => e._id === 'e-box'));
+
+  // Shipped fixtures with map containers (both omitted and explicit view.edges)
+  for (const [file, view, from, to, label] of [
+    ['integration.json', 'system', 'monitoring', 'rides', 'scrapes'],
+    ['integration.json', 'system', 'rides', 'apps', 'serves'],
+    ['map-shop.json', 'shop', 'hosts', 'data', 'backs'],
+    ['atlas-overview.json', 'machines', 'page', 'handle', 'drives'],
+  ]) {
+    const fx = fixture(file);
+    const r = runEdit(fx, [{ tool: 'connect', view, from, to, label, id: 'fx-box-edge' }]);
+    assert.equal(r.error, undefined, `${file} ${view} ${from}->${to}: ${r.error}`);
+    assert.equal(r.steps[0].id, 'fx-box-edge');
+    assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), [], `${file} ${view} validate`);
+    assert.ok(layout(r.model, view).edges.some(e => e._id === 'fx-box-edge' || (Array.isArray(e.ids) && e.ids.includes('fx-box-edge'))), `${file} ${view} layout`);
+    assert.ok(Array.isArray(check(r.model, view)), `${file} ${view} check`);
+    assert.ok(describe(r.model, view).length > 0, `${file} ${view} describe`);
+  }
+
+  // Refusals: off-view card, box from another view, edge id, missing/undefined endpoint with id-less container, colliding custom id, typed-view box
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'off' }]).error, 'connect: "off" is not a card or box on view "v1"');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'other-box' }]).error, 'connect: "other-box" is not an element');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'e0' }]).error, 'connect: "e0" is not a card or box on view "v1"');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'data', id: 'data' }]).error, 'id "data" is used already');
+
+  const noIdBox = structuredClone(base);
+  noIdBox.views[0].containers.push({ label: 'MissingId' });
+  assert.equal(runEdit(noIdBox, [{ tool: 'connect', view: 'v1', from: 'api' }]).error, 'connect: undefined is not an element');
+  assert.equal(runEdit(noIdBox, [{ tool: 'connect', view: 'v1', from: 'api', to: null }]).error, 'connect: null is not an element');
+
+  const cls = fixture('mcp-class.json');
+  assert.match(runEdit(cls, [{ tool: 'connect', view: 'sales', from: 'customer', to: 'payments', type: 'Dependency' }]).error,
+    /is not drawn as a card on view "sales" but as a box that holds cards/);
+});

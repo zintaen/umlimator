@@ -104,7 +104,7 @@ layer. Marks survive `update()` and `setView()`, and `toSVG()` and `toPNG()` dra
 ### Highlights and tours
 
 - `map.highlight(refs | null)` lights these cards and lines and dims the rest.
-- `map.tour(path)` sends a dot along the lines between each pair of cards in turn; it resolves `true` at the end.
+- `map.tour(path)` sends a dot along the lines between each pair of cards or boxes in turn; it resolves `true` at the end.
 - `paths(model, viewId, from, to)` and `reach(model, viewId, from, { backward, depth })` walk a view's lines with no
   DOM, and return Refs for `highlight()`.
 - `describe(model, viewId)` puts a view in plain sentences: a text alternative, docs, or context for an AI model
