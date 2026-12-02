@@ -205,7 +205,9 @@ const STYLES = `
   svg .um-link { fill: none; stroke: var(--um-accent); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
   /* a typed view's editing (1.7): the panels over the map's left side, the relationship picker, a line's other end */
   svg .node.um-target .n-mask { stroke: var(--um-accent); stroke-width: 2.5; stroke-dasharray: 6 4; }
-  .um-editor { position: absolute; left: 8px; top: 8px; bottom: auto; max-height: calc(100% - 16px); width: 236px; overflow: auto; z-index: 5; box-sizing: border-box; padding: 2px 10px 10px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); font: 12px/1.45 var(--um-sans); color: var(--um-text); }
+  .um-editor { --ed-top: 8px; --ed-bot: 8px; position: absolute; left: 8px; top: var(--ed-top); bottom: auto; max-height: calc(100% - var(--ed-top) - var(--ed-bot)); width: 236px; overflow: auto; z-index: 5; box-sizing: border-box; padding: 2px 10px 10px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); font: 12px/1.45 var(--um-sans); color: var(--um-text); }
+  :host:has(.um-navbtn) .um-editor { --ed-top: 54px; }
+  :host:has(.hint) .um-editor { --ed-bot: 40px; }
   .um-editor h3 { margin: 10px 0 4px; font: 700 10px var(--um-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--um-muted); }
   .um-editor ul { list-style: none; margin: 0; padding: 0; } .um-editor li, .um-editor .um-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 3px 0; }
   .um-editor li > :first-child { flex: 1; min-width: 0; text-align: left; } .um-editor small { color: var(--um-muted); }
@@ -221,8 +223,9 @@ const STYLES = `
   @container (max-width: 460px) { .minimap { display: none; } .mctl { bottom: 14px; right: 12px; max-width: calc(100% - 24px); } }
   @container (max-width: 420px) { .ctl { gap: 1px; padding: 3px; } .ctl button { min-width: 26px; padding: 0 5px; font-size: 12px; } .ctl .pct { min-width: 44px; } .ctl [data-z="speed"] { min-width: 36px; } .ctl .sep { margin: 0 1px; } .ctl .depth { padding: 0 5px; font-size: 9.5px; letter-spacing: .08em; } }
   @container (max-width: 330px) { .ctl .sep { display: none; } }
-  @container (max-width: 660px) { .um-editor { left: 8px; right: 8px; top: 8px; bottom: auto; width: auto; max-height: min(38%, calc(100% - 104px)); padding: 2px 10px 8px; } .um-editor h3 { margin: 7px 0 3px; } .um-stage .m-legend, .um-stage .hint:not(.msg) { display: none; } }
-  @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 208px)); } } }
+  @container (max-width: 660px) { .um-editor { left: 8px; right: 8px; top: var(--ed-top); bottom: auto; width: auto; max-height: min(38%, calc(100% - 96px - var(--ed-top))); padding: 2px 10px 8px; } .um-editor h3 { margin: 7px 0 3px; } .um-stage .m-legend, .um-stage .hint:not(.msg) { display: none; } }
+  @container (min-width: 661px) { :host:has(.um-editor) .mctl { max-width: calc(100% - 272px); } }
+  @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 200px - var(--ed-top))); } } }
   /* marks (#63): a ring around a card, a glow under a line, tabs and labels over the map; a layer that dims (um-lit)
      sets how lit each thing is, in place of the selection's dimming */
   svg .um-ring { fill: none; stroke-width: 2.5; opacity: .9; } svg .um-glow { fill: none; stroke-width: calc(8px + 1.8px * (var(--um-ew, 1) - 1)); stroke-linecap: round; stroke-linejoin: round; opacity: .4; }

@@ -6,7 +6,7 @@ import { SHAPE, boxOut, markShape, portsOn, r2 } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
 import { brLines, goneIn, liveLine } from '../typed/draw.js';
-import { commentConnect } from './class.js'; // SHAPE.note, a comment
+import { commentConnect, umlModelMemo } from './class.js'; // SHAPE.note, a comment
 import { FLOW_CONTROL, FLOW_RULES, flowOf, flowProblems, flowText, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
 import { frLines, frameTag, tagSize, useSize } from './frame.js';
 import { snKindName } from './structure.js';
@@ -300,6 +300,11 @@ function ovRename(model, view, id, text) {
 
 /* ---- the type ---- */
 const OV_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
+const ovWordIdx = umlModelMemo(model => {
+  const N = new Map();
+  for (const n of OV_ARR(model && model.nodes)) if (OV_OBJ(n) && !N.has(n.id)) N.set(n.id, n);
+  return N;
+});
 const OVERVIEW_TYPE = registerDiagramType('uml.interaction-overview', {
   untypedLine: null, // a line of no notation is no control flow: not drawn, said by overview-kinds (audit 30)
   title: 'interaction overview diagram',
@@ -322,7 +327,7 @@ const OVERVIEW_TYPE = registerDiagramType('uml.interaction-overview', {
   rules: OV_RULES,
   describe: ovDescribe,
   // the PDF's Kind of an element of no type: "Element", as its accessible name (audit 28); null: the type's word
-  word: (model, id) => { const x = OV_ARR(model && model.nodes).find(n => OV_OBJ(n) && n.id === id); return x && !x.type ? ovWordOf(x.type) : null; }, // no type (or ""): "Element" (audit 29)
+  word: (model, id) => { const x = ovWordIdx(model).get(id); return x && !x.type ? ovWordOf(x.type) : null; }, // no type (or ""): "Element" (audit 29)
   edits: { add: ovAdd, rename: ovRename, connect: ovConnect }, // a comment link (audit 46), a flow guarded (audit 48)
 });
 

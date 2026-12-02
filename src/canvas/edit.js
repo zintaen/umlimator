@@ -301,7 +301,7 @@ function typedEditor(api) {
       else if (K === 'Enter' && t.tagName === 'BUTTON') { e.preventDefault(); t.click(); }
       else if (K === 'Enter' && ((t.tagName === 'INPUT' && t.type !== 'checkbox') || (t.tagName === 'TEXTAREA' && !e.shiftKey))) { e.preventDefault(); commit(t); } // Shift + Enter breaks a line
       else if (e.altKey && t.dataset.m != null && (K === 'ArrowUp' || K === 'ArrowDown')) { e.preventDefault(); moveMember(t.dataset.m, K === 'ArrowUp' ? -1 : 1); } });
-    root.appendChild(panel);
+    (api.stage.parentNode || root).appendChild(panel);
   }
   function mount() { // a new picture: a line being picked stops; the panels come with a typed view only
     link = null; closeMenu(false);

@@ -264,15 +264,59 @@ function tmDescribe(model, viewId) {
   return out.join('\n');
 }
 
+const TM_PDF_MEMO = new WeakMap();
+function tmPdfIdx(model, V) {
+  const ns = TM_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null;
+  const es = TM_OBJ(model) && Array.isArray(model.edges) ? model.edges : null;
+  const vs = TM_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vn = Array.isArray(V.nodes) ? V.nodes : null, vnl = vn ? vn.length : 0;
+  const ve = Array.isArray(V.edges) ? V.edges : null, vel = ve ? ve.length : 0;
+  const vi = Array.isArray(V.nodeIds) ? V.nodeIds : null, vil = vi ? vi.length : 0;
+  const vp = V.present, tl = TM_OBJ(V.timeline) ? V.timeline : null;
+  const tlc = tl && Array.isArray(tl.changes) ? tl.changes : null, tlcl = tlc ? tlc.length : 0, tlc0 = tlcl ? tlc[0] : undefined, tlcLast = tlcl ? tlc[tlcl - 1] : undefined;
+  const tlr = tl && Array.isArray(tl.constraints) ? tl.constraints : null, tlrl = tlr ? tlr.length : 0, tlr0 = tlrl ? tlr[0] : undefined, tlrLast = tlrl ? tlr[tlrl - 1] : undefined;
+  const unit = tl ? tl.unit : undefined;
+  const c = TM_PDF_MEMO.get(V);
+  if (c && c.ns === ns && c.nn === nn && c.n0 === n0 && c.nLast === nLast && c.es === es && c.en === en && c.e0 === e0 && c.eLast === eLast && c.vs === vs
+    && c.vn === vn && c.vnl === vnl && c.ve === ve && c.vel === vel && c.vi === vi && c.vil === vil && c.vp === vp
+    && c.tl === tl && c.tlc === tlc && c.tlcl === tlcl && c.tlc0 === tlc0 && c.tlcLast === tlcLast
+    && c.tlr === tlr && c.tlrl === tlrl && c.tlr0 === tlr0 && c.tlrLast === tlrLast && c.unit === unit) return c.val;
+  const X = tmIndex(model, V);
+  const changesBy = new Map();
+  for (const ch of X.changes) if (tmNum(ch.at)) {
+    let a = changesBy.get(ch.lifeline); if (!a) changesBy.set(ch.lifeline, a = []); a.push(ch);
+  }
+  for (const [k, all] of changesBy) {
+    all.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+    changesBy.set(k, all.filter((ch, i) => !(all[i + 1] && all[i + 1].at === ch.at)));
+  }
+  const msgsBy = new Map();
+  for (const m of X.drawn) {
+    let a = msgsBy.get(m.from); if (!a) msgsBy.set(m.from, a = []); a.push(m);
+  }
+  const consBy = new Map(), addCon = (lid, cn) => {
+    let a = consBy.get(lid); if (!a) consBy.set(lid, a = []); a.push(cn);
+  };
+  for (const cn of X.marked) {
+    const lf = X.C.has(cn.from) ? X.C.get(cn.from).lifeline : undefined;
+    const lt = X.C.has(cn.to) ? X.C.get(cn.to).lifeline : undefined;
+    if (lf !== undefined) addCon(lf, cn);
+    if (lt !== undefined && lt !== lf) addCon(lt, cn);
+  }
+  const val = { X, changesBy, msgsBy, consBy };
+  TM_PDF_MEMO.set(V, { ns, nn, n0, nLast, es, en, e0, eLast, vs, vn, vnl, ve, vel, vi, vil, vp, tl, tlc, tlcl, tlc0, tlcLast, tlr, tlrl, tlr0, tlrLast, unit, val });
+  return val;
+}
 /* the PDF's rows (4.9, §9): a lifeline's changes in time order, the messages it sends, the constraints on its changes */
 function tmRows(model, view, id) {
-  const V = tmView(model, view); if (!V) return null; const X = tmIndex(model, V); if (!X.H.has(id)) return null;
-  // a constraint by the lane of a change it ends at, drawn or not: one on the earlier of two changes at one instant is drawn on
-  // the later, as the ruler and describe() put it (audit 41)
-  const mine = X.said(id), on = x => X.C.has(x) && X.C.get(x).lifeline === id;
+  const V = tmView(model, view); if (!V) return null;
+  const { X, changesBy, msgsBy, consBy } = tmPdfIdx(model, V);
+  if (!X.H.has(id)) return null;
+  const mine = changesBy.get(id) || [], msgs = msgsBy.get(id) || [], cons = consBy.get(id) || [];
   return [...mine.map(c => `${X.t(c.at)}: ${c.state ?? ''}`),
-    ...X.drawn.filter(m => m.from === id).map(m => { const p = tmProps(m); return `${tmMsgText(m) || tmSort(m)} to ${X.name(m.to)} at ${X.t(p.sentAt)} → ${X.t(p.receivedAt)}`; }),
-    ...X.marked.filter(c => on(c.from) || on(c.to)).map(c => tmConSaid(X, c))];
+    ...msgs.map(m => { const p = tmProps(m); return `${tmMsgText(m) || tmSort(m)} to ${X.name(m.to)} at ${X.t(p.sentAt)} → ${X.t(p.receivedAt)}`; }),
+    ...cons.map(c => tmConSaid(X, c))];
 }
 
 /* ---- the gesture hooks (§8.1). Each takes the model and the view (or its id) and returns the commands of one transaction,

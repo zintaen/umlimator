@@ -7,6 +7,7 @@ import { brLines } from '../typed/draw.js';
 import { frame, tagSize, guardSize, useSize } from './frame.js';
 import { IA_GONE, interactionWalk, activationBars, replyCallFor, INTERACTION_RULES, interactionProblems, interactionGone, interactionCounts } from './interaction.js';
 import { copyOf, usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { umlViewMemo } from './class.js';
 
 /* ---------- the sequence diagram, uml.sequence (work package 3.3, notes/stage-3.md §4 and §5) ----------
    The subset of notes/stage-3.md §4.1: lifelines (`represents`, «actor» as text), messages inline in the view's `edges`
@@ -646,10 +647,16 @@ const SEQ_TYPE = registerDiagramType('uml.sequence', {
   rules: SQ_RULES,
   describe: sqDescribe,
   // the PDF's Lines row of a message: its drawn text, «stereotypes» first (audit 20); a view's own message first, as drawn
-  text: (model, view, id) => { const e = [...SQ_ARR(view && view.edges), ...SQ_ARR(model && model.edges)].find(x => SQ_OBJ(x) && x.id === id); return e && e.type === 'uml.Message' ? sqMsgText(e) || null : null; },
+  text: (model, view, id) => { const e = sqEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? sqMsgText(e) || null : null; },
   paths: sqPaths,
   member: SQ_MEMBER,
   edits: { connect: sqConnect, moveTo: sqMoveTo, wrap: sqWrap, add: sqAdd, remove: sqRemove, rename: sqRename },
+});
+const sqEdgeIdx = umlViewMemo((model, view) => {
+  const m = new Map();
+  for (const e of SQ_ARR(view && view.edges)) if (SQ_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  for (const e of SQ_ARR(model && model.edges)) if (SQ_OBJ(e) && !m.has(e.id)) m.set(e.id, e);
+  return m;
 });
 
 export { SEQ_TYPE, SQ_RULES, sqDrawnMessages, sqInput, sqRun, sqDraw, sqProblems, sqDescribe, sqPaths, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove, sqRename };

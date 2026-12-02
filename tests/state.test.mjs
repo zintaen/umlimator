@@ -1195,3 +1195,33 @@ test('Mermaid stateDiagram-v2 composite substates lay out in <= 16x time for 4x 
     assert.ok(ratio <= 16, `${dir}: expected <= 16x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
   }
 });
+
+test('tablesOf() scales near-linearly on uml.state-machine with composite states and transitions (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'comp', type: 'uml.State', label: 'Session' }, { id: 'p0', type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 'comp' }];
+    const edges = [{ id: 't0', type: 'uml.Transition', from: 'p0', to: 's0' }];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `s${i}`, type: 'uml.State', label: `State ${i}`, parent: 'comp', props: i === 0 ? { entry: 'init()' } : undefined });
+      if (i > 0) edges.push({ id: `t${i}`, type: 'uml.Transition', from: `s${i - 1}`, to: `s${i}`, label: `ev${i}` });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(x => x.id), edgeIds: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(500), f = prep(2000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[0].rows.length, 2002);
+  assert.match(out[0].rows[0], /Composite state/);
+  assert.match(out[0].rows[2], /entry \/ init\(\)/);
+  assert.equal(out[1].rows.length, 2000);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});

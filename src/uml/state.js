@@ -5,7 +5,7 @@ import { SHAPE, portsOn, r2 } from '../draw/shapes.js';
 import { layoutTyped } from '../typed/layout.js';
 import { brLines } from '../typed/draw.js';
 import '../typed/edit.js'; // TYPED.edit, which asks edits.member for the activity rows below
-import { commentConnect, commentLinkProblems } from './class.js'; // SHAPE.note, a comment's look too
+import { commentConnect, commentLinkProblems, umlModelMemo } from './class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from './flow.js'; // SHAPE.initial, final, diamond and bar too
 import { ownersOn, readingOrder } from './owners.js';
 import { parseTransition, printTransition, transitionText } from './transition.js';
@@ -536,6 +536,15 @@ const stMemberRow = (model, view, owner, id, text) => stActivityRow(model, owner
 /* ---- the type ---- */
 const ST_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const ST_PARTS = [['trigger', 'Trigger'], ['guard', 'Guard'], ['effect', 'Effect']].map(([key, label]) => ({ key, label, kind: 'text' }));
+const stPdfIdx = umlModelMemo(model => {
+  const N = new Map(), parents = new Set();
+  ST_ARR(model && model.nodes).forEach(n => {
+    if (!ST_OBJ(n) || typeof n.id !== 'string' || N.has(n.id)) return;
+    N.set(n.id, n);
+  });
+  N.forEach(x => { if (x.parent != null) parents.add(x.parent); });
+  return { N, parents };
+});
 const ST_TYPE = registerDiagramType('uml.state-machine', {
   title: 'state machine diagram',
   // behaviour with no main flow (no flowRole, no zoneOf): arrange "flow" changes nothing, and validate() says so without
@@ -566,10 +575,10 @@ const ST_TYPE = registerDiagramType('uml.state-machine', {
   describe: stDescribe,
   // the PDF's tables (§15, decision 18): an element's kind, and a state's rows: entry, do and exit, then its members as the
   // panel prints them (each internal transition's `trigger [guard] / effect`, each region); null: its members as before
-  word: (model, id) => { const I = stIndex(model), x = (I.N.get(id) || {}).x; if (!x) return null;
+  word: (model, id) => { const I = stPdfIdx(model), x = I.N.get(id); if (!x) return null;
     return x.type === 'uml.Pseudostate' ? ST_OWN(ST_KIND_WORD, stKind(x)) || 'Pseudostate' : x.type === 'uml.FinalState' ? 'Final state'
-      : x.type === 'uml.State' ? (I.subs(id).length || stMembers(x, 'uml.Region').length ? 'Composite state' : 'State') : !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
-  rows: (model, view, id) => { const x = (stIndex(model).N.get(id) || {}).x;
+      : x.type === 'uml.State' ? (I.parents.has(id) || stMembers(x, 'uml.Region').length ? 'Composite state' : 'State') : !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
+  rows: (model, view, id) => { const x = stPdfIdx(model).N.get(id);
     return x && x.type === 'uml.State' ? [...stActs(x).map(([k, t]) => `${k} / ${t}`), ...ST_ARR(x.members).filter(ST_OBJ).map(ST_MEMBER.print)] : null; },
   // member is not enumerable: Object.keys(edits) stays 4.6's four (tests/state.test.mjs), as notes/stage-5.md §12.1 (as built) says,
   // and connect (audit 46): a comment link drawn to a comment is added from it, one with no comment at either end refused

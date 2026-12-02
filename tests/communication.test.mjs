@@ -14,6 +14,7 @@ import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
+import { tablesOf } from '../src/page/print.js';
 import { commProblems, commConnect, commMoveTo, commAdd, commRemove, cmRank } from '../src/uml/communication.js';
 
 const block = id => JSON.parse(readFileSync(new URL(`./communication-${id}.json`, import.meta.url), 'utf8'));
@@ -762,4 +763,29 @@ test('audit 83 [11]: commDescribe scales <= 9x for 4x lifelines and connectors (
   const [cq, cf, cRatio, cOut] = interleavedMed(() => makeCallBlocks(1500), () => makeCallBlocks(6000), m => describe(m, 'v'));
   assert.equal(cOut.split('\n').length, 1 + 6001 + 6000);
   assert.ok(cRatio <= 9, `comm call/reply describe: 1500=${cq.toFixed(2)}ms 6000=${cf.toFixed(2)}ms (${cRatio.toFixed(2)}x)`);
+});
+
+test('tablesOf() scales near-linearly on uml.communication with many messages (audit 84 #9) (timed)', () => {
+  const mk = n => {
+    const nodes = [{ id: 'l1', type: 'uml.Lifeline', label: 'Caller' }, { id: 'l2', type: 'uml.Lifeline', label: 'Callee' }];
+    const edges = [{ id: 'c1', type: 'uml.Connector', from: 'l1', to: 'l2' }];
+    for (let i = 0; i < n; i++) edges.push({ id: `m${i}`, type: 'uml.Message', from: i % 2 ? 'l2' : 'l1', to: i % 2 ? 'l1' : 'l2', label: `msg${i}()`, props: { sort: 'call' } });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.communication', nodeIds: ['l1', 'l2'], edges: edges.map(x => x.id) }] };
+  };
+  const prep = n => {
+    const m = mk(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: m.nodes.map(x => ({ id: x.id, label: x.label })), edges: ctx.viewEdges(v).map(e => ({ _id: e._id, from: e.from, to: e.to, wk: 'calls' })) };
+    tablesOf(ctx, v, g);
+    return [ctx, v, g];
+  };
+  const q = prep(1000), f = prep(4000);
+  let tq = Infinity, tf = Infinity, out;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); tablesOf(...q); tq = Math.min(tq, performance.now() - t);
+    t = performance.now(); out = tablesOf(...f); tf = Math.min(tf, performance.now() - t);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  assert.equal(out[1].rows.length, 4001);
+  assert.match(out[1].rows[1], /msg0\(\)/);
+  assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
 });

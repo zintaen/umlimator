@@ -3,7 +3,7 @@ import { apply } from '../core/apply.js';
 import { brLines, esc, fit } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
-import { LINE_SAYS, commentConnect, commentLinkProblems, legendItem } from './class.js'; // SHAPE.classifier and SHAPE.note too
+import { LINE_SAYS, commentConnect, commentLinkProblems, legendItem, umlModelMemo } from './class.js'; // SHAPE.classifier and SHAPE.note too
 import { snKindName, snLineName } from './structure.js'; // SHAPE.component too
 import './usecase.js'; // SHAPE.actor
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
@@ -232,6 +232,11 @@ function ifRemove(model, view, ids, fromModel) {
 }
 
 const IF_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
+const ifPdfIdx = umlModelMemo(model => {
+  const I = ifIndex(model), Eby = new Map();
+  for (const e of I.E) if (!Eby.has(e.id)) Eby.set(e.id, e);
+  return { I, Eby };
+});
 const IF_TYPE = registerDiagramType('uml.information-flow', {
   title: 'information flow diagram',
   elements: [['Class', 'Class'], ['Interface', 'Interface'], ['Component', 'Component'], ['Actor', 'Actor'], ['InformationItem', 'Information item'], ['Comment', 'Comment']].map(([t, label]) => ({ type: 'uml.' + t, label })),
@@ -244,10 +249,10 @@ const IF_TYPE = registerDiagramType('uml.information-flow', {
   rules: IF_RULES,
   describe: ifDescribe,
   edits: { connect: ifConnect, rename: ifRename, remove: ifRemove },
-  // the PDF (§9): an element's kind; an information item's rows, and any conveyed element's, the flows that convey it; a flow's text, what it conveys
-  word: (model, id) => { const x = ifIndex(model).at.get(id); return x && (Object.hasOwn(IF_WORD, x.type) || !x.type) ? ifKindName(x.type) : null; }, // no type (or ""): "Element", as its name says (audits 28, 29)
-  rows: (model, view, id) => { const I = ifIndex(model), x = I.at.get(id); return x && (x.type === 'uml.InformationItem' || I.flowsOf(id).length) ? I.flowsOf(id).map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`) : null; },
-  text: (model, view, id) => { const I = ifIndex(model), e = I.E.find(x => x.id === id); return e && e.type === 'uml.InformationFlow' ? ifSays(I, e) : null; },
+  // the PDF (§9): an element's kind; an information item's or element's rows (the flows that convey it, [] when none); a flow's text, what it conveys
+  word: (model, id) => { const { I } = ifPdfIdx(model), x = I.at.get(id); return x && (Object.hasOwn(IF_WORD, x.type) || !x.type) ? ifKindName(x.type) : null; }, // no type (or ""): "Element", as its name says (audits 28, 29)
+  rows: (model, view, id) => { const { I } = ifPdfIdx(model); return I.at.has(id) ? I.flowsOf(id).map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`) : null; },
+  text: (model, view, id) => { const { I, Eby } = ifPdfIdx(model), e = Eby.get(id); return e && e.type === 'uml.InformationFlow' ? ifSays(I, e) : null; },
 });
 
 export { IF_TYPE, IF_RULES, ifGeo, ifProblems, ifDescribe, ifConnect, ifRename, ifRemove };

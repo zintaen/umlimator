@@ -307,6 +307,73 @@ try {
       titleA === '@constructor' && !/by Object/.test(ariaA) && panelA === 'COconstructor @constructor' && panelB === 'TOtoString @toString',
       [titleA, ariaA, panelA, panelB]);
     h.destroy(); }
+  { // audit 84 #1 & #37: editable + nav/details/legend/hints/minimap mounts .um-editor in .um-stage without overlapping UI pieces
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, allHref = new URL('../lib/umlimator-all.js', location.href).href;
+    const ED_M = {
+      schemaVersion: 2, title: 'Classes', root: 'v1',
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'OrderService' }, { id: 'c2', type: 'uml.Class', label: 'InventoryService' }],
+      edges: [{ id: 'e1', type: 'uml.Association', from: 'c1', to: 'c2', label: 'checks' }],
+      views: [
+        { id: 'v1', diagram: 'uml.class', title: 'Main View', parent: null, nodeIds: ['c1', 'c2'] },
+        { id: 'v2', diagram: 'uml.class', title: 'Child View', parent: 'v1', nodeIds: ['c1', 'c2'] },
+      ],
+    };
+    const SINGLE_M = { ...ED_M, views: [ED_M.views[0]] };
+    const ov = (a, b) => !!(a && b && a.width > 0 && b.width > 0 && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+    const visRect = (sr, sel) => {
+      const el = sr.querySelector(sel);
+      if (!el || el.hidden) return null;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') return null;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 ? r : null;
+    };
+    for (const [label, vw, vh, modData, opts, closeTree] of [
+      ['desktop-all-open 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
+      ['desktop-all-closed 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
+      ['desktop-nav-editable 1100x680', 1100, 680, ED_M, { view: 'v1', nav: true, editable: true, ease: false }, false],
+      ['desktop-single-view 1100x680', 1100, 680, SINGLE_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false }, false],
+      ['phone-all-open 375x680', 375, 680, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
+      ['phone-closed 375x812', 375, 812, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
+    ]) {
+      const f = document.createElement('iframe');
+      f.style.cssText = `position:fixed;left:0;top:0;width:${vw}px;height:${vh}px;border:0`;
+      f.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"></head>`
+        + `<body style="margin:0"><div id="app" style="width:${vw}px;height:${vh}px"></div>`
+        + `<script type="module">import { render } from '${allHref}';`
+        + `window.__h = render(document.getElementById('app'), ${JSON.stringify(modData).replace(/</g, '\\u003c')}, ${JSON.stringify(opts).replace(/</g, '\\u003c')}); window.__ready = true;</scr` + `ipt></body></html>`;
+      document.body.appendChild(f);
+      await new Promise(r => { const tick = () => f.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-editor') && f.contentWindow?.__ready ? r() : setTimeout(tick, 15); tick(); });
+      const sr = f.contentDocument.querySelector('#app .umlimator').shadowRoot;
+      if (closeTree) { sr.querySelector('.um-frame')?.classList.remove('tree-open'); await wait(40); }
+      await wait(40);
+      const ed = sr.querySelector('.um-editor'), ol = sr.querySelector('.outline'), nb = sr.querySelector('.um-navbtn');
+      const edR = visRect(sr, '.um-editor'), olR = visRect(sr, '.outline'), nbR = visRect(sr, '.um-navbtn'), panR = visRect(sr, '.panel');
+      const hintR = visRect(sr, '.hint'), legR = visRect(sr, '.m-legend'), mctlR = visRect(sr, '.mctl'), itR = visRect(sr, '.outline [data-v]');
+      const topNav = nbR ? sr.elementFromPoint(nbR.left + nbR.width / 2, nbR.top + nbR.height / 2) : null;
+      const topItem = !closeTree && itR ? sr.elementFromPoint(itR.left + 20, itR.top + itR.height / 2) : null;
+      const problems = [];
+      if (!ed || !ed.parentElement?.classList.contains('um-stage')) problems.push('editor-not-in-um-stage');
+      if (ov(edR, olR)) problems.push('overlap-outline');
+      if (ov(edR, nbR)) problems.push('overlap-navbtn');
+      if (ov(edR, panR)) problems.push('overlap-panel');
+      if (ov(edR, hintR)) problems.push('overlap-hint');
+      if (ov(edR, legR)) problems.push('overlap-legend');
+      if (ov(edR, mctlR)) problems.push('overlap-mctl');
+      if (nbR && (!topNav || !nb.contains(topNav))) problems.push('navbtn-covered');
+      if (topItem && !ol.contains(topItem)) problems.push('outline-item-covered');
+      const a = a11y(sr);
+      if (a.length) problems.push('a11y:' + a.join(','));
+      check(`audit 84 #1/#37 (${label}): .um-editor stays in .um-stage clear of framed chrome`, problems.length === 0, { problems, edR, olR, nbR, panR, hintR, legR, mctlR });
+      f.contentWindow.__h?.destroy(); f.remove();
+    }
+    const bareHost = document.createElement('div'); bareHost.style.cssText = 'width:760px;height:640px'; document.body.appendChild(bareHost);
+    const { render: renderAll } = await import('../lib/umlimator-all.js');
+    const bareH = renderAll(bareHost, ED_M, { view: 'v1', editable: true, ease: false });
+    const bareEd = bareHost.firstElementChild.shadowRoot.querySelector('.um-editor');
+    check('audit 84 #1/#37 (bare editable): .um-editor still mounts when no framed pieces requested', !!bareEd && !bareEd.parentElement?.classList.contains('um-stage'));
+    bareH.destroy(); bareHost.remove();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }
