@@ -453,7 +453,7 @@ function mtWrite(model, viewId) {
   // text: Mermaid's own characters as entities, a line break as <br>, a space at either end as an entity, which the
   // reader's trim keeps, and the space after "direction", which Mermaid's lexer takes anywhere in a line
   const ent = c => `#${c.codePointAt(0)};`;
-  const enc = s => String(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
+  const enc = s => txt(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
   const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
@@ -481,13 +481,13 @@ function mtWrite(model, viewId) {
   const regionsOf = new Map(), regionAt = new Map(); // a state's regions; a region's id -> its state
   for (const st of stateOf.values()) {
     let rs = arr(st.members).filter(x => isObj(x) && x.type === 'uml.Region');
-    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${r.id}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
+    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${flat(r.id)}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
     // a %% region: hint (one region, an id not the reader's own <state>.r<k>, a label) is split at its first space, so only
     // a region that needs one must have an id with no space; one the reader derives is written as a plain -- (audit 31).
     // Each refusal moves the regions after it, so again until none is refused
     for (let again = true; again;) { again = false;
       rs = rs.filter((r, k) => { const hint = rs.length === 1 || r.id !== `${st.id}.r${k + 1}` || has(r.label); if (!hint || (okId(r.id) && !/\s/.test(r.id))) return true;
-        lose(st.id, `region ${r.id}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
+        lose(st.id, `region ${flat(r.id)}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
     regionsOf.set(st.id, rs);
   }
   // each node's scope: '' the top, a state's id (no regions), or a region's id; a parent the view does not show is the top
@@ -495,7 +495,7 @@ function mtWrite(model, viewId) {
   for (const n of nodes) {
     let k = n.parent ?? '';
     if (regionAt.has(k)) { /* a region */ } else if (stateOf.has(k) && k !== n.id) { const rs = regionsOf.get(k); if (rs.length) { lose(n.id, `its parent ${k} has regions: written in the first`); k = rs[0].id; } }
-    else { if (k !== '') lose(n.id, `parent ${k}, not a state in the view: written at the top`); k = ''; }
+    else { if (k !== '') lose(n.id, `parent ${flat(k)}, not a state in the view: written at the top`); k = ''; }
     keyOf.set(n.id, k);
   }
   const ownerOf = k => (regionAt.has(k) ? regionAt.get(k) : stateOf.get(k)); // the state a scope is in
@@ -509,7 +509,7 @@ function mtWrite(model, viewId) {
   };
   // collect all deep/cyclic nodes before mutating keyOf so unvisited descendants do not recompute against reset parents
   for (const n of nodes.filter(n => depthOf(keyOf.get(n.id)) > MT_DEEP)) { // a cycle of parents, or a nest too deep for the reader, is written at the top
-    lose(n.id, `parent ${n.parent}: it is nested over ${MT_DEEP} deep or in itself, so it is written at the top`); keyOf.set(n.id, '');
+    lose(n.id, `parent ${flat(n.parent)}: it is nested over ${MT_DEEP} deep or in itself, so it is written at the top`); keyOf.set(n.id, '');
   }
   const chain = k => { const c = [k]; while (k !== '' && c.length <= MT_DEEP + 1) c.push(k = outer(k)); return c; };
   const kids = new Map();
@@ -607,7 +607,7 @@ function mtWrite(model, viewId) {
     for (const c of notesOn.get(n.id) || []) {
       const link = links.get(c.id)[0], ch = idOf(c.id, `note-${++notes}`), lh = idOf(link.id, `${c.id}-link`), desc = c.ext?.mermaid?.description === true;
       const heads = [...(ch ? [`%% id: ${ch}`] : []), ...(lh ? [`%% link-id: ${lh}`] : [])];
-      if (desc && has(c.label) && mtLine(String(c.label)).description) put(d, ...heads, textLine(n, c.label));
+      if (desc && has(c.label) && mtLine(txt(c.label)).description) put(d, ...heads, textLine(n, c.label));
       else {
         // a note with no text reads back as the comment it is: said only of a description, which is written as a note (audit 56)
         if (desc) lose(c.id, has(c.label) ? 'its text reads as an activity or a transition, so it is written as a note' : 'a description with no text, so it is written as a note');
@@ -636,7 +636,7 @@ function mtWrite(model, viewId) {
       put(d, ...heads, `state "${enc(has(n.label) ? n.label : MT_KINDS[kind])}" as ${name}`);
     } else if (n.type !== 'uml.State') {
       const k = n.type === 'uml.FinalState' ? 'final' : kind;
-      if (has(n.label) && n.label === MT_KINDS[k]) lose(n.id, `label ${n.label}, read as none`);
+      if (has(n.label) && n.label === MT_KINDS[k]) lose(n.id, `label ${flat(n.label)}, read as none`);
       put(d, ...heads, `%% kind: ${k}`, `state "${enc(has(n.label) ? n.label : MT_KINDS[k])}" as ${name}`);
     } else {
       const rs = regionsOf.get(n.id), inner = rs.length > 0 || kids.has(n.id);

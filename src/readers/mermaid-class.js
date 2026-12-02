@@ -628,8 +628,8 @@ function mcWrite(model, viewId) {
   const KIND = mcTable({ 'uml.Class': '', 'uml.Interface': 'interface', 'uml.Enumeration': 'enumeration', 'uml.DataType': 'dataType', 'uml.PrimitiveType': 'primitive' });
   const VIS = mcTable({ public: '+', private: '-', protected: '#', package: '~' });
   const ARROW = mcTable({ 'uml.Generalization': '--|>', 'uml.InterfaceRealization': '..|>', 'uml.Dependency': '..>' });
-  const has = x => x != null && x !== '', gen = s => String(s).replace(/[<>]/g, '~');
-  const enc = s => String(s).replace(/[#\\]/g, c => (c === '#' ? '#35;' : '#92;')).replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\r/g, '#13;').replace(/\n/g, '<br>');
+  const has = x => x != null && x !== '', gen = s => txt(s).replace(/[<>]/g, '~');
+  const enc = s => txt(s).replace(/[#\\]/g, c => (c === '#' ? '#35;' : '#92;')).replace(/"/g, '#quot;').replace(/</g, '#lt;').replace(/>/g, '#gt;').replace(/\r/g, '#13;').replace(/\n/g, '<br>');
   // a statement keyword in backticks too: the reader takes a line's first word as one (`note -- Order` is a note)
   const name = id => (/^[\p{L}\p{N}_]+(-[\p{L}\p{N}_]+)*$/u.test(id) && !MC_KEYWORDS.has(id) && !id.startsWith('accTitle') && !id.startsWith('accDescr') ? id : '`' + id + '`');
   // what Mermaid cannot carry: an element, as `<id> (<type>)`, or one property of one, as `<id>: <what>`
@@ -653,17 +653,17 @@ function mcWrite(model, viewId) {
   for (const id of shown) {
     const n = byId.get(id), up = shownSet.has(n.parent) ? byId.get(n.parent) : null;
     // an owner the view does not show is not written, and the element is written at the top (notes/stage-2.md §11)
-    const hidden = has(n.parent) && !up && `its parent ${n.parent}, which the ${byId.has(n.parent) ? 'view does not show' : 'model does not have'}`;
+    const hidden = has(n.parent) && !up && `its parent ${flat(n.parent)}, which the ${byId.has(n.parent) ? 'view does not show' : 'model does not have'}`;
     if (n.type === 'uml.Comment') {
       if (badId(n.id)) skip(n);
-      else { notes.push(n); if (has(n.parent)) lose(n.id, hidden || `its parent ${n.parent}: a note is written outside namespaces`); }
+      else { notes.push(n); if (has(n.parent)) lose(n.id, hidden || `its parent ${flat(n.parent)}: a note is written outside namespaces`); }
     } else if ((!isPkg(n) && !(n.type in KIND) && !untyped(n)) || badId(n.id) || String(n.id).includes('`')) skip(n); // a name is one line, in `...` at most
     else if (up && isPkg(up)) { boxes.push(n); if (!kids.has(n.parent)) kids.set(n.parent, []); kids.get(n.parent).push(n); }
     else {
       // Mermaid splits a namespace's name at its dots, in backticks too, so one whose id is its hidden parent's dotted path
       // has that parent drawn all the same; the line says so once the namespace is known to be written
-      if (hidden && isPkg(n) && String(n.id).startsWith(`${n.parent}.`)) splits.push([notWritten.length, n]);
-      if (up || hidden) lose(n.id, hidden || `its parent ${n.parent}, a ${up.type}, which only a namespace can be`);
+      if (hidden && isPkg(n) && typeof n.parent === 'string' && String(n.id).startsWith(`${n.parent}.`)) splits.push([notWritten.length, n]);
+      if (up || hidden) lose(n.id, hidden || `its parent ${flat(n.parent)}, a ${flat(up.type)}, which only a namespace can be`);
       roots.push(n);
     }
   }
@@ -697,21 +697,21 @@ function mcWrite(model, viewId) {
     })];
     for (const x of arr(n.members).filter(isObj)) {
       const p = isObj(x.props) ? x.props : {};
-      for (const t of [p.valueType, p.returnType, ...arr(p.parameters).filter(isObj).map(a => a.valueType)]) if (has(t) && String(t).trim() !== String(t)) lose(x.id, `type ${t}, read back trimmed`);
+      for (const t of [p.valueType, p.returnType, ...arr(p.parameters).filter(isObj).map(a => a.valueType)]) if (has(t) && txt(t).trim() !== txt(t)) lose(x.id, `type ${txt(t)}, read back trimmed`);
       let text, vis = '';
-      if (has(p.visibility)) { if (p.visibility in VIS) vis = VIS[p.visibility]; else lose(x.id, `visibility ${p.visibility}`); }
+      if (has(p.visibility)) { if (typeof p.visibility === 'string' && p.visibility in VIS) vis = VIS[p.visibility]; else lose(x.id, `visibility ${txt(p.visibility)}`); }
       // a label that is a number or true is written as its text, as the other writers write one (audit 30); another value
       // (an object) is not text a member line holds, so the member is not written and is said
       const lab = mermaidText(x.label);
       if (x.type === 'uml.EnumerationLiteral') text = typeof lab === 'string' ? lab : null;
       else if (x.type === 'uml.Operation') {
-        const params = arr(p.parameters).filter(isObj).map(a => (has(a.direction) ? a.direction + ' ' : '') + (a.name ?? '') + (has(a.valueType) ? ' : ' + gen(a.valueType) : ''));
-        text = `${vis}${x.label}(${params.join(', ')})${has(p.returnType) ? ' ' + gen(p.returnType) : ''}${p.isAbstract ? '*' : ''}${p.isStatic ? '$' : ''}`;
+        const params = arr(p.parameters).filter(isObj).map(a => (has(a.direction) ? txt(a.direction) + ' ' : '') + txt(a.name ?? '') + (has(a.valueType) ? ' : ' + gen(a.valueType) : ''));
+        text = `${vis}${txt(x.label)}(${params.join(', ')})${has(p.returnType) ? ' ' + gen(p.returnType) : ''}${p.isAbstract ? '*' : ''}${p.isStatic ? '$' : ''}`;
       } else if (x.type === 'uml.Property') {
-        const colon = has(p.valueType) || has(p.multiplicity) || /\s/.test(x.label);
+        const colon = has(p.valueType) || has(p.multiplicity) || /\s/.test(txt(x.label));
         // a type ending in * or $ would read as the abstract or static marker at the line's end: Mermaid's `char* data` keeps it
-        if (/[*$]$/.test(String(p.valueType ?? '').trim())) text = `${vis}${p.isDerived ? '/' : ''}${gen(p.valueType)}${has(p.multiplicity) ? `[${p.multiplicity}]` : ''} ${x.label}${p.default != null ? ' = ' + p.default : ''}${p.isStatic ? '$' : ''}`;
-        else text = `${vis}${p.isDerived ? '/' : ''}${x.label}${colon ? ' :' + (has(p.valueType) ? ' ' + gen(p.valueType) : '') : ''}${has(p.multiplicity) ? `[${p.multiplicity}]` : ''}${p.default != null ? ' = ' + p.default : ''}${p.isStatic ? '$' : ''}`;
+        if (/[*$]$/.test(txt(p.valueType ?? '').trim())) text = `${vis}${p.isDerived ? '/' : ''}${gen(p.valueType)}${has(p.multiplicity) ? `[${txt(p.multiplicity)}]` : ''} ${txt(x.label)}${p.default != null ? ' = ' + txt(p.default) : ''}${p.isStatic ? '$' : ''}`;
+        else text = `${vis}${p.isDerived ? '/' : ''}${txt(x.label)}${colon ? ' :' + (has(p.valueType) ? ' ' + gen(p.valueType) : '') : ''}${has(p.multiplicity) ? `[${txt(p.multiplicity)}]` : ''}${p.default != null ? ' = ' + txt(p.default) : ''}${p.isStatic ? '$' : ''}`;
       }
       // a member is one line of the class's body, which a line break, a lone }, a << or a %% would end or turn into another
       // statement (as does a } at its end with no { before it, which the reader takes for the body's end, audit 19), and
@@ -720,9 +720,9 @@ function mcWrite(model, viewId) {
       const back = text != null && mcMember(text, n.type === 'uml.Enumeration');
       // and one that reads back with another type, default, static or abstract mark or parameters (a return type char* reads
       // as abstract; a default en~US reads as en<US, as Mermaid reads ~ between letters across the line, audit 48)
-      const bp = back ? back.props ?? {} : {}, same = (a, b) => (has(a) ? String(a).trim() : '') === (has(b) ? String(b).trim() : '');
+      const bp = back ? back.props ?? {} : {}, same = (a, b) => (has(a) ? txt(a).trim() : '') === (has(b) ? txt(b).trim() : '');
       const drift = back && x.type !== 'uml.EnumerationLiteral' && (!!bp.isStatic !== !!p.isStatic || (x.type === 'uml.Property' ? back.abstractField || !same(bp.valueType, p.valueType) || !same(bp.default, p.default)
-        : !!bp.isAbstract !== !!p.isAbstract || !same(bp.returnType, p.returnType) || JSON.stringify(arr(bp.parameters).map(a => [a.name ?? '', a.valueType ?? ''])) !== JSON.stringify(arr(p.parameters).filter(isObj).map(a => [String(a.name ?? '').trim(), has(a.valueType) ? String(a.valueType).trim() : '']))));
+        : !!bp.isAbstract !== !!p.isAbstract || !same(bp.returnType, p.returnType) || JSON.stringify(arr(bp.parameters).map(a => [a.name ?? '', a.valueType ?? ''])) !== JSON.stringify(arr(p.parameters).filter(isObj).map(a => [txt(a.name ?? '').trim(), has(a.valueType) ? txt(a.valueType).trim() : '']))));
       if (!back || drift || back.type !== x.type || back.label !== lab || badId(x.id) || nl(text) || /^(<<|%%)/.test(text.trim()) || /[{}]/.test(text)) { skip(x); continue; }
       // its stereotypes as <<x>> in front, which the reader takes off as them (audit 17); one it would not read back as itself is said
       const st = arr(p.stereotypes).filter(s => { const ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && !s.startsWith('<') && !text.trim().endsWith('>>');
@@ -774,8 +774,8 @@ function mcWrite(model, viewId) {
       // without its spaces, which a cardinality's grammar has none of ("0 .. 1" read as the role "0 .." and 1), and must
       // read back as itself, and the role as the model's, none when it has none (audit 52)
       const card = (end, w) => {
-        const said = has(end.multiplicity) ? String(end.multiplicity) : null;
-        let role = has(end.role) ? String(end.role) : null, mult = said == null ? null : said.replace(/\s+/g, '');
+        const said = has(end.multiplicity) ? txt(end.multiplicity) : null;
+        let role = has(end.role) ? txt(end.role) : null, mult = said == null ? null : said.replace(/\s+/g, '');
         const back = () => mcEnd(enc([role, mult].filter(x => x != null).join(' ')), () => {});
         if (mult != null && (!mcBounds(mult) || back().multiplicity !== mcBounds(mult))) { lose(e.id, `multiplicity ${said} at the ${w} end, which Mermaid's cardinality does not read as one`); mult = null; }
         if ((back().role ?? null) !== role) { if (role != null) lose(e.id, `role ${role} at the ${w} end, which Mermaid's cardinality reads as another role or a multiplicity`); role = null; }
