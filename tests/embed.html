@@ -443,6 +443,34 @@ try {
     fresh.render(el5, thin).destroy();
     check('…and two render()s probe the canvas for a 2D context once, so jsdom says so once per test file', probes === 1, probes);
   } finally { gone.forEach(([k, d]) => Object.defineProperty(window, k, d)); HTMLCanvasElement.prototype.getContext = getContext; removeEventListener('error', onError); }
+
+  { // audit 85 #2: unpinning a card whose pin was clamped by onGrid or shifted off its raw pin settles at its natural slot after update()
+    const base = {
+      nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }, { id: 'c', label: 'Gamma' }],
+      edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }],
+      views: [{ id: 'v', nodeIds: ['a', 'b', 'c'], layout: { a: [0, 0], c: [1000, 0] } }],
+    };
+    const next = {
+      nodes: base.nodes,
+      edges: base.edges,
+      views: [{ id: 'v', nodeIds: ['a', 'b', 'c'], layout: { a: [0, 0] } }],
+    };
+    const boxOf = (root, id) => {
+      const b = root.querySelector(`.node[data-id="${id}"]`)?.getBBox();
+      return b ? [b.x, b.y] : null;
+    };
+    const d1 = document.createElement('div'); d1.style.cssText = 'width:800px;height:500px';
+    const d2 = document.createElement('div'); d2.style.cssText = 'width:800px;height:500px';
+    document.body.append(d1, d2);
+    const hu = render(d1, base, { view: 'v', ease: false });
+    const hf = render(d2, next, { view: 'v', ease: false });
+    hu.update(next);
+    const got = boxOf(d1.querySelector('.umlimator').shadowRoot, 'c');
+    const want = boxOf(d2.querySelector('.umlimator').shadowRoot, 'c');
+    check('audit 85 #2: removing a clamped map pin lets the card lay out afresh instead of sticking to the clamped slot',
+      !!got && !!want && Math.abs(got[0] - want[0]) < 1 && Math.abs(got[1] - want[1]) < 1, { got, want });
+    hu.destroy(); hf.destroy(); d1.remove(); d2.remove();
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

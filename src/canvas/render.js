@@ -47,6 +47,7 @@ export function render(container, model, options = {}) {
   const OPS = ['add', 'rename', 'move', 'delete', 'reorder'], ed = options.editable;
   const E = ed === true ? Object.fromEntries(OPS.map(o => [o, true])) : ed && typeof ed === 'object' ? Object.fromEntries(OPS.map(o => [o, !!ed[o]])) : null;
   const can = op => !!(E && E[op]);
+  const win = container.ownerDocument.defaultView, initW = container.clientWidth || (win || globalThis).innerWidth;
   const host = document.createElement('div');
   host.className = 'umlimator'; host.style.cssText = 'display:block;position:relative;width:100%;height:100%;min-height:0';
   container.appendChild(host);
@@ -83,7 +84,7 @@ export function render(container, model, options = {}) {
      event says which of its keys changed, once a frame at most (on a 16 ms timer, so a page in a hidden tab still says it).
      The camera is the exception: a pan, zoom, glide or drag is one state event, once it comes to rest; until then the
      event's camera is where it last rested (handle.state reads it live) */
-  const KEYS = ['view', 'navigating', 'selection', 'expanded', 'lens', 'overlays', 'story', 'tour', 'replay', 'paused', 'camera', 'flow', 'motion', 'gesture', 'destroyed'];
+  const KEYS = ['view', 'navigating', 'selection', 'expanded', 'lens', 'overlays', 'story', 'tour', 'replay', 'paused', 'camera', 'flow', 'motion', 'speed', 'gesture', 'destroyed'];
   let lastState = null, stateT = 0, camRest = null, restT = 0; // the last state event's snapshot and the flush to come; the camera at rest, and its check to come
   const listensState = () => !!((options.on || {}).state || (subs.state || []).length);
   function touch() { if (!stateT && !dead && listensState()) stateT = setTimeout(flushState, 16); }
@@ -690,7 +691,7 @@ export function render(container, model, options = {}) {
      contents (notes/stage-2.md §3.2); hiding or deleting a card keeps the places */
   const boxesIn = (m, v) => { const T = m && m.schemaVersion === 2 && v && v.diagram != null && diagramOf(v); return T && T.boxes ? arrOf(T.boxes(m, v)).filter(b => b && b.id != null) : []; };
   const ownersOn = bs => new Map(bs.flatMap(b => [[b.id, b.parent ?? null], ...arrOf(b.nodeIds).map(id => [id, b.id])])); // id -> the box it is drawn in
-  function withPlaces(m, use = null, prev = null) { // use: an edit the update applied, { view, hv: id -> its place, ex: a reordered group's places }; prev: the model before
+  function withPlaces(m, use = null, prev = null, restored = null) { // use: an edit the update applied, { view, hv: id -> its place, ex: a reordered group's places }; prev: the model before; restored: view whose places came from moves undo/redo
     if (options.stableLayout === false) return m;
     const out = copyOf(m);
     (out.views || []).forEach(v => {
@@ -699,8 +700,8 @@ export function render(container, model, options = {}) {
       const { hv = {}, ex = {} } = use && use.view === v.id && !again ? use : {}, was = again ? null : placed[v.id] && O(placed[v.id]), H = O(hv), E = O(ex);
       if (!was && !Object.keys(hv).length && !Object.keys(ex).length) return;
       const ids = (v.nodeIds || []).filter(id => typeof id === 'string' && !bx.some(b => b.id === id)), mine = O(v.layout), L = O(), taken = new Set(), key = p => p[0] + ',' + p[1];
-      // a card the model before pinned, its pin gone in this one: the slot it kept is the pin's, so it is laid out again (audit 33)
-      const pins = O(pv.layout), unpinned = id => Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]) && was[id][0] === pins[id][0] && was[id][1] === pins[id][1];
+      // a card the model before pinned, its pin gone in this one: drop its saved slot so clamped or settled pins lay out afresh (audit 33, 85 #2)
+      const pins = O(pv.layout), unpinned = id => v.id !== restored && Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]);
       const put = (id, p) => { let [c, r] = p; while (taken.has(key([c, r]))) r++; L[id] = [c, r]; taken.add(key([c, r])); };
       // the host's pins of what the view draws as cards but does not list (a composite's parts): kept, as its own (audit 35)
       Object.keys(mine).forEach(id => { if (!ids.includes(id)) L[id] = mine[id]; });
@@ -748,6 +749,8 @@ export function render(container, model, options = {}) {
     if (e.type === 'click') { if (e.detail === 2) hit1.two = true; else hit1 = null; return; }
     const id = hit1.two && hit1.id; hit1 = null; if (id) { e.preventDefault(); open(id); } };
   const doc = host.ownerDocument; doc.addEventListener('click', away, true); doc.addEventListener('dblclick', away, true);
+  const onWinResize = () => { if (!cam || dead) return; if (onNavResize) onNavResize(); };
+  if (win) win.addEventListener('resize', onWinResize);
   stage.addEventListener('dblclick', e => { const g = e.target.closest('.node'), id = (hit1 && hit1.two && fresh()) || g && g.dataset.id; hit1 = null;
     if (!id) return; e.preventDefault(); if (e.target.closest('.open-hint') || (e.altKey && !E)) return; // Alt: its click unfolded
     if (can('rename') && sel && sel.type === 'node' && sel.id === id && g && g.dataset.id === id && e.target.closest('.n-label')) return rename(sel); // a selected card's name edits
@@ -787,8 +790,8 @@ export function render(container, model, options = {}) {
 
   // the stage changes size with its container: keep the zoom, refit only an untouched view (no ResizeObserver, as in
   // jsdom: the view is fitted once)
-  let rz;
-  const ro = typeof ResizeObserver === 'function' && new ResizeObserver(() => { if (!cam || dead) return; cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { if (dead) return; if (!cam.touched) cam.set(startView()); else cam.apply(); if (sel && sel.type === 'node' && geo.byId[sel.id]) { const n = geo.byId[sel.id]; cam.reveal({ x: n.x, y: n.y, w: n.w, h: n.h }); } }); });
+  let rz, onNavResize = null;
+  const ro = typeof ResizeObserver === 'function' && new ResizeObserver(() => { if (!cam || dead) return; if (onNavResize) onNavResize(); cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { if (dead) return; if (!cam.touched) cam.set(startView()); else cam.apply(); if (sel && sel.type === 'node' && geo.byId[sel.id]) { const n = geo.byId[sel.id]; cam.reveal({ x: n.x, y: n.y, w: n.w, h: n.h }); } }); });
   if (ro) ro.observe(stage);
 
   /* the picture as a file: CSS variables resolved into attributes so it stands alone. It is drawn at rest: no
@@ -876,10 +879,11 @@ export function render(container, model, options = {}) {
     // a card E or Alt + click asked to unfold before its view was loaded unfolds once a model brings that view (#71)
     const brought = []; Object.entries(asked).forEach(([vid, m]) => m.forEach((c, nid) => { if (!arrOf(model2.views).some(v => v && v.id === c)) return;
       m.delete(nid); const l = expanded[vid] ||= []; if (!l.includes(nid)) { l.push(nid); if (vid === cur) brought.push(nid); } }));
-    const old = ctx, keys = O(), wantNew = selectNew && !own, before = current;
+    const old = ctx, keys = O(), wantNew = selectNew && !own, before = current, wasSpeed = speedNow();
+    const syncSpeed = (marks = false, emitTouch = false) => { if (speedNow() === wasSpeed) return; showSpeed(); if (marks && layers.size) drawMarks(); if (emitTouch) touch(); };
     old.views.forEach(v => { keys[v.id] = relayout ? null : old.viewKey(v.id); });
     current = model2;
-    ctx = mapContext(withPlaces(model2, use, before), { measure, kinds: !!P.kinds, images: options.images, say: true, prev: options.stableLayout === false ? null : old.planCache, expand: expanded, memos: relayout ? null : old.memos });
+    ctx = mapContext(withPlaces(model2, use, before, back ? back.view : null), { measure, kinds: !!P.kinds, images: options.images, say: true, prev: options.stableLayout === false ? null : old.planCache, expand: expanded, memos: relayout ? null : old.memos });
     Object.keys(expanded).forEach(v => { expanded[v] = ctx.unfolded[v] || []; }); // a card or inner view the model no longer has folds
     if (!own) selectNew = false;
     ctx.views.forEach(v => { const id = v.id; if (keys[id] == null || keys[id] !== ctx.viewKey(id)) return;
@@ -888,12 +892,14 @@ export function render(container, model, options = {}) {
       if (old.geoCache[id] && JSON.stringify(old.brokenIn(id)) === JSON.stringify(ctx.brokenIn(id))) ctx.geoCache[id] = old.geoCache[id]; }); // the same rules broken (#70)
     restory(); // the story shown takes this model's steps, or stops when the model has it no more
     if (!cur) { // nothing shown yet (a first model with no views): this model's first view is drawn
+      syncSpeed(false, true);
       const v0 = ctx.V[options.view] ? options.view : ctx.rootId;
       if (v0 && cam) { mount(v0); cam.set(startView()); cam.touched = false; emitSel(); emit('viewchange', { view: cur, from: null }); }
       return; }
     if (!ctx.V[cur]) { // the view shown is gone: the root, or the empty card of a model with no views
+      syncSpeed(false, true);
       const from = cur; mount(ctx.rootId ?? null); cam.set(startView()); cam.touched = false; emitSel(); if (cur) emit('viewchange', { view: cur, from }); return; }
-    if (ctx.geoCache[cur] && keys[cur] === ctx.viewKey(cur)) { if (lensId != null) { relens(); drawMarks(); } if (pc) pc.chrome(); if (P.onMount) P.onMount(inner); return; } // this view's picture did not change (its lens or the views may have; the page reads the new model, issue 133)
+    if (ctx.geoCache[cur] && keys[cur] === ctx.viewKey(cur)) { syncSpeed(lensId == null, true); if (lensId != null) { relens(); drawMarks(); } if (pc) pc.chrome(); if (P.onMount) P.onMount(inner); return; } // this view's picture did not change (its lens or the views may have; the page reads the new model, issue 133)
     const keep = sel, keepMore = more, touched = cam.touched, prev = [geo, svg];
     mount(cur);
     if (touched) cam.set({}); else cam.set(startView());
@@ -907,13 +913,14 @@ export function render(container, model, options = {}) {
       if (keep && exists(keep)) { sel = keep; more = keepMore.filter(exists); paint(); }
       if (!unfolding) emitSel(); }
     if (!relayout) easeIn(...prev); // a font that came in late moves nothing on purpose: no ease
+    syncSpeed();
     touch();
   }
 
   function destroy() {
     if (dead) return;
     cancelGesture();
-    dead = true; if (ro) ro.disconnect(); doc.removeEventListener('click', away, true); doc.removeEventListener('dblclick', away, true); cancelAnimationFrame(rz); stopStory();
+    dead = true; if (ro) ro.disconnect(); if (win) win.removeEventListener('resize', onWinResize); doc.removeEventListener('click', away, true); doc.removeEventListener('dblclick', away, true); cancelAnimationFrame(rz); stopStory();
     answer(false); endTrip(); // every promise settles: a move's setView() false, a tour's and a replay's done false
     timers.forEach(clearTimeout); timers.clear(); sleeping.forEach(wake => wake());
     if (cam) cam.stopAnimation();
@@ -1335,10 +1342,24 @@ export function render(container, model, options = {}) {
   // in the map (Enter and Space press their buttons; the map's other keys reach the canvas, as in the page)
   const frame = q('.um-frame'), pc = frame && pieces(() => inner, { tree: q('.outline'), legend: lg, panel: q('.panel') }, { frame, toggle: q('.um-navbtn'), layer: frame, status: tell || say });
   if (pc) {
+    const FRAME_CONTROL = 'a[href], button, input, select, textarea, summary, [contenteditable], [role=button], [role=tab], [role=option], [tabindex]:not([tabindex="-1"])';
     (subs.select ||= []).push(e => pc.select(e.target, e.targets)); (subs.viewchange ||= []).push(pc.unlight); (subs.story ||= []).push(pc.story);
     frame.addEventListener('keydown', e => { if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (pc.key(e) || (!stage.contains(e.target) && e.key !== 'Enter' && e.key !== ' ' && key(e))) { e.preventDefault(); e.stopPropagation(); } });
-    if (options.nav) { q('.um-navbtn').addEventListener('click', () => pc.setTree(!frame.classList.contains('tree-open'))); pc.setTree(ctx.views.length > 1); }
+      const t = e.target; if (!pc.modal() && t && t.closest && t.closest('input, textarea, select, [contenteditable]')) return;
+      if (pc.key(e) || (!stage.contains(t) && !(t && t.closest && t.closest(FRAME_CONTROL) && /^(Enter| |Arrow|Page|Home|End)/.test(e.key)) && key(e))) { e.preventDefault(); e.stopPropagation(); } });
+    if (options.nav) {
+      const frameW = () => frame.clientWidth || (win || globalThis).innerWidth;
+      let wasNarrow = initW <= 820;
+      frame.classList.toggle('um-narrow', initW <= 600);
+      onNavResize = () => {
+        const fw = frameW(), now = fw <= 820;
+        frame.classList.toggle('um-narrow', fw <= 600);
+        if (now && !wasNarrow && frame.classList.contains('tree-open')) pc.setTree(false);
+        wasNarrow = now;
+      };
+      q('.um-navbtn').addEventListener('click', () => { frame.classList.toggle('um-narrow', frameW() <= 600); pc.setTree(!frame.classList.contains('tree-open')); });
+      pc.setTree(ctx.views.length > 1 && !wasNarrow);
+    }
   }
   const motionOf = () => instant ? 'instant' : reducedMotion() ? 'reduced' : 'full';
   const camNow = () => { const r = (x, d) => Math.round(x * d) / d; return cam ? { x: r(cam.s.cx, 10), y: r(cam.s.cy, 10), zoom: r(cam.s.k, 1000) } : { x: 0, y: 0, zoom: 1 }; };

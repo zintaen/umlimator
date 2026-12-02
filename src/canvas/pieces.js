@@ -123,7 +123,7 @@ function pieces(X, el, o) {
   const authorChip = login => { login = String(login); const aMap = X().ctx().D.authors, rawA = aMap && typeof aMap === 'object' && Object.hasOwn(aMap, login) ? aMap[login] : null, A = rawA && typeof rawA === 'object' && !Array.isArray(rawA) ? rawA : {};
     return `<a class="author" href="${esc(safeUrl(A.url) || 'https://github.com/' + login)}" target="_blank" rel="noopener">${A.avatar ? `<img src="${esc(A.avatar)}" alt="">` : `<i>${esc([...login].slice(0, 2).join('').toUpperCase())}</i>`}<span>${esc(A.name || login)} <b>@${esc(login)}</b></span></a>`; };
   const focused = () => { const a = el.panel.getRootNode().activeElement; return a && el.panel.contains(a) ? a : null; };
-  function show(nid) {
+  function show(nid, activeTab = false) {
     const { D, N, V, views, nodeIn, opensOf, kidCount, unfoldable, viewsWith, viewEdges } = X().ctx(), geo = X().geo(), cur = X().view(), panel = el.panel;
     const root = D.meta && D.meta.root ? String(D.meta.root).replace(/\/$/, '') : '';
     const base = D.sourcesBase ? String(D.sourcesBase).replace(/\/$/, '') + '/' : '';
@@ -195,7 +195,7 @@ function pieces(X, el, o) {
     panel.hidden = false;
     panel.dataset.node = nid;
     panel.querySelectorAll('.clamp').forEach(el => { if (el.scrollHeight > el.clientHeight + 2) el.insertAdjacentHTML('afterend', '<button class="morebtn" data-more>Show all</button>'); });
-    if (was) ((on && [...panel.querySelectorAll(`[${on.name}]`)].find(x => x.getAttribute(on.name) === on.value)) || panel.querySelector('[aria-selected="true"]')).focus();
+    if (was) ((activeTab && panel.querySelector('[role="tab"][aria-selected="true"]')) || (on && [...panel.querySelectorAll(`[${on.name}]`)].find(x => x.getAttribute(on.name) === on.value)) || panel.querySelector('[aria-selected="true"]')).focus();
   }
   function hide() { const back = focused(); el.panel.hidden = true; if (back) queueMicrotask(() => { if (el.panel.hidden) X().focus(); }); } // a panel that closes gives focus back to the map
   function openExample(nid, i, from = null) { // from: the control that opened it, which focus goes back to
@@ -207,7 +207,7 @@ function pieces(X, el, o) {
   }
   const closeExample = () => { if (!lb || lb.hidden) return; lb.hidden = true; // focus goes back where it came from: the thumbnail, else the panel's, else the map
     const to = lbBack && lbBack.isConnected ? lbBack : !el.panel.hidden && el.panel.querySelector('[data-ex]'); lbBack = null; if (to) to.focus(); else X().focus(); };
-  const setTab = t => { want = tab = t; keep('visual-tab', t); if (sel && !el.panel.hidden) show(sel); };
+  const setTab = (t, activeTab = false) => { want = tab = t; keep('visual-tab', t); if (sel && !el.panel.hidden) show(sel, activeTab); };
 
   /* paths and reach (#64): lit on the map from the details panel or by key, and said in the hint line (a live region); a
      new selection or view clears them, and the same key again does */
@@ -268,7 +268,7 @@ function pieces(X, el, o) {
 
   if (el.legend) el.legend.addEventListener('click', e => { if (!e.target.closest('#m-lfold')) return;
     folded = !folded; keep('visual-legend', folded ? '0' : '1'); legend(); if (!X().cam().touched) X().cam().set(X().startView()); });
-  if (el.tree) el.tree.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; if (innerWidth <= 820) setTree(false); X().go(b.dataset.v); });
+  if (el.tree) el.tree.addEventListener('click', e => { const b = e.target.closest('[data-v]'); if (!b) return; if (innerWidth <= 820 || (o.frame && o.frame.clientWidth <= 600)) setTree(false); X().go(b.dataset.v); });
   if (el.panel) el.panel.addEventListener('click', e => {
     const t = e.target;
     const tb = t.closest('[data-tab]'); if (tb) return setTab(tb.dataset.tab);
@@ -282,6 +282,21 @@ function pieces(X, el, o) {
     const pv = t.closest('.pview'); if (pv) return X().go(pv.dataset.v, { select: pv.dataset.sel });
     const rn = t.closest('[data-n]'); if (rn) return find(rn.dataset.n, rn.dataset.v);
     const cp = t.closest('[data-copy]'); if (cp) navigator.clipboard && navigator.clipboard.writeText(cp.dataset.copy).then(() => o.status('Path copied'), () => o.status(cp.dataset.copy));
+  });
+  if (el.panel) el.panel.addEventListener('keydown', e => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    const tb = e.target && e.target.closest && e.target.closest('.ptablist [role="tab"]');
+    if (!tb) return;
+    const list = [...tb.closest('.ptablist').querySelectorAll('[role="tab"]')], i = list.indexOf(tb);
+    if (i < 0 || !list.length) return;
+    let next = -1;
+    if (e.key === 'ArrowRight') next = (i + 1) % list.length;
+    else if (e.key === 'ArrowLeft') next = (i - 1 + list.length) % list.length;
+    else if (e.key === 'Home') next = 0;
+    else if (e.key === 'End') next = list.length - 1;
+    if (next < 0) return;
+    e.preventDefault(); e.stopPropagation();
+    setTab(list[next].dataset.tab, true);
   });
 
   /* a story's step points at a card (0.14.0): the select its step makes is a pointer, which opens no details; a card the

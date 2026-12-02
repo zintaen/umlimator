@@ -122,6 +122,51 @@ try {
       !outBtns.length && !overlap(edR, ctlR) && !overlap(edR, miniR) && !hitBad.length, { vw, vh, outBtns, edCtl: overlap(edR, ctlR), edMini: overlap(edR, miniR), hitBad });
     f.remove();
   }
+
+  const navModel = JSON.stringify({
+    title: 'Nav Test', root: 'v0',
+    nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [
+      { id: 'v0', title: 'Top Overview', parent: null, nodeIds: ['a', 'b'] },
+      { id: 'v1', title: 'Billing Subsystem Very Long Title', parent: 'v0', nodeIds: ['a', 'b'] },
+      { id: 'v2', title: 'Invoice Validation Step', parent: 'v1', nodeIds: ['a'] },
+      { id: 'v3', title: 'Payment Step', parent: 'v1', nodeIds: ['b'] },
+    ],
+  });
+  const coreHref = new URL('../lib/umlimator.js', location.href).href;
+  for (const [vw, vh] of [[375, 812], [360, 640], [588, 812]]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="m" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${coreHref}'; window.__h = render(document.getElementById('m'), ${navModel}, { nav: true, view: 'v2', ease: false });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.um-navbtn'); i++) await wait(25);
+    await wait(60);
+    const sr = f.contentDocument.querySelector('.umlimator').shadowRoot;
+    const frame = sr.querySelector('.um-frame'), btn = sr.querySelector('.um-navbtn'), ol = sr.querySelector('.outline');
+    const startClosed = !frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'false';
+    btn.click();
+    await wait(300);
+    const opened = frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'true';
+    const olR = ol.getBoundingClientRect(), btnR = btn.getBoundingClientRect();
+    const cols = [...sr.querySelectorAll('.mcol')], lastCol = cols[cols.length - 1], lcR = lastCol?.getBoundingClientRect();
+    const minColW = cols.length ? Math.min(...cols.map(c => Math.round(c.getBoundingClientRect().width))) : 0;
+    const activeFit = !!lcR && lcR.left >= olR.left - 1 && lcR.right <= olR.right + 1;
+    const topBtn = sr.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+    const targetItem = sr.querySelector('.outline .mit[data-v="v3"]');
+    const tiR = targetItem?.getBoundingClientRect();
+    const topItem = tiR ? sr.elementFromPoint(tiR.left + 16, tiR.top + tiR.height / 2) : null;
+    const btnOk = !!(topBtn && btn.contains(topBtn)), itemOk = !!(topItem && ol.contains(topItem));
+    targetItem?.click();
+    await wait(120);
+    const closedAfter = f.contentWindow.__h.view === 'v3' && !frame.classList.contains('tree-open');
+    check(`audit 85 #33: render(nav) at ${vw}x${vh} starts closed, opens unclipped drawer, keeps toggle clickable, closes on pick`,
+      startClosed && opened && olR.width >= 224 && minColW >= 224 && activeFit
+      && btnOk && itemOk && closedAfter,
+      { vw, vh, startClosed, opened, olW: Math.round(olR.width), minColW, activeFit, btnOk, itemOk, view: f.contentWindow.__h.view, closedAfter });
+    f.remove();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

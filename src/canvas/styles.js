@@ -225,7 +225,7 @@ const STYLES = `
   @container (max-width: 330px) { .ctl .sep { display: none; } }
   @container (max-width: 660px) { .um-editor { left: 8px; right: 8px; top: var(--ed-top); bottom: auto; width: auto; max-height: min(38%, calc(100% - 96px - var(--ed-top))); padding: 2px 10px 8px; } .um-editor h3 { margin: 7px 0 3px; } .um-stage .m-legend, .um-stage .hint:not(.msg) { display: none; } }
   @container (min-width: 661px) { :host:has(.um-editor) .mctl { max-width: calc(100% - 272px); } }
-  @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 200px - var(--ed-top))); } } }
+  @media (min-width: 821px) { @container (min-width: 461px) and (max-width: 660px) { :host:has(.minimap) .um-editor { max-height: min(38%, calc(100% - 220px - var(--ed-top))); } } }
   /* marks (#63): a ring around a card, a glow under a line, tabs and labels over the map; a layer that dims (um-lit)
      sets how lit each thing is, in place of the selection's dimming */
   svg .um-ring { fill: none; stroke-width: 2.5; opacity: .9; } svg .um-glow { fill: none; stroke-width: calc(8px + 1.8px * (var(--um-ew, 1) - 1)); stroke-linecap: round; stroke-linejoin: round; opacity: .4; }
@@ -276,7 +276,7 @@ const STYLES = `
   .outline { overflow: hidden; border-right: 1px solid var(--um-border); background: var(--um-bg); visibility: hidden; min-width: 0; }
   .tree-open .outline { visibility: visible; }
   .miller { display: flex; height: 100%; overflow-x: auto; overflow-y: hidden; scroll-behavior: smooth; scrollbar-width: thin; }
-  .mcol { flex: 0 0 224px; min-width: 224px; border-right: 1px solid var(--um-border); padding: 8px 6px; overflow-y: auto; }
+  .mcol { flex: 0 0 min(224px, 100%); min-width: 0; border-right: 1px solid var(--um-border); padding: 8px 6px; overflow-y: auto; }
   .mcol:last-child { border-right: 0; flex-grow: 1; }
   .mch { font: 700 10px var(--um-sans); letter-spacing: .08em; text-transform: uppercase; color: var(--um-muted); padding: 2px 8px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mit { display: flex; justify-content: space-between; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 7px 8px; border-radius: 6px; border: 0; background: none; color: var(--um-text); font: 500 12.5px/1.4 var(--um-sans); cursor: pointer; text-align: left; }
@@ -405,6 +405,9 @@ const STYLES = `
   .um-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; container-type: inline-size; }
   .um-frame > .outline { grid-area: 1 / 1; }
   .um-navbtn { grid-area: 1 / 2; align-self: start; justify-self: start; margin: 14px 16px; z-index: 4; }
+  .um-frame.um-narrow.tree-open { grid-template-columns: 0 minmax(0, 1fr); }
+  .um-frame.um-narrow > .outline { position: absolute; left: 0; top: 0; bottom: 0; width: min(320px, 88%); z-index: 6; box-shadow: var(--um-shadow); padding-top: 56px; }
+  .um-frame.um-narrow.tree-open > .um-navbtn { z-index: 7; }
   .um-stage:has(.um-story) > .m-legend { display: none; }
   /* a lens's legend (#94): each owner's tone, over the controls */
   .um-lens { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; box-sizing: border-box; max-width: 300px; padding: 6px 11px; border-radius: 10px; background: var(--um-panel); border: 1px solid var(--um-border-2); box-shadow: var(--um-shadow); color: var(--um-text); font: 12px/1.5 var(--um-sans); }

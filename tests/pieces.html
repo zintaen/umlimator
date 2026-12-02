@@ -328,18 +328,20 @@ try {
       const r = el.getBoundingClientRect();
       return r.width > 0 && r.height > 0 ? r : null;
     };
-    for (const [label, vw, vh, modData, opts, closeTree] of [
+    for (const [label, vw, vh, modData, opts, closeTree, appW = vw, appH = vh] of [
       ['desktop-all-open 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
       ['desktop-all-closed 1280x800', 1280, 800, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
       ['desktop-nav-editable 1100x680', 1100, 680, ED_M, { view: 'v1', nav: true, editable: true, ease: false }, false],
       ['desktop-single-view 1100x680', 1100, 680, SINGLE_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false }, false],
+      ['desktop-stage-550x340', 960, 500, ED_M, { view: 'v1', editable: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false, 550, 340],
+      ['desktop-framed-824x400', 824, 400, ED_M, { view: 'v1', nav: true, editable: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false, 824, 400],
       ['phone-all-open 375x680', 375, 680, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, minimap: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, false],
       ['phone-closed 375x812', 375, 812, ED_M, { view: 'v1', nav: true, editable: true, details: true, legend: true, hints: true, ease: false, select: { type: 'node', id: 'c1', view: 'v1' } }, true],
     ]) {
       const f = document.createElement('iframe');
       f.style.cssText = `position:fixed;left:0;top:0;width:${vw}px;height:${vh}px;border:0`;
       f.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"></head>`
-        + `<body style="margin:0"><div id="app" style="width:${vw}px;height:${vh}px"></div>`
+        + `<body style="margin:0"><div id="app" style="width:${appW}px;height:${appH}px"></div>`
         + `<script type="module">import { render } from '${allHref}';`
         + `window.__h = render(document.getElementById('app'), ${JSON.stringify(modData).replace(/</g, '\\u003c')}, ${JSON.stringify(opts).replace(/</g, '\\u003c')}); window.__ready = true;</scr` + `ipt></body></html>`;
       document.body.appendChild(f);
@@ -347,11 +349,12 @@ try {
       const sr = f.contentDocument.querySelector('#app .umlimator').shadowRoot;
       if (closeTree) { sr.querySelector('.um-frame')?.classList.remove('tree-open'); await wait(40); }
       await wait(40);
-      const ed = sr.querySelector('.um-editor'), ol = sr.querySelector('.outline'), nb = sr.querySelector('.um-navbtn');
+      const ed = sr.querySelector('.um-editor'), ol = sr.querySelector('.outline'), nb = sr.querySelector('.um-navbtn'), mini = sr.querySelector('.minimap');
       const edR = visRect(sr, '.um-editor'), olR = visRect(sr, '.outline'), nbR = visRect(sr, '.um-navbtn'), panR = visRect(sr, '.panel');
-      const hintR = visRect(sr, '.hint'), legR = visRect(sr, '.m-legend'), mctlR = visRect(sr, '.mctl'), itR = visRect(sr, '.outline [data-v]');
+      const hintR = visRect(sr, '.hint'), legR = visRect(sr, '.m-legend'), mctlR = visRect(sr, '.mctl'), miniR = visRect(sr, '.minimap'), itR = visRect(sr, '.outline [data-v]');
       const topNav = nbR ? sr.elementFromPoint(nbR.left + nbR.width / 2, nbR.top + nbR.height / 2) : null;
       const topItem = !closeTree && itR ? sr.elementFromPoint(itR.left + 20, itR.top + itR.height / 2) : null;
+      const topMini = miniR ? sr.elementFromPoint(miniR.left + miniR.width / 2, miniR.top + 4) : null;
       const problems = [];
       if (!ed || !ed.parentElement?.classList.contains('um-stage')) problems.push('editor-not-in-um-stage');
       if (ov(edR, olR)) problems.push('overlap-outline');
@@ -360,11 +363,13 @@ try {
       if (ov(edR, hintR)) problems.push('overlap-hint');
       if (ov(edR, legR)) problems.push('overlap-legend');
       if (ov(edR, mctlR)) problems.push('overlap-mctl');
+      if (ov(edR, miniR)) problems.push('overlap-minimap');
+      if (miniR && (!topMini || !mini.contains(topMini))) problems.push('minimap-covered');
       if (nbR && (!topNav || !nb.contains(topNav))) problems.push('navbtn-covered');
       if (topItem && !ol.contains(topItem)) problems.push('outline-item-covered');
       const a = a11y(sr);
       if (a.length) problems.push('a11y:' + a.join(','));
-      check(`audit 84 #1/#37 (${label}): .um-editor stays in .um-stage clear of framed chrome`, problems.length === 0, { problems, edR, olR, nbR, panR, hintR, legR, mctlR });
+      check(`audit 84 #1/#37 (${label}): .um-editor stays in .um-stage clear of framed chrome`, problems.length === 0, { problems, edR, olR, nbR, panR, hintR, legR, mctlR, miniR });
       f.contentWindow.__h?.destroy(); f.remove();
     }
     const bareHost = document.createElement('div'); bareHost.style.cssText = 'width:760px;height:640px'; document.body.appendChild(bareHost);
@@ -373,6 +378,162 @@ try {
     const bareEd = bareHost.firstElementChild.shadowRoot.querySelector('.um-editor');
     check('audit 84 #1/#37 (bare editable): .um-editor still mounts when no framed pieces requested', !!bareEd && !bareEd.parentElement?.classList.contains('um-stage'));
     bareH.destroy(); bareHost.remove();
+  }
+
+  { // audit 85 #30: state events fire on [data-z="speed"] click and handle.speed
+    const evs = [];
+    const [h, sr, q] = make({ nav: true, details: true, on: { state: e => evs.push(e) } });
+    q('[data-z="speed"]').click();
+    await until(() => evs.length > 0, 500);
+    const c1 = evs.shift();
+    h.speed = 2;
+    await until(() => evs.length > 0, 500);
+    const c2 = evs.shift();
+    check('audit 85 #30: [data-z="speed"] click and handle.speed emit state events naming speed',
+      !!c1 && c1.changed.includes('speed') && c1.state.speed !== 1 && !!c2 && c2.changed.includes('speed') && c2.state.speed === 2,
+      { c1: c1 && { changed: c1.changed, speed: c1.state.speed }, c2: c2 && { changed: c2.changed, speed: c2.state.speed } });
+    h.destroy();
+  }
+
+  { // audit 85 #32: framed render() leaves arrow/Page/Home/End keys on focused chrome controls (outline, tabs, navbtn, legend)
+    const [h, sr, q] = make({ view: 'system', nav: true, details: true, legend: true, hints: true, ease: false });
+    await wait(100);
+    const st = h.play('ride', { auto: false });
+    await wait(50);
+    const pickId = (q('.node[data-id="trips"]') || q('.node[data-id="api"]') || q('.node')).dataset.id;
+    h.select({ type: 'node', id: pickId });
+    const cam0 = JSON.stringify(h.state.camera), step0 = h.state.story.step;
+    const navEl = q('.outline .mit[data-v]'), tabEl = q('.panel [role="tab"]'), navBtn = q('.um-navbtn'), foldBtn = q('#m-lfold');
+    const firstTab = tabEl?.dataset.tab;
+    for (const target of [navEl, tabEl, navBtn, foldBtn]) {
+      target.focus();
+      for (const k of ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'PageDown', 'PageUp', 'Home', 'End']) key(k, target);
+    }
+    await wait(50);
+    const camAfterChrome = JSON.stringify(h.state.camera), stepAfterChrome = h.state.story.step;
+    st.stop();
+    navBtn.focus(); key('o', navBtn);
+    const treeToggled = !q('.um-frame').classList.contains('tree-open');
+    if (treeToggled) key('o', navBtn);
+    navEl.focus(); key(']', navEl);
+    const tabStepped = q('[role="tab"][aria-selected="true"]')?.dataset.tab !== firstTab;
+    key('Escape', q('[data-close]')); await wait(0);
+    const escClosed = q('.panel').hidden && h.selection === null;
+    q('.stage').focus(); key('ArrowRight', q('.stage'));
+    await wait(50);
+    const stagePanned = JSON.stringify(h.state.camera) !== cam0;
+    check('audit 85 #32: Arrow/Page/Home/End on framed UI controls do not pan camera or step story, while o, ], Esc, and stage keys still work',
+      !!navEl && !!tabEl && !!navBtn && !!foldBtn
+      && camAfterChrome === cam0 && stepAfterChrome === step0
+      && treeToggled && tabStepped && escClosed && stagePanned,
+      { sameCam: camAfterChrome === cam0, step0, stepAfterChrome, treeToggled, tabStepped, escClosed, stagePanned });
+    h.destroy();
+  }
+
+  { // audit 85 #33: framed render(nav) starts closed on phone widths, opens as an unclipped drawer overlay, closes on item pick, and closes on desktop->narrow resize
+    const themeHref = new URL('../lib/umlimator-theme.css', location.href).href, coreHref = new URL('../lib/umlimator.js', location.href).href;
+    const f = document.createElement('iframe');
+    f.style.cssText = 'position:fixed;left:0;top:0;width:375px;height:812px;border:0';
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="app" style="width:375px;height:812px"></div>`
+      + `<script type="module">import { render } from '${coreHref}';`
+      + `window.__h = render(document.getElementById('app'), ${JSON.stringify(FIX).replace(/</g, '\\u003c')}, { view: 'trips', nav: true, details: true, ease: false }); window.__ready = true;</scr` + `ipt></body>`;
+    document.body.appendChild(f);
+    await until(() => f.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-navbtn') && f.contentWindow?.__ready, 6000);
+    await wait(60);
+    const sr = f.contentDocument.querySelector('#app .umlimator').shadowRoot;
+    const frame = sr.querySelector('.um-frame'), btn = sr.querySelector('.um-navbtn'), ol = sr.querySelector('.outline');
+    const startClosed = !frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'false' && sr.querySelectorAll('.node').length > 0;
+    btn.click();
+    await wait(280);
+    const opened = frame.classList.contains('tree-open') && btn.getAttribute('aria-expanded') === 'true';
+    const olR = ol.getBoundingClientRect(), btnR = btn.getBoundingClientRect();
+    const cols = [...sr.querySelectorAll('.mcol')], lastCol = cols[cols.length - 1], lcR = lastCol?.getBoundingClientRect();
+    const minColW = cols.length ? Math.min(...cols.map(c => Math.round(c.getBoundingClientRect().width))) : 0;
+    const activeFit = !!lcR && lcR.left >= olR.left - 1 && lcR.right <= olR.right + 1;
+    const topBtn = sr.elementFromPoint(btnR.left + btnR.width / 2, btnR.top + btnR.height / 2);
+    const pickIt = [...sr.querySelectorAll('.outline .mit[data-v]')].find(el => {
+      const r = el.getBoundingClientRect();
+      return !el.classList.contains('on') && r.left >= olR.left && r.right <= olR.right;
+    });
+    const itR = pickIt?.getBoundingClientRect();
+    const topIt = itR ? sr.elementFromPoint(itR.left + 16, itR.top + itR.height / 2) : null;
+    const btnOk = !!(topBtn && btn.contains(topBtn)), itOk = !!(topIt && ol.contains(topIt));
+    const wantView = pickIt?.dataset.v;
+    pickIt?.click();
+    await wait(120);
+    const pickedAndClosed = !!wantView && f.contentWindow.__h.view === wantView && !frame.classList.contains('tree-open');
+    const a = a11y(sr);
+    check('audit 85 #33: framed render(nav) at 375x812 starts closed, opens unclipped drawer overlay, closes on pick',
+      startClosed && opened && olR.width >= 224 && minColW >= 224 && activeFit && btnOk && itOk && pickedAndClosed && !a.length,
+      { startClosed, opened, olW: Math.round(olR.width), minColW, activeFit, btnOk, itOk, wantView, view: f.contentWindow.__h.view, pickedAndClosed, a });
+    f.contentWindow.__h?.destroy(); f.remove();
+
+    const rzf = document.createElement('iframe');
+    rzf.style.cssText = 'position:fixed;left:0;top:0;width:1000px;height:700px;border:0';
+    rzf.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="app" style="width:100%;height:100dvh"></div>`
+      + `<script type="module">import { render } from '${coreHref}';`
+      + `window.__h = render(document.getElementById('app'), ${JSON.stringify(FIX).replace(/</g, '\\u003c')}, { view: 'overview', nav: true, ease: false }); window.__ready = true;</scr` + `ipt></body>`;
+    document.body.appendChild(rzf);
+    await until(() => rzf.contentDocument?.querySelector('#app .umlimator')?.shadowRoot?.querySelector('.um-frame') && rzf.contentWindow?.__ready, 6000);
+    await wait(60);
+    const rFrame = rzf.contentDocument.querySelector('#app .umlimator').shadowRoot.querySelector('.um-frame');
+    const openWide = rFrame.classList.contains('tree-open');
+    rzf.style.width = '760px';
+    rzf.contentWindow.dispatchEvent(new rzf.contentWindow.Event('resize'));
+    const closedNarrow = await until(() => !rFrame.classList.contains('tree-open'), 1500);
+    check('audit 85 #33: resizing framed render(nav) across 820px auto-closes open outline', openWide && closedNarrow, { openWide, closedNarrow });
+    rzf.contentWindow.__h?.destroy(); rzf.remove();
+  }
+
+  { // audit 85 #34: arrow/Home/End keys navigate [role="tablist"] tabs and focus, while ArrowDown is left alone (render & page)
+    const [h, sr, q] = make({ view: 'system', details: true, nav: true, ease: false });
+    h.select({ type: 'node', id: 'trips' });
+    const cam0 = JSON.stringify(h.state.camera);
+    const tabs = [...sr.querySelectorAll('[role="tab"]')].map(b => b.dataset.tab);
+    q(`[data-tab="${tabs[0]}"]`).focus();
+    const eRight = key('ArrowRight', sr.activeElement);
+    const afterRight = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eRight.defaultPrevented];
+    const eEnd = key('End', sr.activeElement);
+    const afterEnd = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eEnd.defaultPrevented];
+    const eWrapFwd = key('ArrowRight', sr.activeElement);
+    const afterWrapFwd = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab];
+    const eWrapBack = key('ArrowLeft', sr.activeElement);
+    const afterWrapBack = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab];
+    const eHome = key('Home', sr.activeElement);
+    const afterHome = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eHome.defaultPrevented];
+    const eDown = key('ArrowDown', sr.activeElement);
+    const afterDown = [sr.activeElement?.dataset.tab, q('[role="tab"][aria-selected="true"]')?.dataset.tab, eDown.defaultPrevented];
+    check('audit 85 #34: [role="tablist"] handles ArrowRight/ArrowLeft/Home/End with focus & wrap, leaves ArrowDown & camera untouched (render)',
+      tabs.length >= 3
+      && afterRight[0] === tabs[1] && afterRight[1] === tabs[1] && afterRight[2]
+      && afterEnd[0] === tabs[tabs.length - 1] && afterEnd[1] === tabs[tabs.length - 1] && afterEnd[2]
+      && afterWrapFwd[0] === tabs[0] && afterWrapFwd[1] === tabs[0]
+      && afterWrapBack[0] === tabs[tabs.length - 1] && afterWrapBack[1] === tabs[tabs.length - 1]
+      && afterHome[0] === tabs[0] && afterHome[1] === tabs[0] && afterHome[2]
+      && afterDown[0] === tabs[0] && afterDown[1] === tabs[0] && !afterDown[2]
+      && JSON.stringify(h.state.camera) === cam0,
+      { tabs, afterRight, afterEnd, afterWrapFwd, afterWrapBack, afterHome, afterDown });
+    h.destroy();
+
+    const pf = Object.assign(document.createElement('iframe'), { src: 'fixtures/integration.html#view=system&node=trips' });
+    pf.style.cssText = 'position:fixed;left:0;top:0;width:1200px;height:800px;border:0';
+    document.body.appendChild(pf);
+    const win = pf.contentWindow;
+    await until(() => win.document.querySelector('#m-panel [role="tab"]'), 20000);
+    const doc = win.document, pTabs = [...doc.querySelectorAll('#m-panel [role="tab"]')].map(b => b.dataset.tab);
+    const pKey = (k, at) => { const e = new win.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }); at.dispatchEvent(e); return e; };
+    pf.focus();
+    doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).click();
+    doc.querySelector(`#m-panel [data-tab="${pTabs[0]}"]`).focus();
+    pKey('ArrowRight', doc.activeElement);
+    const pr = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+    pKey('ArrowLeft', doc.activeElement); pKey('ArrowLeft', doc.activeElement);
+    const pl = [doc.activeElement?.dataset.tab, doc.querySelector('#m-panel [role="tab"][aria-selected="true"]')?.dataset.tab];
+    const pDown = pKey('ArrowDown', doc.activeElement);
+    check('audit 85 #34: [role="tablist"] keyboard navigation works on standalone page without trapping ArrowDown',
+      pr[0] === pTabs[1] && pr[1] === pTabs[1] && pl[0] === pTabs[pTabs.length - 1] && pl[1] === pTabs[pTabs.length - 1] && !pDown.defaultPrevented,
+      { pTabs, pr, pl, downPrevented: pDown.defaultPrevented });
+    pf.remove();
   }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
