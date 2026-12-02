@@ -14,6 +14,7 @@ import { history } from '../src/core/history.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
+import { tablesOf } from '../src/page/print.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
@@ -789,4 +790,131 @@ test('audit 84 [4, 19]: sysml.block-definition add_card with box succeeds when r
   assert.equal(okPkg.commands[1].parent, 'p1');
   assert.deepEqual(validate(okPkg.model).filter(p => p.level === 'error'), []);
   assert.match(step({ tool: 'add_card', view: 'v', type: 'Package', label: 'Nested', box: 'p1' }).error, /Pkg1 has a package named Nested already/);
+});
+
+test('audit 84 #22: BD_TYPE word, rows, and text resolve model, inline view.nodes/view.edges, null view, and mutated models accurately', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'b1', type: 'sysml.Block', label: 'First', members: [{ id: 'b1.p', type: 'sysml.PartProperty', label: 'p', props: { valueType: 'Second' } }] },
+      { id: 'b1', type: 'sysml.ValueType', label: 'DupIgnored' },
+      { id: 'constructor', type: 'sysml.InterfaceBlock', label: 'Ctor' },
+      { id: '__proto__', type: 'sysml.ConstraintBlock', label: 'Proto', props: { constraint: 'x > 0' } },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+    ],
+    edges: [
+      { id: 'eShared', type: 'uml.Association', from: 'b1', to: 'constructor', label: 'modelWins', props: { ends: { to: { role: 'c', multiplicity: '1' } } } },
+    ],
+    views: [
+      {
+        id: 'v',
+        diagram: 'sysml.block-definition',
+        nodeIds: ['b1', 'constructor', '__proto__', 'pkg', 'vOnly'],
+        nodes: [{ id: 'vOnly', type: 'sysml.ValueType', label: 'VOnly', props: { unit: 'm' } }],
+        edges: [
+          { id: 'eShared', type: 'uml.Dependency', from: 'b1', to: 'constructor', label: 'viewShadowed' },
+          { id: 'eView', type: 'uml.Dependency', from: 'b1', to: 'vOnly', props: { stereotypes: ['use'] } },
+        ],
+      },
+    ],
+  };
+  const v = m.views[0];
+  assert.equal(T.word(m, 'b1'), 'Block');
+  assert.equal(T.word(m, 'b1', v), 'Block');
+  assert.equal(T.word(m, 'constructor'), 'Interface block');
+  assert.equal(T.word(m, '__proto__'), 'Constraint block');
+  assert.equal(T.word(m, 'vOnly'), 'Value type');
+  assert.equal(T.word(m, 'pkg'), null);
+  assert.deepEqual(T.rows(m, v, 'b1'), ['parts: p: Second']);
+  assert.deepEqual(T.rows(m, v, '__proto__'), ['constraints: {x > 0}']);
+  assert.deepEqual(T.rows(m, v, 'vOnly'), ['quantity: unit = m']);
+  assert.equal(T.rows(m, v, 'pkg'), null);
+  assert.equal(T.text(m, v, 'eShared'), 'modelWins · c [1]');
+  assert.equal(T.text(m, v, 'eView'), '«use»');
+  assert.equal(T.text(m, null, 'eShared'), 'modelWins · c [1]');
+  assert.equal(T.text(m, null, 'eView'), null);
+
+  const ctx = mapContext(m), [els, lines] = tablesOf(ctx, ctx.V.v, ctx.buildGeo('v'));
+  assert.ok(els.rows.some(r => r.includes('First') && r.includes('parts: p: Second')));
+  assert.ok(els.rows.some(r => r.includes('VOnly') && r.includes('quantity: unit = m')));
+  assert.ok(lines.rows.some(r => r.includes('modelWins · c [1]')));
+  assert.ok(lines.rows.some(r => r.includes('«use»')));
+
+  // In-place array push and apply() invalidate memoized indexes cleanly
+  m.nodes.push({ id: 'b2', type: 'sysml.Block', label: 'Added' });
+  m.edges.push({ id: 'e2', type: 'uml.Dependency', from: 'b1', to: 'b2', label: 'addedDep' });
+  v.edges.push({ id: 'e3', type: 'uml.Dependency', from: 'b2', to: 'vOnly', label: 'addedViewDep' });
+  assert.equal(T.word(m, 'b2'), 'Block');
+  assert.equal(T.text(m, v, 'e2'), 'addedDep');
+  assert.equal(T.text(m, v, 'e3'), 'addedViewDep');
+
+  const m2 = apply(m, [{ op: 'set', id: 'b2', path: 'label', value: 'Updated' }]);
+  assert.equal(T.word(m2, 'b2'), 'Block');
+  assert.equal(T.text(m2, m2.views[0], 'e2'), 'addedDep');
+});
+
+test('audit 84 #22: tablesOf() and BD_TYPE word/rows/text scale near-linearly on sysml.block-definition (timed)', () => {
+  const mkBdd = (n, inline = false) => {
+    const nodes = Array.from({ length: n }, (_, i) => ({
+      id: 'b' + i,
+      type: 'sysml.Block',
+      label: 'B' + i,
+      members: [{ id: `b${i}.v`, type: 'sysml.ValueProperty', label: 'v', props: { valueType: 'Real' } }],
+    }));
+    const edges = Array.from({ length: n - 1 }, (_, i) => ({
+      id: 'e' + i,
+      type: 'uml.Dependency',
+      from: 'b' + i,
+      to: 'b' + (i + 1),
+      label: 'dep' + i,
+    }));
+    const nodeIds = nodes.map(x => x.id);
+    if (inline) {
+      return {
+        schemaVersion: 2,
+        nodes: [],
+        edges: [],
+        views: [{ id: 'v', diagram: 'sysml.block-definition', nodeIds, nodes, edges }],
+      };
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'sysml.block-definition', nodeIds }] };
+  };
+  const bestOf3 = (mk, fn, qN, fN) => {
+    const q = mk(qN), f = mk(fN);
+    fn(q); fn(f);
+    let bq = Infinity, bf = Infinity;
+    for (let i = 0; i < 3; i++) {
+      let t = performance.now(); const r = fn(f); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); fn(q); bq = Math.min(bq, performance.now() - t);
+      if (i === 0) fullTables = r;
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5)];
+  };
+
+  let fullTables;
+  const [tq, tf, tRatio] = bestOf3(n => {
+    const m = mkBdd(n), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: v.nodeIds.map(id => ({ id })), edges: m.edges.map(e => ({ _id: e.id, from: e.from, to: e.to, wk: 'calls' })), families: [] };
+    return [ctx, v, g];
+  }, ([ctx, v, g]) => tablesOf(ctx, v, g), 1500, 6000);
+  console.log(`# bdd tablesOf 1500=${tq.toFixed(1)}ms 6000=${tf.toFixed(1)}ms (${tRatio.toFixed(2)}x)`);
+  assert.equal(fullTables[0].rows.length, 6000);
+  assert.equal(fullTables[1].rows.length, 5999);
+  assert.ok(tRatio < 8, `expected near-linear tablesOf (< 8x for 4x), got ${tRatio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const [iq, iff, iRatio] = bestOf3(n => {
+    const m = mkBdd(n, true), ctx = mapContext(m), v = ctx.V.v;
+    const g = { nodes: v.nodeIds.map(id => ({ id })), edges: v.edges.map(e => ({ _id: e.id, from: e.from, to: e.to, wk: 'calls' })), families: [] };
+    return [ctx, v, g];
+  }, ([ctx, v, g]) => tablesOf(ctx, v, g), 1500, 6000);
+  console.log(`# bdd tablesOf (inline) 1500=${iq.toFixed(1)}ms 6000=${iff.toFixed(1)}ms (${iRatio.toFixed(2)}x)`);
+  assert.ok(iRatio < 8, `expected near-linear inline tablesOf (< 8x for 4x), got ${iRatio.toFixed(2)}x (${iq.toFixed(1)}ms -> ${iff.toFixed(1)}ms)`);
+
+  const [lq, lf, lRatio] = bestOf3(n => mkBdd(n), m => {
+    const v = m.views[0];
+    for (const x of m.nodes) { T.word(m, x.id); T.rows(m, v, x.id); }
+    for (const e of m.edges) T.text(m, v, e.id);
+  }, 1500, 6000);
+  console.log(`# bdd word+rows+text 1500=${lq.toFixed(1)}ms 6000=${lf.toFixed(1)}ms (${lRatio.toFixed(2)}x)`);
+  assert.ok(lRatio < 8, `expected near-linear word+rows+text (< 8x for 4x), got ${lRatio.toFixed(2)}x (${lq.toFixed(1)}ms -> ${lf.toFixed(1)}ms)`);
 });

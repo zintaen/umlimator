@@ -819,3 +819,67 @@ test('audit 84 #6: uml.profile boxes(), describe(), touches(), and layout() scal
   assert.ok(bPkg.reads.includes('danglingMeta') && !bPkg.reads.includes('sDel') && !bPkg.reads.includes('tDel'));
   assert.ok(nC.reads.includes('danglingMeta') && nC.reads.includes('t1') && !nC.reads.includes('tDel') && !nC.reads.includes('c'));
 });
+
+test('audit 84 #5: uml.Profile is owned by packages/profiles across owners() and owner-kinds validation', async () => {
+  await Promise.all([
+    import('../src/uml/class.js'),
+    import('../src/uml/object.js'),
+    import('../src/sysml/blocks.js'),
+  ]);
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Sub', parent: 'pkg1' },
+      { id: 'prof1', type: 'uml.Profile', label: 'Prof1' },
+      { id: 'prof2', type: 'uml.Profile', label: 'Sub' },
+      { id: 'cls1', type: 'uml.Class', label: 'NotAPkg' },
+      { id: 'st1', type: 'uml.Stereotype', label: 'Tag', parent: 'prof1' },
+      { id: 'blk1', type: 'sysml.Block', label: 'Blk1' },
+    ],
+    edges: [{ id: 'app1', type: 'uml.ProfileApplication', from: 'pkg1', to: 'prof1' }],
+    views: [
+      { id: 'vp', diagram: 'uml.profile', nodeIds: ['pkg1', 'pkg2', 'prof1', 'prof2', 'cls1', 'st1'] },
+      { id: 'vk', diagram: 'uml.package', nodeIds: ['pkg1', 'pkg2', 'prof1', 'prof2', 'cls1'] },
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['pkg1', 'pkg2', 'prof1', 'prof2', 'cls1'] },
+      { id: 'vo', diagram: 'uml.object', nodeIds: ['pkg1', 'pkg2', 'prof1', 'prof2', 'cls1'] },
+      { id: 'vb', diagram: 'sysml.block-definition', nodeIds: ['pkg1', 'pkg2', 'prof1', 'prof2', 'blk1'] },
+    ],
+  };
+
+  assert.deepEqual(ownerChoices(m, by(m, 'prof1')).map(o => o.id), ['pkg1', 'pkg2', 'prof1', 'prof2']);
+  assert.equal(ownerChoices(m, m.edges[0]), null);
+
+  for (const v of m.views) {
+    const D = diagramOf(v);
+    assert.deepEqual(D.owners(m, by(m, 'prof1'), v).map(o => o.id), ['pkg1', 'pkg2', 'prof1', 'prof2'], v.diagram);
+    // sibling package name clash in pkg1 (pkg2 is also named 'Sub') is omitted for prof2 and refused by edits.owner
+    assert.deepEqual(D.owners(m, by(m, 'prof2'), v).map(o => o.id), ['pkg2', 'prof1', 'prof2'], `${v.diagram}: clash excluded`);
+    assert.deepEqual(D.edits.owner(m, v, 'prof2', 'pkg1'), { error: 'Pkg1 has a package named Sub already' }, v.diagram);
+    assert.equal(D.edits.owner(m, v, 'prof1', 'pkg1'), null, v.diagram);
+  }
+
+  // Non-package owners emit owner-kinds warnings across views and ownerProblems()
+  for (const [parent, viewId, word] of [
+    ['cls1', 'vp', 'a class'],
+    ['st1', 'vp', 'a stereotype'],
+    ['cls1', 'vk', 'a class'],
+    ['cls1', 'vc', 'a class'],
+    ['cls1', 'vo', 'a class'],
+    ['blk1', 'vb', 'a block'],
+  ]) {
+    const bad = structuredClone(m);
+    by(bad, 'prof1').parent = parent;
+    const direct = ownerProblems(bad, bad.views.find(v => v.id === viewId), []);
+    assert.ok(direct.some(p => p.rule === 'owner-kinds' && p.level === 'warning' && p.ids.includes('prof1') && p.ids.includes(parent) && p.message.includes(word)), `${viewId} ${parent}`);
+    const probs = validate(bad).filter(p => p.rule === 'owner-kinds' && p.ids.includes('prof1'));
+    assert.ok(probs.length >= 1 && probs.every(p => p.level === 'warning' && p.path === 'nodes[2].parent'), `${viewId} ${parent} validate`);
+  }
+
+  // Package or Profile parents produce no owner-kinds warning
+  for (const okParent of ['pkg1', 'prof2']) {
+    const good = structuredClone(m);
+    by(good, 'prof1').parent = okParent;
+    assert.deepEqual(validate(good).filter(p => p.rule === 'owner-kinds'), [], okParent);
+  }
+});

@@ -16,7 +16,7 @@ import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import { svgOf } from '../src/draw/svg.js';
-import { ownersOn, readingOrder, ownerChoices } from '../src/uml/owners.js';
+import { ownersOn, readingOrder, ownerChoices, placeTabs } from '../src/uml/owners.js';
 import '../src/uml/package.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
@@ -497,4 +497,113 @@ test('audit 84 [4, 19]: uml.package add_card with box succeeds when root holds a
   }
   assert.match(step({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Inner', box: 'p1' }).error, /Sales has a package named Inner already/);
   assert.match(step({ tool: 'add_card', view: 'vp', type: 'Class', label: 'Local', box: 'p1' }).error, /Sales has a classifier named Local already/);
+});
+
+test('audit 84 #23: placeTabs places tabs identically across multiple packages, self-loops, hubs, and WeakSet idempotency', async () => {
+  await import('../src/sysml/blocks.js');
+  // Reference implementation of single-package candidate choice for equivalence checking
+  const refTab = (n, ends) => {
+    const tw = Math.min(48, Math.round(n.w * 0.4));
+    const xs = ends.map(([e, k]) => e.pts[k][0]);
+    const over = t => xs.filter(p => p >= t && p <= t + tw).length;
+    const near = t => xs.filter(p => p > t - 6 && p < t + tw + 6).length - over(t);
+    const [tx] = [n.x, ...xs.flatMap(p => [p + 7, p - 7 - tw])].filter(t => t >= n.x && t <= n.x + n.w - tw)
+      .sort((a, b) => near(a) - near(b) || over(a) - over(b) || a - b);
+    return tx;
+  };
+  const g = {
+    nodes: [
+      { id: 'p1', shape: 'package', x: 100, y: 200, w: 120, h: 50 },
+      { id: 'p2', shape: 'package', x: 300, y: 200, w: 120, h: 50 },
+      { id: 'c1', shape: 'classifier', x: 500, y: 200, w: 100, h: 50 },
+    ],
+    edges: [
+      // p1 has crowded top endpoints + a side endpoint + an empty-pts edge
+      { from: 'c1', to: 'p1', pts: [[550, 200], [110, 200]] },
+      { from: 'c1', to: 'p1', pts: [[550, 200], [150, 200]] },
+      { from: 'c1', to: 'p1', pts: [[550, 200], [125, 220]] }, // not on top (y !== 200)
+      // self-loop on p2 where both endpoints hit top
+      { from: 'p2', to: 'p2', pts: [[310, 200], [310, 170], [325, 170], [325, 200]] },
+      { from: 'p1', to: 'p2', pts: [] },
+    ],
+  };
+  const snap = structuredClone(g);
+  const res = placeTabs(g);
+  assert.equal(res, g);
+  for (const n of snap.nodes.filter(x => x.shape === 'package')) {
+    const ends = snap.edges.flatMap(e => e.pts.length ? [[e, 0, e.from], [e, e.pts.length - 1, e.to]] : [])
+      .filter(([e, k, id]) => id === n.id && e.pts[k][1] === n.y);
+    const wantTx = refTab(n, ends);
+    const got = g.nodes.find(x => x.id === n.id);
+    assert.equal(got.tabX ?? got.x, wantTx, n.id);
+  }
+  // Both ends of p2 self-loop were outside the shifted tab (tab shifts past 325)
+  const p2 = g.nodes.find(x => x.id === 'p2');
+  assert.ok(p2.tabX > 325);
+  assert.deepEqual(g.edges[3].pts[0], [310, 200]);
+  assert.deepEqual(g.edges[3].pts[3], [325, 200]);
+
+  // Self-loop where endpoint stays under tab moves to y - 8
+  const gUnder = {
+    nodes: [{ id: 'p', shape: 'package', x: 0, y: 100, w: 96, h: 40 }],
+    edges: [{ from: 'p', to: 'p', pts: [[10, 100], [10, 80], [20, 80], [20, 100]] }],
+  };
+  // Force tab to stay at 0 by covering every shifted slot too
+  gUnder.edges.push({ from: 'p', to: 'p', pts: [[50, 100], [80, 100]] });
+  const refU = refTab(gUnder.nodes[0], [[gUnder.edges[0], 0], [gUnder.edges[0], 3], [gUnder.edges[1], 0], [gUnder.edges[1], 1]]);
+  placeTabs(gUnder);
+  assert.equal(gUnder.nodes[0].tabX ?? gUnder.nodes[0].x, refU);
+  // Idempotent on second call (WeakSet TABBED)
+  const ptsBefore = JSON.stringify(gUnder.edges.map(e => e.pts));
+  placeTabs(gUnder);
+  assert.equal(JSON.stringify(gUnder.edges.map(e => e.pts)), ptsBefore);
+
+  // Real closed-package layout in sysml.block-definition and uml.package
+  for (const diagram of ['uml.package', 'sysml.block-definition']) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Package', label: 'A' },
+        { id: 'b', type: 'uml.Package', label: 'B' },
+        { id: 'c', type: 'uml.Package', label: 'C' },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Dependency', from: 'a', to: 'c' },
+        { id: 'e2', type: 'uml.Dependency', from: 'b', to: 'c' },
+      ],
+      views: [{ id: 'v', diagram, direction: 'down', nodeIds: ['a', 'b', 'c'] }],
+    };
+    const laid = layout(m, 'v');
+    assert.equal(laid.nodes.filter(n => n.shape === 'package').length, 3, diagram);
+    assert.deepEqual(check(m, 'v'), [], diagram);
+  }
+});
+
+test('audit 84 #23: placeTabs scales near-linearly with closed packages and edges, and sub-quadratically on star hubs (timed)', () => {
+  const bestOf5 = (mk, qN, fN) => {
+    const prep = n => Array.from({ length: 6 }, () => mk(n));
+    const qRuns = prep(qN), fRuns = prep(fN);
+    placeTabs(qRuns[0]);
+    placeTabs(fRuns[0]);
+    let bq = Infinity, bf = Infinity;
+    for (let i = 1; i <= 5; i++) {
+      let t = performance.now(); placeTabs(fRuns[i]); bf = Math.min(bf, performance.now() - t);
+      t = performance.now(); placeTabs(qRuns[i]); bq = Math.min(bq, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 0.5)];
+  };
+
+  const [cq, cf, cRatio] = bestOf5(n => ({
+    nodes: Array.from({ length: n }, (_, i) => ({ id: 'p' + i, shape: 'package', x: i * 120, y: 0, w: 100, h: 50 })),
+    edges: Array.from({ length: n - 1 }, (_, i) => ({ from: 'p' + i, to: 'p' + (i + 1), pts: [[i * 120 + 50, 0], [(i + 1) * 120 + 50, 0]] })),
+  }), 1000, 4000);
+  console.log(`# placeTabs chain 1000=${cq.toFixed(1)}ms 4000=${cf.toFixed(1)}ms (${cRatio.toFixed(2)}x)`);
+  assert.ok(cRatio < 8, `expected near-linear placeTabs chain (< 8x for 4x), got ${cRatio.toFixed(2)}x (${cq.toFixed(1)}ms -> ${cf.toFixed(1)}ms)`);
+
+  const [hq, hf, hRatio] = bestOf5(n => ({
+    nodes: [{ id: 'hub', shape: 'package', x: 0, y: 100, w: 320, h: 50 }],
+    edges: Array.from({ length: n }, (_, i) => ({ from: 'src' + i, to: 'hub', pts: [[0, 0], [(i * 319) / Math.max(1, n - 1), 100]] })),
+  }), 500, 2000);
+  console.log(`# placeTabs hub 500=${hq.toFixed(1)}ms 2000=${hf.toFixed(1)}ms (${hRatio.toFixed(2)}x)`);
+  assert.ok(hRatio < 8, `expected sub-quadratic placeTabs hub (< 8x for 4x), got ${hRatio.toFixed(2)}x (${hq.toFixed(1)}ms -> ${hf.toFixed(1)}ms)`);
 });
