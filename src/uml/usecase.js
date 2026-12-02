@@ -226,7 +226,7 @@ function ucZoneOf(x, model, view) {
   return inn && !out ? 'last' : 'first';
 }
 // an actor an arranged view puts last (its zone, else its view's nodeOverrides' or its own zone field), which ucActorsFirst leaves where the host put it
-const ucLast = (model, view, x) => { if (!UC_OBJ(view) || view.arrange !== 'flow') return false; const o = UC_OBJ(view.nodeOverrides) && UC_OBJ(view.nodeOverrides[x.id]) ? view.nodeOverrides[x.id] : {};
+const ucLast = (model, view, x) => { if (!UC_OBJ(view) || view.arrange !== 'flow') return false; const o = UC_OBJ(view.nodeOverrides) && Object.hasOwn(view.nodeOverrides, x.id) && UC_OBJ(view.nodeOverrides[x.id]) ? view.nodeOverrides[x.id] : {};
   const z = ['first', 'flow', 'last', 'under'].includes(o.zone) ? o.zone : ['first', 'flow', 'last', 'under'].includes(x.zone) ? x.zone : view.zones === false ? null : ucZoneOf(x, model, view); return z === 'last'; };
 // actors first: each actor the view shows outside a box goes to a column before the rest, in the order of the rows of the
 // use cases it is associated with, a specialization after its general; a pinned actor keeps its row. The rest keep the host's
@@ -334,7 +334,7 @@ const UC_RULES = {
   'extend-ends': 'an extend runs from a use case to another use case',
   'extend-points': 'an extend names at least one extension point, each of the use case it extends',
   'generalization-kinds': 'a generalization joins two actors or two use cases',
-  'use-case-owner': 'a use case is owned by a subject or a package, an actor or a subject by a package or nothing',
+  'use-case-owner': 'a use case is owned by a subject or a package, an actor, subject, comment or package by a package or nothing',
   'include-cycle': 'no use case includes itself, through other includes or directly',
   'generalization-cycle': 'no actor or use case is its own ancestor',
   named: 'every actor and use case has a name',
@@ -342,7 +342,9 @@ const UC_RULES = {
   'comment-link': 'a comment link has a comment at one end',
 };
 const UC_KINDS = ['uml.Actor', 'uml.UseCase'];
+const UC_SPECIFIC = ['uml.Actor', 'uml.UseCase', 'uml.Subject'];
 const UC_OWNER = {
+  __proto__: null,
   'uml.UseCase': [['uml.Subject', 'uml.Package'], 'a use case\'s owner is a subject or a package'],
   'uml.Actor': [['uml.Package'], 'an actor\'s owner is a package, or none'],
   'uml.Subject': [['uml.Package'], 'a subject\'s owner is a package, or none'],
@@ -352,12 +354,14 @@ const UC_OWNER = {
 function ucProblems(model, view) {
   const out = [], at = new Map(), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   UC_ARR(model && model.nodes).forEach(n => { if (UC_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
+  const shown = UC_OBJ(view) ? new Set([...UC_ARR(view.nodeIds), ...UC_ARR(view.nodes).filter(UC_OBJ).map(n => n.id)]) : null;
   const ty = id => (at.get(id) || {}).type, q = id => JSON.stringify(at.has(id) ? ucName(at.get(id)) : String(id)), uc = id => ty(id) === 'uml.UseCase';
   UC_ARR(model && model.nodes).forEach((n, i) => { if (!UC_OBJ(n)) return;
     if (UC_KINDS.includes(n.type) && (!UC_HAS(n.label) || !String(n.label).trim())) say('error', 'named', `nodes[${i}]`, [n.id], `${n.type === 'uml.Actor' ? 'actor' : 'use case'} ${n.id} has no name`);
-    if (['uml.Actor', 'uml.UseCase', 'uml.Subject'].includes(n.type)) {
+    if (Object.hasOwn(UC_OWNER, n.type)) {
       const p = n.parent != null && at.get(n.parent), [ok, why] = UC_OWNER[n.type];
-      if (p && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}`); }
+      const relevant = !shown || UC_SPECIFIC.includes(n.type) || shown.has(n.id) || (p && UC_SPECIFIC.includes(p.type));
+      if (relevant && p && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}`); }
     if (n.type !== 'uml.UseCase') return;
     const seen = new Map(); UC_ARR(n.members).forEach((m, j) => { if (!UC_OBJ(m) || m.type !== 'uml.ExtensionPoint') return; const k = ucName(m), was = seen.get(k);
       if (was) say('warning', 'point-names', `nodes[${i}].members[${j}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); }); });
@@ -414,14 +418,14 @@ function ucOwner(model, view, id, parent) {
   if ((x.parent ?? null) === (parent ?? null)) return [];
   if (parent == null) return null;
   const p = find(parent); if (!p) return { error: `No owner ${jsonText(parent)}` };
-  const [ok, why] = UC_OWNER[x.type] || [['uml.Subject', 'uml.Package'], 'an element\'s owner is a subject or a package'];
+  const [ok, why] = Object.hasOwn(UC_OWNER, x.type) ? UC_OWNER[x.type] : [['uml.Subject', 'uml.Package'], 'an element\'s owner is a subject or a package'];
   if (!ok.includes(p.type)) return { error: `use-case-owner: ${JSON.stringify(ucName(x))} cannot be owned by ${JSON.stringify(ucName(p))}, ${aKind(UC_TYPE, p)}: ${why}` };
   return null;
 }
-// the Owner field: a use case's subjects and packages, an actor's, a subject's or a comment's packages, each by its name
+// the Owner field: a use case's subjects and packages, an actor's, a subject's, a comment's or a package's packages, each by its name
 function ucOwners(model, x) {
-  if (!UC_OBJ(x) || x.from != null || !['uml.UseCase', 'uml.Actor', 'uml.Subject', 'uml.Comment'].includes(x.type)) return null;
-  const kinds = x.type === 'uml.UseCase' ? ['uml.Subject', 'uml.Package'] : ['uml.Package'];
+  if (!UC_OBJ(x) || x.from != null || !Object.hasOwn(UC_OWNER, x.type)) return null;
+  const kinds = UC_OWNER[x.type][0];
   return UC_ARR(model.nodes).filter(n => UC_OBJ(n) && kinds.includes(n.type)).map(n => ({ id: n.id, label: ucName(n) }));
 }
 // an extension point is a member row, by its name

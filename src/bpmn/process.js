@@ -122,11 +122,17 @@ const bzA = (w, cap) => `${/^[aeiou]/i.test(w) ? (cap ? 'An' : 'an') : cap ? 'A'
 const bzLeaves = (open, holds) => x => { const out = [], st = [x]; while (st.length) { const y = st.pop(); if (open.has(y)) { const h = holds(y); for (let i = h.length - 1; i >= 0; i--) st.push(h[i]); } else out.push(y); } return out; };
 function bzIndex(model, view) {
   const N = new Map(), L = new Map(), E = new Map(), path = new Map();
-  BZ_ARR(model && model.nodes).forEach((n, i) => { if (!BZ_OBJ(n) || typeof n.id !== 'string' || N.has(n.id)) return; N.set(n.id, n); path.set(n.id, `nodes[${i}]`);
-    if (n.type === BZ_POOL) BZ_ARR(n.members).forEach((m, j) => { if (BZ_OBJ(m) && m.type === BZ_LANE && typeof m.id === 'string' && !L.has(m.id) && !N.has(m.id)) { L.set(m.id, { x: m, pool: n.id }); path.set(m.id, `nodes[${i}].members[${j}]`); } }); });
+  const putNode = (n, np) => {
+    if (!BZ_OBJ(n) || typeof n.id !== 'string' || N.has(n.id) || L.has(n.id)) return;
+    N.set(n.id, n); path.set(n.id, np);
+    if (n.type === BZ_POOL) BZ_ARR(n.members).forEach((m, j) => {
+      if (BZ_OBJ(m) && m.type === BZ_LANE && typeof m.id === 'string' && !L.has(m.id) && !N.has(m.id)) { L.set(m.id, { x: m, pool: n.id }); path.set(m.id, `${np}.members[${j}]`); }
+    });
+  };
+  BZ_ARR(model && model.nodes).forEach((n, i) => putNode(n, `nodes[${i}]`));
   // with a view, its own nodes (view.nodes objects, as add ... in: 'view' makes them) after the model's: one a model id takes is that one (audit 22)
   const vi = BZ_OBJ(view) ? BZ_ARR(model && model.views).indexOf(view) : -1, at = BZ_OBJ(view) ? (vi >= 0 ? `views[${vi}]` : `views[${BZ_ARR(model && model.views).findIndex(v => BZ_OBJ(v) && v.id === view.id)}]`) : '';
-  if (BZ_OBJ(view)) BZ_ARR(view.nodes).forEach((n, j) => { if (BZ_OBJ(n) && typeof n.id === 'string' && !N.has(n.id) && !L.has(n.id)) { N.set(n.id, n); path.set(n.id, `${at}.nodes[${j}]`); } });
+  if (BZ_OBJ(view)) BZ_ARR(view.nodes).forEach((n, j) => putNode(n, `${at}.nodes[${j}]`));
   BZ_ARR(model && model.edges).forEach((e, i) => { if (BZ_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${i}]`); } });
   // with a view, its own lines too (view.edges objects), which bzPic draws as it draws the model's; one a model line's id
   // takes is that one. Per view, so two views' own lines never meet (audit 21, as stProblems and ucProblems since audit 20)
@@ -846,22 +852,29 @@ function bzRemove(model, view, ids, fromModel) {
   // a node selected with its lane is kept for a hide too (audit 12): only Delete from the model lets the lane take it
   // and every other view's own node in one: apply()'s delete takes it in any view, so each is moved too (audit 52, as clRemove)
   const M = everyOwn(model, view), other = BZ_ARR(M.model.nodes).slice(M.k).filter(n => !I.N.has(n.id) && !I.L.has(n.id));
+  const H = heldBy(model), ownerView = new Map();
+  BZ_ARR(model && model.views).forEach(w => { if (!BZ_OBJ(w)) return;
+    for (const s = [...BZ_ARR(w.nodes)], seen = new Set(); s.length;) { const x = s.pop();
+      if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x) && H.has(x.id) && !ownerView.has(x.id)) { seen.add(x); ownerView.set(x.id, w); BZ_ARR(x.members).forEach(y => s.push(y)); } } });
+  const canHold = (nId, pId) => !ownerView.has(pId) || ownerView.get(nId) === ownerView.get(pId);
   const held = [...I.N.values(), ...other].filter(n => shift.has(n.parent) && !(fromModel && rest.includes(n.id)));
-  held.forEach(n => cmds.push({ op: 'reparent', id: n.id, parent: I.L.get(n.parent).pool }));
+  held.forEach(n => { const pool = I.L.get(n.parent).pool; cmds.push({ op: 'reparent', id: n.id, parent: canHold(n.id, pool) ? pool : null }); });
   [...gone, ...moved].forEach(id => cmds.push({ op: 'delete', id }));
   // each added again where the outermost deleted lane above it was among its pool's members, so the lanes keep their order
   const top = id => I.chain(id).filter(p => gone.has(p)).at(-1), after = pool => BZ_ARR(I.el(pool).members).flatMap(m => (!BZ_OBJ(m) || !shift.has(m.id) ? [m] : moved.filter(id => top(id) === m.id)));
   moved.map(id => [after(I.L.get(id).pool).indexOf(id), id]).sort((a, b) => a[0] - b[0]).forEach(([index, id]) => { const { x, pool } = I.L.get(id), p = keep(id), c = copyOf(x);
     delete c.parent; if (p !== pool) c.parent = p; cmds.push({ op: 'add', element: c, owner: pool, index }); });
-  held.forEach(n => { const p = gone.has(n.parent) ? keep(n.parent) : n.parent; if (p !== I.L.get(n.parent).pool) cmds.push({ op: 'reparent', id: n.id, parent: p }); });
+  held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent; if (canHold(n.id, pool) && p !== pool) cmds.push({ op: 'reparent', id: n.id, parent: p }); });
   // what a deleted pool takes as apply() deletes: every view's own node in it too, not a model node under a view's own one (lifted)
-  const J = bzIndex(M.model, null), mine = new Set(BZ_ARR(M.model.nodes).slice(M.k).map(n => n.id));
+  const J = bzIndex(M.model, null), mine = new Set();
+  for (const s = [...BZ_ARR(M.model.nodes).slice(M.k)], seen = new Set(); s.length;) { const x = s.pop();
+    if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x)) { seen.add(x); mine.add(x.id); BZ_ARR(x.members).forEach(y => s.push(y)); } }
   const owned = p => [...J.N.keys()].filter(id => { for (let c = id, ps = J.chain(id), i = 0; i < ps.length; c = ps[i++]) { if (mine.has(ps[i]) && !mine.has(c)) return false; if (ps[i] === p) return true; } return false; }).length;
   // the flow nodes a deleted lane held that land in a pool keeping other lanes: in none of them (in-lane), said (audit 48). Only
   // those this view still shows after the gesture, as in-lane judges them and the user can drag them: not one hidden from it
   // before, nor one this same Delete hides (audit 50)
   const loose = new Map(); held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent;
-    if (!shown.includes(n.id) || !fromModel && rest.includes(n.id)) return;
+    if (!canHold(n.id, pool) || !shown.includes(n.id) || !fromModel && rest.includes(n.id)) return;
     if (p === pool && !(fromModel && pools.includes(pool)) && BZ_FLOW.includes(I.ty(n.id)) && I.ty(n.id) !== BZ_BE && I.lanesOf(pool).some(l => !gone.has(l))) loose.set(pool, (loose.get(pool) || 0) + 1); });
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, as the canvas's Delete does
   const kept = !fromModel && !Array.isArray(view.edges) && rest.some(id => !own.has(id) && I.E.has(id));

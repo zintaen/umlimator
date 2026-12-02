@@ -6,10 +6,14 @@
 // Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -77,7 +81,7 @@ test('the definition: palette, lines with their sorts and the duration constrain
   assert.deepEqual(T.props['uml.Message'].map(f => [f.key, f.kind]), [['sort', 'enum'], ['replyTo', 'text'], ['stereotypes', 'list']]);
   assert.deepEqual(T.refs, { 'uml.Message': { 'props.replyTo': 'cascade' } });
   assert.deepEqual([typeof T.layout.run, T.layout.pins, typeof T.draw, typeof T.describe, typeof T.rows], ['function', false, 'function', 'function', 'function']);
-  assert.deepEqual(Object.keys(T.edits), ['connect', 'moveTo', 'add', 'remove', 'rename', 'key']);
+  assert.deepEqual(Object.keys(T.edits), ['connect', 'moveTo', 'add', 'remove', 'rename', 'key', 'owner']);
   assert.deepEqual(Object.keys(T.rules), ['change-lifeline', 'change-time', 'change-state', 'change-instant', 'message-ends', 'message-times', 'sort', 'reply-call', 'constraint-ends', 'constraint-order', 'timing-kinds', 'view']);
 });
 
@@ -998,4 +1002,45 @@ test('audit 85 [9]: diff() after deleting a timing change or view-own lifeline k
   assert.deepEqual(gOwn.problems, []);
   assert.equal(gOwn.byId.c2.change, 'removed');
   assert.equal(gOwn.byId.k1.change, 'removed');
+});
+
+const runEditCliTiming = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [10]: TM_TYPE.edits.owner refuses nesting on timing items, keeps add_card(Change, box=lifeline), and clears malformed parents', () => {
+  const m = EX(), v = V(m);
+  for (const [id, box] of [['w-waiting', 'payments'], ['c-wait', 'worker'], ['c-finished', 'worker'], ['m-charge', 'worker'], ['payments', 'worker']]) {
+    assert.ok(TM_TYPE.edits.owner(m, v, id, box).error, `${id} -> ${box} refused`);
+    const cli = runEditCliTiming(m, [{ tool: 'move_to_box', view: 'charge', id, box }]);
+    assert.match(cli.error, /^move_to_box: /, `CLI ${id} -> ${box}: ${cli.error}`);
+  }
+  const addLife = runEditCliTiming(m, [{ tool: 'add_card', view: 'charge', type: 'Lifeline', label: 'Mailer', box: 'worker' }]);
+  assert.match(addLife.error, /^move_to_box: /);
+  const addChg = runEditCliTiming(m, [{ tool: 'add_card', view: 'charge', type: 'Change', label: 'Idle', box: 'worker' }]);
+  assert.equal(addChg.error, undefined, addChg.error);
+  assert.equal(V(addChg.model).timeline.changes.at(-1).parent, undefined);
+
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'charge', model: () => m, picked: () => [], sel: () => null,
+    geo: () => layout(m, 'charge'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.owner('w-waiting', 'payments');
+  assert.equal(emitted, null);
+
+  // Hand-edited parent on timing items is flagged by validate() and cleared by box: null
+  const bad = EX();
+  bad.nodes[1].parent = 'worker';
+  V(bad).timeline.changes[0].parent = 'payments';
+  V(bad).timeline.constraints[0].parent = 'worker';
+  V(bad).edges[0].parent = 'worker';
+  const probs = validate(bad).filter(p => p.level === 'error' && p.rule === 'timing-kinds');
+  assert.equal(probs.length, 4);
+  for (const id of ['payments', 'w-idle', 'c-wait', 'm-charge']) {
+    assert.equal(TM_TYPE.edits.owner(bad, V(bad), id, null), null);
+    const fixed = runEditCliTiming(bad, [{ tool: 'move_to_box', view: 'charge', id, box: null }]);
+    assert.equal(fixed.error, undefined, fixed.error);
+  }
 });

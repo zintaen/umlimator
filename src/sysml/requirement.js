@@ -322,14 +322,59 @@ function rqRemove(model, view, ids, fromModel) {
   // the core hands remove the model as it is (registry.js): the view's own requirements read here too, so what one holds
   // goes to its owner and its containment line is cut, as a model one's (audit 24); every other view's own too, which apply()
   // deletes under a model requirement in any view, so each is kept and counted (audit 52, as clRemove)
-  const V = RQ_OBJ(view) ? view : RQ_ARR(model && model.views).find(v => RQ_OBJ(v) && v.id === view), I = rqIndex(everyOwn(model, V).model, V), cut = [], rest = [];
-  ids.forEach(id => { const k = String(id).indexOf('->'), o = String(id).slice(0, k), c = String(id).slice(k + 2);
-    if (k > 0 && I.is(c, RQ) && I.at.get(c).parent === o) cut.push([c, o]); else rest.push(id); });
-  if (!ids.length || (rest.length && !fromModel) || (!cut.length && !rest.some(id => I.is(id, RQ) || I.is(id, RQ_PKG)))) return null;
-  const gone = new Set(rest), left = id => { let p = id; for (let k = 0; p != null && gone.has(p) && k < 1e4; k++) p = (I.at.get(p) || {}).parent; return p ?? null; };
-  const kept = [...I.at.values()].filter(x => x.from == null && !gone.has(x.id) && gone.has(x.parent) && (I.is(x.parent, RQ) || I.is(x.parent, RQ_PKG)));
-  return { commands: [...cut.map(([c, o]) => ({ op: 'reparent', id: c, parent: I.at.get(o).parent ?? null })), ...kept.map(x => ({ op: 'reparent', id: x.id, parent: left(x.parent) })), ...rest.map(id => ({ op: 'delete', id }))],
-    say: [...cut.map(([c, o]) => `${rqName(I.at.get(c))} is no longer contained in ${rqName(I.at.get(o))}`), ...(kept.length ? [`${rqPlural(kept.length, 'element')} kept, moved to the owner`] : [])].join('; ') || null };
+  if (!RQ_ARR(ids).length) return null;
+  const V = RQ_OBJ(view) ? view : RQ_ARR(model && model.views).find(v => RQ_OBJ(v) && v.id === view);
+  const rawNodes = new Set(RQ_ARR(model && model.nodes).filter(RQ_OBJ).map(n => n.id));
+  const rawEdges = new Set(RQ_ARR(model && model.edges).filter(RQ_OBJ).map(e => e.id));
+  const own = new Set(), mem = new Set();
+  const walkMem = x0 => { for (const s = [...RQ_ARR(x0 && x0.members)], seen = new Set(); s.length;) { const m = s.pop(); if (RQ_OBJ(m) && typeof m.id === 'string' && !seen.has(m)) { seen.add(m); mem.add(m.id); RQ_ARR(m.members).forEach(y => s.push(y)); } } };
+  RQ_ARR(model && model.nodes).forEach(walkMem);
+  if (RQ_OBJ(V)) [...RQ_ARR(V.nodes), ...RQ_ARR(V.edges)].forEach(x0 => {
+    for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop();
+      if (!RQ_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue; seen.add(x);
+      if (!rawNodes.has(x.id) && !rawEdges.has(x.id)) own.add(x.id);
+      if (x !== x0) mem.add(x.id);
+      RQ_ARR(x.members).forEach(y => s.push(y)); }
+  });
+  const I = rqIndex(RQ_OBJ(V) ? everyOwn(model, V).model : model, V), cut = [], rest = [], seenIds = new Set();
+  for (const id of ids) { if (seenIds.has(id)) continue; seenIds.add(id);
+    const k = String(id).indexOf('->'), o = String(id).slice(0, k), c = String(id).slice(k + 2);
+    if (k > 0 && I.is(c, RQ) && I.at.get(c).parent === o) cut.push([c, o]); else rest.push(id); }
+  if (!cut.length && (!fromModel || !rest.some(id => I.is(id, RQ) || I.is(id, RQ_PKG)))) return null;
+  const holdsSubj = id => { if (!RQ_OBJ(V) || V.subject == null || own.has(id)) return false;
+    for (const s = [I.at.get(id)], seen = new Set(); s.length;) { const x = s.pop();
+      if (!RQ_OBJ(x) || seen.has(x)) continue; seen.add(x); if (x.id === V.subject) return true; RQ_ARR(x.members).forEach(m => s.push(m)); }
+    return false; };
+  const dels = [], ownLineDels = [], hides = [], hidIds = [], notices = [];
+  let edgeNotice = false;
+  for (const id of rest) {
+    if (fromModel || own.has(id)) {
+      if (own.has(id) && (I.at.get(id) || {}).from != null) ownLineDels.push(id);
+      dels.push(id);
+    } else if (RQ_OBJ(V)) {
+      if (holdsSubj(id)) notices.push(`kept ${I.at.has(id) ? rqName(I.at.get(id)) : id}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+      else if (rawEdges.has(id) && !Array.isArray(V.edges)) edgeNotice = true;
+      else if (I.at.has(id) && !mem.has(id)) { hides.push({ op: 'hide', id, view: V.id }); hidIds.push(id); }
+    }
+  }
+  const gone = new Set(dels), left = id => { let p = id; for (let k = 0; p != null && gone.has(p) && k < 1e4; k++) p = (I.at.get(p) || {}).parent; return p ?? null; };
+  const cutActive = cut.filter(([c]) => !gone.has(c)), cutChild = new Set(cutActive.map(([c]) => c));
+  const kept = [...I.at.values()].filter(x => x.from == null && !gone.has(x.id) && !cutChild.has(x.id) && gone.has(x.parent) && (I.is(x.parent, RQ) || I.is(x.parent, RQ_PKG)));
+  const commands = [
+    ...ownLineDels.map(id => ({ op: 'delete', id })),
+    ...cutActive.map(([c, o]) => ({ op: 'reparent', id: c, parent: I.at.get(o).parent ?? null })),
+    ...kept.map(x => ({ op: 'reparent', id: x.id, parent: left(x.parent) })),
+    ...hides,
+    ...dels.filter(id => !ownLineDels.includes(id)).map(id => ({ op: 'delete', id })),
+  ];
+  const nm = id => (I.at.has(id) ? rqName(I.at.get(id)) : String(id));
+  const cutSay = cutActive.map(([c, o]) => `${rqName(I.at.get(c))} is no longer contained in ${rqName(I.at.get(o))}`);
+  const keptSay = kept.length ? [`${rqPlural(kept.length, 'element')} kept, moved to the owner`] : [];
+  const delSay = cut.length && dels.length ? [`deleted ${dels.map(nm).join(', ')}`] : [];
+  const hidSay = cut.length && hidIds.length ? [`hid ${hidIds.map(nm).join(', ')}`] : [];
+  const extra = [...delSay, ...hidSay, ...(edgeNotice ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : []), ...notices];
+  const sayParts = [...cutSay, ...keptSay, ...(!cutSay.length && !keptSay.length && extra.length ? [extra[0].replace(/^[a-z]/, c => c.toUpperCase()), ...extra.slice(1)] : extra)];
+  return { commands, say: sayParts.join('; ') || null };
 }
 
 // memoize read-only PDF index helpers per model or (model, view), handling untouched models and withOwnNodes shallow clones

@@ -7,10 +7,14 @@
 // keyboard. Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -146,7 +150,11 @@ test('Delete and Shift + Delete on a containment line re-home the child to its o
   }
   assert.deepEqual(T.edits.remove(M16, M16.views[0], ['spec->range'], false).commands, [{ op: 'reparent', id: 'range', parent: null }]);
   assert.deepEqual(T.edits.remove(PKG, PKG.views[0], ['a->b'], false).commands, [{ op: 'reparent', id: 'b', parent: 'eb' }], 'into the package');
-  for (const ids of [['spec'], ['assist->range'], ['assist->cut-off', 'spec'], []]) assert.equal(T.edits.remove(M16, M16.views[0], ids, false), null, String(ids));
+  for (const ids of [['spec'], ['assist->range'], []]) assert.equal(T.edits.remove(M16, M16.views[0], ids, false), null, String(ids));
+  assert.deepEqual(T.edits.remove(M16, M16.views[0], ['assist->cut-off', 'spec'], false), {
+    commands: [{ op: 'reparent', id: 'cut-off', parent: 'spec' }, { op: 'hide', id: 'spec', view: V }],
+    say: 'Assistance cut-off is no longer contained in Pedal assistance; hid Cargo bike specification',
+  });
   for (const ids of [['battery'], ['battery', 'why-500'], ['availability']]) assert.deepEqual(T.edits.remove(M16, M16.views[0], ids, true), ids.includes('availability') ? { commands: [{ op: 'delete', id: 'availability' }], say: null } : null, String(ids));
 });
 test('Shift + Delete on a requirement or a package deletes it and moves what it holds to its nearest owner left (§6.4); the core alone would take it along', () => {
@@ -668,4 +676,80 @@ test('audit 83 [17]: requirement describe() and tablesOf() scale <= 8x for 4x re
   const [tq, tf, tRatio, tOut] = interleavedBest(() => mkReq(500, true), () => mkReq(2000, true), runTables);
   assert.equal(tOut[0].rows.length, 2000);
   assert.ok(tRatio <= 8, `REQ tablesOf 500->2000: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
+});
+
+const runEditCliReq = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [16]: rqRemove handles mixed containment-edge and element/edge selections in both fromModel modes', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'spec', type: 'sysml.Requirement', label: 'Spec', props: { reqId: 'R-1', text: 'Parent' } },
+      { id: 'assist', type: 'sysml.Requirement', label: 'Assist', parent: 'spec', props: { reqId: 'R-1.1', text: 'Child' } },
+      { id: 'cutoff', type: 'sysml.Requirement', label: 'Cutoff', parent: 'assist', props: { reqId: 'R-1.2', text: 'Grandchild' } },
+      { id: 'range', type: 'sysml.Requirement', label: 'Range', props: { reqId: 'R-2', text: 'Other' } },
+    ],
+    edges: [{ id: 'd1', type: 'sysml.DeriveReqt', from: 'range', to: 'assist' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['spec', 'assist', 'cutoff', 'range'] }],
+  });
+
+  // 1. Mixed containment cut + model requirement on Delete (fromModel=false)
+  const m1 = mk(), v1 = m1.views[0];
+  const rMixHide = T.edits.remove(m1, v1, ['spec->assist', 'range'], false);
+  assert.deepEqual(rMixHide, {
+    commands: [{ op: 'reparent', id: 'assist', parent: null }, { op: 'hide', id: 'range', view: 'v' }],
+    say: 'Assist is no longer contained in Spec; hid Range',
+  });
+  const cliHide = runEditCliReq(m1, [{ tool: 'remove', view: 'v', ids: ['spec->assist', 'range'], from_model: false }]);
+  assert.equal(cliHide.error, undefined, cliHide.error);
+  assert.equal(cliHide.model.nodes.find(n => n.id === 'assist').parent, undefined);
+  assert.deepEqual(cliHide.model.views[0].nodeIds, ['spec', 'assist', 'cutoff']);
+
+  // Canvas typedEditor also applies both commands cleanly without throwing in apply()
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'v', model: () => m1, picked: () => [], sel: () => null,
+    geo: () => layout(m1, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['spec->assist', 'range']);
+  assert.deepEqual(emitted, rMixHide.commands);
+
+  // 2. Mixed containment cut + unhidable model edge (no view.edges list) on fromModel=false skips hide on d1 cleanly
+  const rMixEdge = T.edits.remove(m1, v1, ['spec->assist', 'd1'], false);
+  assert.deepEqual(rMixEdge.commands, [{ op: 'reparent', id: 'assist', parent: null }]);
+  assert.match(rMixEdge.say, /Assist is no longer contained in Spec; this view shows every line/);
+  const cliEdge = runEditCliReq(m1, [{ tool: 'remove', view: 'v', ids: ['spec->assist', 'd1'], from_model: false }]);
+  assert.equal(cliEdge.error, undefined, cliEdge.error);
+  assert.equal(cliEdge.model.nodes.find(n => n.id === 'assist').parent, undefined);
+
+  // 3. Mixed containment cut + view.subject skips hiding subject and reports kept notice
+  const mSubj = mk();
+  mSubj.views[0].subject = 'spec';
+  const rSubj = T.edits.remove(mSubj, mSubj.views[0], ['spec->assist', 'spec'], false);
+  assert.deepEqual(rSubj.commands, [{ op: 'reparent', id: 'assist', parent: null }]);
+  assert.match(rSubj.say, /Assist is no longer contained in Spec; kept Spec, the view's subject/);
+
+  // 4. Mixed containment cut + view-owned node & edge on fromModel=false
+  const mOwn = mk();
+  mOwn.views[0].edges = ['d1', { id: 've', type: 'sysml.Trace', from: 'range', to: 'vn' }];
+  mOwn.views[0].nodes = [{ id: 'vn', type: 'sysml.Requirement', label: 'OwnReq', props: { reqId: 'O-1', text: 'Own' } }];
+  mOwn.views[0].nodeIds.push('vn');
+  const rOwn = T.edits.remove(mOwn, mOwn.views[0], ['spec->assist', 'vn', 've'], false);
+  assert.deepEqual(rOwn.commands, [{ op: 'delete', id: 've' }, { op: 'reparent', id: 'assist', parent: null }, { op: 'delete', id: 'vn' }]);
+  assert.match(rOwn.say, /Assist is no longer contained in Spec; deleted OwnReq, ve/);
+  assert.equal(apply(mOwn, rOwn.commands).views[0].nodes.length, 0);
+
+  // 5. Mixed containment cut + sibling deletion on fromModel=true includes deleted item in say
+  const rDelRange = T.edits.remove(m1, v1, ['spec->assist', 'range'], true);
+  assert.deepEqual(rDelRange.commands, [{ op: 'reparent', id: 'assist', parent: null }, { op: 'delete', id: 'range' }]);
+  assert.equal(rDelRange.say, 'Assist is no longer contained in Spec; deleted Range');
+
+  // 6. Both spec->assist and assist selected on fromModel=true skips redundant reparent on assist and keeps cutoff
+  const rDelAssist = T.edits.remove(m1, v1, ['spec->assist', 'assist'], true);
+  assert.deepEqual(rDelAssist.commands, [{ op: 'reparent', id: 'cutoff', parent: 'spec' }, { op: 'delete', id: 'assist' }]);
+  assert.match(rDelAssist.say, /1 element kept, moved to the owner; deleted Assist/);
+  assert.equal(apply(m1, rDelAssist.commands).nodes.find(n => n.id === 'cutoff').parent, 'spec');
 });

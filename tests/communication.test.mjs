@@ -5,10 +5,14 @@
 // are laid out with the monospace estimate (no measurer in Node).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -54,7 +58,7 @@ test('the definition: uml.communication is registered with its palette, its line
   assert.deepEqual(Object.keys(T.props).sort(), ['uml.Connector', 'uml.Lifeline', 'uml.Message']);
   assert.deepEqual(T.refs, { 'uml.Message': { 'props.replyTo': 'cascade' } });
   for (const k of ['layout', 'validate', 'describe']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'moveTo', 'remove', 'rename']);
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'moveTo', 'owner', 'remove', 'rename']);
   assert.deepEqual(Object.keys(T.rules), ['message-link', 'reply-call', 'reply-once', 'create-once', 'delete-once', 'sort']);
 });
 
@@ -788,4 +792,41 @@ test('tablesOf() scales near-linearly on uml.communication with many messages (a
   assert.equal(out[1].rows.length, 4001);
   assert.match(out[1].rows[1], /msg0\(\)/);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+const runEditCliComm = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [10]: COMM_TYPE.edits.owner refuses nesting lifelines or edges and clears malformed parents', () => {
+  const m = structuredClone(MINIMAL), v = VIEW(m), T = diagramOf(v);
+  for (const [id, box] of [['client', 'server'], ['client-server', 'server'], ['get', 'server']]) {
+    assert.ok(T.edits.owner(m, v, id, box).error, `${id} -> ${box} refused`);
+    const cli = runEditCliComm(m, [{ tool: 'move_to_box', view: v.id, id, box }]);
+    assert.match(cli.error, /^move_to_box: /);
+  }
+  const addBox = runEditCliComm(m, [{ tool: 'add_card', view: v.id, type: 'uml.Lifeline', label: 'Extra', box: 'server' }]);
+  assert.match(addBox.error, /^move_to_box: /);
+
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => v.id, model: () => m, picked: () => [], sel: () => null,
+    geo: () => layout(m, v.id), cam: () => null, focus() {}, touch() {},
+  });
+  ed.owner('client', 'server');
+  assert.equal(emitted, null);
+
+  // Malformed parent triggers validate() error and clears cleanly to null
+  const bad = structuredClone(MINIMAL);
+  bad.nodes[0].parent = 'server';
+  bad.edges[0].parent = 'server';
+  assert.equal(errors(bad).length, 2);
+  for (const id of ['client', 'client-server']) {
+    assert.equal(T.edits.owner(bad, VIEW(bad), id, null), null);
+    const fixed = runEditCliComm(bad, [{ tool: 'move_to_box', view: VIEW(bad).id, id, box: null }]);
+    assert.equal(fixed.error, undefined, fixed.error);
+  }
+  const clean = apply(bad, [{ op: 'reparent', id: 'client', parent: null }, { op: 'reparent', id: 'client-server', parent: null }]);
+  assert.deepEqual(errors(clean), []);
 });
