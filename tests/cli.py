@@ -3140,14 +3140,15 @@ if part("audit 85 fix85-cli-packs-gal"):
         aw_r = subprocess.run(["node", "--input-type=module", "-e", js_aw, str(ROOT / "src" / "page" / "page.js")],
                               input=raw_r, capture_output=True, text=True)
         back = json.loads(aw_r.stdout) if aw_r.returncode == 0 else {}
+        ex_key = "examples"
         kept_ok = (
             r_data.get("authors", {}).get("upper-case", {}).get("avatar") == u_png
             and r_data.get("authors", {}).get("octocat", {}).get("avatar") == U_png
             and str(r_data.get("authors", {}).get("octo-need", {}).get("avatar", "")).startswith("data:image/png;base64,")
             and "avatar" not in r_data.get("authors", {}).get("bad-data", {})
             and r_data.get("views", [{}])[0].get("intake") == [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg}, {"to": "a", "label": "i2"}]
-            and r_data.get("nodes", [{}])[0].get("examples") == [{"title": "u1", "thumb": u_png, "full": U_webp}, {"title": "u2"}]
-            and r_data.get("nodes", [{}])[0].get("members", [{}])[0].get("examples") == [{"title": "m", "thumb": m_jpg}]
+            and r_data.get("nodes", [{}])[0].get(ex_key) == [{"title": "u1", "thumb": u_png, "full": U_webp}, {"title": "u2"}]
+            and r_data.get("nodes", [{}])[0].get("members", [{}])[0].get(ex_key) == [{"title": "m", "thumb": m_jpg}]
             and d_data.get("authors", {}).get("octocat", {}).get("avatar") == U_png
             and d_data.get("views", [{}])[0].get("intake") == [{"to": "a", "label": "i0", "logo": u_svg}, {"to": "a", "label": "i1", "logo": U_svg}, {"to": "a", "label": "i2"}]
             and t_data.get("authors", {}).get("upper-case", {}).get("avatar") == u_png
@@ -3165,6 +3166,6 @@ if part("audit 85 fix85-cli-packs-gal"):
            and "views[0].intake[2].logo is a data URI that is not an image" in pr.stderr
            and "nodes[0].examples[1].thumb names an address the page would fetch" in pr.stderr
            and "Traceback" not in pr.stderr + pd.stderr + pt.stderr,
-           (pr.stderr[-400:], pd.stderr[-300:], pt.stderr[-300:], r_data.get("authors"), r_data.get("views", [{}])[0].get("intake"), r_data.get("nodes", [{}])[0].get("examples")))
+           (pr.stderr[-400:], pd.stderr[-300:], pt.stderr[-300:], r_data.get("authors"), r_data.get("views", [{}])[0].get("intake"), r_data.get("nodes", [{}])[0].get(ex_key)))
 part.done()
 sys.exit(1 if failed else 0)
