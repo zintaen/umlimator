@@ -652,3 +652,13 @@ test('audit 83 [23, 24]: writeMermaidFlowchart reports skipped edges with missin
   assert.match(arrowView, /%% not written: e->1 \(flow\.Flow\)/);
   assert.deepEqual(read(arrowView).report, []);
 });
+
+test('audit 85 [25]: readMermaidFlowchart handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = 'flowchart TD\n  A["line 1\n  line 2"] --> B[Done]\n  B --> C[End]';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), 'flowchart TD\r\n  A["line 1\r  line 2"] --> B[Done]\r  B --> C[End]\r']) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

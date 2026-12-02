@@ -611,3 +611,13 @@ test('audit 84 [28]: writeMermaidRequirement reports distinct missing-id inline 
     '%% not written: undefined (sysml.Satisfy)',
   ]);
 });
+
+test('audit 85 [25]: readMermaidRequirement handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Req CR\n---\nrequirementDiagram\n  requirement R1 {\n    id: "1"\n    text: "line 1\nline 2"\n  }\n  element E1 {\n    type: block\n  }\n  E1 - satisfies -> R1';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), lf.split('\n').map((l, k) => l + (k % 2 ? '\r' : '\r\n')).join('')]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid classDiagram: a reader and a writer (plan.md 1.10; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's class diagram page (docs/syntax/classDiagram.md, read 11 Nov 2026). Internal: the CLI
    (`umlimator.py import`) imports this file through Node; a host gets it once the registry is public.
@@ -258,7 +258,7 @@ function readMermaidClass(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MC_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MC_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -603,7 +603,7 @@ function writeMermaidClass(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)); // a comment is one line
   const badStr = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id;
   const badId = id => badStr(id) || id.includes('->'); // the reader trims a hint and a name, and rejects "->"

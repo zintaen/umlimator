@@ -1145,3 +1145,74 @@ test('validate() and typedProblems() report true views[i] indices after non-obje
   assert.ok(typedAll.some(p => p.path === 'nodes[0].parent' && /view "v1"/.test(p.message)), JSON.stringify(typedAll));
   assert.ok(typedAll.some(p => p.path === 'views[2].edges[0].parent' && /view "v1"/.test(p.message)), JSON.stringify(typedAll));
 });
+
+test('audit 85 [21]: unreadable(), textOf(), validate(), and Mermaid writers handle throwing Symbol.toStringTag, Proxy, and hostile arrays without throwing', async () => {
+  const { unreadable, textOf } = await import('../src/core/model.js');
+  const tagBomb = { get [Symbol.toStringTag]() { throw new Error('boom-tag'); } };
+  class TagClass { get [Symbol.toStringTag]() { throw new Error('boom-class-tag'); } }
+  const protoTagBomb = new TagClass();
+  const throwProxy = new Proxy({}, {
+    get(t, k) {
+      if (k === Symbol.toStringTag) throw new Error('boom-proxy');
+      return Reflect.get(t, k);
+    },
+  });
+  const arrJoinBomb = [1, 2];
+  Object.defineProperty(arrJoinBomb, 'join', { get() { throw new Error('boom-join'); } });
+  const arrTagBomb = [1, 2];
+  Object.defineProperty(arrTagBomb, 'join', { value: undefined });
+  Object.defineProperty(arrTagBomb, Symbol.toStringTag, { get() { throw new Error('boom-arr-tag'); } });
+  const nullProtoTagBomb = Object.create(null);
+  Object.defineProperty(nullProtoTagBomb, Symbol.toStringTag, { get() { throw new Error('boom-null-tag'); } });
+
+  const bombs = [
+    ['tagBomb', tagBomb, 'undefined', '(unreadable)'],
+    ['protoTagBomb', protoTagBomb, 'undefined', '(unreadable)'],
+    ['throwProxy', throwProxy, 'undefined', '(unreadable)'],
+    ['arrJoinBomb', arrJoinBomb, 'undefined', '[object Array]'],
+    ['arrTagBomb', arrTagBomb, 'undefined', '(unreadable)'],
+    ['nullProtoTagBomb', nullProtoTagBomb, '[object Object]', '(unreadable)'],
+  ];
+
+  const writers = [
+    ['mermaid-class', 'uml.class', 'uml.Class', /class A/],
+    ['mermaid-sequence', 'uml.sequence', 'uml.Lifeline', /^sequenceDiagram$/m],
+    ['mermaid-state', 'uml.state-machine', 'uml.State', /stateDiagram-v2/],
+    ['mermaid-er', 'er', 'er.Entity', /erDiagram/],
+    ['mermaid-requirement', 'sysml.requirement', 'sysml.Requirement', /requirementDiagram/],
+    ['mermaid-flowchart', 'flowchart', 'flow.Process', /flowchart/],
+    ['mermaid-mindmap', 'mindmap', 'mindmap.Topic', /mindmap/],
+  ];
+
+  for (const [bname, mkBomb, wantText, wantView] of bombs.map(([n, v, t, w]) => [n, () => v, t, w])) {
+    assert.equal(textOf(mkBomb()), wantText, bname);
+    const cleaned = unreadable({ nodes: [{ id: 'a', label: mkBomb() }], views: [{ id: 'v', nodeIds: ['a'] }] });
+    assert.deepEqual(cleaned.paths, ['nodes[0].label'], bname);
+    assert.equal(Object.hasOwn(cleaned.model.nodes[0], 'label'), false, bname);
+
+    for (const [file, diagram, nodeType, want] of writers) {
+      const mod = await import(`../src/readers/${file}.js`);
+      const write = Object.values(mod).find(fn => typeof fn === 'function' && /^write/.test(fn.name));
+      const extra = nodeType === 'sysml.Requirement' ? { props: { reqId: 'R1', text: 'need', stereotypes: [mkBomb()] } }
+        : nodeType === 'mindmap.Topic' ? { ext: { mermaid: { shape: mkBomb() } } }
+          : nodeType === 'uml.Class' ? { props: { stereotypes: [mkBomb()] } } : {};
+      const m = {
+        schemaVersion: 2,
+        nodes: [{ id: 'A', type: nodeType, label: mkBomb(), ...extra }],
+        edges: [],
+        views: [{ id: 'v', diagram, nodeIds: ['A'], ...(diagram === 'mindmap' ? { present: { A: { side: mkBomb() } } } : {}) }],
+      };
+      let problems;
+      assert.doesNotThrow(() => { problems = validateAll(m); }, `${bname} ${file} validateAll`);
+      assert.ok(problems.some(p => p.path === 'nodes[0].label' && /left out/.test(p.message)), `${bname} ${file}: ${JSON.stringify(problems)}`);
+      let out;
+      assert.doesNotThrow(() => { out = write(m); }, `${bname} ${file} write`);
+      assert.match(out, want, `${bname} ${file} preserved diagram:\n${out}`);
+      assert.doesNotMatch(out, /%% not written: the model/, `${bname} ${file} must not discard diagram:\n${out}`);
+
+      let badViewOut;
+      assert.doesNotThrow(() => { badViewOut = write(m, mkBomb()); }, `${bname} ${file} bad viewId`);
+      assert.equal(badViewOut, `%% not written: view ${wantView}, which the model does not have\n`, `${bname} ${file} viewId`);
+    }
+  }
+});

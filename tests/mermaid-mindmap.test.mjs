@@ -396,3 +396,54 @@ test('audit 83 [24]: writeMermaidMindmap refuses view.id and topic.id holding ->
   assert.match(out, /%% not written: t->1 \(mindmap\.Topic\)/);
   assert.deepEqual(read(out).report, []);
 });
+
+test('audit 85 [23]: writeMermaidMindmap normalizes CR and escapes %% lines in markdown topics', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: 'mindmap.Topic', label: 'Root' },
+      { id: 'cr_topic', type: 'mindmap.Topic', parent: 'root', label: 'line1\rline2', ext: { mermaid: { markdown: true } } },
+      { id: 'crlf_topic', type: 'mindmap.Topic', parent: 'root', label: 'line1\r\nline2', ext: { mermaid: { markdown: true } } },
+      { id: 'pct_topic', type: 'mindmap.Topic', parent: 'root', label: 'first\n%% secret line\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'indent_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n  \t%% indented\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'blank_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n\n%% after blank\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'end_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n%%', ext: { mermaid: { markdown: true } } },
+      { id: 'consec_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\n%%\n%%\nlast', ext: { mermaid: { markdown: true } } },
+      { id: 'cr_pct', type: 'mindmap.Topic', parent: 'root', label: 'first\r%% after cr\rlast', ext: { mermaid: { markdown: true } } },
+      { id: 'lit_ent', type: 'mindmap.Topic', parent: 'root', label: 'first\n#37;% literal', ext: { mermaid: { markdown: true } } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'cr_topic', 'crlf_topic', 'pct_topic', 'indent_pct', 'blank_pct', 'end_pct', 'consec_pct', 'cr_pct', 'lit_ent'] }],
+  };
+  const out = write(m);
+  assert.equal(/\r/.test(out), false, 'writeMermaidMindmap must emit no raw CR');
+  assert.match(out, /%% not written: cr_topic: a carriage return in its label, written as a line break/);
+  assert.match(out, /%% not written: crlf_topic: a carriage return in its label, written as a line break/);
+  assert.match(out, /%% not written: cr_pct: a carriage return in its label, written as a line break/);
+  assert.doesNotMatch(out, /%% not written: pct_topic/);
+
+  const back = read(out);
+  assert.deepEqual(back.report, [{ line: 4, status: 'approximated', message: 'a Markdown string is kept, drawn as plain text' }], out);
+  const byId = Object.fromEntries(back.model.nodes.map(n => [n.id, n.label]));
+  assert.equal(byId.cr_topic, 'line1\nline2');
+  assert.equal(byId.crlf_topic, 'line1\nline2');
+  assert.equal(byId.pct_topic, 'first\n%% secret line\nlast');
+  assert.equal(byId.indent_pct, 'first\n  \t%% indented\nlast');
+  assert.equal(byId.blank_pct, 'first\n\n%% after blank\nlast');
+  assert.equal(byId.end_pct, 'first\n%%');
+  assert.equal(byId.consec_pct, 'first\n%%\n%%\nlast');
+  assert.equal(byId.cr_pct, 'first\n%% after cr\nlast');
+  assert.equal(byId.lit_ent, 'first\n#37;% literal');
+});
+
+test('audit 85 [25]: readMermaidMindmap handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: Mind CR\n---\nmindmap\n  root\n    child\n    multi["line 1\n    line 2"]\n    md["`a\n    b`"]';
+  const cr = lf.replaceAll('\n', '\r');
+  const mixed = '---\r\ntitle: Mind CR\r---\rmindmap\r\n  root\r    child\n    multi["line 1\r    line 2"]\r\n    md["`a\r    b`"]\r';
+  const base = read(lf);
+  for (const input of [cr, mixed]) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

@@ -788,3 +788,13 @@ test('audit 83 [23, 24]: writeMermaidState reports skipped edges with missing or
   assert.match(arrowView, /%% not written: e->1 \(uml\.Transition\)/);
   assert.deepEqual(read(arrowView).report, []);
 });
+
+test('audit 85 [25]: readMermaidState handles standalone CR and mixed CR/CRLF/LF line endings', () => {
+  const lf = '---\ntitle: State CR\n---\nstateDiagram-v2\n  state "One\n  two" as A\n  A --> B : go';
+  const base = read(lf);
+  for (const input of [lf.replaceAll('\n', '\r'), '---\r\ntitle: State CR\r---\rstateDiagram-v2\r\n  state "One\r  two" as A\r\n  A --> B : go\r']) {
+    const got = read(input);
+    assert.deepEqual(got.model, base.model);
+    assert.deepEqual(got.report, base.report);
+  }
+});

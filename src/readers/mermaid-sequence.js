@@ -1,6 +1,6 @@
 import { unreadable, jsonText } from '../core/model.js';
 import { interactionProblems } from '../uml/interaction.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidScrub } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidTxt, mermaidScrub } from './mermaid-front.js';
 /* ---------- Mermaid sequenceDiagram: a reader and a writer (notes/stage-3.md §8, S10; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's sequence diagram page (docs/syntax/sequenceDiagram.md, read 12 Nov 2026), as the class
    reader is against its class page. Internal: the CLI (`umlimator.py import`) imports this file through Node; a host
@@ -173,7 +173,7 @@ function readMermaidSequence(text) {
   if (typeof text !== 'string') { say(1, 'skipped', 'the input is not text: nothing read'); return empty(); }
   if (text.length > MS_LIMIT) { say(1, 'skipped', `the input is ${text.length} characters, over the limit of ${MS_LIMIT}: nothing read`); return empty(); }
   text = mermaidScrub(text, say); // a raw character XML cannot hold as U+FFFD, said (audit 48)
-  const lines = text.split('\n').map(l => l.replace(/\r$/, ''));
+  const lines = text.split(/\r\n?|\n/);
   let i = 0, title;
 
   // front matter: its title; Mermaid's configuration is not read
@@ -394,7 +394,7 @@ function readMermaidSequence(text) {
 }
 
 function writeMermaidSequence(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
-  try { return msWrite(model, viewId); } catch (e) { return `%% not written: the model (${String(e && e.message || e).split('\n')[0]})\n`; }
+  try { return msWrite(model, viewId); } catch (e) { return `%% not written: the model (${mermaidTxt(e && e.message || e).split('\n')[0]})\n`; }
 }
 
 function msWrite(model, viewId) {
@@ -402,7 +402,7 @@ function msWrite(model, viewId) {
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
-  const txt = s => { try { return String(s); } catch { return Object.prototype.toString.call(s); } };
+  const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id || id.includes('->'), has = x => x != null && x !== '';
   const views = arr(m.views).filter(isObj);
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.sequence');
@@ -517,17 +517,23 @@ function msWrite(model, viewId) {
     const op = f.props.operator, n = (count.get(op) || 0) + 1, o = f.members[0], fh = idOf(f.id, `${op}-${n}`), oh = idOf(o.id, `${f.id}.1`);
     count.set(op, n); empty(o, 'guard');
     put(stack.length, ...(fh ? [`%% id: ${fh}`] : []), ...(oh ? [`%% operand-id: ${oh}`] : []), op + guard(o));
-    parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0 }); done.add(f);
+    parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0, k: 0 }); done.add(f);
   };
-  const ends = o => { for (const k of kids.get(o.id) || []) if (!done.has(k)) { begin(k); finish(); } };
-  const advance = () => {
-    const t = stack.at(-1), f = t.f;
-    ends(f.members[t.i]);
-    const o = f.members[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+  const step = t => {
+    const f = t.f, o = f.members[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+    t.k = 0;
     if (alt && !has(o.label)) lose(o.id, 'no guard, read as else'); else empty(o, 'guard');
     put(stack.length - 1, ...(h ? [`%% id: ${h}`] : []), alt ? (o.label === 'else' ? 'else' : 'else' + guard(o)) : 'and' + guard(o));
   };
-  const finish = () => { const t = stack.at(-1); while (t.i < t.f.members.length - 1) advance(); ends(t.f.members[t.i]); stack.pop(); on.delete(t.f); put(stack.length, 'end'); };
+  // iterative stack drain (depth <= stopLen; or advance stack[stopLen - 1].i to stopI) so deep empty fragments never overflow
+  const drain = (stopLen, stopI = Infinity) => {
+    while (stack.length > stopLen || (stopI < Infinity && stack.length === stopLen && stack.at(-1).i < stopI)) {
+      const t = stack.at(-1), ks = kids.get(t.f.members[t.i].id);
+      if (ks && t.k < ks.length) { const c = ks[t.k++]; if (!done.has(c)) begin(c); continue; }
+      if (stack.length > stopLen && t.i >= t.f.members.length - 1) { stack.pop(); on.delete(t.f); put(stack.length, 'end'); continue; }
+      step(t);
+    }
+  };
   const at = new Map(written.map((n, k) => [n.id, k])), msgAt = new Map(); // msgAt: a message -> its line, written once its call is known
   // ponytail: an occurrence walks up from its operand to the first fragment open on the stack, so a model written in order
   // costs its size; one whose fragments are not one run (named below) can cost its depth per occurrence
@@ -540,13 +546,13 @@ function msWrite(model, viewId) {
       if (s !== undefined) { keep = s; if (o.i === stack[s].i) keep++; else { later = o.i > stack[s].i; path.push(o); } break; }
       path.push(o); p = o.f.parent;
     }
-    while (stack.length > keep + (later ? 1 : 0)) finish();
-    if (later) { const o = path.pop(); while (stack.at(-1).i < o.i) advance(); }
+    drain(keep + (later ? 1 : 0));
+    if (later) { const o = path.pop(); drain(stack.length, o.i); }
     for (let j = path.length - 1; j >= 0; j--) {
       const o = path[j];
       if (done.has(o.f)) { if (!broken.has(o.f)) { broken.add(o.f); lose(o.f.id, 'its occurrences are not one run in the view\'s edges'); } break; }
       begin(o.f);
-      while (stack.at(-1).i < o.i) advance();
+      drain(stack.length, o.i);
     }
     const d = stack.length;
     if (x.type === 'uml.InteractionUse') {
@@ -570,8 +576,8 @@ function msWrite(model, viewId) {
     msgAt.set(x, { line: out.length, pad: '  '.repeat(Math.min(d, MS_DEEP) + 1), h: idOf(x.id, `${x.from}-${x.to}`), parent: top() });
     out.push(null);
   }
-  while (stack.length) finish();
-  for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); finish(); }
+  drain(0);
+  for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); drain(0); }
   for (const f of frags) if (!done.has(f)) { skip(f); f.members.forEach(skip); } // inside a fragment that is not one run
 
   // the replies' calls as the reader will find them, from where the messages are written
