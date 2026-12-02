@@ -2007,3 +2007,123 @@ test('audit 62: a lifeline hidden from a sequence view comes back in the covers 
   assert.deepEqual(validateAll(d.model).filter(x => x.level === 'error').map(x => x.message), []);
   assert.deepEqual(f3(a).props.covers, ['lifeline-api', 'receipt']); // the input is not changed
 });
+
+test('audit 86: diff indexes views[].nodes and members for change marks, restoration, extension points, and onCard edge hiding', async () => {
+  const { layout: layoutAll } = await import('../lib/umlimator-all.js');
+
+  // (a) Adding and renaming a member on a uml.Class inside views[].nodes
+  const a1 = {
+    schemaVersion: 2, nodes: [{ id: 'top', type: 'uml.Class', label: 'Top' }], edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'm1', type: 'uml.Property', label: 'total' }] }], nodeIds: ['top', 'c1'] }]
+  };
+  const a2 = {
+    schemaVersion: 2, nodes: [{ id: 'top', type: 'uml.Class', label: 'Top' }], edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'm1', type: 'uml.Property', label: 'subtotal' }, { id: 'm2', type: 'uml.Property', label: 'tax' }] }], nodeIds: ['top', 'c1'] }]
+  };
+  const da = diffAll(a1, a2);
+  assert.deepEqual(da.summary, ['adds tax to Order', 'renames total to subtotal in Order']);
+  assert.deepEqual(da.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['m1', 'changed'], ['m2', 'added']]);
+
+  // (b) Deleting a uml.Port in views[].nodes referenced by a removed view edge restores it cleanly
+  const b1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [
+        { id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.api', type: 'uml.Port', label: 'api' }] },
+        { id: 'cli', type: 'uml.Component', label: 'Cli' }
+      ],
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'cli', to: 'svc.api' }],
+      nodeIds: ['svc', 'cli'], edgeIds: ['e1']
+    }]
+  };
+  const b2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [] }, { id: 'cli', type: 'uml.Component', label: 'Cli' }],
+      edges: [], nodeIds: ['svc', 'cli'], edgeIds: []
+    }]
+  };
+  const db = diffAll(b1, b2);
+  assert.deepEqual(db.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['svc.api', 'removed']]);
+  assert.deepEqual(validateAll(db.model).filter(x => x.level === 'error'), []);
+  assert.deepEqual(layoutAll(db.model, 'v').edges.map(e => [e.id, e.change]), [['e1', 'removed']]);
+
+  // (c) Deleting a uml.Region member in views[].nodes with a view-own child uml.State restores it
+  const c1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.state-machine',
+      nodes: [
+        { id: 'sm', type: 'uml.State', label: 'Machine', members: [{ id: 'sm.r1', type: 'uml.Region', label: 'main' }] },
+        { id: 's1', type: 'uml.State', label: 'Idle', parent: 'sm.r1' }
+      ],
+      nodeIds: ['sm', 's1']
+    }]
+  };
+  const c2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodes: [{ id: 'sm', type: 'uml.State', label: 'Machine', members: [] }], nodeIds: ['sm'] }]
+  };
+  const dc = diffAll(c1, c2);
+  assert.deepEqual(dc.model.views[0].nodes.find(n => n.id === 'sm').members.map(m => [m.id, m.change]), [['sm.r1', 'removed']]);
+  assert.deepEqual(validateAll(dc.model).filter(x => x.level === 'error'), []);
+
+  // (d) Deleting a view-own uml.ExtensionPoint referenced by an inline uml.Extend resolves e.pointNames label
+  const d1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.use-case',
+      nodes: [
+        { id: 'uc1', type: 'uml.UseCase', label: 'Checkout', members: [{ id: 'uc1.ep', type: 'uml.ExtensionPoint', label: 'checkout discount' }] },
+        { id: 'uc2', type: 'uml.UseCase', label: 'Apply Coupon' }
+      ],
+      edges: [{ id: 'ext1', type: 'uml.Extend', from: 'uc2', to: 'uc1', props: { extensionPoints: ['uc1.ep'] } }],
+      nodeIds: ['uc1', 'uc2'], edgeIds: ['ext1']
+    }]
+  };
+  const d2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.use-case',
+      nodes: [{ id: 'uc1', type: 'uml.UseCase', label: 'Checkout', members: [] }, { id: 'uc2', type: 'uml.UseCase', label: 'Apply Coupon' }],
+      edges: [], nodeIds: ['uc1', 'uc2'], edgeIds: []
+    }]
+  };
+  const dd = diffAll(d1, d2);
+  const gD = layoutAll(dd.model, 'v');
+  assert.equal(gD.edges[0].lbl.text, '«extend» (checkout discount)');
+  assert.ok(svgOf(gD).includes('checkout discount'));
+
+  // (e) Hiding a views[].nodes component (dropped from nodeIds) marks view-listed edge onCard as removed
+  const e1 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'cli', type: 'uml.Component', label: 'Cli' }],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'cli', to: 'svc.api' }],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.api', type: 'uml.Port', label: 'api' }] }],
+      nodeIds: ['cli', 'svc'], edges: ['e1']
+    }]
+  };
+  const e2 = { ...e1, views: [{ ...e1.views[0], nodeIds: ['cli'] }] };
+  const de = diffAll(e1, e2);
+  assert.equal(de.model.views[0].edges[0].change, 'removed');
+
+  // (f) Deleting an edge-less uml.Port in views[].nodes restores it as removed (back2)
+  const f1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.idle', type: 'uml.Port', label: 'idle' }] }],
+      nodeIds: ['svc']
+    }]
+  };
+  const f2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{ id: 'v', diagram: 'uml.component', nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [] }], nodeIds: ['svc'] }]
+  };
+  const df = diffAll(f1, f2);
+  assert.deepEqual(df.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['svc.idle', 'removed']]);
+});

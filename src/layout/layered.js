@@ -1,7 +1,7 @@
 import { EDGE_BREAK, EDGE_LH, brLines, fit, lastOk, linesW, sansW, textW, widest } from '../core/text.js';
 import { SHUT_BOXES, behind, detour, leaveIssues, onBorder, routeAudit } from './audit.js';
 import { edgeRefIds } from '../map/api.js';
-import { badgesOf, mapNodeW, mapTabs, toneOf } from '../map/cards.js';
+import { badgesOf, boxTitleW, mapNodeW, mapTabs, tabW, toneOf } from '../map/cards.js';
 import { warn } from '../core/warn.js';
 import { kindOf } from '../map/kinds.js';
 import { TYPED, idTable } from '../core/registry.js';
@@ -470,7 +470,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // A typed view's boxes (notes/stage-2.md §3.2) take the same code as a map's: their title is the type's (`title`), and a box
   // grows to hold it; laid out turned (direction down), the 24 px header room goes left, the side that becomes the top
   const familyDefs = dg.containers || [], tagged = n => map && (n.author || n.k === 'm-ext'), TB = !map && dg.turned; // tagged: a name tag hangs under the card
-  const headW = f => (map ? textW(f.label || f.id, 11) : linesW(f.title || f.label || f.id, f.head ? 12 : 11)) + 16; // a box's title, as the audit measures it (two lines: at 12 px); a broken one by its widest line (audit 24)
+  const headW = f => (map ? boxTitleW(String(f.label || f.id), 6.6) : linesW(f.title || f.label || f.id, f.head ? 12 : 11)) + 16; // a box's title, as the audit measures it (two lines: at 12 px); a broken one by its widest line (audit 24)
   // a typed box's fit: the text it grows to hold, where that is not its title (a type that draws a longer header, cut to the box,
   // than the box need hold: the lines keep clear of the header as drawn, audit 76); none, its title
   const fitW = f => (!map && typeof f.fit === 'string' ? headW({ ...f, title: f.fit }) : headW(f));
@@ -634,6 +634,11 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
       // line out of it, up to four (audit 38: as wide as its title, every line through its top met it at one point, or crossed the title)
       const outs = NEST && TB ? (outsCount ? Math.min(4, outsCount[famIdx.get(f.id)] || 0) : Math.min(4, (dg.edges || []).filter(e => { const i = id => id === f.id || under(f, id); return i(e.from) !== i(e.to); }).length)) : 0;
       if (!map) { const k = TB ? 'h' : 'w', hp = dg.typed ? headPorts(f) : 0, was = Math.max(b[k], fitW(f) + 16, hp && headW(f) + 36 + hp); if (dg.typed && was > b[k]) byTitle.add(f.id); else byTitle.delete(f.id); b[k] = Math.max(b[k], fitW(f) + 16 + (outs ? 36 + 16 * outs : 0)); if (b[k] > was) used = true; if (hp && was > b[k]) byPorts.set(f.id, was - b[k]); else byPorts.delete(f.id); b[k] = Math.max(b[k], was); }
+      else { // the box fits its title and its badges, which are tabs on its top border, at the right
+        const tabs = [...badgesOf(b).map((x, i) => ({ text: x.text, fill: toneOf(x), badge: i, w: tabW(x.text) })), ...(b.unfolds ? [{ text: '⤡', fold: true, w: 28 }] : [])], all = tabs.reduce((a, t) => a + t.w + 4, -4); // an unfolded card's box: its ⤡ folds it (#71)
+        b.w = Math.max(b.w, boxTitleW(String(b.label || b.id)) + 32 + (tabs.length ? all + 8 : 0));
+        let tx = b.x + b.w - 12 - all; b.tabs = tabs.map(t => { const o = { ...t, x: tx }; tx += t.w + 4; return o; });
+      }
       return cache[f.id] = dg.typed ? TYPED.frame(b, TB) : b;
     };
     // a box's frame holds its children's: a stack, not recursion, so boxes nest to any depth; a box already on it closes a parent cycle
@@ -642,12 +647,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
         if (c) { if (cache[c.id]) t[2].push(cache[c.id]); else if (!on.has(c.id)) { on.add(c.id); st.push([c, 0, []]); } continue; }
         st.pop(); on.delete(t[0].id); const b = make(t[0], t[2]); if (!st.length) return b; if (b) st[st.length - 1][2].push(b); }
       return r; };
-    const out = familyDefs.map(f => frameOf(f)).filter(Boolean);
-    if (map) out.forEach(f => { // the box fits its title and its badges, which are tabs on its top border, at the right
-      const tabs = [...badgesOf(f).map((b, i) => ({ text: b.text, fill: toneOf(b), badge: i, w: b.text.length * 6.4 + 10 })), ...(f.unfolds ? [{ text: '⤡', fold: true, w: 28 }] : [])], all = tabs.reduce((a, t) => a + t.w + 4, -4); // an unfolded card's box: its ⤡ folds it (#71)
-      f.w = Math.max(f.w, String(f.label || f.id).length * 6.7 + 32 + (tabs.length ? all + 8 : 0));
-      let tx = f.x + f.w - 12 - all; f.tabs = tabs.map(t => { const o = { ...t, x: tx }; tx += t.w + 4; return o; }); });
-    return out;
+    return familyDefs.map(f => frameOf(f)).filter(Boolean);
   };
   // Boxes keep apart: a column (row) gap widens wherever a box would come within 32 px of another box, or of a card outside
   // it, so their borders never touch and a line can run between them. Frames are measured again until nothing is too close.

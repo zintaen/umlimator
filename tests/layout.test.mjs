@@ -845,3 +845,91 @@ test('flat container map lays out in <= 16x time for 4x size (timed)', async () 
   assert.equal(g.nodes.length, 800);
   assert.ok(tf / Math.max(tq, 1) <= 16, `expected <= 16x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('audit 86: map badges, CJK container titles, nested child enclosure, and custom measure width', async () => {
+  const { mapTabs, mapNodeW } = await import('../src/map/cards.js');
+
+  const cjkTab = mapTabs({ id: 'a', label: 'A', badge: '认证' })[0];
+  const jpKoEmoji = mapTabs({ id: 'b', label: 'B', badges: ['認証', '결제', '🔒AUTH'] });
+  const asciiTab = mapTabs({ id: 'c', label: 'C', badges: ['API'] })[0];
+  assert.ok(cjkTab.w > '认证'.length * 6.4 + 10, `expected CJK badge width > naive ASCII width, got ${cjkTab.w}`);
+  assert.ok(jpKoEmoji[0].w > '認証'.length * 6.4 + 10);
+  assert.ok(jpKoEmoji[1].w > '결제'.length * 6.4 + 10);
+  assert.ok(jpKoEmoji[2].w > '🔒AUTH'.length * 6.4 + 10);
+  assert.ok(Math.abs(asciiTab.w - ('API'.length * 6.4 + 10)) < 1e-6);
+
+  const wideBadgeNode = { id: 'n', label: 'N', badges: ['核心风控认证', '決済基盤'] };
+  const naiveNodeTabSum = ('核心风控认证'.length * 6.4 + 10) + ('決済基盤'.length * 6.4 + 10) + 4 + 120;
+  assert.ok(mapNodeW(wideBadgeNode) > naiveNodeTabSum);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'top', label: 'Top' }, { id: 'a', label: 'A', badge: '核心认证' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'top', to: 'outer' }, { id: 'e2', from: 'top', to: 'inner' }, { id: 'e3', from: 'a', to: 'b' }],
+    views: [{
+      id: 'v',
+      nodeIds: ['top', 'a', 'b'],
+      containers: [
+        { id: 'outer', label: 'Outer', badge: 'P', nodeIds: ['a'] },
+        { id: 'inner', parent: 'outer', label: '核心订单平台服务总览与风控决策引擎子系统', badge: '核心子域', nodeIds: ['a'] }
+      ]
+    }]
+  };
+  const g = layout(m, 'v');
+  const outF = g.families.find(f => f.id === 'outer');
+  const inF = g.families.find(f => f.id === 'inner');
+  assert.ok(inF.w > 280, `expected wide CJK child container width > 280, got ${inF.w}`);
+  assert.ok(inF.tabs[0].w > '核心子域'.length * 6.4 + 10);
+  assert.ok(inF.x >= outF.x && inF.x + inF.w <= outF.x + outF.w, 'nested CJK child must stay enclosed inside parent container');
+  assert.deepEqual(check(m, 'v'), []);
+
+  const gCustom = layout(m, 'v', { measure: (t, px) => String(t).length * px * 2.2 });
+  assert.ok(gCustom.nodes.find(n => n.id === 'a').w > g.nodes.find(n => n.id === 'a').w);
+  assert.ok(gCustom.families.find(f => f.id === 'inner').w > inF.w);
+});
+
+test('audit 86: svgOf familyDepth strokes and ordering for trees, cycles, duplicates, and prototype ids', async () => {
+  const { svgOf } = await import('../src/draw/svg.js');
+  const baseGeo = layout({ schemaVersion: 2, nodes: [{ id: 'n1', label: 'N1' }], edges: [], views: [{ id: 'v', nodeIds: ['n1'] }] }, 'v');
+  const s = svgOf({
+    ...baseGeo, nodes: [], edges: [],
+    families: [
+      { id: 'dup', label: 'FirstDup', x: 10, y: 10, w: 200, h: 200, k: 'box' },
+      { id: 'dup', parent: 'd1', label: 'SecondDup', x: 15, y: 15, w: 180, h: 180, k: 'box' },
+      { id: 'd1', parent: 'dup', label: 'TreeChild', x: 20, y: 20, w: 100, h: 100, k: 'box' },
+      { id: 'd2', parent: 'd1', label: 'TreeGrandchild', x: 25, y: 25, w: 80, h: 80, k: 'box' },
+      { id: 'self', parent: 'self', label: 'Self', x: 50, y: 50, w: 60, h: 60, k: 'box' },
+      { id: 'cycA', parent: 'cycB', label: 'CycA', x: 100, y: 10, w: 90, h: 90, k: 'box' },
+      { id: 'cycB', parent: 'cycA', label: 'CycB', x: 105, y: 15, w: 80, h: 80, k: 'box' },
+      { id: 'tailC', parent: 'cycA', label: 'TailC', x: 110, y: 20, w: 60, h: 60, k: 'box' },
+      { id: '__proto__', label: 'ProtoRoot', x: 220, y: 10, w: 120, h: 120, k: 'box' },
+      { id: 'constructor', parent: '__proto__', label: 'CtorChild', x: 230, y: 20, w: 80, h: 80, k: 'box' }
+    ]
+  });
+  const rows = [...s.matchAll(/<g class="family" data-family="([^"]+)"(?: data-parent="([^"]+)")?><rect[^>]*stroke="([^"]+)"[^>]*>[\s\S]*?<text[^>]*class="family-title"[^>]*>([^<]+)</g)].map(m => [m[4], m[3]]);
+  assert.deepEqual(rows.slice(0, 3), [['FirstDup', 'var(--um-border-2)'], ['Self', 'var(--um-border-2)'], ['ProtoRoot', 'var(--um-border-2)']]);
+  for (const [label, stroke] of rows.slice(3)) assert.equal(stroke, 'var(--um-cyan)', `expected cyan stroke for ${label}`);
+  assert.ok(s.indexOf('FirstDup') < s.indexOf('TreeChild') && s.indexOf('TreeChild') < s.indexOf('TreeGrandchild'));
+  assert.ok(s.indexOf('ProtoRoot') < s.indexOf('CtorChild'));
+  assert.ok(s.indexOf('CycA') < s.indexOf('TailC') && s.indexOf('CycB') < s.indexOf('TailC'));
+});
+
+test('svgOf renders deeply nested families linearly (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const { svgOf } = await import('../src/draw/svg.js');
+  const baseGeo = layout({ schemaVersion: 2, nodes: [{ id: 'n1', label: 'N1' }], edges: [], views: [{ id: 'v', nodeIds: ['n1'] }] }, 'v');
+  const mk = n => {
+    const families = [];
+    for (let i = 0; i < n; i++) families.push({ id: 'f' + i, parent: i > 0 ? 'f' + (i - 1) : undefined, label: 'L' + i, x: 0, y: 0, w: 100, h: 100, k: 'box' });
+    return { ...baseGeo, nodes: [], edges: [], families };
+  };
+  const best = (n, k) => {
+    const g = mk(n); let b = Infinity;
+    for (let i = 0; i < k; i++) { const t = performance.now(); svgOf(g); b = Math.min(b, performance.now() - t); }
+    return b;
+  };
+  svgOf(mk(50));
+  const tq = best(400, 3), tf = best(1600, 3);
+  console.log(`# svgOf nested families 400=${tq.toFixed(1)}ms 1600=${tf.toFixed(1)}ms (${(tf / Math.max(tq, 1)).toFixed(2)}x)`);
+  assert.ok(tf / Math.max(tq, 1) <= 12, `expected <= 12x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
