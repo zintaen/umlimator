@@ -561,3 +561,133 @@ test('audit 83 [24]: readMermaidSequence sanitizes -> in view %% id: hint and wr
   assert.match(out, /%% not written: m->1 \(uml\.Message\)/);
   assert.deepEqual(read(out).report, []);
 });
+
+test('audit 84 [25]: writeMermaidSequence and readMermaidSequence preserve uml.InteractionUse ids containing " refersTo=" without fabricating refersTo', () => {
+  const mk = (id, refersTo) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id, type: 'uml.InteractionUse', from: 'A', to: 'B', label: 'Login', props: { covers: ['A', 'B'], ...(refersTo !== undefined ? { refersTo } : {}) } }],
+    }],
+  });
+
+  for (const [id, refersTo] of [
+    ['u1 refersTo=R1', undefined],
+    ['u2 refersTo=R1', 'R2'],
+    ['u3 refersTo=', undefined],
+    ['u4', 'R4'],
+    ['u5', 'a refersTo=b'],
+  ]) {
+    const m = mk(id, refersTo);
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), [], id);
+    const out = write(m);
+    assert.doesNotMatch(out, /%% not written:/, `${id}\n${out}`);
+    const back = read(out);
+    assert.deepEqual(back.report, [], `${id}\n${out}`);
+    const use = back.model.views[0].edges[0];
+    assert.equal(use.id, id);
+    assert.equal(use.props.refersTo, refersTo);
+    assert.deepEqual(use.props.covers, ['A', 'B']);
+    assert.equal(use.label, 'Login');
+  }
+
+  for (const badRef of [' R5 ', 42]) {
+    const out = write(mk('u-bad', badRef));
+    assert.match(out, /%% not written: u-bad: refersTo /, String(badRef));
+    const back = read(out);
+    assert.equal(back.model.views[0].edges[0].id, 'u-bad');
+    assert.equal(back.model.views[0].edges[0].props.refersTo, undefined);
+  }
+});
+
+test('audit 84 [32]: writeMermaidSequence deduplicates repeated view.nodeIds, view.edges, and view.fragments', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A', props: { stereotypes: ['actor', 'extra'] } },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'call' } }],
+    }],
+  };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const txt = write(m);
+  assert.equal(txt.split('\n').filter(l => l.trim() === 'actor A').length, 1, txt);
+  assert.equal(txt.split('\n').filter(l => l.includes('%% not written: A: stereotype extra')).length, 1, txt);
+  assert.doesNotMatch(txt, /%% id: A\n/, txt);
+  assert.deepEqual(read(txt).report, []);
+
+  // unsafe-name unlabeled lifeline repeated must not collide with itself
+  const unsafe = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'Two words', type: 'uml.Lifeline', label: 'Two words' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['Two words', 'Two words', 'B'], edges: [] }],
+  };
+  const unsafeOut = write(unsafe);
+  assert.equal(unsafeOut.split('\n').filter(l => l.includes('participant Two_words')).length, 1, unsafeOut);
+  assert.doesNotMatch(unsafeOut, /Two_words-2/, unsafeOut);
+  assert.equal(read(unsafeOut).model.nodes[0].id, 'Two words');
+
+  // non-adjacent duplicate [A, B, A] with InteractionUse covering [A, B]
+  const nonAdj = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+      { id: 'C', type: 'uml.Class', label: 'C' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B', 'A', 'C', 'C'],
+      edges: [
+        { id: 'u1', type: 'uml.InteractionUse', label: 'Use', props: { covers: ['A', 'B'] } },
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', props: { sort: 'call' } },
+      ],
+    }],
+  };
+  const nonAdjOut = write(nonAdj);
+  assert.match(nonAdjOut, /Note over A,B: ref Use/, nonAdjOut);
+  assert.doesNotMatch(nonAdjOut, /not lifelines next to each other/, nonAdjOut);
+  assert.equal(nonAdjOut.split('\n').filter(l => l.includes('%% not written: C (uml.Class)')).length, 1, nonAdjOut);
+  assert.deepEqual(read(nonAdjOut).report, []);
+
+  // repeated view.edges and view.fragments deduplicate cleanly
+  const e1 = { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'go', parent: 'f1.1', props: { sort: 'call' } };
+  const f1 = { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'ok' }] };
+  const dupEdgeFrag = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [e1, e1, { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'dup', props: { sort: 'call' } }],
+      fragments: [f1, f1],
+    }],
+  };
+  const dupOut = write(dupEdgeFrag);
+  assert.equal(dupOut.split('\n').filter(l => l.includes('A->>B: go')).length, 1, dupOut);
+  assert.doesNotMatch(dupOut, /A->>B: dup/, dupOut);
+  assert.equal(dupOut.split('\n').filter(l => l.trim() === 'opt ok').length, 1, dupOut);
+  assert.match(dupOut, /%% not written: m1 \(uml\.Message\)/, dupOut);
+  assert.deepEqual(read(dupOut).report, []);
+});

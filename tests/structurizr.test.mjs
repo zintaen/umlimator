@@ -541,3 +541,81 @@ test('audit 83 [21]: implied dynamic step checks per-view visibility across mult
   assert.ok(validate(single.model).some(p => p.rule === 'c4-steps'));
   assert.deepEqual(check(single.model, 'c4'), []);
 });
+
+test('audit 84 [29]: readStructurizr scrubs XML-illegal characters from dynamic view step descriptions and skipped fields before comparing or reporting', () => {
+  const rawRe = /[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/;
+
+  // 1) Matching relationship & dynamic step descriptions containing lone surrogate/control/U+FFFF
+  for (const bad of ['\ud800', '\u0001', '\u001b', '\uffff']) {
+    const res = read({
+      model: {
+        softwareSystems: [{
+          id: '1',
+          name: 'S',
+          containers: [
+            { id: '2', name: 'C1', relationships: [{ id: '3', destinationId: '4', description: `step${bad}x` }] },
+            { id: '4', name: 'C2' },
+          ],
+        }],
+      },
+      views: {
+        dynamicViews: [{
+          key: 'dyn',
+          elementId: '1',
+          relationships: [{ id: '3', order: '1', description: `step${bad}x` }],
+        }],
+      },
+    });
+    assert.equal(res.model.edges[0].label, 'step\ufffdx');
+    for (const r of res.report) assert.ok(!rawRe.test(r.message), `Raw char leaked in ${JSON.stringify(r)}`);
+    assert.ok(!res.report.some(r => r.path === 'views.dynamicViews[0].relationships[0]' && r.status === 'approximated'),
+      `Unexpected mismatch warning: ${JSON.stringify(res.report)}`);
+    assert.ok(res.report.some(r => r.path === 'views.dynamicViews[0].relationships[0].description' && r.message.includes('U+FFFD')));
+  }
+
+  // 2) Differing dynamic step description containing XML-illegal characters scrubs report message
+  const diffRes = read({
+    model: {
+      softwareSystems: [{
+        id: '1',
+        name: 'S',
+        containers: [
+          { id: '2', name: 'C1', relationships: [{ id: '3', destinationId: '4', description: 'calls' }] },
+          { id: '4', name: 'C2' },
+        ],
+      }],
+    },
+    views: {
+      dynamicViews: [{
+        key: 'dyn',
+        elementId: '1',
+        relationships: [{ id: '3', order: '1', description: 'step\u0001\ud800x' }],
+      }],
+    },
+  });
+  for (const r of diffRes.report) assert.ok(!rawRe.test(r.message), `Raw char leaked in ${JSON.stringify(r)}`);
+  assert.ok(diffRes.report.some(r => r.path === 'views.dynamicViews[0].relationships[0]' && r.message.includes('says "step\ufffd\ufffdx"')));
+
+  // 3) Sibling skipped/approximated fields containing XML-illegal characters never leak raw chars into report[].message
+  const sib = read({
+    model: {
+      people: [
+        { id: 'p\ud800', name: 'P1', group: 'Grp\ud800', properties: { ['k\u0001']: 'v' }, relationships: [{ id: 'r\ud800', destinationId: 's1' }, { id: 'r\ud800', destinationId: 's1' }] },
+        { id: 'p\ud800', name: 'P2' },
+      ],
+      softwareSystems: [{ id: 's1', name: 'S1' }],
+      deploymentNodes: [{
+        id: 'd1',
+        name: 'D1',
+        instances: '2\u0001',
+        infrastructureNodes: [{ id: 'i1', name: 'Infra\ud800' }],
+        softwareSystemInstances: [{ id: 'si1', name: 'SysInst\uffff' }],
+      }],
+    },
+    views: {
+      systemLandscapeViews: [{ key: 'l', automaticLayout: { rankDirection: 'Bad\ud800' }, elements: [{ id: 's1' }] }],
+      filteredViews: [{ key: 'flt\ud800' }],
+    },
+  });
+  for (const r of sib.report) assert.ok(!rawRe.test(r.message), `Sibling raw char leaked in ${JSON.stringify(r)}`);
+});

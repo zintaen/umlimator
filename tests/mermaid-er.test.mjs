@@ -505,3 +505,95 @@ test('audit 82 [14]: accDescr and accTitle entities round-trip cleanly through w
   assert.equal(back.model.edges.length, 1);
   assert.deepEqual([back.model.edges[0].from, back.model.edges[0].to], ['accDescr', 'accTitle']);
 });
+
+test('audit 84 [28]: writeMermaidEr reports distinct missing-id inline view.edges individually and deduplicates duplicate string-id model.edges', () => {
+  const nodes = [
+    { id: 'A', type: 'er.Entity', label: 'A' },
+    { id: 'B', type: 'er.Entity', label: 'B' },
+    { id: 'X', type: 'er.Entity', label: 'X' },
+    { id: 'Y', type: 'er.Entity', label: 'Y' },
+  ];
+
+  // 1) array view.edges with two distinct missing-id inline objects must not collapse as "listed twice"
+  const inlineMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'er',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { type: 'other.Edge', from: 'A', to: 'B' },
+        { type: 'er.Relationship', from: 'A', to: 'B', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      ],
+    }],
+  });
+  assert.doesNotMatch(inlineMissing, /listed twice/, inlineMissing);
+  assert.deepEqual(inlineMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (er.Relationship)',
+  ]);
+
+  // 2) array view.edges repeating a string id still emits "listed twice in the view, written once"
+  const rel = { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } };
+  const dupListed = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [rel],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'], edges: ['e1', 'e1'] }],
+  });
+  assert.match(dupListed, /%% not written: e1: listed twice in the view, written once/, dupListed);
+  assert.equal(dupListed.split('\n').filter(l => l.includes('A ||--o{ B')).length, 1, dupListed);
+
+  // 3) omitted view.edges: duplicate string ids (valid+valid, after other.Edge, after off-view edge) deduplicate cleanly
+  const dupModel = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'first', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'e1', type: 'er.Relationship', from: 'A', to: 'B', label: 'second', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupModel, /"second"/, dupModel);
+  assert.deepEqual(dupModel.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: e1 (er.Relationship)',
+  ]);
+  const back = read(dupModel);
+  assert.deepEqual(back.report.filter(x => !ONCE.test(x.message)), [], dupModel);
+  assert.equal(back.model.edges.length, 1);
+
+  const dupAfterOther = write({
+    schemaVersion: 2,
+    nodes,
+    edges: [
+      { id: 'dup', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'dup', type: 'er.Relationship', from: 'A', to: 'B', label: 'dup_rel', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'off', type: 'er.Relationship', from: 'X', to: 'Y', label: 'off', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+      { id: 'off', type: 'er.Relationship', from: 'A', to: 'B', label: 'on', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupAfterOther, /dup_rel|"on"/, dupAfterOther);
+  assert.deepEqual(dupAfterOther.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (other.Edge)',
+    '%% not written: dup (er.Relationship)',
+    '%% not written: off (er.Relationship)',
+  ]);
+
+  // 4) omitted view.edges with multiple missing-id edges reports each individually
+  const omittedMissing = write({
+    schemaVersion: 2,
+    nodes: nodes.slice(0, 2),
+    edges: [
+      { type: 'other.Edge', from: 'A', to: 'B' },
+      { type: 'er.Relationship', from: 'A', to: 'B', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } },
+    ],
+    views: [{ id: 'v', diagram: 'er', nodeIds: ['A', 'B'] }],
+  });
+  assert.deepEqual(omittedMissing.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (er.Relationship)',
+  ]);
+});

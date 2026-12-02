@@ -371,11 +371,13 @@ function writeMermaidEr(model, viewId) {
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return '%% not written: the model, which has no er view\n';
   if (view && view.diagram !== 'er') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not an er one\n`;
-  const byId = new Map(arr(m.nodes).filter(isObj).map(n => [n.id, n]));
+  const byId = new Map();
+  for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   const once = (seen, id) => { if (!seen.has(id)) return seen.add(id); lose(id, 'listed twice in the view, written once'); return false; };
-  const shownSet = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && once(shownSet, id));
+  const onceKey = (seen, id) => (typeof id === 'string' && id !== '' ? once(seen, id) : !seen.has(id) && seen.add(id));
+  const shownSet = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && onceKey(shownSet, id));
   // an id the reader keeps as it is: a string of one line, trimmed (as a hint is read), with no ->
   const keeps = id => typeof id === 'string' && id !== '' && !nl(id) && id.trim() === id && meId(id) === id;
   const derives = id => typeof id === 'string' && id !== '' && !nl(id) && meId(id) === id; // an id the reader may derive, needing no hint
@@ -465,12 +467,29 @@ function writeMermaidEr(model, viewId) {
   out.length = w;
 
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
+  for (const x of arr(m.edges)) if (isObj(x) && typeof x.id === 'string' && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
   const edgeOf = e => (typeof e === 'string' ? byEdge.get(e) : e);
-  const lines = (view && Array.isArray(view.edges) ? view.edges.map(edgeOf) : arr(m.edges).filter(e => isObj(e) && shownSet.has(e.from) && shownSet.has(e.to))).filter(isObj);
-  const seenEdges = new Set();
-  for (const e of lines) {
-    if (view && Array.isArray(view.edges) && !once(seenEdges, e.id)) continue;
+  const listed = view && Array.isArray(view.edges);
+  const rawEdges = listed ? view.edges.map(edgeOf) : arr(m.edges);
+  const seenEdges = new Set(), seenObjs = new Set();
+  for (const e of rawEdges) {
+    if (!isObj(e)) continue;
+    if (!listed) {
+      const hasId = typeof e.id === 'string' && e.id !== '';
+      if (!shownSet.has(e.from) || !shownSet.has(e.to)) { if (hasId) seenEdges.add(e.id); continue; }
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+      if (hasId) {
+        if (seenEdges.has(e.id)) { skip(e); continue; }
+        seenEdges.add(e.id);
+      }
+    } else if (typeof e.id === 'string' && e.id !== '') {
+      if (!once(seenEdges, e.id)) continue;
+      seenObjs.add(e);
+    } else {
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+    }
     const hint = e.type === 'er.Relationship' && derives(e.id) && names.has(e.from) && names.has(e.to) ? idOf(e.id, `${e.from}-${e.to}`) : undefined;
     if (hint === undefined) { skip(e); continue; }
     const p = isObj(e.props) ? e.props : {}, ends = isObj(p.ends) ? p.ends : {};

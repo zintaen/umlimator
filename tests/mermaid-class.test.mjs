@@ -1127,3 +1127,96 @@ test('audit 83 [24]: readMermaidClass sanitizes -> in view %% id: hint and write
   assert.deepEqual(back.report, []);
   assert.deepEqual(back.model.nodes[0].props.stereotypes, ['a->b']);
 });
+
+test('audit 84 [26]: writeMermaidClass deduplicates repeated view.nodeIds, view.edges, and duplicate string-id edges', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'P', type: 'uml.Package', label: 'Pkg' },
+      { id: 'A', type: 'uml.Class', label: 'Alpha', parent: 'P', members: [{ id: 'A.x', type: 'uml.Property', label: 'x' }] },
+      { id: 'B', type: 'uml.Class', label: 'Beta' },
+      { id: 'n1', type: 'uml.Comment', label: 'Note text' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'A', to: 'B' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['P', 'P', 'A', 'A', 'B', 'n1', 'n1'], edges: ['e1', 'e1'] }],
+  };
+  assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+  const txt = write(m);
+  const back = read(txt);
+  assert.equal(back.model.nodes.length, 4, txt);
+  assert.equal(back.model.edges.length, 1, txt);
+  assert.deepEqual(back.report, [], txt);
+
+  // repeated unwritable node in view.nodeIds emits %% not written once; two distinct missing-id inline edges emit both
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+      { id: 'X', type: 'uml.Activity', label: 'X' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.class',
+      nodeIds: ['A', 'B', 'X', 'X'],
+      edges: [{ type: 'other.Edge', from: 'A', to: 'B' }, { type: 'uml.Association', from: 'A', to: 'B' }],
+    }],
+  };
+  const out2 = write(m2);
+  assert.deepEqual(out2.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: X (uml.Activity)',
+    '%% not written: undefined (other.Edge)',
+    '%% not written: undefined (uml.Association)',
+  ]);
+
+  // omitted view.edges with duplicate string-id edges (after valid, after other.Edge, and after off-view edge)
+  const dupAfterOffView = write({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+      { id: 'X', type: 'uml.Class', label: 'X' },
+      { id: 'Y', type: 'uml.Class', label: 'Y' },
+    ],
+    edges: [
+      { id: 'dup', type: 'uml.Dependency', from: 'X', to: 'Y', label: 'off' },
+      { id: 'dup', type: 'uml.Dependency', from: 'A', to: 'B', label: 'on' },
+      { id: 'e2', type: 'other.Edge', from: 'A', to: 'B' },
+      { id: 'e2', type: 'uml.Association', from: 'A', to: 'B', label: 'dup_assoc' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A', 'B'] }],
+  });
+  assert.doesNotMatch(dupAfterOffView, /\bon\b|dup_assoc/);
+  assert.deepEqual(dupAfterOffView.split('\n').filter(l => l.includes('not written')).map(l => l.trim()), [
+    '%% not written: dup (uml.Dependency)',
+    '%% not written: e2 (other.Edge)',
+    '%% not written: e2 (uml.Association)',
+  ]);
+  assert.deepEqual(read(dupAfterOffView).report, []);
+});
+
+test('audit 84 [27]: writeMermaidClass rejects non-string, empty, padded, and multiline values in edge.props.stereotypes', () => {
+  const bad = [null, undefined, {}, 42, '', 'a\nb', ' padded ', true];
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'A', props: { stereotypes: bad }, members: [{ id: 'A.x', type: 'uml.Property', label: 'x', props: { stereotypes: [Symbol('m'), Object.create(null)] } }] },
+      { id: 'B', type: 'uml.Class', label: 'B' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.Dependency', from: 'A', to: 'B', props: { stereotypes: bad } },
+      { id: 'e2', type: 'uml.Dependency', from: 'B', to: 'A', props: { stereotypes: [null, 'use', 42, 'a«b»c', 'a\nb', Symbol('e'), Object.create(null)] } },
+    ],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A', 'B'], edges: ['e1', 'e2'] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /«null»|«undefined»|«\[object Object\]»|«42»|«»|«a<br>b»|« padded »|«true»/, out);
+  const e1Notes = out.split('\n').filter(l => l.includes('%% not written: e1: stereotype '));
+  assert.equal(e1Notes.length, bad.length, out);
+  const back = read(out);
+  assert.deepEqual(back.report, [], out);
+  assert.equal(back.model.nodes[0].props?.stereotypes, undefined);
+  assert.equal(back.model.edges[0].props?.stereotypes, undefined);
+  assert.deepEqual(back.model.edges[1].props?.stereotypes, ['use', 'a«b»c']);
+});

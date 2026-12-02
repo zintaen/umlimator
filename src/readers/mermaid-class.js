@@ -613,9 +613,10 @@ function writeMermaidClass(model, viewId) {
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return '%% not written: the model, which has no uml.class view\n';
   if (view && view.diagram !== 'uml.class') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a uml.class one\n`;
-  const byId = new Map(arr(m.nodes).filter(isObj).map(n => [n.id, n]));
+  const byId = new Map();
+  for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
-  const shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id));
+  const shown = [...new Set(view ? arr(view.nodeIds) : byId.keys())].filter(id => byId.has(id));
   const KIND = mcTable({ 'uml.Class': '', 'uml.Interface': 'interface', 'uml.Enumeration': 'enumeration', 'uml.DataType': 'dataType', 'uml.PrimitiveType': 'primitive' });
   const VIS = mcTable({ public: '+', private: '-', protected: '#', package: '~' });
   const ARROW = mcTable({ 'uml.Generalization': '--|>', 'uml.InterfaceRealization': '..|>', 'uml.Dependency': '..>' });
@@ -682,8 +683,8 @@ function writeMermaidClass(model, viewId) {
     // apart, and the tie between them is said
     if (np.associationClass != null) lose(n.id, `association class of ${flat(np.associationClass)}, which Mermaid has no notation for: the class and the association are written apart`);
     const anns = [...(KIND[n.type] ? [KIND[n.type]] : []), ...(np.isAbstract ? ['abstract'] : []), ...arr(np.stereotypes).filter(s => {
-      const k = String(s).toLowerCase(), ok = !badStr(s) && s !== '' && !String(s).includes('>>') && !String(s).endsWith('>') && k !== 'abstract' && !(k in MC_TYPES); // one the reader reads back as itself
-      if (!ok) lose(n.id, `stereotype ${s}`);
+      const k = typeof s === 'string' ? s.toLowerCase() : '', ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && k !== 'abstract' && !(k in MC_TYPES); // one the reader reads back as itself
+      if (!ok) lose(n.id, `stereotype ${flat(s)}`);
       return ok;
     })];
     for (const x of arr(n.members).filter(isObj)) {
@@ -716,8 +717,8 @@ function writeMermaidClass(model, viewId) {
         : !!bp.isAbstract !== !!p.isAbstract || !same(bp.returnType, p.returnType) || JSON.stringify(arr(bp.parameters).map(a => [a.name ?? '', a.valueType ?? ''])) !== JSON.stringify(arr(p.parameters).filter(isObj).map(a => [String(a.name ?? '').trim(), has(a.valueType) ? String(a.valueType).trim() : '']))));
       if (!back || drift || back.type !== x.type || back.label !== lab || badId(x.id) || nl(text) || /^(<<|%%)/.test(text.trim()) || /[{}]/.test(text)) { skip(x); continue; }
       // its stereotypes as <<x>> in front, which the reader takes off as them (audit 17); one it would not read back as itself is said
-      const st = arr(p.stereotypes).filter(s => { const ok = typeof s === 'string' && s !== '' && s.trim() === s && !nl(s) && !s.includes('>>') && !s.endsWith('>') && !s.startsWith('<') && !text.trim().endsWith('>>');
-        if (!ok) lose(x.id, `stereotype ${s}`); return ok; });
+      const st = arr(p.stereotypes).filter(s => { const ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && !s.startsWith('<') && !text.trim().endsWith('>>');
+        if (!ok) lose(x.id, `stereotype ${flat(s)}`); return ok; });
       extra(x, ['id', 'type', 'label'], [...(x.type === 'uml.Property' ? ['visibility', 'valueType', 'multiplicity', 'default', 'isStatic', 'isDerived']
         : x.type === 'uml.Operation' ? ['visibility', 'parameters', 'returnType', 'isAbstract', 'isStatic'] : []), 'stereotypes']);
       rows.push([idOf(x.id, `${n.id}.${x.label}`), st.map(s => `<<${s}>> `).join('') + text]);
@@ -726,13 +727,24 @@ function writeMermaidClass(model, viewId) {
   }
 
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
+  for (const x of arr(m.edges)) if (isObj(x) && typeof x.id === 'string' && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
   const edgeOf = e => (typeof e === 'string' ? byEdge.get(e) : e);
   const owner = new Map(shown.flatMap(id => arr(byId.get(id).members).filter(isObj).map(x => [x.id, id])));
   const inView = id => shownSet.has(id) || owner.has(id); // a line may end on a member, which Mermaid cannot draw
-  const lines = (view && Array.isArray(view.edges) ? view.edges.map(edgeOf) : arr(m.edges).filter(e => isObj(e) && inView(e.from) && inView(e.to))).filter(isObj);
-  const relations = [], links = [];
-  for (const e of lines) {
+  const listed = view && Array.isArray(view.edges);
+  const rawEdges = listed ? view.edges.map(edgeOf) : arr(m.edges);
+  const seenObjs = new Set(), seenIds = new Set(), relations = [], links = [];
+  for (const e of rawEdges) {
+    if (!isObj(e) || seenObjs.has(e)) continue;
+    seenObjs.add(e);
+    if (!listed && !(inView(e.from) && inView(e.to))) {
+      if (typeof e.id === 'string' && e.id !== '') seenIds.add(e.id);
+      continue;
+    }
+    if (typeof e.id === 'string' && e.id !== '') {
+      if (seenIds.has(e.id)) { skip(e); continue; }
+      seenIds.add(e.id);
+    }
     if (e.type === 'uml.CommentLink') { if (badId(e.id)) skip(e); else links.push(e); continue; }
     if (!(written.has(e.from) && written.has(e.to)) || !(e.type === 'uml.Association' || e.type in ARROW) || badId(e.id)) { skip(e); continue; }
     const p = isObj(e.props) ? e.props : {}, ends = isObj(p.ends) ? p.ends : {};
@@ -740,7 +752,7 @@ function writeMermaidClass(model, viewId) {
     // the label's own « and its spaces at either end as entities: the reader takes its «stereotypes» before it decodes, and trims
     // a stereotype's » as an entity too, or it would end there; the reader trims one, so one with spaces at its ends is not written;
     // and a } at its end, which the reader would take for a block's end (audit 19)
-    const label = [...arr(p.stereotypes).filter(s => String(s).trim() === String(s) || (lose(e.id, `stereotype ${s}`), false)).map(s => `«${enc(s).replace(/»/g, c => `#${c.codePointAt(0)};`)}»`), ...(has(e.label) ? [enc(e.label).replace(/^\s|\s$|«|\}$/g, c => `#${c.codePointAt(0)};`)] : [])].join(' ');
+    const label = [...arr(p.stereotypes).filter(s => !badStr(s) || (lose(e.id, `stereotype ${flat(s)}`), false)).map(s => `«${enc(s).replace(/»/g, c => `#${c.codePointAt(0)};`)}»`), ...(has(e.label) ? [enc(e.label).replace(/^\s|\s$|«|\}$/g, c => `#${c.codePointAt(0)};`)] : [])].join(' ');
     let arrow = ARROW[e.type], c1 = '', c2 = '';
     if (!arrow) { // an end has one mark: a diamond, or else an arrowhead
       const mark = (end, nav, w) => {

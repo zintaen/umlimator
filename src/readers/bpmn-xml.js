@@ -683,7 +683,7 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
         if (target && BX_ACTIVITY.has(host.type)) e.attachedToRef = target;
         else say(n.id, at != null ? `props.attachedTo ${bxTxt(at)}, which is no activity written` : 'no props.attachedTo (a reader drops an unattached boundary event)');
       }
-      for (let l = laneOf.get(n.parent), k = 0; l && k <= members.length; l = laneOf.get(upOf(l[0])), k++) els.get(l[0]).flowNodeRef.push(e);
+      if (!BX_LOOSE.has(n.type)) for (let l = laneOf.get(n.parent), k = 0; l && k <= members.length; l = laneOf.get(upOf(l[0])), k++) els.get(l[0]).flowNodeRef.push(e);
     }
     for (const p of pools) { // lane sets, nested by parent, in members order
       const ms = members.filter(x => x[1] === p).map(x => x[0]); if (!ms.length) continue;
