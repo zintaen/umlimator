@@ -1156,3 +1156,56 @@ test('audit 83 [18]: csGeo() with port-bearing parts and composite validate()/de
   assert.equal(tOut[1].rows.length, 2399);
   assert.ok(tRatio <= 8, `CS tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
 });
+
+test('audit 84 #7: csProblems() flags reversed and unrelated-end uml.RoleBinding edges', () => {
+  const mk = (edges, { subject = 'c1', nodeIds = ['c1', 'cu1', 'a', 'b'] } = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'w', type: 'uml.Class', label: 'Web' },
+      { id: 'c1', type: 'uml.Class', label: 'Checkout', members: [
+        { id: 'p1', type: 'uml.Property', label: 'web', props: { valueType: 'Web' } },
+        { id: 'pt1', type: 'uml.Port', label: 'api' },
+      ] },
+      { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [{ id: 'r1', type: 'uml.Property', label: 'buyer' }] },
+      { id: 'cu1', type: 'uml.CollaborationUse', label: 'sale', parent: 'c1', props: { collaboration: 'Sale' } },
+      { id: 'cu2', type: 'uml.CollaborationUse', label: 'sale2', parent: 'c1', props: { collaboration: 'Sale' } },
+      { id: 'a', type: 'uml.Class', label: 'A' },
+      { id: 'b', type: 'uml.Class', label: 'B' },
+      { id: 'other', type: 'uml.Class', label: 'Other', members: [{ id: 'p_other', type: 'uml.Property', label: 'p_other', props: { valueType: 'Web' } }] },
+    ],
+    edges,
+    views: [{ id: 'v', diagram: 'uml.composite-structure', ...(subject ? { subject } : {}), nodeIds }],
+  });
+
+  // Valid forward role binding passes cleanly
+  assert.deepEqual(validate(mk([{ id: 'rb_ok', type: 'uml.RoleBinding', from: 'p1', to: 'cu1', label: 'buyer' }])), []);
+
+  // Reversed role binding (CollaborationUse -> part) must fail binding-ends even when label is invalid
+  const rev = validate(mk([{ id: 'rb_rev', type: 'uml.RoleBinding', from: 'cu1', to: 'p1', label: 'nonexistentRole' }]));
+  assert.equal(rev.length, 1);
+  assert.equal(rev[0].rule, 'binding-ends');
+  assert.equal(rev[0].level, 'error');
+  assert.deepEqual(rev[0].ids, ['rb_rev', 'cu1', 'p1']);
+  assert.ok(describe(mk([{ id: 'rb_rev', type: 'uml.RoleBinding', from: 'cu1', to: 'p1', label: 'nonexistentRole' }]), 'v').includes('Role binding from sale to web'));
+
+  // Drawn role binding between two unrelated Class nodes fails binding-ends (error with subject, warning without)
+  const clsErr = validate(mk([{ id: 'rb_cls', type: 'uml.RoleBinding', from: 'a', to: 'b', label: 'buyer' }]));
+  assert.equal(clsErr.length, 1);
+  assert.equal(clsErr[0].rule, 'binding-ends');
+  assert.equal(clsErr[0].level, 'error');
+
+  const noSubWarn = validate(mk([{ id: 'rb_cls', type: 'uml.RoleBinding', from: 'a', to: 'b', label: 'buyer' }], { subject: null, nodeIds: ['col', 'a', 'b'] })).filter(p => p.rule === 'binding-ends');
+  assert.equal(noSubWarn.length, 1);
+  assert.equal(noSubWarn[0].rule, 'binding-ends');
+  assert.equal(noSubWarn[0].level, 'warning');
+
+  // Port -> CollaborationUse and CollaborationUse -> CollaborationUse both fail binding-ends without throwing
+  const portErr = validate(mk([{ id: 'rb_pt', type: 'uml.RoleBinding', from: 'pt1', to: 'cu1', label: 'buyer' }]));
+  assert.deepEqual(portErr.map(p => [p.rule, p.level]), [['binding-ends', 'error']]);
+  const cuErr = validate(mk([{ id: 'rb_cu', type: 'uml.RoleBinding', from: 'cu1', to: 'cu2', label: 'buyer' }], { nodeIds: ['c1', 'cu1', 'cu2'] }));
+  assert.deepEqual(cuErr.map(p => [p.rule, p.level]), [['binding-ends', 'error']]);
+
+  // Undrawn role binding between elements hidden from this view is not spuriously flagged
+  const hidden = validate(mk([{ id: 'rb_hid', type: 'uml.RoleBinding', from: 'p_other', to: 'b', label: 'buyer' }], { nodeIds: ['c1', 'cu1'] }));
+  assert.deepEqual(hidden, []);
+});

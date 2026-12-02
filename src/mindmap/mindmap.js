@@ -172,8 +172,24 @@ function mmDescribe(model, viewId) {
 }
 
 /* the PDF's word and rows (§7.1): a topic's depth and its parent */
+const MM_ROW_MEMO = new WeakMap();
+function mmRowIndex(model, V) {
+  const rvn = V.nodes, rvi = V.nodeIds, mn = MM_ARR(model && model.nodes), vn = MM_ARR(rvn), vi = MM_ARR(rvi), p = V.present;
+  const n0 = mn[0], nMid = mn[mn.length >> 1], nLast = mn[mn.length - 1], v0 = vn[0], vLast = vn[vn.length - 1];
+  const hit = MM_ROW_MEMO.get(V);
+  if (hit && (hit.model === model || (Array.isArray(model?.views) && hit.views === model.views)) && hit.ml === mn.length && hit.n0 === n0 && hit.nMid === nMid && hit.nLast === nLast
+    && hit.n0L === n0?.label && hit.n0P === n0?.parent && hit.nLL === nLast?.label && hit.nLP === nLast?.parent
+    && hit.rvn === rvn && hit.vl === vn.length && hit.v0 === v0 && hit.vLast === vLast && hit.v0L === v0?.label && hit.v0P === v0?.parent && hit.vLL === vLast?.label && hit.vLP === vLast?.parent
+    && hit.rvi === rvi && hit.il === vi.length && hit.i0 === vi[0] && hit.iLast === vi[vi.length - 1]
+    && hit.p === p && hit.pd === p?.dir && hit.pr === p?.root && hit.root === V.root) return hit.X;
+  const X = mmIndex(model, V);
+  MM_ROW_MEMO.set(V, { model, views: model?.views, ml: mn.length, n0, nMid, nLast, n0L: n0?.label, n0P: n0?.parent, nLL: nLast?.label, nLP: nLast?.parent,
+    rvn, vl: vn.length, v0, vLast, v0L: v0?.label, v0P: v0?.parent, vLL: vLast?.label, vLP: vLast?.parent,
+    rvi, il: vi.length, i0: vi[0], iLast: vi[vi.length - 1], p, pd: p?.dir, pr: p?.root, root: V.root, X });
+  return X;
+}
 function mmRows(model, view, id) {
-  const V = mmView(model, view); if (!V) return null; const X = mmIndex(model, V); if (!X.shown.has(id)) return null;
+  const V = mmView(model, view); if (!V) return null; const X = mmRowIndex(model, V); if (!X.shown.has(id)) return null;
   const p = X.hung.has(id) ? X.hung.get(id) : X.up(id); return [`Depth ${X.depth.get(id) ?? 0}`, p == null ? 'The root' : `Under ${mmOne(X.N.get(p))}`];
 }
 

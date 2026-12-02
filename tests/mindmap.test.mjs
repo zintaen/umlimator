@@ -656,3 +656,56 @@ test('audit 58: a topic with no spaces (Chinese, Japanese, a long URL) wraps to 
   const en = layout({ schemaVersion: 2, nodes: [{ id: 'a', type: 'mindmap.Topic', label: 'Choose the first five hundred titles for the shelves' }], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['a'] }] }, 'v').byId.a.lines;
   assert.equal(en.join(' '), 'Choose the first five hundred titles for the shelves');
 });
+
+test('audit 84 #21: mindmap tablesOf() and MM_TYPE.rows() scale near-linearly with and without view.nodes (timed)', () => {
+  const mkMM = (n, own = false) => {
+    const nodes = [{ id: 'r', type: T, label: 'Root' }], nodeIds = ['r'];
+    for (let i = 1; i < n; i++) {
+      nodes.push({ id: `t${i}`, type: T, label: `Topic ${i}`, parent: i <= 6 ? 'r' : `t${Math.floor(i / 2)}` });
+      nodeIds.push(`t${i}`);
+    }
+    return own
+      ? { schemaVersion: 2, nodes: [], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds, nodes }] }
+      : { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds }] };
+  };
+  const best = (mk, q, f, fn, k = 3) => {
+    fn(mk(30));
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < k; i++) {
+      const mq = mk(q); const t0 = performance.now(); fn(mq); bq = Math.min(bq, performance.now() - t0);
+      const mf = mk(f); const t1 = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t1);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outF];
+  };
+  for (const own of [false, true]) {
+    const [tq, tf, ratio, ts] = best(n => mkMM(n, own), 500, 2000, m => {
+      const ctx = mapContext(m), v = ctx.V.v;
+      const g = { nodes: v.nodeIds.map(id => ({ id, label: ctx.N[id].label })), edges: [] };
+      return tablesOf(ctx, v, g);
+    });
+    const [rq, rf, rRatio] = best(n => mkMM(n, own), 500, 2000, m => {
+      const v = m.views[0];
+      return v.nodeIds.map(id => MM_TYPE.rows(m, v, id));
+    });
+    console.log(`# mindmap own=${own} tablesOf=${tq.toFixed(1)}->${tf.toFixed(1)}ms(${ratio.toFixed(2)}x) direct=${rq.toFixed(1)}->${rf.toFixed(1)}ms(${rRatio.toFixed(2)}x)`);
+    assert.equal(ts[0].rows.length, 2000);
+    assert.equal(MM_TYPE.rows(mkMM(10, own), 'v', 'r').join(' / '), 'Depth 0 / The root');
+    assert.equal(MM_TYPE.rows(mkMM(10, own), 'v', 't1').join(' / '), 'Depth 1 / Under Root');
+    assert.ok(ratio < 8, `own=${own} tablesOf ratio ${ratio.toFixed(2)}x`);
+    assert.ok(rRatio < 8, `own=${own} MM_TYPE.rows ratio ${rRatio.toFixed(2)}x`);
+  }
+  assert.deepEqual(validate(mkMM(500, false)), []);
+
+  // Cache invalidates cleanly when view.nodes / nodeIds / model.nodes change in place
+  const mMut = mkMM(6, true), ctxMut = mapContext(mMut), vMut = ctxMut.V.v;
+  const g0 = { nodes: vMut.nodeIds.map(id => ({ id, label: ctxMut.N[id].label })), edges: [] };
+  assert.equal(tablesOf(ctxMut, vMut, g0)[0].rows.length, 6);
+  const extra = { id: 'extra', type: T, label: 'Extra Topic', parent: 't1' };
+  vMut.nodes.push(extra);
+  vMut.nodeIds.push('extra');
+  ctxMut.N.extra = extra;
+  const g1 = { nodes: vMut.nodeIds.map(id => ({ id, label: ctxMut.N[id].label })), edges: [] };
+  const tsMut = tablesOf(ctxMut, vMut, g1);
+  assert.equal(tsMut[0].rows.length, 7);
+  assert.ok(tsMut[0].rows[6].includes('Under Topic 1'));
+});

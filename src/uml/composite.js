@@ -418,9 +418,9 @@ function csProblems(model, view) {
         ? `and ${q(a ? e.to : e.from)} lies in no structure of this view` : 'which lie in no structure of this view'}: its ends are the subject's ports and parts, or one collaboration's roles`); // one end out of scope: that end named (audit 22)
       else if (P.loops.has(e.id)) say('warning', 'connector-drawn', path, [e.id, P.loops.get(e.id)], `${e.id} runs from ${q(P.loops.get(e.id))} to itself through its ports, which this view does not draw: no line runs from a box or a part to itself`);
     }
-    if (e.type === 'uml.RoleBinding' && (P.at.get(e.to) || {}).type === 'uml.CollaborationUse' && shownIds.has(e.to) || e.type === 'uml.RoleBinding' && S && owner(e.from) === S) {
+    if (e.type === 'uml.RoleBinding' && (drawn.has(e) || (P.at.get(e.to) || {}).type === 'uml.CollaborationUse' && shownIds.has(e.to) || S && owner(e.from) === S)) {
       const u = P.at.get(e.to);
-      if (!(S && owner(e.from) === S && P.mem.get(e.from).m.type === 'uml.Property' && u && u.type === 'uml.CollaborationUse' && u.parent === S.id))
+      if (!(S && owner(e.from) === S && P.mem.get(e.from)?.m?.type === 'uml.Property' && u && u.type === 'uml.CollaborationUse' && u.parent === S.id))
         return say(S || view.subject != null ? 'error' : 'warning', 'binding-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a role binding runs from a part of the subject to a collaboration use of it`);
       const C = csCollab(P, u);
       if (C) {
