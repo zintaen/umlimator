@@ -1086,3 +1086,105 @@ test('audit 84 [31]: writeBpmnXml excludes BX_LOOSE non-FlowNode elements from l
     assert.equal(back.model.nodes.find(n => n.id === id)?.parent, 'P1', `${id} recovered in pool P1`);
   }
 });
+
+test('audit 85 [24]: writeBpmnXml reports falsy props.definition ("", false, 0) and falsy props.processRef (false, 0) instead of coercing them', needs, async () => {
+  for (const kind of ['StartEvent', 'EndEvent', 'IntermediateThrowEvent', 'IntermediateCatchEvent', 'BoundaryEvent']) {
+    const allowsNone = kind === 'StartEvent' || kind === 'EndEvent' || kind === 'IntermediateThrowEvent';
+    for (const bad of ['', false, 0, NaN]) {
+      const m = {
+        schemaVersion: 2,
+        root: 'v',
+        nodes: [
+          { id: 't', type: 'bpmn.Task', label: 'Work', props: { taskType: 'none' } },
+          {
+            id: 'ev',
+            type: `bpmn.${kind}`,
+            label: 'Ev',
+            props: { definition: bad, ...(kind === 'BoundaryEvent' ? { attachedTo: 't' } : {}) },
+          },
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['t', 'ev'] }],
+      };
+      const w = await write(m, 'v', null, BpmnModdle());
+      const want = `the definition ${bad === '' ? '' : String(bad)}, which a ${kind} may not take: not written`;
+      assert.deepEqual(w.report, [{ line: 'ev', status: 'skipped', message: want }], `${kind} def=${String(bad)}`);
+      assert.doesNotMatch(w.xml, /EventDefinition/, `${kind} def=${String(bad)} writes no eventDefinition`);
+      const back = await read(w.xml, BpmnModdle());
+      const evBack = back.model.nodes.find(n => n.id === 'ev');
+      if (allowsNone) assert.equal(evBack?.props?.definition, 'none', `${kind} def=${String(bad)} reads back as none`);
+      else assert.equal(evBack, undefined, `${kind} without definition is skipped on read`);
+    }
+
+    for (const undef of [undefined, null]) {
+      const m = {
+        schemaVersion: 2,
+        root: 'v',
+        nodes: [
+          { id: 't', type: 'bpmn.Task', label: 'Work', props: { taskType: 'none' } },
+          {
+            id: 'ev',
+            type: `bpmn.${kind}`,
+            label: 'Ev',
+            props: { ...(undef === null ? { definition: null } : {}), ...(kind === 'BoundaryEvent' ? { attachedTo: 't' } : {}) },
+          },
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['t', 'ev'] }],
+      };
+      const w = await write(m, 'v', null, BpmnModdle());
+      if (allowsNone) assert.deepEqual(w.report, [], `${kind} def=${String(undef)} defaults cleanly`);
+      else assert.deepEqual(w.report, [{ line: 'ev', status: 'skipped', message: `the definition none, which a ${kind} may not take: not written` }], `${kind} def=${String(undef)}`);
+    }
+  }
+
+  // valid definitions still round-trip cleanly without reports
+  const validEv = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 's', type: 'bpmn.StartEvent', label: 'S', props: { definition: 'message' } },
+      { id: 't', type: 'bpmn.Task', label: 'T', props: { taskType: 'none' } },
+      { id: 'ic', type: 'bpmn.IntermediateCatchEvent', label: 'IC', props: { definition: 'timer' } },
+      { id: 'be', type: 'bpmn.BoundaryEvent', label: 'BE', props: { definition: 'timer', attachedTo: 't' } },
+      { id: 'e', type: 'bpmn.EndEvent', label: 'E', props: { definition: 'terminate' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: ['s', 't', 'ic', 'be', 'e'] }],
+  };
+  const [wValid, backValid] = await roundTrip(validEv);
+  assert.deepEqual(wValid.report, []);
+  assert.equal(backValid.model.nodes.find(n => n.id === 's')?.props?.definition, 'message');
+  assert.equal(backValid.model.nodes.find(n => n.id === 'e')?.props?.definition, 'terminate');
+
+  // sibling: falsy non-text props.processRef (false, 0) warns on both populated and empty pools, while '' stays unset
+  for (const withChild of [true, false]) {
+    for (const bad of [false, 0, true, 1]) {
+      const m = {
+        schemaVersion: 2,
+        root: 'v',
+        nodes: [
+          { id: 'P1', type: 'bpmn.Participant', label: 'Pool', props: { processRef: bad } },
+          ...(withChild ? [{ id: 'T1', type: 'bpmn.Task', label: 'Work', parent: 'P1', props: { taskType: 'none' } }] : []),
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: withChild ? ['P1', 'T1'] : ['P1'] }],
+      };
+      const w = await write(m, 'v', null, BpmnModdle());
+      assert.deepEqual(w.report, [{ line: 'P1', status: 'skipped', message: 'props.processRef, which is not an XML name: not written' }], `withChild=${withChild} processRef=${String(bad)}`);
+    }
+    const mEmpty = {
+      schemaVersion: 2,
+      root: 'v',
+      nodes: [
+        { id: 'P1', type: 'bpmn.Participant', label: 'Pool', props: { processRef: '' } },
+        ...(withChild ? [{ id: 'T1', type: 'bpmn.Task', label: 'Work', parent: 'P1', props: { taskType: 'none' } }] : []),
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'bpmn', parent: null, nodeIds: withChild ? ['P1', 'T1'] : ['P1'] }],
+    };
+    const wEmpty = await write(mEmpty, 'v', null, BpmnModdle());
+    assert.deepEqual(wEmpty.report, [], `withChild=${withChild} processRef="" stays unset`);
+    if (!withChild) assert.doesNotMatch(wEmpty.xml, /processRef=/, 'black-box pool stays black-box for empty processRef');
+  }
+});
