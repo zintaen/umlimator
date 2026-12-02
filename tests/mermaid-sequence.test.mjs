@@ -778,3 +778,89 @@ test('audit 85 [25]: readMermaidSequence handles standalone CR and mixed CR/CRLF
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 87 [17]: writeMermaidSequence filters null, undefined, array, and primitive padding in fragment.members consistently', () => {
+  const mkAlt = members => ({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [
+      { id: 'c0', type: 'uml.Message', from: 'A', to: 'B', label: 'start', props: { sort: 'call' } },
+      { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'op1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'two', parent: 'op2', props: { sort: 'reply', replyTo: 'm1' } },
+      { id: 'r0', type: 'uml.Message', from: 'B', to: 'A', label: 'end', props: { sort: 'reply', replyTo: 'c0' } },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: ['c0', 'm1', 'm2', 'r0'],
+      fragments: [{
+        id: 'f1',
+        type: 'uml.CombinedFragment',
+        props: { operator: 'alt' },
+        members,
+      }],
+    }],
+  });
+
+  const op1 = { id: 'op1', type: 'uml.InteractionOperand', label: 'cond1' };
+  const op2 = { id: 'op2', type: 'uml.InteractionOperand', label: 'cond2' };
+  for (const [label, members] of [
+    ['leading null + string', [null, op1, 'pad2', op2]],
+    ['leading undefined + trailing null', [undefined, op1, op2, null]],
+    ['primitive + array + middle null', [123, op1, [], null, 'pad2', op2, false]],
+  ]) {
+    const text = write(mkAlt(members));
+    assert.doesNotMatch(text, /%% not written:/, `${label}:\n${text}`);
+    const back = read(text);
+    assert.deepEqual(back.report, [], `${label}:\n${text}`);
+    const v = back.model.views[0];
+    assert.deepEqual(v.fragments[0].members.map(o => [o.id, o.label]), [['op1', 'cond1'], ['op2', 'cond2']], label);
+    assert.equal(v.edges.find(e => e.id === 'm1').parent, 'op1', label);
+    assert.equal(v.edges.find(e => e.id === 'm2').parent, 'op2', label);
+    assert.equal(v.edges.find(e => e.id === 'm2').props.replyTo, 'm1', label);
+    assert.equal(v.edges.find(e => e.id === 'r0').props.replyTo, 'c0', label);
+  }
+
+  // opt fragment with trailing primitive padding emits no bogus 'and' branch
+  const optModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'op1', props: { sort: 'call' } }],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: ['pad1', op1, 'pad2'] }],
+    }],
+  };
+  const optText = write(optModel);
+  assert.doesNotMatch(optText, /%% not written:/, optText);
+  assert.doesNotMatch(optText, /^\s*and\b/m, optText);
+  assert.deepEqual(read(optText).report, [], optText);
+
+  // unplaced cyclic fragment with non-object padding skips cleanly without throwing
+  const cycModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A'],
+      edges: [],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: 'op1', props: { operator: 'opt' }, members: [null, op1, 'pad', []] }],
+    }],
+  };
+  const cycText = write(cycModel);
+  assert.doesNotMatch(cycText, /%% not written: the model/, cycText);
+  assert.match(cycText, /%% not written: f1 \(uml\.CombinedFragment\)/, cycText);
+  assert.match(cycText, /%% not written: op1 \(uml\.InteractionOperand\)/, cycText);
+});

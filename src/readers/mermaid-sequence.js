@@ -130,7 +130,7 @@ function msParticipant(rest) {
 // stays linear (R2); past that a reply finds no call, which the reader reports. Raise both if real diagrams need it
 function msMatch(occ, fragments) {
   const fragOf = new Map();
-  for (const f of fragments) for (const o of f.members) fragOf.set(o.id, f);
+  for (const f of fragments) if (Array.isArray(f?.members)) for (const o of f.members) if (o && typeof o === 'object' && !Array.isArray(o) && typeof o.id === 'string') fragOf.set(o.id, f);
   const chain = p => { const c = [], seen = new Set(); while (fragOf.has(p) && !seen.has(p) && c.length < 64) { seen.add(p); c.push(p); p = fragOf.get(p).parent; } return c; };
   // each pair's calls in time order; up[k] is k while call k is open and a lower index once it is closed (a union-find
   // with path halving), so a reply passes each closed call once, wherever it lies in the stack (R2)
@@ -400,7 +400,7 @@ function writeMermaidSequence(model, viewId) { // it never throws: what a host b
 function msWrite(model, viewId) {
   // the model as validate() reads it: a value String() throws on (JSON's {"toString":1}) left out (audit 23)
   model = unreadable(model).model;
-  const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
+  const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object' && !Array.isArray(x);
   // text of any value: an object whose toString is no function (JSON's {"toString":1}) gives its tag, not a throw (audit 23)
   const txt = mermaidTxt;
   const flat = s => txt(s).replace(/\r\n|\r|\n/g, '\\n'), nl = s => /[\r\n]/.test(txt(s)), badId = id => typeof id !== 'string' || id === '' || nl(id) || id.trim() !== id || id.includes('->'), has = x => x != null && x !== '';
@@ -413,7 +413,7 @@ function msWrite(model, viewId) {
   const enc = s => String(s).replace(/[#;<>\\\r]/g, c => ({ '#': '#35;', ';': '#59;', '<': '#lt;', '>': '#gt;', '\\': '#92;', '\r': '#13;' })[c]).replace(/\n/g, '<br>')
     .replace(/^\s|\s$/g, c => `#${c.codePointAt(0)};`);
   const encA = s => enc(s).replace(/:/g, '#58;').replace(/@\{/g, '#64;{'); // an alias: under %% represents:, its first colon ends the label; @{ starts a config
-  const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
+  const out = [], notWritten = [], skip = x => { if (isObj(x)) notWritten.push(`${flat(x.id)} (${flat(x.type)})`); }, lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the keys and props Mermaid has a place for; any other (ext, tags) is named, as the ER writer does
   const extra = (x, keys, props = []) => { for (const k of Object.keys(x)) if (!keys.includes(k)) {
     if (k === 'props' && isObj(x.props)) { for (const p of Object.keys(x.props)) if (!props.includes(p)) lose(x.id, `property ${p}`); } else lose(x.id, k); } };
@@ -454,7 +454,7 @@ function msWrite(model, viewId) {
     if (ok) { occ.push(x); extra(x, ['id', 'type', 'from', 'to', 'label', 'parent'], x.type === 'uml.Message' ? ['sort', 'replyTo'] : ['covers', 'refersTo']); } else skip(x);
   }
   const SORTS = ['call', 'async', 'reply', 'create', 'delete'];
-  const frags = [], opOf = new Map(), seenFrags = new Set(), seenFragIds = new Set();
+  const frags = [], opOf = new Map(), opsOf = new Map(), seenFrags = new Set(), seenFragIds = new Set();
   for (const f of arr(view.fragments)) {
     if (!isObj(f) || seenFrags.has(f)) continue;
     seenFrags.add(f);
@@ -463,7 +463,7 @@ function msWrite(model, viewId) {
     const ops = arr(f.members).filter(isObj), op = f.props?.operator;
     if (!MS_OPS.includes(op) || !ops.length || (ops.length > 1 && op !== 'alt' && op !== 'par') || badId(f.id) || ops.some(o => badId(o.id))) { skip(f); ops.forEach(skip); continue; }
     if (has(f.label)) lose(f.id, `label ${typeof f.label === 'string' ? f.label : jsonText(f.label)}`); // as validate() quotes it (audit 32)
-    frags.push(f); ops.forEach((o, i) => opOf.set(o.id, { f, i }));
+    frags.push(f); opsOf.set(f, ops); ops.forEach((o, i) => opOf.set(o.id, { f, i }));
     extra(f, ['id', 'type', 'label', 'members', 'parent'], ['operator']); ops.forEach(o => extra(o, ['id', 'type', 'label']));
   }
   // fragments with an occurrence in them, and the empty ones by the operand they end (null: the top)
@@ -510,17 +510,17 @@ function msWrite(model, viewId) {
   // the occurrences in time order, opening and closing fragments around them; an empty fragment ends its operand
   const stack = [], on = new Map(), done = new Set(), broken = new Set(), count = new Map(), parentOf = new Map(); // on: fragment -> its place in the stack
   const put = (depth, ...xs) => out.push(...xs.map(x => '  '.repeat(Math.min(depth, MS_DEEP) + 1) + x)); // capped: text linear in the model
-  const top = () => (stack.length ? stack.at(-1).f.members[stack.at(-1).i].id : undefined); // the operand being written
+  const top = () => (stack.length ? opsOf.get(stack.at(-1).f)[stack.at(-1).i].id : undefined); // the operand being written
   const empty = (x, what) => { if (x.label === '') lose(x.id, `an empty ${what}, read as none`); };
   const guard = o => (has(o.label) ? ' ' + enc(o.label) : '');
   const begin = f => {
-    const op = f.props.operator, n = (count.get(op) || 0) + 1, o = f.members[0], fh = idOf(f.id, `${op}-${n}`), oh = idOf(o.id, `${f.id}.1`);
+    const op = f.props.operator, n = (count.get(op) || 0) + 1, o = opsOf.get(f)[0], fh = idOf(f.id, `${op}-${n}`), oh = idOf(o.id, `${f.id}.1`);
     count.set(op, n); empty(o, 'guard');
     put(stack.length, ...(fh ? [`%% id: ${fh}`] : []), ...(oh ? [`%% operand-id: ${oh}`] : []), op + guard(o));
     parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0, k: 0 }); done.add(f);
   };
   const step = t => {
-    const f = t.f, o = f.members[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+    const f = t.f, o = opsOf.get(f)[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
     t.k = 0;
     if (alt && !has(o.label)) lose(o.id, 'no guard, read as else'); else empty(o, 'guard');
     put(stack.length - 1, ...(h ? [`%% id: ${h}`] : []), alt ? (o.label === 'else' ? 'else' : 'else' + guard(o)) : 'and' + guard(o));
@@ -528,9 +528,9 @@ function msWrite(model, viewId) {
   // iterative stack drain (depth <= stopLen; or advance stack[stopLen - 1].i to stopI) so deep empty fragments never overflow
   const drain = (stopLen, stopI = Infinity) => {
     while (stack.length > stopLen || (stopI < Infinity && stack.length === stopLen && stack.at(-1).i < stopI)) {
-      const t = stack.at(-1), ks = kids.get(t.f.members[t.i].id);
+      const t = stack.at(-1), ops = opsOf.get(t.f), ks = kids.get(ops[t.i].id);
       if (ks && t.k < ks.length) { const c = ks[t.k++]; if (!done.has(c)) begin(c); continue; }
-      if (stack.length > stopLen && t.i >= t.f.members.length - 1) { stack.pop(); on.delete(t.f); put(stack.length, 'end'); continue; }
+      if (stack.length > stopLen && t.i >= ops.length - 1) { stack.pop(); on.delete(t.f); put(stack.length, 'end'); continue; }
       step(t);
     }
   };
@@ -578,10 +578,10 @@ function msWrite(model, viewId) {
   }
   drain(0);
   for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); drain(0); }
-  for (const f of frags) if (!done.has(f)) { skip(f); f.members.forEach(skip); } // inside a fragment that is not one run
+  for (const f of frags) if (!done.has(f)) { skip(f); opsOf.get(f).forEach(skip); } // inside a fragment that is not one run
 
   // the replies' calls as the reader will find them, from where the messages are written
-  const msgs = [...msgAt.keys()], placed = frags.filter(f => done.has(f)).map(f => ({ ...f, parent: parentOf.get(f) }));
+  const msgs = [...msgAt.keys()], placed = frags.filter(f => done.has(f)).map(f => ({ ...f, members: opsOf.get(f), parent: parentOf.get(f) }));
   const [found, forced] = msMatch(msgs.map(x => ({ x, id: x.id, from: x.from, to: x.to, sort: sortOf.get(x), parent: msgAt.get(x).parent,
     want: sortOf.get(x) === 'reply' && has(x.props?.replyTo) ? x.props.replyTo : undefined })), placed);
   const callOf = new Map([...found].map(([r, c]) => [r.x, c.x])), lastReply = new Map(), lost = [];

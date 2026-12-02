@@ -604,10 +604,11 @@ function bxSnap(root, say, isModel) {
       return DROP;
     }
     if (list && (!Number.isInteger(n) || n < 0 || n > 0xffffffff)) return DROP;
-    if (!list && proto !== null && !BX_PROTOS.has(proto)) {
-      const extra = [];
-      for (const k of ['id', 'type', 'label', 'parent', 'diagram', 'nodeIds', 'members', 'props']) {
-        if (!keys.includes(k)) { try { if (x[k] !== undefined) extra.push(k); } catch {} }
+    if (!list) {
+      const extra = [], keySet = keys.length > 12 ? new Set(keys) : null;
+      for (const k of BX_PROBE) {
+        if (keySet ? keySet.has(k) : keys.includes(k)) continue;
+        try { if (x[k] !== undefined) extra.push(k); } catch {}
       }
       if (extra.length) keys = [...keys, ...extra];
     }
@@ -616,7 +617,7 @@ function bxSnap(root, say, isModel) {
     return y;
   };
   const out = take(root, '', '');
-  if (out === DROP) throw new Error('the model cannot be read');
+  if (out === DROP) { if (isModel) throw new Error('the model cannot be read'); return null; }
   while (todo.length) {
     const [x, y, keys, list, elId, path] = todo.pop();
     let off = 0;
@@ -792,8 +793,18 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       const groups = bxProp(n.type, 'categoryValueRef') ? bxList(refs).map(g => el(g) && el(g).categoryValueRef).filter(Boolean) : [];
       if (groups.length && e.$descriptor.properties.some(p => p.name === 'categoryValueRef')) e.categoryValueRef = groups;
       else if (groups.length) e.$attrs['umlimator:groups'] = groups.map(g => g.id).join(' ');
-      if (n.type === 'bpmn.Participant') { collab.participants.push(e); const r = n.props && n.props.processRef; if ((r != null && r !== '') || bxList(n.members).length) proc(n); continue; }
+      if (n.type === 'bpmn.Participant') {
+        if (n.parent != null) say(n.id, `parent ${bxTxt(n.parent)}, which BPMN gives no Participant (written at the top level)`);
+        collab.participants.push(e); const r = n.props && n.props.processRef; if ((r != null && r !== '') || bxList(n.members).length) proc(n); continue;
+      }
       if (BX_LOOSE.has(n.type) && laneOf.has(n.parent)) say(n.id, `parent ${bxTxt(n.parent)}, a lane, which BPMN gives no ${n.type.slice(5)} (written in its pool)`);
+      else if (n.parent != null && !subRing.has(n) && !laneOf.has(n.parent)) {
+        const q = byId.get(n.parent), qe = q && els.get(q);
+        if (!qe || (q.type !== 'bpmn.Participant' && q.type !== 'bpmn.SubProcess')) {
+          say(n.id, qe ? `parent ${bxTxt(n.parent)}, a ${q.type.slice(5)}, which is no container (written outside it)`
+            : `parent ${bxTxt(n.parent)}, which is no element written (written at the top of its process)`);
+        }
+      }
       const c = holder(n), art = n.type === 'bpmn.TextAnnotation' || n.type === 'bpmn.Group';
       if (art) (c || collab || proc(null)).artifacts.push(e);
       else {
