@@ -304,6 +304,26 @@ ok("socket#1 · a render with packs fetched opens no socket, entra's missing log
 ok("check#1 · check names an id the pack lacks with the nearest ids, an id an alias moved, and a label other than the pin",
    "no icon 'Test-Rn' (x); nearest: Test-Run" in err and "no icon 'Test-Rnu' (y)" in err and "'Old-Run' is 'Test-Run' in the pin test-1" in err
    and "pin test-0; this release pins test-1" in err, err)
+# audit 85 finding 29: empty-string props.icon "" is unset (clIcon/icon-set), not a missing pack icon ID
+def check_empty_icon(pack_dir, pack_name, model_obj, want_keys):
+    ic, _, e = probe(pack_dir, model_obj)
+    ok(f"check#2 ({pack_name}) · empty-string props.icon '' is ignored by check() and omitted from icons (audit 85)",
+       "has no icon ''" not in e and "no icon 'Missing-Icon'" in e and sorted(k for k in ic if "/" in k and not k.endswith("/")) == sorted(want_keys)
+       and "Traceback" not in e, (sorted(ic), e))
+
+
+check_empty_icon(
+    d, "gcp+azure",
+    {"schemaVersion": 2,
+     "nodes": [{"id": "g1", "type": "gcp.Product", "label": "Valid", "props": {"icon": "Test-Run"}},
+               {"id": "g2", "type": "gcp.Product", "label": "Cleared", "props": {"icon": ""}},
+               {"id": "a1", "type": "azure.Service", "label": "AzEmpty", "props": {"icon": ""}},
+               {"id": "g3", "type": "gcp.Product", "label": "Bad", "props": {"icon": "Missing-Icon"}}],
+     "edges": [],
+     "views": [{"id": "v", "diagram": "gcp", "nodeIds": ["g1", "g2", "a1", "g3"],
+                "nodes": [{"id": "g4", "type": "gcp.Product", "label": "ViewEmpty", "props": {"icon": ""}}]}]},
+    ["gcp/Test-Run"],
+)
 # audit 28: an accepted.json that is JSON but no object (null, a list, a number, a string) ended pack list and every render of
 # a cloud model in an AttributeError; it is no yes, as a file cut short is not
 kept_yes = a.read_text()
@@ -397,6 +417,17 @@ ok("aws#4 · a render reads the AWS pack from the cache: its icons, unchanged, w
    icons.get("aws/") == {"legal": REAL["aws"]["legal"]} and icons.get("aws/Amazon-Test-Service", {}).get("name") == "Amazon Test Service"
    and icons.get("aws/Amazon-Test_Thing", {}).get("name") == "Amazon Test Thing"
    and base64.b64decode(icons["aws/Amazon-Test-Service"]["src"].split(",", 1)[1]) == svg("#ff9900") and not opened, (sorted(icons), opened, err))
+check_empty_icon(
+    d, "aws",
+    {"schemaVersion": 2,
+     "nodes": [{"id": "s1", "type": "aws.Service", "label": "Valid", "props": {"icon": "Amazon-Test-Service"}},
+               {"id": "s2", "type": "aws.Service", "label": "Cleared", "props": {"icon": ""}},
+               {"id": "s3", "type": "aws.Resource", "label": "Bad", "props": {"icon": "Missing-Icon"}}],
+     "edges": [],
+     "views": [{"id": "v", "diagram": "aws", "nodeIds": ["s1", "s2", "s3"],
+                "nodes": [{"id": "s4", "type": "aws.Service", "label": "ViewEmpty", "props": {"icon": ""}}]}]},
+    ["aws/Amazon-Test-Service"],
+)
 
 # a fetched pack's icons reach a still's key and a timelapse (audit 4)
 sys.path.insert(0, str(ROOT))
