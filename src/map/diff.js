@@ -623,7 +623,69 @@ export function diff(before, after, options = {}) {
     const hitsAt = (vid, x, k) => { const l = x && x[k]; if (!Array.isArray(l)) return false; const o = ownHit(typeof x.readsIn === 'string' ? x.readsIn : vid); return l.some(r => typeof r === 'string' && (hit.has(r) || o.has(r))); };
     // a port on a part, <part>-><port>: both ends elements of the model, before or after
     const onPart = id => { const j = id.lastIndexOf('->'); return j > 0 && elId(id.slice(0, j)) && elId(id.slice(j + 2)) ? id.slice(0, j) : null; };
-    const derivedL = (e, k) => Array.isArray(e.implied) || (k.includes('->') && !modelLine.has(k));
+    const isTie = e => Boolean(e && e.type === 'tie.AssociationClass');
+    const derivedL = (e, k) => Array.isArray(e.implied) || ((k.includes('->') || isTie(e)) && !modelLine.has(k));
+    const ASSOC_LINES = new Set(['uml.Association', 'uml.Generalization', 'uml.InterfaceRealization', 'uml.Dependency', 'uml.CommentLink']);
+    const BOX_TYPES = new Set(['uml.Package', 'uml.Profile']);
+    const tieInfoOf = new Map();
+    const outTieInfo = v => {
+      if (tieInfoOf.has(v)) return tieInfoOf.get(v);
+      const info = { tiesOut: new Map(), drawnAssocs: new Map() };
+      tieInfoOf.set(v, info);
+      if (v.diagram !== 'uml.class') return info;
+      const nodeAt = new Map();
+      for (const n of [...arr(out.nodes), ...arr(v.nodes)]) {
+        if (n && typeof n === 'object' && typeof n.id === 'string' && !nodeAt.has(n.id)) nodeAt.set(n.id, n);
+      }
+      const shown = [...new Set(arr(v.nodeIds))].filter(id => nodeAt.has(id)), shownSet = new Set(shown);
+      const open = new Set(), underBox = (x, p) => {
+        for (let cur = x, steps = 0, seen = new Set(); cur != null && steps < 1e4 && !seen.has(cur); steps++) {
+          seen.add(cur); const n = nodeAt.get(cur); if (!n || n.parent == null) return false;
+          if (n.parent === p) return true; cur = n.parent;
+        }
+        return false;
+      };
+      for (const id of shown) {
+        for (let cur = id, steps = 0, seen = new Set(); cur != null && steps < 1e4 && !seen.has(cur); steps++) {
+          seen.add(cur); const n = nodeAt.get(cur); const p = n && n.parent;
+          if (p == null || !nodeAt.has(p)) break;
+          if (shownSet.has(p) && BOX_TYPES.has(nodeAt.get(p).type)) { open.add(p); break; }
+          cur = p;
+        }
+      }
+      const holds = (a, b) => (a === b && open.has(a)) || (BOX_TYPES.has((nodeAt.get(a) || {}).type) && underBox(b, a)) || (BOX_TYPES.has((nodeAt.get(b) || {}).type) && underBox(a, b));
+      const topOfEl = new Map();
+      for (const [nid, n] of nodeAt) {
+        const s = [n], seen = new Set();
+        for (let i = 0; i < s.length; i++) {
+          const x = s[i]; if (!x || typeof x !== 'object' || seen.has(x)) continue; seen.add(x);
+          if (typeof x.id === 'string' && !topOfEl.has(x.id)) topOfEl.set(x.id, nid);
+          arr(x.members).forEach(m => s.push(m));
+        }
+      }
+      const top = id => topOfEl.get(id) ?? id;
+      const edgeById = new Map();
+      for (const e of arr(out.edges)) if (e && typeof e === 'object' && typeof e.id === 'string' && !edgeById.has(e.id)) edgeById.set(e.id, e);
+      const list = Array.isArray(v.edges) ? [...new Set(v.edges.map(e => typeof e === 'string' ? edgeById.get(e) : e))]
+        : arr(out.edges).filter(e => e && typeof e === 'object' && ASSOC_LINES.has(e.type));
+      for (const e of list) {
+        if (!e || typeof e !== 'object' || typeof e.id !== 'string' || e.type !== 'uml.Association') continue;
+        const from = top(e.from), to = top(e.to);
+        if (!shownSet.has(from) || !shownSet.has(to) || from === to || holds(from, to)) continue;
+        if (!info.drawnAssocs.has(e.id)) info.drawnAssocs.set(e.id, { from, to });
+      }
+      const takenAssoc = new Set();
+      for (const id of shown) {
+        if (open.has(id)) continue;
+        const r = nodeAt.get(id);
+        if (!r || (r.type || 'uml.Class') !== 'uml.Class') continue;
+        const a = r.props && typeof r.props === 'object' && typeof r.props.associationClass === 'string' && r.props.associationClass;
+        const da = a && info.drawnAssocs.get(a);
+        if (!da || takenAssoc.has(a) || info.tiesOut.has(id) || da.from === id || da.to === id) continue;
+        takenAssoc.add(a); info.tiesOut.set(id, a);
+      }
+      return info;
+    };
     views.forEach(v => { if (!v || !typedV(v) || !V0.has(v.id)) return; const T = diagramOf(v); let listed = changed.has(v.id);
       // and a card this view alone marks, one taken out of it or put into it (its nodeOverrides' change, as diff() wrote it): a shape
       // that reads it (an information flow's conveyed item) and draws as it did is "none" too (audit 53: both flows marked changed).
@@ -646,7 +708,7 @@ export function diff(before, after, options = {}) {
         // one that read a marked element before and draws otherwise now, reading it no more (audit 48: a constraint property whose
         // block was renamed names no block, and draws no expression)
         else if (listed && y && !hits1(x) && hits1(y) && !same(x, y)) marks[id] = 'changed'; });
-      L1.forEach((x, k) => { if (!derivedL(x, k) && !Array.isArray(x.reads)) return; const y = L0.get(k);
+      L1.forEach((x, k) => { if (!derivedL(x, k) && !Array.isArray(x.reads)) return; const y0 = L0.get(k), y = isTie(x) ? (isTie(y0) && y0.tie === x.tie ? y0 : null) : y0;
         if (same(x, y)) { if (hits1(x) || hitsV(x.reads) || hits1(x, 'implied')) marks[k] = 'none'; } else if (listed && !y && !Array.isArray(x.implied) && derivedL(x, k)) marks[k] = 'added';
         // an implied line that came, or stands for other relationships, with none of them marked (audit 48: one it stood for removed,
         // or a direct relationship removed between its ends): added, or changed. One drawn before too is changed, though every one
@@ -658,7 +720,17 @@ export function diff(before, after, options = {}) {
         // or one taken out of the view, drawn back removed too (audit 52: a moved requirement's old containment went missing)
         const ovr = v.nodeOverrides && typeof v.nodeOverrides === 'object' ? v.nodeOverrides : {}, out1 = id => Object.hasOwn(ovr, id) && ovr[id] && ovr[id].change === 'removed';
         const end = id => S1.has(id) || (cardHow.get(id) === 'removed' || out1(id)) && arr(v.nodeIds).includes(id);
-        L0.forEach((y, k) => { if (L1.has(k) || !derivedL(y, k) || !end(y.from) || !end(y.to)) return;
+        L0.forEach((y, k) => { if (!derivedL(y, k)) return;
+          if (isTie(y)) {
+            const x = L1.get(k); if (isTie(x) && x.tie === y.tie) return;
+            const { tiesOut, drawnAssocs } = outTieInfo(v);
+            if (tiesOut.get(y.to) === y.tie) return;
+            const da = drawnAssocs.get(y.tie);
+            if (!da || !end(y.to)) return;
+            gone.push({ id: L1.has(k) ? oldId(k) : k, type: 'tie.AssociationClass', from: da.from, to: y.to, tie: y.tie });
+            return;
+          }
+          if (L1.has(k) || !end(y.from) || !end(y.to)) return;
           gone.push({ id: k, from: y.from, to: y.to, ...(typeof y.label === 'string' && y.label ? { label: y.label } : {}) }); }); }
       if (Object.keys(marks).length || gone.length) v.diffMarks = { ...(Object.keys(marks).length ? { marks: plain(marks) } : {}), ...(gone.length ? { gone } : {}) }; });
   }

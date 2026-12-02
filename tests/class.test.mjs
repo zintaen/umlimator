@@ -983,3 +983,32 @@ test('audit 84 [4, 19]: classAdd checks target box owner for add_card with box w
   }
   assert.match(step({ tool: 'add_card', view: 'v', type: 'Class', label: 'Inside', box: 'p1' }).error, /Sales has a classifier named Inside already/);
 });
+
+test('audit 85 #6: describe on uml.class scales near-linearly with classifiers, packages, and edges (timed)', () => {
+  const mk = n => {
+    const nodes = Array.from({ length: 10 }, (_, k) => ({ id: `pk${k}`, type: 'uml.Package', label: `P${k}` }));
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: `c${i}`, type: 'uml.Class', label: `C${i}`, parent: `pk${i % 10}`,
+        members: [{ id: `c${i}.p`, type: 'uml.Property', label: 'id', props: { valueType: 'ID' } }] });
+    }
+    const edges = [];
+    for (let i = 0; i < n; i++) {
+      edges.push({ id: `eA${i}`, type: 'uml.Association', from: `c${i}`, to: `c${(i + 1) % n}`, label: `r${i}` });
+      edges.push({ id: `eD${i}`, type: 'uml.Dependency', from: `c${i}`, to: `c${(i + 7) % n}` });
+    }
+    nodes.push({ id: 'ac0', type: 'uml.Class', label: 'AssocInfo', props: { associationClass: 'eA0' } });
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', title: 'Scale', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  const qM = mk(500), fM = mk(2000);
+  describe(qM, 'v');
+  describe(fM, 'v');
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 5; i++) {
+    let t = performance.now(); describe(fM, 'v'); bf = Math.min(bf, performance.now() - t);
+    t = performance.now(); describe(qM, 'v'); bq = Math.min(bq, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 0.5);
+  console.log(`# class describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 6, `expected near-linear uml.class describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
+});

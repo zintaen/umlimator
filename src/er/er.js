@@ -54,7 +54,7 @@ function erTokens(s) { // split at spaces outside brackets and "quotes": "amount
 // first: an id (`<entity id>.<label>`, erNewId) can read as another column's labels once a table is renamed. A label may hold
 // a dot (sales.order, a schema's table): the pair is matched whole, so any dot can be the split, and must still name one
 // column; or the table "in quotes", \" and \\ inside (audit 36). Each column's labels compared once: no split tried in turn
-const erUnq = s => { const u = /^"((?:[^"\\]|\\.)*)"$/.exec(s); return u ? u[1].replace(/\\(.)/g, '$1') : s; };
+const erUnq = s => { const u = /^"((?:[^"\\]|\\.)*)"$/s.exec(s); return u ? u[1].replace(/\\(.)/gs, '$1') : s; };
 const ER_REF_AMBIG = Symbol('ambig'), ER_REF_MEMO = new WeakMap();
 function erRefIdx(col) {
   let c = ER_REF_MEMO.get(col);
@@ -71,29 +71,30 @@ function erRefIdx(col) {
 }
 function erRef(t, I, was) {
   if (t === was && I.col.has(t)) return t; // the id the row printed for its current target: kept, whatever labels it reads as
-  const q = /^("(?:[^"\\]|\\.)*")\.(.+)$/.exec(t), { pairs, flat } = erRefIdx(I.col);
-  const hit = q ? pairs.get(erUnq(q[1]))?.get(erUnq(q[2])) : flat.get(t);
+  const q = /^("(?:[^"\\]|\\.)*")\.(.+)$/s.exec(t), { pairs, flat } = erRefIdx(I.col);
+  let hit = q ? pairs.get(erUnq(q[1]))?.get(erUnq(q[2])) : flat.get(t);
+  if (hit == null && !q) { const q2 = /^([^"]+)\.("(?:[^"\\]|\\.)*")$/s.exec(t); if (q2) hit = pairs.get(q2[1])?.get(erUnq(q2[2])); }
   return hit != null && hit !== ER_REF_AMBIG ? hit : I.col.has(t) ? t : null;
 }
-const erQuoted = t => /^"((?:[^"\\]|\\.)*)"$/.exec(t);
+const erQuoted = t => /^"((?:[^"\\]|\\.)*)"$/s.exec(t);
 // a type printed bare when the row reads it back as it is: its words split as written, none a flag, no NOT NULL, not one quoted token
 const erBareType = d => { const t = erTokens(d); return !!t && t.length > 0 && t.join(' ') === d && !t.some(erFlag) && !t.some((x, i) => /^not$/i.test(x) && /^null$/i.test(t[i + 1] ?? '')) && !(t.length === 1 && erQuoted(t[0])); };
 // a row's name: its first word, or "in quotes" when it has a space, a quote or a bracket, \" and \\ inside (printColumn writes it so)
 function parseColumn(text, I, was) {
-  const s = String(text ?? '').trim(), q = /^"((?:[^"\\]|\\.)*)"(?=\s|$)/.exec(s), t = erTokens(q ? s.slice(q[0].length) : s), fail = why => ({ error: `"${s}" is not a column: ${why}` });
+  const s = String(text ?? '').trim(), q = /^"((?:[^"\\]|\\.)*)"(?=\s|$)/s.exec(s), t = erTokens(q ? s.slice(q[0].length) : s), fail = why => ({ error: `"${s}" is not a column: ${why}` });
   if (!t) return fail('its brackets do not pair');
   if (q ? !q[1].trim() : !t.length) return fail('it is empty');
-  const label = q ? q[1].replace(/\\(.)/g, '$1') : t.shift(), props = {}, type = [];
+  const label = q ? q[1].replace(/\\(.)/gs, '$1') : t.shift(), props = {}, type = [];
   const notNull = () => /^not$/i.test(t[0]) && /^null$/i.test(t[1] ?? ''); let not = false; // SQL's NOT NULL: not nullable, the default
   while (t.length && !erFlag(t[0]) && !notNull()) type.push(t.shift()); // a type of several words: "double precision", "timestamp with time zone"
   // a type "in quotes", one token, \" and \\ inside: one a bare row would misread (a flag word, NOT NULL, a lone quote, an outer space), printColumn writes so (audit 68)
-  if (type.length) { const u = type.length === 1 && erQuoted(type[0]); props.dataType = u ? u[1].replace(/\\(.)/g, '$1') : type.join(' '); }
+  if (type.length) { const u = type.length === 1 && erQuoted(type[0]); props.dataType = u ? u[1].replace(/\\(.)/gs, '$1') : type.join(' '); }
   while (t.length) { if (notNull()) { t.splice(0, 2); if (not || props.nullable) return fail('NULL is written twice'); not = true; continue; }
     const k = t.shift(), f = erFlag(k) && ER_FLAG[k.toLowerCase()];
     if (!f) return fail(`"${k}" is left over: write name type [PK] [FK table.column] [UK] [NULL]`);
     if (props[f] || (f === 'nullable' && not)) return fail(`${k.toUpperCase()} is written twice`);
     props[f] = true;
-    if (f === 'foreignKey' && t.length && !erFlag(t[0]) && !notNull()) { const r = t.shift(), u = /^"((?:[^"\\]|\\.)*)"$/.exec(r), id = erRef(u ? u[1].replace(/\\(.)/g, '$1') : r, I, was); if (id == null) return fail(`FK ${r} names no column (table.column)`); props.references = id; } }
+    if (f === 'foreignKey' && t.length && !erFlag(t[0]) && !notNull()) { const r = t.shift(), id = erRef(erUnq(r), I, was); if (id == null) return fail(`FK ${r} names no column (table.column)`); props.references = id; } }
   return { label, props };
 }
 function printColumn(c, I = erIndex(ER_SEEN.get(c))) {

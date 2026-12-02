@@ -233,9 +233,37 @@ function ifRemove(model, view, ids, fromModel) {
 
 const IF_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const ifPdfIdx = umlModelMemo(model => {
-  const I = ifIndex(model), Eby = new Map();
+  const I = ifIndex(model), Eby = new Map(), viewOwn = new Map(), anyOwn = new Map(), edgeView = new Map();
   for (const e of I.E) if (!Eby.has(e.id)) Eby.set(e.id, e);
-  return { I, Eby };
+  const views = IF_ARR(model && model.views).filter(IF_OBJ);
+  const indexOwn = v => {
+    let vm = viewOwn.get(v);
+    if (!vm) {
+      vm = new Map();
+      for (const n of IF_ARR(v.nodes)) {
+        if (IF_OBJ(n) && typeof n.id === 'string' && !vm.has(n.id)) vm.set(n.id, n);
+      }
+      viewOwn.set(v, vm);
+      if (typeof v.id === 'string' && !viewOwn.has(v.id)) viewOwn.set(v.id, vm);
+    }
+    for (const [id, n] of vm) if (!anyOwn.has(id)) anyOwn.set(id, n);
+  };
+  for (const v of views) if (v.diagram === 'uml.information-flow') indexOwn(v);
+  for (const v of views) {
+    if (v.diagram !== 'uml.information-flow') indexOwn(v);
+    for (const e of IF_ARR(v.edges)) if (IF_OBJ(e) && typeof e.id === 'string' && Eby.get(e.id) === e) edgeView.set(e, v);
+  }
+  const nmOf = (e, view, id) => {
+    const vm = IF_OBJ(view) ? viewOwn.get(view) || viewOwn.get(view.id) : null;
+    const cur = I.at.get(id);
+    if (cur && cur !== (vm && vm.get(id))) return ifName(cur);
+    const ov = e && edgeView.get(e), on = ov && viewOwn.get(ov)?.get(id);
+    if (on) return ifName(on);
+    if (cur) return ifName(cur);
+    const any = anyOwn.get(id);
+    return any ? ifName(any) : String(id);
+  };
+  return { I, Eby, nmOf };
 });
 const IF_TYPE = registerDiagramType('uml.information-flow', {
   title: 'information flow diagram',
@@ -251,8 +279,8 @@ const IF_TYPE = registerDiagramType('uml.information-flow', {
   edits: { connect: ifConnect, rename: ifRename, remove: ifRemove },
   // the PDF (§9): an element's kind; an information item's or element's rows (the flows that convey it, [] when none); a flow's text, what it conveys
   word: (model, id) => { const { I } = ifPdfIdx(model), x = I.at.get(id); return x && (Object.hasOwn(IF_WORD, x.type) || !x.type) ? ifKindName(x.type) : null; }, // no type (or ""): "Element", as its name says (audits 28, 29)
-  rows: (model, view, id) => { const { I } = ifPdfIdx(model); return I.at.has(id) ? I.flowsOf(id).map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`) : null; },
-  text: (model, view, id) => { const { I, Eby } = ifPdfIdx(model), e = Eby.get(id); return e && e.type === 'uml.InformationFlow' ? ifSays(I, e) : null; },
+  rows: (model, view, id) => { const { I, nmOf } = ifPdfIdx(model); return I.at.has(id) ? I.flowsOf(id).map(e => `${nmOf(e, view, e.from)} → ${nmOf(e, view, e.to)}`) : null; },
+  text: (model, view, id) => { const { I, Eby, nmOf } = ifPdfIdx(model), e = Eby.get(id); return e && e.type === 'uml.InformationFlow' ? `${IF_HAS(e.label) ? e.label + ': ' : ''}${I.conveyed(e).map(cid => nmOf(e, view, cid)).join(', ')}` : null; },
 });
 
 export { IF_TYPE, IF_RULES, ifGeo, ifProblems, ifDescribe, ifConnect, ifRename, ifRemove };
