@@ -116,6 +116,7 @@ function szRead(workspace, report, recs, rels, views) {
     chars -= v.length;
     return mermaidLegal(v, what => say(path, 'approximated', mermaidRawChar(what)));
   };
+  const clean = (s, at) => mermaidLegal(s, what => say(at, 'approximated', mermaidRawChar(what)));
   // a field of the wrong kind is reported and read as absent
   const list = (o, k, path) => {
     const v = szOwn(o, k), at = path ? `${path}.${k}` : k;
@@ -159,10 +160,10 @@ function szRead(workspace, report, recs, rels, views) {
   };
   const unread = (x, path, what) => { // what an element holds that the model has no place for
     const other = keys(szOwn(x, 'properties'), `${path}.properties`).filter(k => k !== SZ_ID);
-    if (other.length) say(`${path}.properties`, 'skipped', `${what}: properties ${other.slice(0, 5).join(', ')}${other.length > 5 ? ` and ${other.length - 5} more` : ''} are not read`);
+    if (other.length) say(`${path}.properties`, 'skipped', `${what}: properties ${other.slice(0, 5).map(k => clean(k, `${path}.properties`)).join(', ')}${other.length > 5 ? ` and ${other.length - 5} more` : ''} are not read`);
     if (list(x, 'perspectives', path).length) say(`${path}.perspectives`, 'skipped', `${what}: perspectives are not read`);
     const g = szOwn(x, 'group');
-    if (typeof g === 'string' && !groups.has(g)) { groups.add(g); say(`${path}.group`, 'skipped', `group ${g}: groups are not read`); }
+    if (typeof g === 'string' && !groups.has(g)) { groups.add(g); say(`${path}.group`, 'skipped', `group ${str(g, `${path}.group`) ?? ''}: groups are not read`); }
     if (szDocumented(x)) say(`${path}.documentation`, 'skipped', `${what}: documentation and decisions are not read`);
     if (str(szOwn(x, 'url'), `${path}.url`)) say(`${path}.url`, 'skipped', `${what}: its url is not read`);
   };
@@ -170,7 +171,7 @@ function szRead(workspace, report, recs, rels, views) {
   const sid = (x, rec, path) => { // Structurizr's id, by which relationships and views name the element
     const k = szKey(szOwn(x, 'id'));
     if (k === undefined) return;
-    if (bySid.has(k)) say(`${path}.id`, 'approximated', `id ${k} is used twice: relationships and views find the first`);
+    if (bySid.has(k)) say(`${path}.id`, 'approximated', `id ${clean(k, `${path}.id`)} is used twice: relationships and views find the first`);
     else bySid.set(k, rec);
   };
   const relsOf = (x, path, from) => list(x, 'relationships', path).forEach((r, k) => pending.push({ x: r, path: `${path}.relationships[${k}]`, from }));
@@ -207,17 +208,21 @@ function szRead(workspace, report, recs, rels, views) {
     const deep = depth >= SZ_DEEP, kids = list(x, 'children', path);
     if (deep && !flat && kids.length) { flat = true; say(path, 'approximated', `deployment node ${d.node.label} is nested ${SZ_DEEP} deep: the nodes it holds are read flat from there`); }
     const instances = szKey(szOwn(x, 'instances'));
-    if (instances !== undefined && instances !== '1') say(`${path}.instances`, 'approximated', `deployment node ${d.node.label} stands for ${instances} instances: it is drawn once`);
+    if (instances !== undefined && instances !== '1') say(`${path}.instances`, 'approximated', `deployment node ${d.node.label} stands for ${clean(instances, `${path}.instances`)} instances: it is drawn once`);
     for (const [k, what] of [['infrastructureNodes', 'an infrastructure node'], ['softwareSystemInstances', 'a software system instance']])
-      list(x, k, path).forEach((y, j) => say(`${path}.${k}[${j}]`, 'skipped', `${what} ${typeof szOwn(y, 'name') === 'string' ? szOwn(y, 'name') + ' ' : ''}is not read, nor its relationships`));
+      list(x, k, path).forEach((y, j) => {
+        const nm = str(szOwn(y, 'name'), `${path}.${k}[${j}].name`);
+        say(`${path}.${k}[${j}]`, 'skipped', `${what} ${nm ? nm + ' ' : ''}is not read, nor its relationships`);
+      });
     list(x, 'containerInstances', path).forEach((y, j) => {
       const q = `${path}.containerInstances[${j}]`, c = bySid.get(szKey(szOwn(y, 'containerId')));
       if (y === null || typeof y !== 'object' || !c || c.node.type !== 'c4.Container') { say(q, 'skipped', 'a container instance whose container is not read: not read'); return; }
       const n = szKey(szOwn(y, 'instanceId')) || '1', i = add(q, { type: 'c4.ContainerInstance', label: c.node.label, props: {} }, null, ident(y));
       if (!i) return;
       i.parent = d; i.container = c; i.instance = n;
-      if (str(szOwn(y, 'tags'), q)?.split(',').some(t => t.trim() && t.trim() !== 'Container Instance')) say(`${q}.tags`, 'skipped', `instance ${n} of ${c.node.label}: its own tags are not read (its container's are)`);
-      sid(y, i, q); unread(y, q, `instance ${n} of ${c.node.label}`); relsOf(y, q, i);
+      const ni = clean(n, `${q}.instanceId`);
+      if (str(szOwn(y, 'tags'), q)?.split(',').some(t => t.trim() && t.trim() !== 'Container Instance')) say(`${q}.tags`, 'skipped', `instance ${ni} of ${c.node.label}: its own tags are not read (its container's are)`);
+      sid(y, i, q); unread(y, q, `instance ${ni} of ${c.node.label}`); relsOf(y, q, i);
     });
     for (let k = kids.length - 1; k >= 0; k--) stack.push({ x: kids[k], path: `${path}.children[${k}]`, holder: deep ? holder : d, depth: deep ? depth : depth + 1 });
   }
@@ -242,7 +247,7 @@ function szRead(workspace, report, recs, rels, views) {
     const description = text(x, 'description', path), technology = text(x, 'technology', path);
     const edge = { type: 'c4.Relationship', from, to, ...(description ? { label: description } : {}), ...(technology ? { props: { technology } } : {}) };
     const r = { edge, ident: ident(x) };
-    if (k !== undefined) { if (relBySid.has(k)) say(`${path}.id`, 'approximated', `relationship id ${k} is used twice: views find the first`); else relBySid.set(k, r); }
+    if (k !== undefined) { if (relBySid.has(k)) say(`${path}.id`, 'approximated', `relationship id ${clean(k, `${path}.id`)} is used twice: views find the first`); else relBySid.set(k, r); }
     rels.push(r);
     unread(x, path, `relationship ${from.node.label} → ${to.node.label}`);
     if (szOwn(x, 'interactionStyle') === 'Asynchronous') say(`${path}.interactionStyle`, 'approximated', `relationship ${from.node.label} → ${to.node.label} is asynchronous: it is drawn as any other`);
@@ -266,7 +271,7 @@ function szRead(workspace, report, recs, rels, views) {
     if (tag !== undefined && shape !== undefined) styles.set(tag, { shape, mapped: SZ_SHAPE.get(shape.toLowerCase()) });
     for (const k of keys(s, 'views.configuration.styles.elements')) if (k !== 'tag' && k !== 'shape') looks.add(k);
   });
-  if (looks.size) say('views.configuration.styles.elements', 'skipped', `element styles: only shape is read, not ${[...looks].slice(0, 20).join(', ')}`);
+  if (looks.size) say('views.configuration.styles.elements', 'skipped', `element styles: only shape is read, not ${[...looks].slice(0, 20).map(k => clean(k, 'views.configuration.styles.elements')).join(', ')}`);
   if (list(szOwn(conf, 'styles'), 'relationships', 'views.configuration.styles').length) say('views.configuration.styles.relationships', 'skipped', 'relationship styles are not read');
   if (list(conf, 'themes', 'views.configuration').length) say('views.configuration.themes', 'skipped', 'themes are not read: shapes come from the workspace\'s own styles');
   for (const r of recs) {
@@ -297,7 +302,7 @@ function szRead(workspace, report, recs, rels, views) {
     if (!heldBy.has(v)) { const held = new Set(); heldBy.set(v, held);
       for (const s of recs) if (shown.has(s.node.id)) for (let p = s.parent; p && !held.has(p.node.id); p = p.parent) held.add(p.node.id); }
     const held = heldBy.get(v), drawn = rec => !!rec && shown.has(rec.node.id) && rec.node.id !== v.subject && !held.has(rec.node.id);
-    if (r && drawn(recById.get(r.edge.from)) && drawn(recById.get(r.edge.to))) { say(q, 'approximated', `view ${id}: step ${n} is an implied relationship: the relationship it is implied by, ${r.edge.id}, is the step`); return r; }
+    if (r && drawn(recById.get(r.edge.from)) && drawn(recById.get(r.edge.to))) { say(q, 'approximated', `view ${id}: step ${clean(String(n), q)} is an implied relationship: the relationship it is implied by, ${r.edge.id}, is the step`); return r; }
     const to = bySid.get(szKey(szOwn(x, 'destinationId')));
     if (drawn(from) && drawn(to) && szDeploy(from) === szDeploy(to)) {
       if (!kept.has(k)) {
@@ -306,10 +311,10 @@ function szRead(workspace, report, recs, rels, views) {
         kept.set(k, { edge }); rels.push(kept.get(k));
       }
       const e = kept.get(k).edge;
-      say(q, 'approximated', `view ${id}: step ${n} is an implied relationship: it is kept as the model's relationship ${e.id}, ${from.node.label} → ${to.node.label}`);
+      say(q, 'approximated', `view ${id}: step ${clean(String(n), q)} is an implied relationship: it is kept as the model's relationship ${e.id}, ${from.node.label} → ${to.node.label}`);
       return kept.get(k);
     }
-    if (r) say(q, 'skipped', `view ${id}: step ${n} is an implied relationship: neither it nor the relationship it is implied by, ${r.edge.id}, is between two elements the view draws, so the step is not drawn`);
+    if (r) say(q, 'skipped', `view ${id}: step ${clean(String(n), q)} is an implied relationship: neither it nor the relationship it is implied by, ${r.edge.id}, is between two elements the view draws, so the step is not drawn`);
     return r;
   };
   for (const [key, diagram, field, word] of SZ_VIEWS) list(vs, key, 'views').forEach((x, k) => {
@@ -324,8 +329,10 @@ function szRead(workspace, report, recs, rels, views) {
     v.title = text(x, 'title', path) || `${named ? named + ': ' : ''}${word}${env ? ', ' + env : ''}`;
     if (subject) v.subject = subject.node.id;
     const dir = szOwn(szOwn(x, 'automaticLayout'), 'rankDirection');
-    if (dir != null && (typeof dir !== 'string' || !/^(TopBottom|BottomTop|LeftRight|RightLeft)$/.test(dir))) say(`${path}.automaticLayout.rankDirection`, 'skipped', `view ${id}: rank direction ${szKey(dir) ?? ''} is not one Structurizr has: not read`);
-    else if (dir != null) {
+    if (dir != null && (typeof dir !== 'string' || !/^(TopBottom|BottomTop|LeftRight|RightLeft)$/.test(dir))) {
+      const ds = szKey(dir);
+      say(`${path}.automaticLayout.rankDirection`, 'skipped', `view ${id}: rank direction ${ds !== undefined ? clean(ds, `${path}.automaticLayout.rankDirection`) : ''} is not one Structurizr has: not read`);
+    } else if (dir != null) {
       v.direction = /^(TopBottom|BottomTop)$/.test(dir) ? 'down' : 'right';
       if (dir === 'BottomTop' || dir === 'RightLeft') say(`${path}.automaticLayout`, 'approximated', `view ${id}: ${dir} is drawn ${v.direction === 'down' ? 'top to bottom' : 'left to right'}`);
     }
@@ -368,8 +375,8 @@ function szRead(workspace, report, recs, rels, views) {
         if (!r) { say(q, 'skipped', `view ${id}: a step whose relationship is not read`); continue; }
         if (seen.has(r)) { say(q, 'approximated', `view ${id}: ${r.edge.id} is a step twice: the first is kept (each relationship is one step)`); continue; }
         seen.add(r); v.edges.push(r.edge.id);
-        const d = szOwn(s, 'description');
-        if (typeof d === 'string' && d && d !== (r.edge.label || '')) say(q, 'approximated', `view ${id}: step ${r.edge.id} says "${d}": the relationship's own description is drawn`);
+        const d = str(szOwn(s, 'description'), `${q}.description`);
+        if (d && d !== (r.edge.label || '')) say(q, 'approximated', `view ${id}: step ${r.edge.id} says "${d}": the relationship's own description is drawn`);
         if (szOwn(s, 'response') === true) say(q, 'approximated', `view ${id}: step ${r.edge.id} is a response: it is drawn the relationship's way`);
       }
     }
@@ -380,7 +387,10 @@ function szRead(workspace, report, recs, rels, views) {
     if (n) impliedSaid.message = `${n} implied relationship${n > 1 ? 's are' : ' is'} not read: the C4 type works them out when it draws`;
     else report.splice(report.indexOf(impliedSaid), 1); }
   for (const [key, word] of [['filteredViews', 'a filtered view'], ['customViews', 'a custom view'], ['imageViews', 'an image view']])
-    list(vs, key, 'views').forEach((x, k) => say(`views.${key}[${k}]`, 'skipped', `${word}${typeof szOwn(x, 'key') === 'string' ? ' ' + szOwn(x, 'key') : ''} is not read`));
+    list(vs, key, 'views').forEach((x, k) => {
+      const vk = str(szOwn(x, 'key'), `views.${key}[${k}].key`);
+      say(`views.${key}[${k}]`, 'skipped', `${word}${vk ? ' ' + vk : ''} is not read`);
+    });
   if (szDocumented(workspace)) say('documentation', 'skipped', 'documentation and decisions are not read');
   return done();
 }

@@ -322,12 +322,14 @@ function writeMermaidRequirement(model, viewId) {
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return `%% not written: the model, which has no ${MQ_DIAGRAM} view\n`;
   if (view && view.diagram !== MQ_DIAGRAM) return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a ${MQ_DIAGRAM} one\n`;
-  const byId = new Map(arr(m.nodes).filter(isObj).map(n => [n.id, n]));
+  const byId = new Map();
+  for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   const once = (seen, id) => { if (!seen.has(id)) return seen.add(id); lose(id, 'listed twice in the view, written once'); return false; };
+  const onceKey = (seen, id) => (typeof id === 'string' && id !== '' ? once(seen, id) : !seen.has(id) && seen.add(id));
   const said = v => (typeof v === 'string' ? v : jsonText(v)); // a value in a note: text as it is, else as validate() quotes it (audit 32)
-  const seenNodes = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && once(seenNodes, id));
+  const seenNodes = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && onceKey(seenNodes, id));
   // an id the reader keeps as a hint: a string of one line, trimmed (as a hint is read), not empty, with no ->
   const keeps = id => typeof id === 'string' && id !== '' && !nl(id) && id.trim() === id && !id.includes('->');
   // the keys and props Mermaid has a place for; any other is named
@@ -444,13 +446,29 @@ function writeMermaidRequirement(model, viewId) {
   }
 
   const byEdge = new Map();
-  for (const x of arr(m.edges)) if (isObj(x) && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
+  for (const x of arr(m.edges)) if (isObj(x) && typeof x.id === 'string' && !byEdge.has(x.id)) byEdge.set(x.id, x); // the first of an id, as find gave
   const edgeOf = e => (typeof e === 'string' ? byEdge.get(e) : e);
   const listed = view && Array.isArray(view.edges);
-  const lines = (listed ? view.edges.map(edgeOf) : arr(m.edges).filter(e => isObj(e) && seenNodes.has(e.from) && seenNodes.has(e.to))).filter(isObj);
-  const seenEdges = new Set();
-  for (const e of lines) {
-    if (listed && !once(seenEdges, e.id)) continue;
+  const rawEdges = listed ? view.edges.map(edgeOf) : arr(m.edges);
+  const seenEdges = new Set(), seenObjs = new Set();
+  for (const e of rawEdges) {
+    if (!isObj(e)) continue;
+    if (!listed) {
+      const hasId = typeof e.id === 'string' && e.id !== '';
+      if (!seenNodes.has(e.from) || !seenNodes.has(e.to)) { if (hasId) seenEdges.add(e.id); continue; }
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+      if (hasId) {
+        if (seenEdges.has(e.id)) { skip(e); continue; }
+        seenEdges.add(e.id);
+      }
+    } else if (typeof e.id === 'string' && e.id !== '') {
+      if (!once(seenEdges, e.id)) continue;
+      seenObjs.add(e);
+    } else {
+      if (seenObjs.has(e)) continue;
+      seenObjs.add(e);
+    }
     const word = MQ_WORD.get(e.type);
     if (!word || !keeps(e.id) || !names.has(e.from) || !names.has(e.to)) { skip(e); continue; }
     const no = refused(word, e.from, e.to);

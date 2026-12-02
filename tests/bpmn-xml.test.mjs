@@ -1034,3 +1034,55 @@ test('audit 83 [22]: writeBpmnXml survives unreadable ids/fields/geo without dis
   const wNull = await write(null, 'v', null, BpmnModdle());
   assert.ok(typeof wNull.xml === 'string' && wNull.report.every(r => typeof r.line === 'string'));
 });
+
+test('audit 84 [31]: writeBpmnXml excludes BX_LOOSE non-FlowNode elements from lane flowNodeRef', needs, async () => {
+  const pool = {
+    id: 'P1',
+    type: 'bpmn.Participant',
+    label: 'Pool',
+    members: [
+      { id: 'L1', type: 'bpmn.Lane', label: 'Outer' },
+      { id: 'L2', type: 'bpmn.Lane', label: 'Inner', parent: 'L1' },
+    ],
+  };
+  const validModel = {
+    schemaVersion: 2,
+    nodes: [
+      pool,
+      { id: 'T1', type: 'bpmn.Task', label: 'Work', parent: 'L2', props: { taskType: 'none' } },
+      { id: 'A1', type: 'bpmn.TextAnnotation', label: 'Note', parent: 'L2' },
+      { id: 'G1', type: 'bpmn.Group', label: 'Group', parent: 'L1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['P1', 'T1', 'A1', 'G1'] }],
+  };
+  assert.deepEqual(validate(validModel).filter(p => p.level === 'error'), []);
+  const wValid = await write(validModel, 'v', null, BpmnModdle());
+  assert.deepEqual(wValid.xml.match(/<bpmn:flowNodeRef>[^<]+<\/bpmn:flowNodeRef>/g) || [],
+    ['<bpmn:flowNodeRef>T1</bpmn:flowNodeRef>', '<bpmn:flowNodeRef>T1</bpmn:flowNodeRef>'], wValid.xml);
+
+  const looseInLane = {
+    schemaVersion: 2,
+    nodes: [
+      ...validModel.nodes,
+      { id: 'D1', type: 'bpmn.DataObject', label: 'Doc', parent: 'L2' },
+      { id: 'S1', type: 'bpmn.DataStoreReference', label: 'Store', parent: 'L1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['P1', 'T1', 'A1', 'G1', 'D1', 'S1'] }],
+  };
+  const w = await write(looseInLane, 'v', null, BpmnModdle());
+  const refs = w.xml.match(/<bpmn:flowNodeRef>[^<]+<\/bpmn:flowNodeRef>/g) || [];
+  assert.deepEqual(refs, ['<bpmn:flowNodeRef>T1</bpmn:flowNodeRef>', '<bpmn:flowNodeRef>T1</bpmn:flowNodeRef>'], w.xml);
+  for (const id of ['A1', 'G1', 'D1', 'S1']) {
+    assert.ok(w.report.some(r => r.line === id && /written in its pool/.test(r.message)), `expected warning for ${id}: ${JSON.stringify(w.report)}`);
+    assert.match(w.xml, new RegExp(`id="${id}"`), `${id} must still be written in process`);
+  }
+
+  const back = await read(w.xml, BpmnModdle());
+  assert.deepEqual(validate(back.model).filter(p => p.level === 'error'), []);
+  assert.equal(back.model.nodes.find(n => n.id === 'T1')?.parent, 'L2');
+  for (const id of ['A1', 'G1', 'D1', 'S1']) {
+    assert.equal(back.model.nodes.find(n => n.id === id)?.parent, 'P1', `${id} recovered in pool P1`);
+  }
+});
