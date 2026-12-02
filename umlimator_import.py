@@ -259,15 +259,37 @@ def js_indent(s):
     return len(s) - len(s.lstrip(JS_SPACE))
 
 
+FM_NL = re.compile(r"\r\n?|\n")
+
+
 def front(text, said=None):
     """Mermaid's front matter (--- title: ... ---): its title, and the text with the block as blank lines. The title is
     read as YAML (Mermaid's js-yaml) reads it, as the typed readers' mermaidTitle(): a plain one to a # comment, a
     "double-quoted" one with its escapes, a 'single-quoted' one with '' as a quote (audit 24). With said, a list, each
     other key of the block goes in it, (line, what is said), as the typed readers say it: its configuration is not read."""
-    m = re.match(r"\s*---[^\S\n]*\n(.*?)\n---[^\S\n]*(?:\n|$)", text, re.S)
-    if not m:
+    i = len(text) - len(text.lstrip(JS_SPACE))
+    if not text.startswith("---", i):
         return None, text
-    title, first, lines, j = None, text[:m.start(1)].count("\n") + 1, split_lines(m.group(1)), 0
+    lb = FM_NL.search(text, i)
+    if not lb or js_strip(text[i:lb.start()]) != "---":
+        return None, text
+    lines, pos = [], lb.end()
+    first = text.count("\n", 0, pos) + text.count("\r", 0, pos) - text.count("\r\n", 0, pos) + 1
+    while pos <= len(text):
+        nxt = FM_NL.search(text, pos)
+        end = nxt.start() if nxt else len(text)
+        line = text[pos:end]
+        if js_strip(line) == "---":
+            breaks = first - 1 + len(lines) + (1 if nxt else 0)
+            after = nxt.end() if nxt else end
+            break
+        if not nxt:
+            return None, text
+        lines.append(line)
+        pos = nxt.end()
+    else:
+        return None, text
+    title, j = None, 0
     while j < len(lines):
         l, no = lines[j], first + j
         if not js_strip(l) or js_strip(l).startswith("#") or js_indented(l):
@@ -281,7 +303,7 @@ def front(text, said=None):
         elif said is not None:
             said.append((no, f"front matter {key}: Mermaid's configuration is not read"))
         j += 1
-    return title, "\n" * m.group(0).count("\n") + text[m.end():]
+    return title, "\n" * breaks + text[after:]
 
 
 def front_title(lines, j):
@@ -1044,30 +1066,34 @@ def c4(lines, m):
         if c and (e := ELEMENT.fullmatch(name)):
             base, shape, ext = e.groups()
             a = {**dict(zip(ARGS[base].split(), pos)), **named}
-            if not a.get("alias") or a["alias"] in named_as:
-                m.say(no, f"{name}({a.get('alias', '')}): {'its alias is used already' if a.get('alias') else 'no alias'}")
+            al = a.get("alias") or ""
+            if not al.strip() or al in named_as:
+                m.say(no, f"{name}({al}): {'its alias is used already' if al.strip() else 'no alias'}")
             else:
-                cid, kind = named_as.setdefault(a["alias"], m.named(a["alias"], no)), "database" if shape == "Db" else "queue" if shape == "Queue" else ("user" if ext else "person") if base == "Person" \
+                cid, kind = named_as.setdefault(al, m.named(al, no)), "database" if shape == "Db" else "queue" if shape == "Queue" else ("user" if ext else "person") if base == "Person" \
                     else "external" if ext else "backend" if base == "System" else c4guess([a.get("tags"), a.get("techn"), a.get("label")])
                 m.card(cid, a.get("label"), kind, a.get("techn") or ("External " + TYPE[base].lower() if ext else TYPE[base]),
                        a.get("descr"), icon="user" if base == "Person" else None,
                        shape="box" if not shape and (base == "Component" and kind in TOOL_KINDS or kind == "cloud") else None)  # a component its words guess is a box, as a Structurizr one; a cloud is never a node
                 guessed = base in ("Container", "Component") and not shape and not ext  # its tags guess its kind, else they are said (audit 21)
                 if left := unread(ARGS[base], pos, named, READ if guessed else READ - {"tags"}):
-                    m.say(no, f"{name}({a['alias']}): {left}")
+                    m.say(no, f"{name}({al}): {left}")
                 bases.add(base)
                 if base == "Person":
                     people.add(cid)
                 if box:
                     by_id[box]["nodeIds"].append(cid)
         elif c and BOUNDARY.fullmatch(name):
-            if not pos or not pos[0] or pos[0] in named_as:
-                m.say(no, f"{name}({pos[0] if pos else ''}): {'its alias is used already' if pos and pos[0] else 'no alias'}")
+            bargs = BOXARGS.get(name, "alias label tags link descr")
+            a = {**dict(zip(bargs.split(), pos)), **named}
+            al = a.get("alias") or ""
+            if not al.strip() or al in named_as:
+                m.say(no, f"{name}({al}): {'its alias is used already' if al.strip() else 'no alias'}")
             else:
-                alias = named_as.setdefault(pos[0], m.named(pos[0], no))
-                boxes.append(by_id.setdefault(alias, {"id": alias, "label": clip(named.get("label") or (pos + [""])[1] or alias, 40), "nodeIds": [], "parent": box, "line": no}))
-                if left := unread(BOXARGS.get(name, "alias label tags link descr"), pos, named, {"alias", "label"}):
-                    m.say(no, f"{name}({pos[0]}): {left}")
+                alias = named_as.setdefault(al, m.named(al, no))
+                boxes.append(by_id.setdefault(alias, {"id": alias, "label": clip(a.get("label") or alias, 40), "nodeIds": [], "parent": box, "line": no}))
+                if left := unread(bargs, pos, named, {"alias", "label"}):
+                    m.say(no, f"{name}({al}): {left}")
         elif c and (r := REL.fullmatch(name)):
             a = {**dict(zip(RELARGS.split(), pos)), **named}
             rels.append((no, a, r.group(1), r.group(2), name, unread(RELARGS, pos, named, READ - {"tags"})))  # a line's tags style nothing here
@@ -1268,7 +1294,7 @@ def statement(s, bad=None):
 
 
 def flowchart(lines, m):
-    nodes, subs, boxes, claimed, links, nsub = {}, [], {}, {}, [], 0
+    nodes, subs, boxes, claimed, links, nsub, over = {}, [], {}, {}, [], 0, False
     lines = list(lines)
     for k, (no, line) in enumerate(lines):  # a quoted label over several lines (Mermaid's lexer allows it) is one line
         if line.count('"') % 2:  # its close is the next line with an odd count of quotes; none: left as it is
@@ -1313,11 +1339,12 @@ def flowchart(lines, m):
                 for k, (lk, _) in enumerate(joins):
                     if markdown(lk["pipe"] or lk["text"]) and not (lk["plain"] or lk["open"]).startswith("~"):
                         m.say(no, f"{' & '.join(n[0] for n in groups[k])} -> {' & '.join(n[0] for n in groups[k + 1])}: a Markdown string is read as plain text")
-                if len(links) <= FLOWS:  # a & b --> c & d is a product: lazily, never past the cap (hostile input, R2)
+                if not over:  # a & b --> c & d is a product: lazily, never past the cap (hostile input, R2)
                     links += itertools.islice(((a[0], b[0], lk, no) for k, lk in enumerate(joins) for a in groups[k] for b in groups[k + 1]),
                                               FLOWS + 1 - len(links))
                     if len(links) > FLOWS:
                         links.pop()
+                        over = True
                         m.say(no, f"over {FLOWS} links: the rest are not imported")
             else:
                 m.say(no, f"not imported: {clip(s, 80)}")

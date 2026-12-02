@@ -1525,4 +1525,77 @@ with tempfile.TemporaryDirectory() as tmp:
         said.append("is out of range" in str(e))
     ok("compose, kubernetes · an integer of over 4,300 digits (past int()'s limit) is out of range, as 1e400 is, in import, render and the MCP server, never \"not valid JSON ... cut short\" (audit 79)",
        all(said), (said, errs))
+
+# audit 84 #24: front() required at least one line break between --- fences, rejecting empty ---\n--- front matter
+empty_fms = [
+    ("---\n---\nclassDiagram\n  class A\n", (None, "\n\nclassDiagram\n  class A\n")),
+    ("---\r\n---\r\nflowchart LR\r\n  a --> b\r\n", (None, "\n\nflowchart LR\r\n  a --> b\r\n")),
+    ("---\r---\rflowchart LR\r  a --> b\r", (None, "\n\nflowchart LR\r  a --> b\r")),
+    ("---  \n  ---  \nflowchart LR\n  a --> b\n", (None, "\n\nflowchart LR\n  a --> b\n")),
+    ("---\n---", (None, "\n")),
+    ("---\n---\nflowchart LR\n  A --- B\n", (None, "\n\nflowchart LR\n  A --- B\n")),
+    ("---\nflowchart LR\n", (None, "---\nflowchart LR\n")),
+]
+fm_ok = [imp.front(src) == want for src, want in empty_fms]
+cls_empty = "---\n---\nclassDiagram\n  class A\n"
+flow_empty = "---\n---\nflowchart LR\n  a --> b\n"
+er_empty = "---\n---\nerDiagram\n  A ||--o{ B : x\n"
+c4_empty = "---\n---\nC4Context\n  Person(a, \"A\")\n"
+fm_detect = [imp.detect("unknown.txt", s) for s in (cls_empty, flow_empty, er_empty, c4_empty)] == ["mermaid"] * 4
+fm_typed = ([imp.mermaid_typed(s) for s in (cls_empty, er_empty, "---\n---\nstateDiagram-v2\n", "---\n---\nmindmap\n  r\n", flow_empty)]
+            == ["classDiagram", "erDiagram", "stateDiagram", "mindmap", None]
+            and imp.mermaid_typed(flow_empty, True) == "flowchart")
+m_flow_fm, un_flow_fm = imp.read("mermaid", flow_empty, "x")
+m_c4_fm, un_c4_fm = imp.read("mermaid", c4_empty, "x")
+m_cls_fm, un_cls_fm = imp.read("mermaid", cls_empty, "x")
+m_only_fm, un_only_fm = imp.read("mermaid", "---\n---\n", "x")
+with tempfile.TemporaryDirectory() as tmp84:
+    t84, cli_fm = Path(tmp84), []
+    for fname, body, extra, want_n in (("cls.mmd", cls_empty, [], 1), ("flow.mmd", flow_empty, [], 2),
+                                       ("flowt.mmd", flow_empty, ["--typed"], 2), ("er.mmd", er_empty, [], 2)):
+        (t84 / fname).write_text(body, encoding="utf-8")
+        outp = t84 / f"{fname}.json"
+        r = run("import", str(t84 / fname), "--out", str(outp), *extra)
+        m_out = json.loads(outp.read_text(encoding="utf-8")) if r.returncode == 0 and outp.is_file() else {"nodes": []}
+        cli_fm.append((r.returncode, len(m_out["nodes"]) == want_n))
+ok("mermaid · empty ---\\n--- front matter is stripped in front(), detect(), mermaid_typed(), read(), and umlimator.py import (audit 84)",
+   all(fm_ok) and fm_detect and fm_typed
+   and [n["id"] for n in m_flow_fm["nodes"]] == ["a", "b"] and len(m_flow_fm["edges"]) == 1 and un_flow_fm == []
+   and [n["id"] for n in m_c4_fm["nodes"]] == ["a"] and un_c4_fm == []
+   and m_cls_fm["nodes"] == [] and len(un_cls_fm) == 1 and un_cls_fm[0][0] == 3 and "a classDiagram is read by the module's reader" in un_cls_fm[0][1]
+   and m_only_fm["nodes"] == [] and un_only_fm == [(1, "not a flowchart, graph or C4 diagram: nothing imported")]
+   and cli_fm == [(0, True)] * 4,
+   (fm_ok, fm_detect, fm_typed, un_flow_fm, un_c4_fm, un_cls_fm, un_only_fm, cli_fm))
+
+# audit 84 #30: flowchart() emitted a duplicate cap warning on every link statement past FLOWS (100000)
+cap_head = "flowchart LR\n  " + " & ".join(f"a{i}" for i in range(400)) + " --> " + " & ".join(f"b{i}" for i in range(250))
+m_cap1, un_cap1 = imp.read("mermaid", cap_head + "\n" + "\n".join(f"  c0 --> c{i}" for i in range(1, 101)), "cap1")
+cap_over = "flowchart LR\n  " + " & ".join(f"a{i}" for i in range(400)) + " --> " + " & ".join(f"b{i}" for i in range(251)) + "\n  c0 --> c1; c2 --> c3\n  c4 --> c5\n"
+m_cap2, un_cap2 = imp.read("mermaid", cap_over, "cap2")
+m_cap_exact, un_cap_exact = imp.read("mermaid", cap_head, "cap3")
+ok("mermaid · flowchart() reports the 100000-link cap once even when more link statements follow (audit 84)",
+   len(m_cap1["edges"]) == imp.FLOWS and un_cap1 == [(3, f"over {imp.FLOWS} links: the rest are not imported")]
+   and len(m_cap2["edges"]) == imp.FLOWS and un_cap2 == [(2, f"over {imp.FLOWS} links: the rest are not imported")]
+   and {f"c{i}" for i in range(6)} <= {n["id"] for n in m_cap2["nodes"]}
+   and len(m_cap_exact["edges"]) == imp.FLOWS and un_cap_exact == [],
+   (len(m_cap1["edges"]), un_cap1[:3], len(m_cap2["edges"]), un_cap2[:3], un_cap_exact))
+
+# audit 84 #33: c4() accepted whitespace-only element and boundary aliases that Rel() rejects as empty
+puml_ws = ('@startuml\nPerson("   ", "Alice")\nPerson($alias="   ", $label="Bob")\nContainerDb(" \t ", "DB")\n'
+           'ComponentQueue("   ")\nSystem(s, "Sys")\nRel("   ", s, "uses")\n@enduml\n')
+m_ws_el, un_ws_el = imp.read("plantuml", puml_ws, "ws_el")
+puml_ws_box = ('@startuml\nSystem_Boundary("   ", "Box") {\n  System(s, "Sys")\n}\nBoundary($alias="   ", $label="B2") {\n  System(t, "T")\n}\n'
+               'Enterprise_Boundary($alias="b1", $label="Valid") {\n  System(u, "U")\n}\nRel(s, "   ", "uses")\n@enduml\n')
+m_ws_box, un_ws_box = imp.read("plantuml", puml_ws_box, "ws_box")
+m_ws_mmd, un_ws_mmd = imp.read("mermaid", 'C4Context\nPerson("   ", "Alice")\nSystem(s, "Sys")\nRel("   ", s, "uses")\n', "ws_mmd")
+ok("C4 · whitespace-only element and boundary aliases are rejected as having no alias, matching Rel() (audit 84)",
+   [n["id"] for n in m_ws_el["nodes"]] == ["s"] and m_ws_el["edges"] == []
+   and [u[0] for u in un_ws_el] == [2, 3, 4, 5, 7] and all("no alias" in msg for _, msg in un_ws_el[:4])
+   and un_ws_el[4] == (7, "Rel(   , s): its source is empty")
+   and [n["id"] for n in m_ws_box["nodes"]] == ["s", "t", "u"]
+   and m_ws_box["views"][0].get("containers") == [{"id": "b1", "label": "Valid", "nodeIds": ["u"]}]
+   and un_ws_box == [(2, "System_Boundary(   ): no alias"), (5, "Boundary(   ): no alias"), (11, "Rel(s,    ): its target is empty")]
+   and [n["id"] for n in m_ws_mmd["nodes"]] == ["s"] and m_ws_mmd["edges"] == []
+   and un_ws_mmd == [(2, "Person(   ): no alias"), (4, "Rel(   , s): its source is empty")],
+   (m_ws_el, un_ws_el, m_ws_box, un_ws_box, m_ws_mmd, un_ws_mmd))
 sys.exit(1 if failed else 0)
