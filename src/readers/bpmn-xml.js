@@ -578,11 +578,11 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
     const proc = p => {
       if (!p) return loose ??= (roots.push(M('bpmn:Process', { id: free('process'), flowElements: [], artifacts: [] })), roots.at(-1));
       if (!procs.has(p)) {
-        const r = p.props && p.props.processRef;
+        const r = p.props && p.props.processRef, has = r != null && r !== '';
         const base = `${xid.get(p)}-process`, id = free(ok(r) ? r : base);
-        if (r && !ok(r)) say(p.id, 'props.processRef, which is not an XML name');
-        else if (r && id !== r) say(p.id, `props.processRef ${r}, an id already taken (written as ${id})`);
-        else if (r && r.startsWith(base + '-') && /^\d+$/.test(r.slice(base.length + 1))) say(p.id, `props.processRef ${r}, which a reader takes for ${base} made unique`);
+        if (has && !ok(r)) say(p.id, 'props.processRef, which is not an XML name');
+        else if (has && id !== r) say(p.id, `props.processRef ${r}, an id already taken (written as ${id})`);
+        else if (has && r.startsWith(base + '-') && /^\d+$/.test(r.slice(base.length + 1))) say(p.id, `props.processRef ${r}, which a reader takes for ${base} made unique`);
         procs.set(p, M('bpmn:Process', { id, flowElements: [], artifacts: [] })); roots.push(procs.get(p));
         els.get(p).processRef = procs.get(p);
       }
@@ -636,7 +636,7 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       } else if (BX_SAME.has(k)) {
         const el = mk(`bpmn:${k}`, n, { name: bxText(n.label), ...(k === 'SubProcess' ? { flowElements: [], artifacts: [] } : {}) });
         if (k in BX_DEFS) {
-          const def = pr.definition || 'none';
+          const def = pr.definition ?? 'none';
           if (!BX_DEFS[k].includes(def)) say(n.id, `the definition ${bxTxt(def)}, which a ${k} may not take`);
           else if (def !== 'none') el.eventDefinitions = [M(BX_DEF_OUT[def], {})];
           if (k === 'BoundaryEvent' && pr.cancelActivity === false) el.cancelActivity = false;
@@ -670,7 +670,7 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
       const groups = bxProp(n.type, 'categoryValueRef') ? bxList(refs).map(g => el(g) && el(g).categoryValueRef).filter(Boolean) : [];
       if (groups.length && e.$descriptor.properties.some(p => p.name === 'categoryValueRef')) e.categoryValueRef = groups;
       else if (groups.length) e.$attrs['umlimator:groups'] = groups.map(g => g.id).join(' ');
-      if (n.type === 'bpmn.Participant') { collab.participants.push(e); if (n.props && n.props.processRef || bxList(n.members).length) proc(n); continue; }
+      if (n.type === 'bpmn.Participant') { collab.participants.push(e); const r = n.props && n.props.processRef; if ((r != null && r !== '') || bxList(n.members).length) proc(n); continue; }
       if (BX_LOOSE.has(n.type) && laneOf.has(n.parent)) say(n.id, `parent ${bxTxt(n.parent)}, a lane, which BPMN gives no ${n.type.slice(5)} (written in its pool)`);
       const c = holder(n), art = n.type === 'bpmn.TextAnnotation' || n.type === 'bpmn.Group';
       if (art) (c || collab || proc(null)).artifacts.push(e);
