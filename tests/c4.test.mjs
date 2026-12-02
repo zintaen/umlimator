@@ -19,7 +19,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
-import { C4_SHAPES, c4Zoom } from '../src/c4/c4.js';
+import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe } from '../src/c4/c4.js';
 import '../src/dfd/dfd.js';
 import '../src/uml/deployment.js';
 
@@ -888,4 +888,131 @@ test('audit 83: c4 storyFlow with view.nodes and c4Problems scale near-linearly 
   assert.equal(probs.filter(p => p.rule === 'c4-label').length, 12000);
   const vRatio = vf / Math.max(vq, 1);
   assert.ok(vRatio <= 8, `c4 validate (12000 rels): expected <= 8x for 4x size, got ${vRatio.toFixed(2)}x (${vq.toFixed(1)}ms -> ${vf.toFixed(1)}ms)`);
+});
+
+test('audit 85 [14]: prototype-key view.diagram or c4.dynamic subject type does not crash c4Owners, c4Levels, typedEditor, or C4 helpers', async () => {
+  await import('../src/c4/views.js');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const D = diagramOf({ diagram: 'c4.deployment' });
+  const protoKeys = ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'];
+
+  for (const key of protoKeys) {
+    // 1) hostile non-C4 view whose diagram is an Object.prototype key
+    // 2) hostile c4.dynamic view whose subject element has type set to an Object.prototype key
+    const nodes = [
+      El('s1', 'SoftwareSystem', 'Shop'),
+      El('s2', 'SoftwareSystem', 'Bank'),
+      El('s3', 'SoftwareSystem', 'Mail'),
+      El('c1', 'Container', 'API', { technology: 'Node' }, 's1'),
+      { id: 'weird', type: key, label: 'Weird' },
+    ];
+    const views = [
+      { id: 'v', title: 'Shop', diagram: 'c4.container', subject: 's1', nodeIds: ['s1', 's2', 'c1'] },
+      { id: 'badDiagram', title: 'Bad', diagram: key, nodeIds: ['c1', 's2'] },
+      { id: 'badDynSubj', title: 'DynBad', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['c1', 's2', 'weird'] },
+    ];
+    const m = { schemaVersion: 2, nodes, edges: [], views };
+    const v = m.views[0];
+    const c1 = m.nodes.find(n => n.id === 'c1');
+
+    const ownersDirect = c4Owners(m, c1);
+    assert.deepEqual(ownersDirect.map(o => o.id), ['s1', 's3'], `c4Owners(${key})`);
+    const ownersHook = diagramOf(v).owners(m, c1, v);
+    assert.deepEqual(ownersHook.map(o => o.id), ['s1', 's3'], `diagramOf.owners(${key})`);
+
+    // C4_DEF.edits.owner still enforces real c4-level rules while ignoring hostile views
+    assert.match(diagramOf(v).edits.owner(m, v, 'c1', 's2').error, /An element is not listed with its owner/);
+    assert.equal(diagramOf(v).edits.owner(m, v, 'c1', 's3'), null);
+
+    // Direct C4 helper calls with prototype-key view.diagram do not throw
+    const badView = m.views[1];
+    assert.ok(Array.isArray(c4Problems(m, badView)), `c4Problems(${key})`);
+    assert.equal(c4Add(m, badView, { type: 'c4.Container' }, 'Extra'), null, `c4Add(${key})`);
+    assert.match(c4Describe(m, 'badDiagram'), /^Bad: a C4 C4 diagram of 2 elements/, `c4Describe(${key})`);
+
+    // DEP_DEF.edits.owner with hostile views in model
+    const mDep = {
+      schemaVersion: 2,
+      nodes: [
+        El('s1', 'SoftwareSystem', 'Shop'),
+        El('c1', 'Container', 'API', { technology: 'Node' }, 's1'),
+        { id: 'dn1', type: 'c4.DeploymentNode', label: 'EU' },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'US' },
+        { id: 'ci1', type: 'c4.ContainerInstance', label: 'API', parent: 'dn1', props: { container: 'c1' } },
+        { id: 'weird', type: key, label: 'Weird' },
+      ],
+      edges: [],
+      views: [
+        { id: 'vd', title: 'Deploy', diagram: 'c4.deployment', nodeIds: ['dn1', 'dn2', 'ci1'] },
+        { id: 'badDiagram', title: 'Bad', diagram: key, nodeIds: ['ci1', 'dn2'] },
+        { id: 'badDynSubj', title: 'DynBad', diagram: 'c4.dynamic', subject: 'weird', nodeIds: ['ci1', 'dn2', 'weird'] },
+      ],
+    };
+    assert.equal(D.edits.owner(mDep, mDep.views[0], 'ci1', 'dn2'), null, `DEP_DEF.edits.owner(${key})`);
+    assert.deepEqual(D.edits.owner(mDep, mDep.views[0], 'ci1', null), { error: 'A container instance is owned by a deployment node' });
+
+    // typedEditor.mount() (props()) and typedEditor.drop() do not throw
+    const got = [], status = [];
+    const sections = Object.create(null);
+    const makeEl = () => {
+      const el = {
+        className: '', hidden: false, style: {}, dataset: {}, _html: '',
+        set innerHTML(h) {
+          this._html = String(h);
+          for (const cls of ['.um-pal', '.um-props', '.um-probs', '.um-els']) {
+            if (this._html.includes(cls.slice(1))) sections[cls] = makeEl();
+          }
+        },
+        get innerHTML() { return this._html; },
+        setAttribute() {}, removeAttribute() {}, addEventListener() {}, remove() {},
+        querySelector: s => sections[s] || makeEl(),
+        querySelectorAll: () => [], contains: () => false,
+      };
+      return el;
+    };
+    const prevDoc = globalThis.document;
+    globalThis.document = { createElement: makeEl };
+    try {
+      const I = typedEditor({
+        root: { activeElement: null, addEventListener() {}, removeEventListener() {} },
+        stage: { addEventListener() {}, parentNode: { appendChild() {} } },
+        can: () => true, say() {}, status: s => status.push(s), emit: c => got.push(...c),
+        view: () => 'v', model: () => m,
+        picked: () => [{ type: 'node', id: 'c1', view: 'v' }],
+        sel: () => ({ type: 'node', id: 'c1', view: 'v' }),
+        geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }),
+        cam: () => null, drawn: () => true, focus() {}, touch() {},
+      });
+      I.mount();
+      assert.match(sections['.um-props'].innerHTML, /<select data-f="owner"/, `props() rendered owner select (${key})`);
+      assert.equal(I.drop({ id: 'c1', x: 0, y: 0, w: 100, h: 40, col: 0, row: 0 }, { x: 50, y: 20, col: 0, row: 0 }, 's2', 's1'), false);
+      assert.match(status.at(-1), /An element is not listed with its owner/);
+      assert.equal(got.length, 0);
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  }
+
+  // Non-string null-prototype view.diagram / subject.type edge case and valid c4.dynamic c4Levels enforcement
+  const nullProto = Object.create(null);
+  const mEdge = {
+    schemaVersion: 2,
+    nodes: [
+      El('s1', 'SoftwareSystem', 'Shop'),
+      El('s2', 'SoftwareSystem', 'Bank'),
+      El('c1', 'Container', 'API', { technology: 'Node' }, 's1'),
+      { id: 'weirdObj', type: nullProto, label: 'Obj' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v', title: 'Shop', diagram: 'c4.container', subject: 's1', nodeIds: ['s1', 's2', 'c1'] },
+      { id: 'dynOk', title: 'Dyn', diagram: 'c4.dynamic', subject: 's2', nodeIds: ['s2', 'c1'], edges: [] },
+      { id: 'oddView', title: 'Odd', diagram: nullProto, nodeIds: ['c1'] },
+      { id: 'oddDyn', title: 'OddDyn', diagram: 'c4.dynamic', subject: 'weirdObj', nodeIds: ['c1'] },
+    ],
+  };
+  assert.deepEqual(c4Owners(mEdge, mEdge.nodes[2]).map(o => o.id), ['s1']);
+  assert.match(diagramOf(mEdge.views[0]).edits.owner(mEdge, mEdge.views[0], 'c1', 's2').error, /An element is not listed with its owner/);
 });

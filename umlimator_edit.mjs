@@ -100,7 +100,7 @@ function editorOn(m, vid, { sel = null, box = undefined } = {}) {
   const api = { root: { activeElement: null, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false, appendChild: x => x }, stage: S.el, can: () => true, say, status: say, touch() {}, nearest: () => null, nameOf: id => nameOf(m, id),
     editor: (box, value, done) => { field = done; }, picked: () => (sel ? [sel] : []), emit: cs => { out.commands.push(...cs); },
     view: () => vid, model: () => drawn, geo: () => geo, svg: () => null, cam: () => cam, sel: () => sel, selectId() {},
-    drawn: id => !!geo.byId[id] || arr(geo.edges).some(e => arr(e.ids).includes(id)), rename() {}, focus() {} };
+    drawn: id => Object.hasOwn(geo.byId, id) || arr(geo.edges).some(e => arr(e.ids).includes(id)), rename() {}, focus() {} };
   const I = u.typedEditor(api);
   return { I, out, geo, open: S.open, type: name => field && (field(name), field = null, true) };
 }
@@ -388,7 +388,7 @@ const STEPS = {
     const unpin = a.col == null && a.row == null, pinned = isObj(v.layout) && Object.hasOwn(v.layout, a.id);
     if (unpin && !pinned && listed) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
     let geo = null, g = null;
-    if (typed && (!listed || !unpin)) { try { geo = u.layout(m, v.id); g = geo.byId[a.id] || null; } catch {} }
+    if (typed && (!listed || !unpin)) { try { geo = u.layout(m, v.id); g = Object.hasOwn(geo.byId, a.id) ? geo.byId[a.id] : null; } catch {} }
     const member = !!(typed && g && g.shape !== 'port' && g.shape !== 'message-row' && !g.aside);
     if (!listed && !member && !(unpin && pinned)) throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
     if (unpin) {
