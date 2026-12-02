@@ -723,3 +723,75 @@ test('audit 85 [20]: BPMN add_card with box and move_to_box refuse nesting Parti
   assert.equal(unnest.model.nodes.find(n => n.id === 'bp-payment-provider')?.parent, undefined);
   assert.deepEqual(validate(unnest.model).filter(p => p.level === 'error'), []);
 });
+
+test('audit 86 [20]: rename without view locates and renames map container boxes via viewsShowing()', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const minimal = {
+    title: 'Map With Box',
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [],
+    views: [{ id: 'v1', title: 'V1', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Old Box', nodeIds: ['a'] }] }],
+  };
+  const r1 = runEdit(minimal, [{ tool: 'rename', id: 'box1', label: '  New Box  ' }]);
+  assert.equal(r1.error, undefined, r1.error);
+  assert.deepEqual(r1.commands, [{ op: 'set', view: 'v1', path: 'containers', value: [{ id: 'box1', label: 'New Box', nodeIds: ['a'] }] }]);
+  assert.equal(r1.model.views[0].containers[0].label, 'New Box');
+  const rEmpty = runEdit(minimal, [{ tool: 'rename', id: 'box1', label: '   ' }]);
+  assert.equal(rEmpty.error, 'rename: a name is not empty');
+  const rRm = runEdit(minimal, [{ tool: 'remove', ids: ['box1'], from_model: true }]);
+  assert.equal(rRm.error, 'remove: "box1" is not an element');
+
+  // Typed view carrying an ignored containers array must not shadow a map view's container box
+  const typedAndMap = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }],
+    edges: [],
+    views: [
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Ignored', nodeIds: ['a'] }] },
+      { id: 'm1', diagram: 'map', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Real Box', nodeIds: ['a'] }] },
+    ],
+  };
+  const rTyped = runEdit(typedAndMap, [{ tool: 'rename', id: 'box1', label: 'Updated Box' }]);
+  assert.equal(rTyped.error, undefined, rTyped.error);
+  assert.equal(rTyped.commands[0].view, 'm1');
+  assert.equal(rTyped.model.views[1].containers[0].label, 'Updated Box');
+  assert.equal(rTyped.model.views[0].containers[0].label, 'Ignored');
+
+  // Multiple map views defining the same container box id pick the first map view that shows it
+  const twoMaps = {
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [],
+    views: [
+      { id: 'v0', nodeIds: ['a'] },
+      { id: 'v1', nodeIds: ['a'], containers: [{ id: 'box1', label: 'First', nodeIds: ['a'] }] },
+      { id: 'v2', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Second', nodeIds: ['a'] }] },
+    ],
+  };
+  const rTwo = runEdit(twoMaps, [{ tool: 'rename', id: 'box1', label: 'Renamed First' }]);
+  assert.equal(rTwo.error, undefined, rTwo.error);
+  assert.equal(rTwo.commands[0].view, 'v1');
+  assert.equal(rTwo.model.views[1].containers[0].label, 'Renamed First');
+  assert.equal(rTwo.model.views[2].containers[0].label, 'Second');
+
+  // Prototype-key container id and edge touching a map container box without view
+  const protoAndEdge = {
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [{ id: 'eb', from: 'constructor', to: 'a', label: 'feeds' }],
+    views: [{ id: 'v1', nodeIds: ['a'], containers: [{ id: 'constructor', label: 'Proto Box', nodeIds: [] }] }],
+  };
+  const rProto = runEdit(protoAndEdge, [{ tool: 'rename', id: 'constructor', label: 'Safe Box' }]);
+  assert.equal(rProto.error, undefined, rProto.error);
+  assert.equal(rProto.model.views[0].containers[0].label, 'Safe Box');
+  const rEdge = runEdit(protoAndEdge, [{ tool: 'rename', id: 'eb', label: 'drives' }]);
+  assert.equal(rEdge.error, undefined, rEdge.error);
+  assert.equal(rEdge.model.edges[0].label, 'drives');
+
+  // Real multi-view integration fixture: rename('rides', 'Ride services') without view matches view='system'
+  const integ = fixture('integration.json');
+  const rNoView = runEdit(integ, [{ tool: 'rename', id: 'rides', label: 'Ride services' }]);
+  const rWithView = runEdit(integ, [{ tool: 'rename', view: 'system', id: 'rides', label: 'Ride services' }]);
+  assert.equal(rNoView.error, undefined, rNoView.error);
+  assert.deepEqual(rNoView.commands, rWithView.commands);
+  assert.deepEqual(rNoView.summary, rWithView.summary);
+  assert.deepEqual(validate(rNoView.model).filter(p => p.level === 'error'), []);
+});

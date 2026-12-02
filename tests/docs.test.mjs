@@ -581,3 +581,69 @@ test('audit 83 [38]: docs/use/embedding.md matches UmlimatorMap attribute redraw
   assert.match(row, /Changing `src`, `view`, `minimap`, `controls`, `wheel` or `images` draws the map again/);
   assert.match(row, /without redrawing/);
 });
+
+test('audit 86 [21, 22]: docs/use/mcp.md tour row documents box stops and matches umlimator_mcp.py and layout()', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { layout } = await import('../lib/umlimator-all.js');
+  const mcpMd = readFileSync(new URL('../docs/use/mcp.md', import.meta.url), 'utf8');
+  const tourRow = mcpMd.split('\n').find(l => l.startsWith('| `tour(cards, view?)` |'));
+  assert.ok(tourRow, 'tour(cards, view?) row present');
+  assert.doesNotMatch(tourRow, /not as a box that holds cards/);
+  assert.match(tourRow, /cards or boxes/);
+  assert.match(tourRow, /card or box/);
+
+  // Verify umlimator_mcp.py tool metadata, RIDES/rides() docs, and execution on BPMN SubProcess & map container box stops
+  const pyBin = '/Users/stephencheng/.local/bin/python3.12';
+  const pyCheck = JSON.parse(execFileSync(pyBin, ['-c', `
+import json, sys, tempfile, inspect
+from pathlib import Path
+sys.path.insert(0, '.')
+import umlimator_mcp as mcp
+t = mcp.TOOL['tour']
+bp = json.loads(Path('tests/fixtures/bpmn-gallery.json').read_text(encoding='utf-8'))
+map_box = {
+    'nodes': [{'id': 'a', 'label': 'A'}, {'id': 'b', 'label': 'B'}],
+    'edges': [{'id': 'e1', 'from': 'a', 'to': 'box1', 'label': 'calls'}],
+    'views': [{'id': 'v', 'nodeIds': ['a', 'b'], 'containers': [{'id': 'box1', 'label': 'Box 1', 'nodeIds': ['b']}]}],
+}
+keep = (mcp.MODEL, mcp.page, dict(mcp.want))
+try:
+    with tempfile.TemporaryDirectory() as td:
+        p1 = Path(td) / 'bp.json'; p1.write_text(json.dumps(bp), encoding='utf-8')
+        mcp.MODEL, mcp.page = p1, (lambda: ('order-to-shipment-expanded', None))
+        mcp.want.update(view='order-to-shipment-expanded', highlight=None, tour=None, story=None)
+        mcp.call('tour', {'cards': ['fork', 'pick-pack']})
+        bp_view = mcp.want['view']
+
+        p2 = Path(td) / 'mb.json'; p2.write_text(json.dumps(map_box), encoding='utf-8')
+        mcp.MODEL, mcp.page = p2, (lambda: ('v', None))
+        mcp.want.update(view='v', highlight=None, tour=None, story=None)
+        mcp.call('tour', {'cards': ['a', 'box1']})
+        mb_view = mcp.want['view']
+finally:
+    mcp.MODEL, mcp.page = keep[:2]
+    mcp.want.clear(); mcp.want.update(keep[2])
+print(json.dumps({
+    'desc': t['description'],
+    'cards_desc': t['inputSchema']['properties']['cards']['description'],
+    'rides_doc': mcp.rides.__doc__,
+    'rides_comment': Path('umlimator_mcp.py').read_text(encoding='utf-8').split('RIDES =', 1)[0].splitlines()[-8:],
+    'bp_view': bp_view,
+    'mb_view': mb_view,
+    'rides_code': mcp.RIDES,
+    'bp_model': bp,
+    'map_box': map_box,
+}))
+`], { cwd: new URL('../', import.meta.url), encoding: 'utf8' }));
+
+  assert.match(pyCheck.desc, /cards or boxes/);
+  assert.match(pyCheck.cards_desc, /card or box ids/);
+  assert.doesNotMatch(pyCheck.rides_doc, /is no stop|Fewer than two cards, a box/);
+  assert.doesNotMatch(pyCheck.rides_comment.join('\n'), /is no stop|Fewer than two cards, a box/);
+  assert.equal(pyCheck.bp_view, 'order-to-shipment-expanded');
+  assert.equal(pyCheck.mb_view, 'v');
+
+  const ridesFn = new Function('u', 'a', pyCheck.rides_code);
+  assert.deepEqual(ridesFn({ layout }, [pyCheck.bp_model, ['order-to-shipment-expanded'], ['fork', 'pick-pack']]), { 'order-to-shipment-expanded': null });
+  assert.deepEqual(ridesFn({ layout }, [pyCheck.map_box, ['v'], ['a', 'box1']]), { v: null });
+});

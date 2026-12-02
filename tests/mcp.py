@@ -909,6 +909,17 @@ try:
     ok("edit · a change written reloads the open page, which draws it, and the tool says so; undo() takes it off the page again",
        added.get("written") and added.get("page") == f"The page at {url} reloaded with it." and shown_ed
        and undone.get("undone") == ["adds Billing"] and undone.get("page") == f"The page at {url} reloaded with it." and gone_ed, (added, undone, shown_ed, gone_ed))
+    # audit 86 [19]: highlight(refs=[edge]) with omitted view switches away from a map view that omits that edge
+    tool("show_view", view="overview")
+    until(lambda: (chrome.eval(sid, LOOK) or {}).get("view") == "overview")
+    hl86_said = tool("highlight", refs=["api-s1"])
+    hl86_got = until(lambda: (lambda s: s if s and s["view"] == "api" and "mcp" in s["overlays"] else None)(chrome.eval(sid, LOOK)))
+    hl86_edges = chrome.eval(sid, "(() => { const svg = document.querySelector('#m-canvas .umlimator')?.shadowRoot?.querySelector('svg'); "
+                                  "const es = svg ? [...svg.querySelectorAll('.edge-g')] : []; "
+                                  "return { total: es.length, lit: es.filter(e => !e.getAttribute('opacity')).length, dimmed: es.filter(e => e.getAttribute('opacity')).length }; })()")
+    ok("audit 86 [19] · live highlight(refs=['api-s1']) switches from map view 'overview' (which omits api-s1) to 'api' and lights/dims edges",
+       hl86_said.startswith(f"Shown on 1 page at {url}, on view api") and hl86_got and hl86_got["view"] == "api"
+       and hl86_edges and hl86_edges["lit"] == 1 and hl86_edges["dimmed"] > 0, (hl86_said, hl86_got, hl86_edges))
     model.write_text(json.dumps(smaller), encoding="utf-8")
 
     # this server stops, and another model's server takes its port: the tab stays the moped share, and says so
@@ -1782,6 +1793,117 @@ try:
            and vf26_ibd == "inside-ebike" and vf26_par == "range" and vf26_dict == "inside-ebike" and vf26_cmp == cmp_m["views"][0]["id"]
            and hl26_combo_ibd.get("view") == "inside-ebike" and hl26_combo_par.get("view") == "range",
            (hl26_ibd, hl26_par, hl26_cmp, vf26_ibd, vf26_par, vf26_dict, vf26_cmp, hl26_combo_ibd, hl26_combo_par))
+
+        # audit 86 [19]: view_for() checks per-view drawn edges on map views (v.edges filter, inline v.edges, container boxHolds, empty containers, self-loops)
+        m_filt = {
+            "title": "Filtered",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}, {"id": "c", "label": "C"}],
+            "edges": [{"id": "e1", "from": "a", "to": "b", "label": "E1"}, {"id": "e2", "from": "a", "to": "c", "label": "E2"}],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b", "c"], "edges": ["e1"]},
+                {"id": "v2", "title": "V2", "nodeIds": ["a", "b", "c"], "edges": ["e1", "e2"]},
+                {"id": "v3", "title": "V3", "nodeIds": ["a", "b", "c"], "edges": []},
+            ],
+        }
+        m_local = {
+            "title": "Local",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}, {"id": "c", "label": "C"}],
+            "edges": [{"id": "e1", "from": "a", "to": "b", "label": "E1"}],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b", "c"]},
+                {"id": "v2", "title": "V2", "nodeIds": ["a", "b", "c"],
+                 "edges": [{"id": "e2", "from": "a", "to": "c", "label": "E2"}, {"from": "a", "to": "c", "label": "Idless"}]},
+            ],
+        }
+        m_pc = {
+            "title": "Parent-Child",
+            "nodes": [{"id": "p", "label": "Parent"}, {"id": "ch", "label": "Child"}],
+            "edges": [{"id": "pc", "from": "p", "to": "ch", "label": "holds"}],
+            "views": [
+                {"id": "v1", "title": "Grouped", "nodeIds": ["ch"], "containers": [{"id": "p", "label": "Parent", "nodeIds": ["ch"]}]},
+                {"id": "v2", "title": "Flat", "nodeIds": ["p", "ch"]},
+            ],
+        }
+        m_nested_pc = {
+            "title": "Nested Parent-Child",
+            "nodes": [{"id": "outer", "label": "Outer"}, {"id": "ch", "label": "Child"}],
+            "edges": [{"id": "npc", "from": "outer", "to": "ch", "label": "holds"}],
+            "views": [
+                {"id": "v1", "title": "Nested", "nodeIds": ["ch"],
+                 "containers": [{"id": "outer", "label": "Outer", "nodeIds": []},
+                                {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["ch"]}]},
+                {"id": "v2", "title": "Flat", "nodeIds": ["outer", "ch"]},
+            ],
+        }
+        m_empty_box = {
+            "title": "Empty Box",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "eb", "from": "a", "to": "box1", "label": "uses"}],
+            "views": [
+                {"id": "v1", "title": "Empty", "nodeIds": ["a"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": []}]},
+                {"id": "v2", "title": "Full", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+            ],
+        }
+        m_self = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "type": "uml.State", "label": "A"}],
+            "edges": [{"id": "self", "type": "uml.Transition", "from": "a", "to": "a", "label": "tick"}],
+            "views": [
+                {"id": "v1", "title": "Map", "diagram": "map", "nodeIds": ["a"]},
+                {"id": "v2", "title": "State", "diagram": "uml.state-machine", "nodeIds": ["a"]},
+            ],
+        }
+        vf86_checks = []
+        for label86, mod86, eid86, cur86, want86 in [
+            ("filtered", m_filt, "e2", "v1", "v2"),
+            ("empty-edges", m_filt, "e1", "v3", "v1"),
+            ("inline-id", m_local, "e2", "v1", "v2"),
+            ("inline-idless", m_local, "a->c#1", "v1", "v2"),
+            ("parent-child", m_pc, "pc", "v1", "v2"),
+            ("nested-parent-child", m_nested_pc, "npc", "v1", "v2"),
+            ("empty-container", m_empty_box, "eb", "v1", "v2"),
+            ("self-loop-map-vs-typed", m_self, "self", "v1", "v2"),
+        ]:
+            got_vf = mcp.view_for(mod86, mcp.refs(mod86, [eid86]), cur86)
+            got_all = mcp.view_for(mod86, mcp.refs(mod86, [eid86]), cur86, every_view=True)
+            p86 = d85p / f"m86_{label86}.json"
+            p86.write_text(json.dumps(mod86), encoding="utf-8")
+            mcp.MODEL = p86
+            mcp.want.update(view=cur86, highlight=None, tour=None, story=None)
+            mcp.call("highlight", {"refs": [eid86]})
+            got_hl = mcp.want.get("view")
+            # Cross-check against u.layout(): the chosen view draws eid86 and cur86 does not
+            cur_drawn = mcp.script("return (u.layout(a[0], a[1]).edges || []).flatMap(e => e.ids || []);", mod86, cur86)
+            want_drawn = mcp.script("return (u.layout(a[0], a[1]).edges || []).flatMap(e => e.ids || []);", mod86, want86)
+            vf86_checks.append((label86, got_vf == want86, got_all == [want86] if label86 != "empty-edges" else got_all == ["v1", "v2"],
+                                got_hl == want86, eid86 not in cur_drawn and eid86 in want_drawn,
+                                (got_vf, got_all, got_hl, cur_drawn, want_drawn)))
+
+        integ86 = json.loads((ROOT / "tests" / "fixtures" / "integration.json").read_text(encoding="utf-8"))
+        integ_vf = [
+            mcp.view_for(integ86, mcp.refs(integ86, ["api-s1"]), "overview"),
+            mcp.view_for(integ86, mcp.refs(integ86, ["checkout-c2"]), "overview"),
+            mcp.view_for(integ86, mcp.refs(integ86, ["e8"]), "api"),
+            mcp.view_for(integ86, [{"type": "edge", "ids": ["e8"]}], "api"),
+        ]
+        # Multi-view typed port vs map owner card: a port drawn on a typed view routes there instead of the map view
+        m_port_mix = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "c1", "type": "uml.Component", "label": "C1", "members": [{"id": "c1.p", "type": "uml.Port", "label": "P"}]},
+                {"id": "c2", "type": "uml.Component", "label": "C2"},
+            ],
+            "edges": [{"id": "e_port", "type": "uml.Dependency", "from": "c1.p", "to": "c2"}],
+            "views": [
+                {"id": "v1", "diagram": "map", "nodeIds": ["c1", "c2"]},
+                {"id": "v2", "diagram": "uml.component", "nodeIds": ["c1", "c2"]},
+            ],
+        }
+        vf_port_mix = mcp.view_for(m_port_mix, mcp.refs(m_port_mix, ["e_port"]), "v1")
+        ok("audit 86 [19] · view_for() checks per-view drawn edges on map views (filters, inline edges, container boxHolds, empty containers, self-loops, integration fixture)",
+           all(c[1] and c[2] and c[3] and c[4] for c in vf86_checks)
+           and integ_vf == ["api", "checkout", "overview", "overview"] and vf_port_mix == "v2",
+           (vf86_checks, integ_vf, vf_port_mix))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])
