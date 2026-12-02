@@ -1092,10 +1092,11 @@ test('audit 87 [13]: C4 implied relationships participate in autoPos, rankFlip, 
       { id: 's1', type: 'c4.SoftwareSystem', label: 'Portal', props: { description: 'Portal' } },
       { id: 'c1', type: 'c4.Container', parent: 's1', label: 'Web', props: { description: 'Web', technology: 'JS' } },
       { id: 's2', type: 'c4.SoftwareSystem', label: 'API', props: { description: 'API' } },
+      { id: 'c2', type: 'c4.Container', parent: 's2', label: 'Backend', props: { description: 'Backend', technology: 'Go' } },
     ],
     edges: [
       { id: 're1', type: 'c4.Relationship', from: 'c1', to: 'p', label: 'notifies' },
-      { id: 're2', type: 'c4.Relationship', from: 's1', to: 's2', label: 'calls' },
+      { id: 're2', type: 'c4.Relationship', from: 'c1', to: 'c2', label: 'calls' },
     ],
     views: [{ id: 'v', title: 'Ctx', diagram: 'c4.context', subject: 's1', direction: 'right', nodeIds: ['p', 's1', 's2'] }],
   };
