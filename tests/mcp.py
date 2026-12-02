@@ -1446,4 +1446,169 @@ ok("edit · add_card with box places member owners, selection-scoped elements, a
    and isinstance(sm83_reg, dict) and sm83_reg.get("written") and any(x.get("id") == sm83_reg["added"][0] and x.get("type") == "uml.Region" for x in by_id(sm83_m, "s1")["members"]),
    [cs83_part, cp83_port, bz83_lane, bz83_be, bz83_task, sm83_init, sm83_reg])
 mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep83
+
+# ---- fix84-edit-mcp (audit 84 findings 4, 19, 34, 35, 36): classAdd with box, pin member cards, describe_view constraint ids, paths/reach/tour member cards ----
+keep84 = (mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID)
+mcp.page, mcp.URL, mcp.MAPID = (lambda: ("v", None)), "http://127.0.0.1:1", mcp.MAPID or "map"
+
+# [4, 19] add_card with box succeeds across uml.class, uml.package, and sysml.block-definition when root holds a same-named element
+add84 = []
+for diag, etype, lbl, utype in (
+    ("uml.class", "Class", "Order", "uml.Class"),
+    ("uml.class", "Package", "Sub", "uml.Package"),
+    ("uml.package", "Class", "Order", "uml.Class"),
+    ("uml.package", "Package", "Sub", "uml.Package"),
+    ("sysml.block-definition", "Package", "Sub", "uml.Package"),
+):
+    own_model(f"add84_{diag}_{etype}.json",
+              [{"id": "sales", "type": "uml.Package", "label": "sales"},
+               {"id": "root_item", "type": utype, "label": lbl}],
+              [], {"id": "v", "diagram": diag, "nodeIds": ["sales", "root_item"]})
+    r = ed("add_card", view="v", type=etype, label=lbl, box="sales")
+    add84.append((diag, etype, r, by_id(model_now(), r["added"][0]) if isinstance(r, dict) and r.get("added") else None))
+ok("edit · add_card with box succeeds across uml.class, uml.package, and sysml.block-definition when root holds a same-named element (audit 84 [4, 19])",
+   all(isinstance(r, dict) and r.get("written") and [c["op"] for c in r["commands"]] == ["add", "reparent"]
+       and r["commands"][1]["parent"] == "sales" and node and node.get("parent") == "sales" for _, _, r, node in add84),
+   add84)
+
+# [34] pin and unpin drawn member cards on uml.composite-structure, sysml.internal-block, and sysml.parametric
+pin84 = []
+for name, fname, vid, mid, col, row in (
+    ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", 1, 2),
+    ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", 1, 2),
+    ("par", "sysml-parametric-frame.json", "range", "ebike.usable", 2, 3.5),
+):
+    edit_on(f"pin84_{name}.json", ROOT / "tests" / "fixtures" / fname)
+    p1 = ed("pin", view=vid, id=mid, col=col, row=row)
+    laid1 = next(v for v in model_now()["views"] if v["id"] == vid).get("layout", {})
+    p0 = ed("pin", view=vid, id=mid)
+    laid0 = next(v for v in model_now()["views"] if v["id"] == vid).get("layout", {})
+    pin84.append((name, p1, laid1, p0, laid0))
+edit_on("pin84_port.json", ROOT / "tests" / "fixtures" / "sysml-internal-block.json")
+pin84_port = ed("pin", view="inside-ebike", id="ebike.battery->battery.power", col=1, row=1)
+ok("edit · pin and unpin accept drawn member cards on composite-structure, internal-block, and parametric views, while refusing ports (audit 84 [34])",
+   all(isinstance(p1, dict) and p1.get("written") and laid1.get(mid) == [col, row]
+       and isinstance(p0, dict) and p0.get("written") and mid not in laid0
+       for (_, p1, laid1, p0, laid0), (_, _, _, mid, col, row) in zip(pin84, (
+           ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", 1, 2),
+           ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", 1, 2),
+           ("par", "sysml-parametric-frame.json", "range", "ebike.usable", 2, 3.5),
+       )))
+   and isinstance(pin84_port, str) and "is not a card on view" in pin84_port,
+   [pin84, pin84_port])
+
+# [36] describe_view lists sysml.ConstraintProperty IDs on sysml.parametric views (including parameterless blocks)
+edit_on("desc84_par.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+desc84_range = mcp.call("describe_view", {"view": "range"})
+desc84_delivery = mcp.call("describe_view", {"view": "delivery-frame"})
+own_model("desc84_noparam.json",
+          [{"id": "cb", "type": "sysml.ConstraintBlock", "label": "EmptyEq", "props": {"constraint": "x = 1"}},
+           {"id": "b", "type": "sysml.Block", "label": "Bike", "members": [{"id": "b.cp1", "type": "sysml.ConstraintProperty", "label": "cp1", "props": {"valueType": "EmptyEq"}}]}],
+          [], {"id": "par", "diagram": "sysml.parametric", "subject": "b", "nodeIds": ["b"]})
+desc84_noparam = mcp.call("describe_view", {"view": "par"})
+ok("describe_view · lists sysml.ConstraintProperty IDs on sysml.parametric views including parameterless blocks (audit 84 [36])",
+   all("\nMember, port and parameter ids: " in desc84_range and f"{cid} (" in desc84_range.split("\nMember, port and parameter ids: ", 1)[1]
+       for cid in ("ebike.usable", "ebike.load", "ebike.empty", "ebike.laden"))
+   and all("\nMember, port and parameter ids: " in desc84_delivery and f"{cid} (" in desc84_delivery.split("\nMember, port and parameter ids: ", 1)[1]
+           for cid in ("delivery-range.usable", "delivery-range.round"))
+   and "Member, port and parameter ids: b.cp1 (" in desc84_noparam,
+   [desc84_range, desc84_delivery, desc84_noparam])
+
+# [35] paths, reach, and tour accept drawn member cards on composite-structure, internal-block, and parametric views
+mem84 = []
+for name, fname, vid, a, b, c in (
+    ("cs", "uml-composite-structure.json", "inside", "order-service.checkout", "order-service.orders", "order-service.mailers"),
+    ("ibd", "sysml-internal-block.json", "inside-ebike", "ebike.battery", "ebike.controller", "ebike.motor"),
+    ("par", "sysml-parametric-frame.json", "range", "ebike.batteryCapacity", "ebike.usable", "ebike.empty"),
+):
+    edit_on(f"mem84_{name}.json", ROOT / "tests" / "fixtures" / fname)
+    try:
+        ps = mcp.call("paths", {"view": vid, "from": a, "to": c})
+    except mcp.Fail as e:
+        ps = str(e)
+    try:
+        rc = mcp.call("reach", {"view": vid, "card": a})
+    except mcp.Fail as e:
+        rc = str(e)
+    mcp.want.update(view=None, highlight=None, tour=None, story=None)
+    try:
+        t_with = mcp.call("tour", {"view": vid, "cards": [a, b]})
+    except mcp.Fail as e:
+        t_with = str(e)
+    mcp.want.update(view=None, highlight=None, tour=None, story=None)
+    try:
+        t_no = mcp.call("tour", {"cards": [a, b]})
+    except mcp.Fail as e:
+        t_no = str(e)
+    mem84.append((name, c, ps, rc, t_with, t_no, mcp.want.get("view")))
+
+# multi-view model: BDD + IBD both list 'ebike', tour without view resolves to 'inside-ebike' and non-adjacent tour blames only 'inside-ebike'
+ibd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-internal-block.json").read_text(encoding="utf-8"))
+bdd_m = json.loads((ROOT / "tests" / "fixtures" / "sysml-block-definition.json").read_text(encoding="utf-8"))
+multi_m = {
+    "schemaVersion": 2,
+    "nodes": ibd_m["nodes"],
+    "edges": [*ibd_m["edges"], *bdd_m["edges"]],
+    "views": [bdd_m["views"][0], ibd_m["views"][0]],
+}
+(ed_dir / "multi84.json").write_text(json.dumps(multi_m), encoding="utf-8")
+edit_on("multi84.json", ed_dir / "multi84.json")
+mcp.want.update(view=None, highlight=None, tour=None, story=None)
+multi_tour = mcp.call("tour", {"cards": ["ebike.battery", "ebike.controller"]})
+multi_view = mcp.want.get("view")
+try:
+    mcp.call("tour", {"cards": ["ebike.battery", "ebike.motor"]}); multi_gap = None
+except mcp.Fail as e:
+    multi_gap = str(e)
+errs84 = []
+for fn, kw in (
+    ("paths", {"view": "inside-ebike", "from": "ebike.battery", "to": "ghost"}),
+    ("reach", {"view": "inside-ebike", "card": "ebike.battery->battery.power"}),
+    ("tour", {"view": "inside-ebike", "cards": ["ebike.battery", "ebike.motor"]}),
+    ("tour", {"cards": ["ebike.battery", "ghost"]}),
+):
+    try:
+        mcp.call(fn, kw); errs84.append(None)
+    except mcp.Fail as e:
+        errs84.append(str(e))
+
+# verify browser map.tour() with drawn member cards on rendered page
+par_html_dir = Path(tempfile.mkdtemp())
+try:
+    edit_on("browser84_par.json", ROOT / "tests" / "fixtures" / "sysml-parametric-frame.json")
+    par_data = json.loads(mcp.MODEL.read_text(encoding="utf-8"))
+    (par_html_dir / "par.html").write_text(
+        '<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="m" style="width:1000px;height:700px"></div><script type="module">\n'
+        + (ROOT / "lib" / "umlimator-all.js").read_text(encoding="utf-8").replace("</script", "<\\/script")
+        + "\ntry { const M = " + json.dumps(par_data)
+        + "; window.H = render(document.getElementById('m'), M, { view: 'range' });\n"
+        + "} catch (e) { window.TOUR_RES = { error: String(e && e.stack || e) }; }\n"
+        + "</script>", encoding="utf-8")
+    chrome84 = Chrome()
+    try:
+        _, sid84 = chrome84.open((par_html_dir / "par.html").as_uri())
+        chrome84.motion(sid84, reduce=True)
+        until(lambda: chrome84.eval(sid84, "Boolean(window.H || window.TOUR_RES)"))
+        chrome84.eval(sid84, "window.H && (window.TOUR_RES = null, window.H.tour(['ebike.batteryCapacity', 'ebike.usable']).then(r => { window.TOUR_RES = { resolved: r, overlays: window.H.state.overlays }; }))")
+        tour84_browser = until(lambda: chrome84.eval(sid84, "window.TOUR_RES"))
+    finally:
+        chrome84.quit()
+finally:
+    shutil.rmtree(par_html_dir, ignore_errors=True)
+
+ok("paths, reach, and tour · accept drawn member cards on composite-structure, internal-block, and parametric views (audit 84 [35])",
+   all(isinstance(ps, list) and any(x.get("id") == c for x in ps)
+       and isinstance(rc, list) and any(x.get("id") == c for x in rc)
+       and isinstance(tw, str) and tw.startswith("No page is connected")
+       and isinstance(tn, str) and tn.startswith("No page is connected") and wv in ("inside", "inside-ebike", "range")
+       for _, c, ps, rc, tw, tn, wv in mem84)
+   and multi_tour.startswith("No page is connected") and multi_view == "inside-ebike"
+   and multi_gap == "no line joins 'ebike.battery' and 'ebike.motor' on view 'inside-ebike', so a tour cannot ride from one to the other; paths() gives a route of lines between two cards"
+   and "no card 'ghost'" in (errs84[0] or "") and "no card 'ebike.battery->battery.power'" in (errs84[1] or "")
+   and "no line joins 'ebike.battery' and 'ebike.motor'" in (errs84[2] or "")
+   and "no card 'ghost' in the model" in (errs84[3] or "")
+   and isinstance(tour84_browser, dict) and tour84_browser.get("resolved") is True,
+   [mem84, multi_tour, multi_view, multi_gap, errs84, tour84_browser])
+
+mcp.MODEL, mcp.page, mcp.URL, mcp.MAPID = keep84
 sys.exit(1 if failed else 0)

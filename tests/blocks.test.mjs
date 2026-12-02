@@ -756,3 +756,37 @@ test('BDD edits refuse duplicate sibling classifier/package names and owners() h
   const okMove = step({ tool: 'move_to_box', view: 'v', id: 'u1', box: 'p1' });
   assert.ok(!okMove.error && okMove.model.nodes.find(n => n.id === 'u1').parent === 'p1');
 });
+
+test('audit 84 [4, 19]: sysml.block-definition add_card with box succeeds when root holds a same-named package', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'sysml.block-definition' });
+  const m = {
+    schemaVersion: 2,
+    title: 'BDD',
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'subRoot', type: 'uml.Package', label: 'Sub' },
+      { id: 'inPkg', type: 'uml.Package', label: 'Nested', parent: 'p1' },
+      { id: 'topCls', type: 'uml.Class', label: 'Order' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.block-definition', nodeIds: ['p1', 'subRoot', 'inPkg', 'topCls'] }],
+  };
+  const v = m.views[0];
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { sel: ['p1'] }), { error: 'The model has a package named Sub already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'p1' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { box: 'p1' }), null);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Nested', { box: 'p1' }), { error: 'Pkg1 has a package named Nested already' });
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  const okPkg = step({ tool: 'add_card', view: 'v', type: 'Package', label: 'Sub', box: 'p1' });
+  assert.equal(okPkg.error, undefined);
+  assert.deepEqual(okPkg.commands.map(c => c.op), ['add', 'reparent']);
+  assert.equal(okPkg.commands[1].parent, 'p1');
+  assert.deepEqual(validate(okPkg.model).filter(p => p.level === 'error'), []);
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'Package', label: 'Nested', box: 'p1' }).error, /Pkg1 has a package named Nested already/);
+});

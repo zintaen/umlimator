@@ -938,3 +938,48 @@ test('tablesOf() scales near-linearly on uml.class including association classes
   assert.ok(tsa[0].rows[3].includes('Association class'));
   assert.ok(aRatio < 8, `expected near-linear assoc growth (< 8x for 4x), got ${aRatio.toFixed(2)}x (${aq.toFixed(1)}ms -> ${af.toFixed(1)}ms)`);
 });
+
+test('audit 84 [4, 19]: classAdd checks target box owner for add_card with box while keeping canvas root checks', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'Sales' },
+      { id: 'p2', type: 'uml.Package', label: 'Billing' },
+      { id: 'subRoot', type: 'uml.Package', label: 'Sub' },
+      { id: 'topOrder', type: 'uml.Class', label: 'Order' },
+      { id: 'inSales', type: 'uml.Class', label: 'Inside', parent: 'p1' },
+      { id: 'uRoot', label: 'UntypedRoot' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'p2', 'subRoot', 'topOrder', 'inSales', 'uRoot'] }],
+  };
+  const v = m.views[0];
+
+  // direct hook: canvas sel-only still checks root; explicit box checks target package
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { sel: ['p1'] }), { error: 'The model has a classifier named Order already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { sel: ['p1'] }), { error: 'The model has a package named Sub already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Class' }, 'Order', { box: 'p1' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'Sub', { box: 'p1' }), null);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Class' }, 'Inside', { box: 'p1' }), { error: 'Sales has a classifier named Inside already' });
+
+  const step = s => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model: m, steps: [s] }),
+    encoding: 'utf8',
+  }));
+  for (const [type, label, umlType] of [
+    ['Class', 'Order', 'uml.Class'],
+    ['Interface', 'UntypedRoot', 'uml.Interface'],
+    ['Package', 'Sub', 'uml.Package'],
+  ]) {
+    const res = step({ tool: 'add_card', view: 'v', type, label, box: 'p1' });
+    assert.equal(res.error, undefined, `${type} ${label}`);
+    assert.deepEqual(res.commands.map(c => c.op), ['add', 'reparent']);
+    assert.equal(res.commands[0].element.type, umlType);
+    assert.equal(res.commands[1].parent, 'p1');
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), []);
+  }
+  assert.match(step({ tool: 'add_card', view: 'v', type: 'Class', label: 'Inside', box: 'p1' }).error, /Sales has a classifier named Inside already/);
+});

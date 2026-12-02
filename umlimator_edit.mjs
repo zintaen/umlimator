@@ -85,10 +85,15 @@ function viewsShowing(m, id) {
 }
 
 /* the page's editor on one view of the model: its gestures (I) and what they emitted and said */
-function editorOn(m, vid, { sel = null } = {}) {
+function editorOn(m, vid, { sel = null, box = undefined } = {}) {
   const S = stage(), drawn = u.unreadable(m).model, out = { commands: [], said: [] };
   let geo; try { geo = u.layout(m, vid); } catch { geo = { nodes: [], edges: [], byId: {}, slots: [] }; }
   geo.byId ||= {};
+  if (box != null) {
+    const slots = arr(geo.slots).map(s => ({ ...s })), hit = slots.find(s => s.after != null && s.after === box) || slots.at(-1);
+    if (hit) hit.box = box; else slots.push({ after: box, box });
+    geo = { ...geo, slots };
+  }
   let field = null; // a name field the gesture opened: (text) => its Enter
   const cam = { s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] };
   const say = t => { if (t != null && String(t) && !out.said.includes(String(t))) out.said.push(String(t)); };
@@ -247,9 +252,10 @@ const STEPS = {
     let out;
     if (typedView(m, v)) {
       if (a.kind != null) throw new Refused(`add_card: kind is a map card's; on view ${text(v.id)} (${v.diagram}) give type`);
+      if (a.box != null && !elements(m).has(a.box)) throw new Refused(`move_to_box: ${text(a.box)} is not an element`);
       const T = u.diagramOf(v) || {}, ts = arr(T.elements).filter(t => isObj(t) && typeof t.type === 'string');
       const i = a.type == null ? 0 : entry(ts, a.type, `add_card: view ${text(v.id)} (${v.diagram}) adds`);
-      const ed = editorOn(m, v.id, { sel: a.box != null ? { type: 'node', id: a.box, view: v.id } : null }); ed.I.addNode(i); ed.type(a.label.trim()); await chosen(ed, a.choose, 'add_card');
+      const ed = editorOn(m, v.id, { sel: a.box != null ? { type: 'node', id: a.box, view: v.id } : null, box: a.box }); ed.I.addNode(i); ed.type(a.label.trim()); await chosen(ed, a.choose, 'add_card');
       out = gave(ed, 'add_card');
     } else {
       if (a.type != null) throw new Refused(`add_card: type is a typed view's; on map view ${text(v.id)} give kind`);
@@ -377,18 +383,23 @@ const STEPS = {
     return gave(ed, 'set_field');
   },
   async pin(m, a) {
-    const v = viewOf(m, a.view);
-    if (!arr(v.nodeIds).includes(a.id) && ![...arr(v.nodes)].some(n => isObj(n) && n.id === a.id)) throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
-    if (a.col == null && a.row == null) {
-      if (!isObj(v.layout) || !Object.hasOwn(v.layout, a.id)) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
+    const v = viewOf(m, a.view), typed = typedView(m, v);
+    const listed = arr(v.nodeIds).includes(a.id) || [...arr(v.nodes)].some(n => isObj(n) && n.id === a.id);
+    const unpin = a.col == null && a.row == null, pinned = isObj(v.layout) && Object.hasOwn(v.layout, a.id);
+    if (unpin && !pinned && listed) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
+    let geo = null, g = null;
+    if (typed && (!listed || !unpin)) { try { geo = u.layout(m, v.id); g = geo.byId[a.id] || null; } catch {} }
+    const member = !!(typed && g && g.shape !== 'port' && g.shape !== 'message-row' && !g.aside);
+    if (!listed && !member && !(unpin && pinned)) throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
+    if (unpin) {
+      if (!pinned) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
       return { commands: [{ op: 'set', view: v.id, path: ['layout', a.id], value: undefined }], said: [] };
     }
     if (!Number.isInteger(a.col) || !Number.isFinite(a.row) || a.col < 0 || a.row < 0) throw new Refused('pin: col (a whole number) and row (a number, 2.5 between two rows) from 0, both given (neither: take the pin off)');
-    if (typedView(m, v)) { // the page's pin (a drag in its box, Alt + arrows): refused where the type lays its cards out itself
+    if (typed) { // the page's pin (a drag in its box, Alt + arrows): refused where the type lays its cards out itself
       const L = (u.diagramOf(v) || {}).layout || {};
       if (L.pins === false) throw new Refused(`pin: a ${v.diagram} view places its elements itself, so it keeps no pins`);
       // the type's rule on a card's rank and row, as Alt + arrows ask it (layout.keepsRank across ranks, keepsRow along them)
-      let geo, g; try { geo = u.layout(m, v.id); g = geo.byId[a.id]; } catch { g = null; }
       const ask = (k, d) => typeof L[k] === 'function' && L[k](m, v, a.id, geo, d);
       const why = g && Number.isFinite(g.col) && (g.col !== a.col && ask('keepsRank', [Math.sign(a.col - g.col), 0]) || g.row !== a.row && ask('keepsRow', [0, Math.sign(a.row - g.row)]));
       if (why) throw new Refused(`pin: ${typeof why === 'string' ? why : `${nameOf(m, a.id)} keeps its place along this axis`}`);
