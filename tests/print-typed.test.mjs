@@ -40,7 +40,7 @@ import '../src/sysml/internal.js';
 import '../src/sysml/parametric.js';
 import { layout } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
-import { tablesOf } from '../src/page/print.js';
+import { printDoc, tablesOf } from '../src/page/print.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 // the geometry the tables read: the cards drawn, their steps and opened views, the lines drawn and their kinds (a typed view's
@@ -491,4 +491,89 @@ test('audit 85 [4]: tablesOf().cardIds excludes undrawn elements on typed views 
   };
   const mpCtx = mapContext(mp), mpT = tablesOf(mpCtx, mpCtx.V.v, layout(mp, 'v'));
   assert.deepEqual(mpT.cardIds, ['a', 'b']);
+});
+
+test('audit 87 [32]: #pdf=1 footer uses --um-muted (not --um-dim) and meets WCAG AA 4.5:1 in light and dark themes', () => {
+  const m = { title: 'Contrast Check', nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], edges: [{ from: 'a', to: 'b', label: 'calls' }], views: [{ id: 'v', title: 'Main', nodeIds: ['a', 'b'] }] };
+  const ctx = mapContext(m);
+  const mkNode = (parent = null) => {
+    const el = {
+      parentNode: parent,
+      children: [],
+      classList: { add() {}, toggle() {} },
+      dataset: {},
+      style: {},
+      textContent: '',
+      clientWidth: 1000,
+      clientHeight: 650,
+      offsetHeight: 24,
+      viewBox: { baseVal: { width: 200, height: 100 } },
+      get firstElementChild() { return this.children[0] || null; },
+      get lastElementChild() { return this.children[this.children.length - 1] || null; },
+      get nextElementSibling() { const cs = this.parentNode?.children || []; return cs[cs.indexOf(this) + 1] || null; },
+      get rows() { return this.children; },
+      append(...xs) { xs.forEach(x => { x.parentNode = this; this.children.push(x); }); },
+      remove() { const cs = this.parentNode?.children; if (cs) { const i = cs.indexOf(this); if (i >= 0) cs.splice(i, 1); } },
+      removeAttribute() {},
+      setAttribute() {},
+      getBoundingClientRect() { return { bottom: this._bottom ?? 100 }; },
+      querySelector(sel) {
+        if (sel === '.body') return this.children[0] || (this.append(mkNode(this)), this.children[0]);
+        if (sel === 'tbody') return this._tbody || (this._tbody = mkNode(this));
+        if (sel === '.pn') return this._pn || (this._pn = mkNode(this));
+        return null;
+      },
+      querySelectorAll() { return []; },
+      insertAdjacentHTML(_where, html) {
+        if (html.includes('<section class="sheet"')) {
+          const sec = mkNode(this);
+          sec.append(mkNode(sec));
+          this.append(sec);
+        } else if (html.includes('class="cols"')) {
+          const colsEl = mkNode(this);
+          const n = +(html.match(/--n:(\d+)/)?.[1] || 1);
+          for (let i = 0; i < n; i++) { const c = mkNode(colsEl); c._bottom = 500; colsEl.append(c); }
+          this.append(colsEl);
+        } else if (html.includes('<figure>')) {
+          const fig = mkNode(this), svgEl = mkNode(fig), lg = mkNode(this);
+          fig.append(svgEl);
+          this.append(fig, lg);
+        } else {
+          this.append(mkNode(this));
+        }
+      },
+    };
+    return el;
+  };
+  let bodyHtml = '';
+  const mainEl = mkNode();
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    title: '',
+    body: {
+      removeAttribute() {},
+      set innerHTML(v) { bodyHtml = v; },
+      get innerHTML() { return bodyHtml; },
+    },
+    getElementById(id) { return id === 'um-pdf' ? mainEl : null; },
+  };
+  try {
+    printDoc({ ctx: () => ctx, standalone: () => '<svg viewBox="0 0 200 100"></svg>' }, m, new URLSearchParams('pdf=1'));
+  } finally {
+    globalThis.document = prevDoc;
+  }
+  const footerRule = bodyHtml.match(/#um-pdf footer \{[^}]*\}/)?.[0] || '';
+  assert.match(footerRule, /color:\s*var\(--um-muted\)/);
+  assert.doesNotMatch(footerRule, /--um-dim/);
+
+  const css = readFileSync(new URL('../lib/umlimator-theme.css', import.meta.url), 'utf8');
+  const hex = (block, name) => block.match(new RegExp(`${name}:\\s*(#[0-9a-f]{6})`, 'i'))[1];
+  const lum = h => { const [r, g, b] = [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255).map(c => c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  const lightBlock = css.slice(css.indexOf(':root,'), css.indexOf(':root { --um-tint'));
+  const darkBlock = css.slice(css.indexOf(':root[data-theme="dark"]'));
+  for (const [label, block] of [['light', lightBlock], ['dark', darkBlock]]) {
+    const r = ratio(hex(block, '--um-muted'), hex(block, '--um-bg'));
+    assert.ok(r >= 4.5, `${label} --um-muted on --um-bg contrast must be >= 4.5, got ${r.toFixed(2)}`);
+  }
 });

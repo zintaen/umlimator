@@ -779,6 +779,150 @@ try {
       pdfOk && defOk && stillOk && emptyOk && earlyOk,
       { pdfInfo, defInfo, stillInfo, emptyInfo, earlyInfo });
   }
+  { /* ---------- audit 87 [2]: mountPage().update() prunes removed ancestor views from breadcrumb stack ---------- */
+    const mkStack = (views, nodes) => ({ title: 'Stack', nodes, edges: [], views });
+    const nA = { id: 'a', label: 'Top', opensView: 'mid' }, nB = { id: 'b', label: 'Mid', opensView: 'leaf' }, nC = { id: 'c', label: 'Leaf' };
+    const vTop = { id: 'top', title: 'Top View', nodeIds: ['a'] }, vMid = { id: 'mid', title: 'Mid View', nodeIds: ['b'] }, vLeaf = { id: 'leaf', title: 'Leaf View', nodeIds: ['c'] };
+    const drill = async () => {
+      box.innerHTML = ''; history.replaceState(null, '', location.pathname);
+      pg = mountPage(box, mkStack([vTop, vMid, vLeaf], [nA, nB, nC]), { instant: true, params: new URLSearchParams() });
+      await until(() => pg.view === 'top' && card('a'));
+      card('a').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+      await until(() => pg.view === 'mid' && card('b'));
+      card('b').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+      await until(() => pg.view === 'leaf' && document.querySelectorAll('#m-crumbs .crumb').length === 3);
+    };
+    const crumbsText = () => [...document.querySelectorAll('#m-crumbs .crumb')].map(c => c.textContent);
+    let errA = null;
+    await drill();
+    try { pg.update(mkStack([vLeaf], [nC])); await until(() => crumbsText().length === 1); } catch (e) { errA = String(e); }
+    const caseA = !errA && pg.view === 'leaf' && JSON.stringify(crumbsText()) === '["Leaf View"]' && !document.querySelector('#m-vpill .back');
+    pg.destroy(); pg = null;
+
+    let errB = null;
+    await drill();
+    try { pg.update(mkStack([{ ...vTop, nodeIds: ['a'] }, vLeaf], [nA, nC])); await until(() => crumbsText().length === 2); } catch (e) { errB = String(e); }
+    const crumbTop = document.querySelector('#m-crumbs [data-v="top"]');
+    if (crumbTop) click(crumbTop);
+    await until(() => pg.view === 'top');
+    const caseB = !errB && !!crumbTop && pg.view === 'top';
+    pg.destroy(); pg = null;
+
+    let errC = null;
+    await drill();
+    try { pg.update(mkStack([vTop, vMid], [nA, nB])); await until(() => pg.view === 'top'); } catch (e) { errC = String(e); }
+    const caseC = !errC && pg.view === 'top' && JSON.stringify(crumbsText()) === '["Top View"]';
+    pg.destroy(); pg = null;
+
+    let errD = null;
+    await drill();
+    const vNewRoot = { id: 'newRoot', title: 'New Root', nodeIds: ['c'] };
+    try { pg.update(mkStack([vNewRoot, { ...vLeaf, parent: 'newRoot' }], [nC])); await until(() => crumbsText().length === 2); } catch (e) { errD = String(e); }
+    const caseD = !errD && pg.view === 'leaf' && JSON.stringify(crumbsText()) === '["New Root","Leaf View"]';
+    pg.destroy(); pg = null;
+
+    check('audit 87 [2]: mountPage().update() prunes deleted ancestor/current views from breadcrumb stack without TypeError',
+      caseA && caseB && caseC && caseD,
+      { errA, caseA, errB, caseB, errC, caseC, errD, caseD, crumbs: crumbsText() });
+  }
+  { /* ---------- audit 87 [27]: options.docs rejects protocol-relative hosts and control-obfuscated/empty-host URLs ---------- */
+    const rejected = [];
+    for (const bad of ['//evil.example/phish', '///evil.example/phish', '/\\evil.example/phish', '\\\\evil.example/phish', '\\/evil.example/phish',
+      '/\t/evil.example/phish', '\x01//evil.example/phish', 'j\x01avascript:alert(1)', 'https:evil.example', 'https:///evil']) {
+      box.innerHTML = ''; pg = mountPage(box, M, { instant: true, docs: bad });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator'));
+      if ($('m-docs')) rejected.push([bad, $('m-docs').getAttribute('href')]);
+      pg.destroy(); pg = null;
+    }
+    const kept = [];
+    for (const [given, want] of [['/docs/guide.html', '/docs/guide.html'], ['../types/uml-class.html', '../types/uml-class.html'],
+      ['  https://example.com/docs  ', 'https://example.com/docs'], ['mailto:docs@example.com', 'mailto:docs@example.com']]) {
+      box.innerHTML = ''; pg = mountPage(box, M, { instant: true, docs: given });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator'));
+      const got = $('m-docs')?.getAttribute('href');
+      if (got !== want) kept.push([given, got, want]);
+      pg.destroy(); pg = null;
+    }
+    check('audit 87 [27]: options.docs drops protocol-relative hosts and malformed schemes while keeping valid relative and http(s)/mailto links',
+      !rejected.length && !kept.length, { rejected, kept });
+  }
+  { /* ---------- audit 87 [31]: #m-crumbs never creates a non-focusable horizontal scroll container when squeezed ---------- */
+    const libCore = new URL('../lib/umlimator.js', location.href).href;
+    const cssHref = new URL('../lib/umlimator-theme.css', location.href).href;
+    const mCrumb = {
+      title: 'Very Long Package Architecture Map Title: what changed across every service',
+      nodes: [{ id: 'a', label: 'A', opensView: 'sub' }, { id: 'b', label: 'B' }],
+      edges: [],
+      views: [
+        { id: 'root', title: 'Packages, a box per folder, across every subsystem in the repository', nodeIds: ['a'] },
+        { id: 'sub', parent: 'root', title: 'Sub View', nodeIds: ['b'] },
+      ],
+    };
+    const mkFrame = async width => {
+      const f = document.createElement('iframe');
+      f.style.cssText = `width:${width}px;height:700px;border:0`;
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><style>${css}</style><main id="app" class="wrap"></main>`
+        + `<script type="module">import { mountPage } from '${libCore}'; window.h = mountPage(document.getElementById('app'), ${JSON.stringify(mCrumb).replace(/</g, '\\u003c')}, { instant: true, docs: '../guide.html' });`
+        + `document.adoptedStyleSheets = [document.querySelector('.umlimator').shadowRoot.adoptedStyleSheets[0]];<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentWindow?.h && f.contentDocument?.getElementById('m-crumbs')?.firstChild, 6000);
+      await wait(60);
+      return f;
+    };
+    const inspect = f => {
+      const d = f.contentDocument, w = f.contentWindow, cr = d.getElementById('m-crumbs'), cs = w.getComputedStyle(cr);
+      const scrollable = (cs.overflowX === 'auto' || cs.overflowX === 'scroll') && cr.scrollWidth > cr.clientWidth + 1;
+      const focusable = cr.tabIndex >= 0 || !!cr.querySelector('button, a, [tabindex]');
+      return {
+        overflowX: cs.overflowX, sw: cr.scrollWidth, cw: cr.clientWidth,
+        tabIndex: cr.getAttribute('tabindex'), scrollable, focusable,
+        curText: cr.querySelector('.crumb.cur')?.textContent, curTitle: cr.querySelector('.crumb.cur')?.getAttribute('title'),
+        sepHidden: [...cr.querySelectorAll('.crumb-sep')].every(s => s.getAttribute('aria-hidden') === 'true'),
+      };
+    };
+    const f1280 = await mkFrame(1280);
+    const r1280 = inspect(f1280);
+    await f1280.contentWindow.h.setView('sub');
+    await until(() => f1280.contentDocument.querySelectorAll('#m-crumbs .crumb').length === 2);
+    const rSub = inspect(f1280);
+    f1280.contentWindow.h.destroy(); f1280.remove();
+
+    const f840 = await mkFrame(840);
+    const r840 = inspect(f840);
+    f840.contentWindow.h.destroy(); f840.remove();
+
+    check('audit 87 [31]: squeezed desktop #m-crumbs never exposes a non-focusable scroll region and clears tabindex once drilled down',
+      (!r1280.scrollable || r1280.focusable) && r1280.tabIndex === null && r1280.curText === 'Packages, a box per folder, across every subsystem in the repository' && r1280.curTitle === r1280.curText
+      && (!r840.scrollable || r840.focusable)
+      && rSub.tabIndex === null && rSub.focusable && rSub.sepHidden,
+      { r1280, r840, rSub });
+  }
+  { /* ---------- audit 87 [32]: #pdf=1 print footer meets WCAG AA 4.5:1 contrast in light and dark themes ---------- */
+    const libAll = new URL('../lib/umlimator-all.js', location.href).href;
+    const cssHref = new URL('../lib/umlimator-theme.css', location.href).href;
+    const parseRgb = s => s.match(/[\d.]+/g).map(Number);
+    const relLum = c => { const f = v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+    const contrast = (a, b) => { const [hi, lo] = [relLum(a), relLum(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+    const pdfResults = {};
+    for (const theme of ['light', 'dark']) {
+      const f = document.createElement('iframe');
+      f.style.cssText = 'width:1200px;height:700px;border:0';
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><main id="app"></main>`
+        + `<script type="module">import { mountPage } from '${libAll}'; window.__pg = mountPage(document.getElementById('app'), ${JSON.stringify(M).replace(/</g, '\\u003c')}, { instant: true, params: new URLSearchParams('pdf=1&theme=${theme}') });<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentDocument?.querySelector('#um-pdf footer span'), 8000);
+      const d = f.contentDocument, w = f.contentWindow;
+      d.documentElement.dataset.theme = theme;
+      const bg = parseRgb(w.getComputedStyle(d.body).backgroundColor);
+      const spans = [...d.querySelectorAll('#um-pdf footer, #um-pdf footer span')];
+      const ratios = spans.map(el => +contrast(parseRgb(w.getComputedStyle(el).color), bg).toFixed(2));
+      pdfResults[theme] = { count: spans.length, min: Math.min(...ratios), bg };
+      f.contentWindow.__pg?.destroy(); f.remove();
+    }
+    check('audit 87 [32]: #pdf=1 footer meets WCAG AA >= 4.5:1 contrast in both light and dark themes',
+      pdfResults.light.count >= 3 && pdfResults.light.min >= 4.5 && pdfResults.dark.count >= 3 && pdfResults.dark.min >= 4.5,
+      pdfResults);
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

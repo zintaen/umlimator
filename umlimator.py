@@ -316,13 +316,22 @@ def run(cmd, timeout=None, input=None, started=None):
     return subprocess.CompletedProcess(cmd, p.returncode, out, err)
 
 
+def _check_out_file(path):
+    """Refuse folder targets and output paths whose parent traverses a directory symlink in a checkout or under cwd."""
+    raw = os.fspath(path)
+    p = Path(path)
+    if p.is_dir() or p.name in ("", "..") or raw.endswith(("/", os.sep, "/.", os.sep + ".")):  # before any work is written (render: before the engine runs), not an IsADirectoryError at the end
+        sys.exit(f"--out {path} is a folder: name a file")
+    if (linked := linked_on_way(p.parent, leaf=False)) is not None:
+        sys.exit(f"{linked} is a symbolic link: name a folder of its own")
+    return p
+
+
 @contextlib.contextmanager
 def replacing(path):
     """A path beside `path` to write to, renamed over it when the block ends without an error and removed otherwise: the
     previous file stays until the new one is whole, and a reader never sees half of one."""
-    path = Path(path)
-    if path.is_dir():  # before any work is written (render: before the engine runs), not an IsADirectoryError at the end
-        sys.exit(f"--out {path} is a folder: name a file")
+    path = _check_out_file(path)
     stem = path.stem
     if len(os.fsencode(stem)) > 180:  # a name the disk takes (255 bytes) is one the probe's, 10 bytes longer, overflows: cut as temp_json cuts (audit 32)
         stem = os.fsdecode(os.fsencode(stem)[:180].decode(errors="ignore").encode()) + "-" + hashlib.sha256(os.fsencode(stem)).hexdigest()[:8]
@@ -350,7 +359,7 @@ def cannot_write(path, e):
     return f"cannot write {path} ({why}): name a file in a folder you can write"
 
 
-def linked_on_way(out):
+def linked_on_way(out, leaf=True):
     """The first folder that is a symbolic link among `out` and the folders above it, where the folder holding the link is
     in a checkout (any: the cwd's, or another, --out ../their-clone/docs/stills) or under the cwd, as diff --base's
     inside() walks them: a committed link could aim what is written there anywhere. A link in a folder outside every
@@ -382,7 +391,7 @@ def linked_on_way(out):
                 via = [None] * (len(at.parts) - 1) + [link]
         except (OSError, RuntimeError):  # a loop of links, or a link to nothing, on the way: refused as one
             return at
-    return via[-1]  # `out` itself, a link wherever it is
+    return via[-1] if leaf else None  # `out` itself, a link wherever it is
 
 
 def make_folder(out):
@@ -935,13 +944,17 @@ def bpmn(fn, a, *args):
     return json.loads(r.stdout)
 
 
-DOCS_HREF = re.compile(r"(?:https?://|[./]|[A-Za-z0-9_-])[^\s<>\"'`]*")  # a web address or a relative path: never javascript: or data:
+DOCS_HREF = re.compile(r"(?:https?://|[./]|[A-Za-z0-9_-])[^\x00-\x1f\x7f\s<>\"'`]*")  # a web address or a relative path: never javascript: or data:
 
 
 def cmd_render(a):
     if not Path(a.model).is_file():
         sys.exit(f"no model at {a.model}")
-    if a.docs is not None and (not DOCS_HREF.fullmatch(a.docs) or re.match(r"(?i)[a-z][a-z0-9+.-]*:", a.docs) and not re.match(r"(?i)https?://", a.docs)):
+    if a.docs is not None and (
+        not DOCS_HREF.fullmatch(a.docs)
+        or re.match(r"[\\/]{2}", a.docs)
+        or (re.match(r"(?i)[a-z][a-z0-9+.-]*:", a.docs) and not re.match(r"(?i)https?://[^\s/\\?#]", a.docs))
+    ):
         sys.exit(f"render: --docs {a.docs!r} is not a web address (http:// or https://) or a relative path")
     model = page_model(a.model, a.out)
     try:
@@ -1025,7 +1038,7 @@ def with_base(page, base, folder):
     text = page.read_text(encoding="utf-8")
     tag = '<script id="umlimator-base" type="application/json">' + script_json(base) + "</script>\n"
     at = text.find('<script id="visual-data"')
-    page.write_text(text[:at] + tag + text[at:] if at >= 0 else text, encoding="utf-8")
+    write(page, text[:at] + tag + text[at:] if at >= 0 else text)
 
 
 def shots(page, out, views):
@@ -1971,6 +1984,7 @@ def cmd_record(a):
     steps = story["steps"] if isinstance(story["steps"], list) else sys.exit(f"record: story {a.story!r}'s steps are not a list")
     if bad := [n for n, s in enumerate(steps, 1) if not isinstance(s, dict)]:  # one line, not a traceback (audit 8)
         sys.exit(f"record: story {a.story!r} step {bad[0]} is not an object")
+    _check_out_file(a.out)
     b, (w, h) = chrome(), a.size
     with tempfile.TemporaryDirectory() as tmp:
         frames, delays = [], []
