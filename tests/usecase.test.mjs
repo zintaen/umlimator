@@ -5,18 +5,22 @@
 // the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
-import '../src/uml/usecase.js';
+import { ucProblems } from '../src/uml/usecase.js';
 
 const UC = JSON.parse(readFileSync(new URL('../examples/shopping-use-cases.json', import.meta.url)));
 const T = diagramOf({ diagram: 'uml.use-case' });
@@ -776,4 +780,105 @@ test('audit 86 [10]: UC_TYPE.edits.owner and ucProblems enforce ownership for Su
   const warns = validate(bad).filter(p => p.ids.includes('sub'));
   assert.deepEqual(warns.map(p => [p.level, p.rule]), [['warning', 'use-case-owner']]);
   assert.equal(T.edits.owner(bad, bad.views[0], 'sub', null), null);
+});
+
+const runEditCliUc = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [8]: UC_TYPE.edits.owner, typedEditor, and move_to_box ignore Object.prototype keys in UC_OWNER without throwing TypeError', () => {
+  const protoKeys = ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__'];
+  for (const key of protoKeys) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sub', type: 'uml.Subject', label: 'Store' },
+        { id: 'uc', type: 'uml.UseCase', label: 'Buy' },
+        { id: 'x', type: key, label: 'Hostile' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.use-case', arrange: 'flow', nodeOverrides: {}, nodeIds: ['sub', 'uc', 'x'] }],
+    };
+    const v = m.views[0];
+    assert.equal(T.edits.owner(m, v, 'x', 'sub'), null, `${key} in Subject`);
+    assert.match(T.edits.owner(m, v, 'x', 'uc').error, /use-case-owner/, `${key} in UseCase refused cleanly`);
+    const cli = runEditCliUc(m, [{ tool: 'move_to_box', view: 'v', id: 'x', box: 'sub' }]);
+    assert.equal(cli.error, undefined, `CLI move_to_box ${key}: ${cli.error}`);
+    assert.equal(cli.model.nodes.find(n => n.id === 'x')?.parent, 'sub');
+
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'v', model: () => m, picked: () => [], sel: () => null,
+      geo: () => layout(m, 'v'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.owner('x', 'sub');
+    assert.deepEqual(emitted, [{ op: 'reparent', id: 'x', parent: 'sub' }]);
+    ed.drop({ id: 'x', col: 0, row: 0, x: 0, y: 0, w: 40, h: 20 }, { col: 1, row: 0, x: 100, y: 10 }, 'sub', null);
+    assert.equal(emitted[0].parent, 'sub');
+  }
+
+  // Prototype node ID in arranged flow view also avoids Object.prototype lookup
+  const protoId = {
+    schemaVersion: 2,
+    nodes: [{ id: 'toString', type: 'uml.Actor', label: 'Caller' }, { id: 'uc', type: 'uml.UseCase', label: 'Run' }],
+    edges: [{ id: 'a1', type: 'uml.Association', from: 'uc', to: 'toString' }],
+    views: [{ id: 'v', diagram: 'uml.use-case', arrange: 'flow', nodeOverrides: {}, nodeIds: ['toString', 'uc'], edges: ['a1'] }],
+  };
+  assert.ok(layout(protoId, 'v').byId.toString);
+});
+
+test('audit 87 [12]: ucProblems validates use-case-owner on uml.Comment and uml.Package without false warnings across views', () => {
+  const mk = nodes => ({ schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: nodes.map(n => n.id) }] });
+  for (const [child, badParent, kind] of [
+    [{ id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'sub' }, 'sub', 'subject'],
+    [{ id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'uc' }, 'uc', 'use case'],
+    [{ id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'act' }, 'act', 'actor'],
+    [{ id: 'pkg', type: 'uml.Package', label: 'Pkg', parent: 'uc' }, 'uc', 'use case'],
+    [{ id: 'pkg', type: 'uml.Package', label: 'Pkg', parent: 'sub' }, 'sub', 'subject'],
+    [{ id: 'pkg', type: 'uml.Package', label: 'Pkg', parent: 'act' }, 'act', 'actor'],
+  ]) {
+    const m = mk([
+      { id: 'pkg0', type: 'uml.Package', label: 'Root' },
+      { id: 'sub', type: 'uml.Subject', label: 'Shop' },
+      { id: 'uc', type: 'uml.UseCase', label: 'Buy' },
+      { id: 'act', type: 'uml.Actor', label: 'Buyer' },
+      child,
+    ]);
+    const warns = validate(m).filter(p => p.rule === 'use-case-owner' && p.ids.includes(child.id));
+    assert.equal(warns.length, 1, `${child.id} in ${badParent} (${kind}): ${JSON.stringify(warns)}`);
+    assert.deepEqual(ucProblems(m, m.views[0]).filter(p => p.rule === 'use-case-owner' && p.ids.includes(child.id)).length, 1);
+
+    // Also caught when hidden from view.nodeIds if owned by a use-case element
+    const hidden = structuredClone(m);
+    hidden.views[0].nodeIds = hidden.views[0].nodeIds.filter(id => id !== child.id);
+    assert.equal(validate(hidden).filter(p => p.rule === 'use-case-owner' && p.ids.includes(child.id)).length, 1);
+  }
+
+  // Comment and Package owned by a Package pass cleanly, and Package offers Package owners in T.owners
+  const ok = mk([
+    { id: 'outer', type: 'uml.Package', label: 'Outer' },
+    { id: 'pkg', type: 'uml.Package', label: 'Inner', parent: 'outer' },
+    { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'outer' },
+  ]);
+  assert.deepEqual(validate(ok).filter(p => p.rule === 'use-case-owner'), []);
+  assert.ok(T.owners(ok, ok.nodes[1]).some(o => o.id === 'outer'));
+
+  // Multi-view model: Comment in external Requirement/State or Package in external Profile produces zero false use-case-owner warnings
+  const multi = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'p2', type: 'uml.Package', label: 'Sub', parent: 'prof' },
+      { id: 'cmt2', type: 'uml.Comment', label: 'Ext', parent: 'prof' },
+      { id: 'sub', type: 'uml.Subject', label: 'Shop' },
+      { id: 'uc', type: 'uml.UseCase', label: 'Buy', parent: 'sub' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'uml.use-case', nodeIds: ['sub', 'uc'] },
+      { id: 'pv', diagram: 'uml.profile', nodeIds: ['prof', 'p2', 'cmt2'] },
+    ],
+  };
+  assert.deepEqual(ucProblems(multi, multi.views[0]).filter(p => p.rule === 'use-case-owner'), []);
 });

@@ -9,10 +9,14 @@
 // src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -1508,4 +1512,84 @@ test('audit 85 [20]: BPMN Participant cannot be nested via bzOwner or pass valid
   artWithParent.nodes.find(n => n.id === 'g1').parent = 'l1';
   artWithParent.nodes.find(n => n.id === 'a1').parent = 'l2';
   assert.deepEqual(validate(artWithParent).filter(p => p.level === 'error'), []);
+});
+
+const runEditCliBpmn = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [15]: bzIndex and bzRemove preserve view-owned Pool lane children, count held nodes, and pass direct bzProblems', () => {
+  const ownNodes = [
+    { id: 'op1', type: 'bpmn.Participant', label: 'OwnPool', members: [
+      { id: 'ol1', type: 'bpmn.Lane', label: 'Lane1' },
+      { id: 'ol2', type: 'bpmn.Lane', label: 'Lane2', parent: 'ol1' },
+      { id: 'ol3', type: 'bpmn.Lane', label: 'Lane3' },
+    ] },
+    { id: 'os1', type: 'bpmn.StartEvent', label: 'Go', parent: 'ol2', props: { definition: 'none' } },
+    { id: 'ot1', type: 'bpmn.Task', label: 'T1', parent: 'ol2' },
+    { id: 'ot2', type: 'bpmn.Task', label: 'T2', parent: 'ol3' },
+    { id: 'obe', type: 'bpmn.BoundaryEvent', label: 'BE', parent: 'ol2', props: { attachedTo: 'ot1', definition: 'timer' } },
+    { id: 'oe1', type: 'bpmn.EndEvent', label: 'Done', parent: 'ol3', props: { definition: 'none' } },
+  ];
+  const ownEdges = [
+    { id: 'f1', type: 'bpmn.SequenceFlow', from: 'os1', to: 'ot1' },
+    { id: 'f2', type: 'bpmn.SequenceFlow', from: 'ot1', to: 'ot2' },
+    { id: 'f3', type: 'bpmn.SequenceFlow', from: 'ot2', to: 'oe1' },
+    { id: 'f4', type: 'bpmn.SequenceFlow', from: 'obe', to: 'oe1' },
+  ];
+  const mOwn = { schemaVersion: 2, nodes: [], edges: [], views: [{ id: 'v', diagram: 'bpmn', nodes: structuredClone(ownNodes), edges: structuredClone(ownEdges), nodeIds: ['op1', 'os1', 'ot1', 'ot2', 'obe', 'oe1'] }] };
+  const mMod = { schemaVersion: 2, nodes: structuredClone(ownNodes), edges: structuredClone(ownEdges), views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['op1', 'os1', 'ot1', 'ot2', 'obe', 'oe1'] }] };
+
+  // Direct bzProblems reports 0 false lane-owner errors on view-owned Pool/Lanes
+  assert.deepEqual(bzProblems(mOwn, mOwn.views[0]), []);
+
+  for (const fromModel of [false, true]) {
+    const r = bzRemove(mOwn, mOwn.views[0], ['ol1'], fromModel);
+    const rMod = bzRemove(mMod, mMod.views[0], ['ol1'], fromModel);
+    assert.ok(r && Array.isArray(r.commands));
+    const after = apply(mOwn, r.commands);
+    const afterMod = apply(mMod, rMod.commands);
+    assert.deepEqual(after.views[0].nodes.map(n => n.id).sort(), ['obe', 'oe1', 'op1', 'os1', 'ot1', 'ot2']);
+    assert.deepEqual(after.views[0].nodes.map(n => n.id).sort(), afterMod.nodes.map(n => n.id).sort());
+    assert.deepEqual(after.views[0].edges.map(e => e.id), ['f1', 'f2', 'f3', 'f4']);
+    assert.deepEqual(after.views[0].nodes[0].members.map(m => [m.id, m.parent ?? null]), [['ol2', null], ['ol3', null]]);
+    assert.deepEqual(after.views[0].nodes[0].members.map(m => [m.id, m.parent ?? null]), afterMod.nodes[0].members.map(m => [m.id, m.parent ?? null]));
+    assert.deepEqual(['os1', 'ot1', 'obe'].map(id => after.views[0].nodes.find(n => n.id === id).parent), ['ol2', 'ol2', 'ol2']);
+
+    const cli = runEditCliBpmn(mOwn, [{ tool: 'remove', view: 'v', ids: ['ol1'], from_model: fromModel }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(cli.model.views[0].nodes.map(n => n.id).sort(), ['obe', 'oe1', 'op1', 'os1', 'ot1', 'ot2']);
+    assert.deepEqual(cli.model.views[0].edges.map(e => e.id), ['f1', 'f2', 'f3', 'f4']);
+
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'v', model: () => mOwn, picked: () => [], sel: () => null,
+      geo: () => layout(mOwn, 'v'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(fromModel, ['ol1']);
+    const afterCanvas = apply(mOwn, emitted);
+    assert.deepEqual(afterCanvas.views[0].nodes.map(n => n.id).sort(), ['obe', 'oe1', 'op1', 'os1', 'ot1', 'ot2']);
+  }
+
+  // Deleting nested ol1 + ol2 reparents held flow nodes directly into OwnPool with no loose warnings on remaining Lane3
+  const multiDel = bzRemove(mOwn, mOwn.views[0], ['ol1', 'ol2'], false);
+  const afterMulti = apply(mOwn, multiDel.commands);
+  assert.deepEqual(afterMulti.views[0].nodes[0].members.map(m => m.id), ['ol3']);
+  assert.deepEqual(['os1', 'ot1', 'obe'].map(id => afterMulti.views[0].nodes.find(n => n.id === id).parent), ['op1', 'op1', 'op1']);
+  assert.match(multiDel.say, /2 flow nodes now in no lane of OwnPool/);
+
+  // Shift+Delete of view-owned Pool counts all 5 held elements identically to model.nodes Pool
+  const delOwn = T.edits.remove(mOwn, mOwn.views[0], ['op1'], true);
+  const delMod = T.edits.remove(mMod, mMod.views[0], ['op1'], true);
+  assert.equal(delOwn.say, 'Deleted pool OwnPool and the 5 elements it holds');
+  assert.equal(delOwn.say, delMod.say);
+
+  // Hand-edited model node placed inside a view-owned Pool's lane lifts cleanly without throwing ownParent
+  const mixed = structuredClone(mOwn);
+  mixed.nodes.push({ id: 'mt1', type: 'bpmn.Task', label: 'ModelTask', parent: 'ol1' });
+  mixed.views[0].nodeIds.push('mt1');
+  const rMixed = bzRemove(mixed, mixed.views[0], ['ol1'], false);
+  const afterMixed = apply(mixed, rMixed.commands);
+  assert.equal(afterMixed.nodes[0].parent, undefined);
 });

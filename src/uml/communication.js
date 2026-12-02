@@ -380,6 +380,15 @@ const CM_RULES = { 'message-link': 'a connector of the view joins a message\'s t
 function commProblems(model, view) {
   if (!CM_OBJ(view)) return [];
   const I = commIndex(model, view), w = interactionWalk(model, view), out = [];
+  const vi = CM_ARR(model && model.views).indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'views[0]', nodePath = new Map(), edgePath = new Map();
+  CM_ARR(model && model.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`); });
+  CM_ARR(view.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
+  CM_ARR(model && model.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `edges[${i}]`); });
+  CM_ARR(view.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `${at}.edges[${i}]`); });
+  I.ids.forEach(id => { const n = I.N.get(id); if (n && n.parent != null && (n.type === 'uml.Lifeline' || I.N.has(n.parent)))
+    out.push({ level: 'error', path: (nodePath.get(id) || at) + '.parent', ids: [id, n.parent], message: `${cmHeadText(n) || id} has parent ${jsonText(n.parent)}: a communication diagram has no owner boxes` }); });
+  [...I.connectors, ...I.messages].forEach(e => { if (e.parent != null)
+    out.push({ level: 'error', path: (edgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent], message: `${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` }); });
   w.occ.forEach(o => { if (!o.message || I.carrierOf(o.from, o.to) && I.shown.has(o.from) && I.shown.has(o.to)) return;
     const gone = [o.from, o.to].filter(id => !I.shown.has(id)), nm = `${o.id}${CM_HAS(o.el.label) ? ` ("${o.el.label}")` : ''}`;
     out.push({ level: 'error', rule: 'message-link', path: o.path, ids: [o.id, o.from, o.to], message: `message-link: ${nm} runs from ${o.from} to ${o.to}, `
@@ -555,6 +564,18 @@ function cmSaid(model, view, ids, fromModel, I, r) {
   return { commands: r, say: said.charAt(0).toUpperCase() + said.slice(1) };
 }
 
+/* owner(model, view, id, parent): communication diagrams have no container owners; allow null to clear malformed parents */
+function commOwner(model, view, id, parent) {
+  const V = CM_OBJ(view) ? view : CM_ARR(model && model.views).find(v => CM_OBJ(v) && v.id === view);
+  const find = (xs, ys) => [...CM_ARR(xs), ...CM_ARR(ys)].find(x => CM_OBJ(x) && x.id === id);
+  const node = find(V && V.nodes, model && model.nodes), edge = !node ? find(V && V.edges, model && model.edges) : null;
+  const x = node || edge;
+  if (!x) return null;
+  if ((x.parent ?? null) === (parent ?? null)) return [];
+  if (parent == null) return null;
+  return { error: `${node ? cmHeadText(node) || node.id : edge.id} has no owner in a communication diagram` };
+}
+
 /* ---- the type ---- */
 const CM_SORT = { key: 'sort', label: 'Sort', kind: 'enum', options: CM_SORTS };
 const COMM_TYPE = registerDiagramType('uml.communication', {
@@ -585,7 +606,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   describe: commDescribe,
   // the PDF's Lines row of a message: «stereotypes», then its label, as the picture writes it after its number (audit 20)
   text: (model, view, id) => { const e = cmEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
-  edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename },
+  edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename, owner: commOwner },
 });
 
 export { COMM_TYPE, commGeo, commProblems, commDescribe, commConnect, commMoveTo, commAdd, commRemove, commRename, cmRank };

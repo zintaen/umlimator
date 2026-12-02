@@ -7,10 +7,14 @@
 // in both themes, three fonts and both directions, and drives the gestures by pointer and by keyboard.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -59,7 +63,7 @@ test('the definition: uml.interaction-overview is registered with its palette, l
   assert.deepEqual(T.props['uml.ControlFlow'].map(f => f.key), ['guard', 'stereotypes']);
   assert.ok(T.elements.every(e => ['uml.InitialNode', 'uml.ActivityFinalNode', 'uml.FlowFinalNode', 'uml.ForkNode', 'uml.JoinNode', 'uml.Comment'].includes(e.type) !== T.props[e.type].some(f => f.key === 'stereotypes')), 'stereotypes on every element but a glyph with no text (audit 16) and a comment, which draws none (audit 17)');
   assert.deepEqual(Object.keys(T.rules), [...Object.keys(FLOW_RULES), 'opens-sequence', 'overview-kinds', 'comment-link', 'inline-size']);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'rename']); // connect: a comment link (audit 46)
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'owner', 'rename']); // connect: a comment link (audit 46); owner: no box owners (audit 87)
   for (const k of ['layout', 'validate', 'describe']) assert.equal(typeof T[k], 'function', k);
 });
 
@@ -497,4 +501,55 @@ test('tablesOf() scales near-linearly on uml.interaction-overview (audit 84 #9) 
   assert.equal(out[0].rows.length, 10002);
   assert.match(out[0].rows[1], /<td>Element<\/td>/);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+const runEditCliOv = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [10]: OVERVIEW_TYPE.edits.owner refuses nesting nodes or flows, allows null repair, and validates malformed parents', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  const v = m.views[0], T = diagramOf(v);
+  for (const [id, box] of [['init', 'u'], ['u', 'init'], ['cmt', 'u'], ['cf', 'u']]) {
+    assert.match(T.edits.owner(m, v, id, box).error, /^overview-kinds:/);
+    const cli = runEditCliOv(m, [{ tool: 'move_to_box', view: 'v', id, box }]);
+    assert.match(cli.error, /^move_to_box: overview-kinds:/);
+  }
+  const addBox = runEditCliOv(m, [{ tool: 'add_card', view: 'v', type: 'Decision', label: 'Ok?', box: 'u' }]);
+  assert.match(addBox.error, /^move_to_box: overview-kinds:/);
+
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'v', model: () => m, picked: () => [], sel: () => null,
+    geo: () => layout(m, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.owner('init', 'u');
+  assert.equal(emitted, null);
+
+  // Malformed parent fails validate() with overview-kinds and repairs cleanly via null
+  const bad = structuredClone(m);
+  bad.nodes[0].parent = 'u';
+  bad.edges[0].parent = 'u';
+  const probs = validate(bad).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.equal(probs.length, 2);
+  for (const id of ['init', 'cf']) {
+    assert.equal(T.edits.owner(bad, bad.views[0], id, null), null);
+    const fixed = runEditCliOv(bad, [{ tool: 'move_to_box', view: 'v', id, box: null }]);
+    assert.equal(fixed.error, undefined, fixed.error);
+  }
+  const clean = apply(bad, [{ op: 'reparent', id: 'init', parent: null }, { op: 'reparent', id: 'cf', parent: null }]);
+  assert.deepEqual(validate(clean).filter(p => p.level === 'error' && p.rule === 'overview-kinds'), []);
 });
