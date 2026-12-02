@@ -701,3 +701,67 @@ test('audit 82: dfd describe(), layout(), and validate() preserve exact output w
     'Data flow gamma from Ext to 1 First.',
   ]);
 });
+
+test('audit 83: dfd storyFlow, dfdFlowRole, and dfdZoneOf scale near-linearly with and without view.nodes (timed)', () => {
+  const makeDfd = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      if (withViewNode && i === 0) continue;
+      nodes.push(i === 0 ? X(id, `N${i}`) : i === n - 1 ? S(id, `N${i}`, 'D1') : P(id, `N${i}`, String(i)));
+    }
+    for (let i = 0; i < n - 1; i++) edges.push(F(`f${i}`, `p${i}`, `p${i + 1}`, `d${i}`));
+    const v = { id: 'v', title: 'V', diagram: 'dfd', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [X('p0', 'N0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const makeEntities = (n, withViewNode) => {
+    const nodes = [P('mid', 'Mid', '1')], edges = [], nodeIds = ['mid'];
+    for (let i = 0; i < n; i++) {
+      const id = `x${i}`;
+      nodeIds.push(id);
+      if (!(withViewNode && i === 0)) nodes.push(X(id, `X${i}`));
+      edges.push(F(`f${i}`, id, 'mid', `d${i}`));
+    }
+    const v = { id: 'v', title: 'V', diagram: 'dfd', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [X('x0', 'X0')];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeDfd(200, false)).filter(p => p.level === 'error'), []);
+  mapContext(makeDfd(50, false)).storyFlow('v');
+  mapContext(makeDfd(50, true)).storyFlow('v');
+  mapContext(makeEntities(50, false)).storyFlow('v');
+  mapContext(makeEntities(50, true)).storyFlow('v');
+
+  // Finding 15: dfdFlowRole without view.nodes (1500 vs 6000)
+  const [dq] = best(() => mapContext(makeDfd(1500, false)).storyFlow('v'), 3);
+  const [df, ds] = best(() => mapContext(makeDfd(6000, false)).storyFlow('v'), 2);
+  assert.equal(ds.main.lineIds.length, 5998);
+  const dRatio = df / Math.max(dq, 1);
+  assert.ok(dRatio <= 8, `dfd storyFlow (0 view.nodes): expected <= 8x for 4x size, got ${dRatio.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+
+  // Finding 14: with non-empty view.nodes across chain and many external entities
+  for (const [name, mk, q] of [['dfd chain 1vn', makeDfd, 1000], ['dfd entities 1vn', makeEntities, 500]]) {
+    const [tq] = best(() => mapContext(mk(q, true)).storyFlow('v'), 3);
+    const [tf, s1] = best(() => mapContext(mk(4 * q, true)).storyFlow('v'), 2);
+    const [t0, s0] = best(() => mapContext(mk(4 * q, false)).storyFlow('v'), 2);
+    assert.deepEqual(s1.main.lineIds, s0.main.lineIds, name);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+    assert.ok(tf <= 3 * t0 + 10, `${name} (1 vs 0 view.nodes at ${4 * q}): ${tf.toFixed(1)}ms vs ${t0.toFixed(1)}ms`);
+  }
+
+  // Semantic check for dfdFlowRole with duplicate node id (first wins) and view.nodes DataStore
+  const dup = {
+    schemaVersion: 2,
+    nodes: [P('a', 'A', '1'), P('a', 'Dup', '2'), S('st', 'Store', 'D1')],
+    edges: [F('e1', 'a', 'st', 'w'), { id: 'cl', type: 'uml.CommentLink', from: 'a', to: 'b' }, F('e2', 'a', 'vs', 'v')],
+    views: [{ id: 'v', diagram: 'dfd', nodeIds: ['a', 'st', 'vs'], nodes: [S('vs', 'VStore', 'D2')] }],
+  };
+  assert.equal(T.flowRole(dup.edges[0], dup, dup.views[0]), 'dep');
+  assert.equal(T.flowRole(dup.edges[1], dup, dup.views[0]), 'dep');
+  assert.equal(T.flowRole(dup.edges[2], dup, dup.views[0]), 'dep');
+  assert.equal(T.flowRole(F('e3', 'a', 'a', 'loop'), dup, dup.views[0]), 'branch');
+});

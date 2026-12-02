@@ -812,3 +812,80 @@ test('audit 79: a layout try that is dropped says no warning; the view drawn has
   assert.deepEqual(throughIssues(g, ''), [], 'no line runs through a card');
   assert.deepEqual(warned.filter(w => /runs through card/.test(w)), [], 'and none is said to');
 });
+
+test('C4 rankFlip treats c4.Person in view.nodes identically to model.nodes across static C4 views (audit 83)', () => {
+  const cases = [
+    ['c4.landscape', null, [{ id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main' } }], ['sys'], 'sys'],
+    ['c4.context', 'sys', [{ id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main' } }], ['sys'], 'sys'],
+    ['c4.container', 'sys', [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main' } },
+      { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+    ], ['sys', 'api'], 'api'],
+    ['c4.component', 'api', [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main' } },
+      { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+      { id: 'comp', type: 'c4.Component', label: 'Auth', parent: 'api', props: { description: 'Auth', technology: 'TS' } },
+    ], ['api', 'comp'], 'comp'],
+  ];
+  for (const [kind, subject, nodes, nodeIds, src] of cases) {
+    const base = { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', title: kind, diagram: kind, direction: 'right', ...(subject ? { subject } : {}), nodeIds }] };
+    const withViewPerson = apply(base, [
+      { op: 'add', element: { id: 'user', type: 'c4.Person', label: 'User', props: { description: 'Reader' } }, view: 'v', in: 'view' },
+      { op: 'add', element: { id: 'r1', type: 'c4.Relationship', label: 'notifies', from: src, to: 'user' }, view: 'v' },
+    ]);
+    assert.deepEqual(validate(withViewPerson), [], `${kind} validates cleanly`);
+    const vt = diagramOf(withViewPerson.views[0]);
+    assert.equal(vt.rankFlip(withViewPerson.edges[0], withViewPerson, withViewPerson.views[0]), true, `${kind} rankFlip flips into view.nodes person`);
+    const g = layout(withViewPerson, 'v');
+    assert.equal(g.byId.user.col, 0, `${kind} places view.nodes person first`);
+    assert.ok(g.byId.user.col < g.byId[src].col, `${kind} places person before source`);
+  }
+  const arranged = {
+    schemaVersion: 2,
+    nodes: [El('p1', 'Person', 'Sender'), El('sys', 'SoftwareSystem', 'App')],
+    edges: [Rel('r1', 'sys', 'p2', 'notifies'), Rel('r2', 'p1', 'p2', 'messages')],
+    views: [{ id: 'v', title: 'Flow', diagram: 'c4.landscape', arrange: 'flow', nodeIds: ['sys', 'p1', 'p2'], nodes: [El('p2', 'Person', 'Reader')] }],
+  };
+  const L = diagramOf({ diagram: 'c4.landscape' });
+  assert.equal(L.rankFlip(arranged.edges[0], arranged, arranged.views[0]), false, 'arrange flow lets zones place people without rankFlip');
+  assert.equal(L.rankFlip(arranged.edges[0], arranged, { ...arranged.views[0], zones: false }), true, 'zones: false falls back to rankFlip for view.nodes person');
+  assert.equal(L.rankFlip(arranged.edges[1], arranged, { ...arranged.views[0], arrange: undefined }), false, 'person -> person does not flip');
+});
+
+test('audit 83: c4 storyFlow with view.nodes and c4Problems scale near-linearly (timed)', () => {
+  const makeC4 = (n, withViewNode) => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `s${i}`;
+      nodeIds.push(id);
+      if (withViewNode && i === 0) continue;
+      nodes.push({ id, type: i === 0 ? 'c4.Person' : 'c4.SoftwareSystem', label: `S${i}`, props: { description: 'd' } });
+    }
+    for (let i = 0; i < n - 1; i++) edges.push(Rel(`r${i}`, `s${i}`, `s${i + 1}`, `d${i}`));
+    const v = { id: 'v', title: 'V', diagram: 'c4.landscape', arrange: 'flow', nodeIds };
+    if (withViewNode) v.nodes = [{ id: 's0', type: 'c4.Person', label: 'S0', props: { description: 'd' } }];
+    return { schemaVersion: 2, nodes, edges, views: [v] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  mapContext(makeC4(50, false)).storyFlow('v');
+  mapContext(makeC4(50, true)).storyFlow('v');
+  const [tq] = best(() => mapContext(makeC4(1000, true)).storyFlow('v'), 3);
+  const [tf, s1] = best(() => mapContext(makeC4(4000, true)).storyFlow('v'), 2);
+  const [t0, s0] = best(() => mapContext(makeC4(4000, false)).storyFlow('v'), 2);
+  assert.equal(s1.main.lineIds.length, s0.main.lineIds.length);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(ratio <= 8, `c4 storyFlow (1 view.nodes): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  assert.ok(tf <= 3 * t0 + 10, `c4 storyFlow (1 vs 0 view.nodes at 4000): ${tf.toFixed(1)}ms vs ${t0.toFixed(1)}ms`);
+
+  const makeRel = n => {
+    const nodes = Array.from({ length: 20 }, (_, i) => El(`s${i}`, 'SoftwareSystem', `S${i}`));
+    const edges = Array.from({ length: n }, (_, i) => Rel(`r${i}`, `s${i % 20}`, `s${(i + 1) % 20}`));
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'V', diagram: 'c4.landscape', nodeIds: nodes.map(x => x.id) }] };
+  };
+  validate(makeRel(300));
+  const [vq] = best(() => validate(makeRel(3000)), 3);
+  const [vf, probs] = best(() => validate(makeRel(12000)), 2);
+  assert.equal(probs.filter(p => p.rule === 'c4-label').length, 12000);
+  const vRatio = vf / Math.max(vq, 1);
+  assert.ok(vRatio <= 8, `c4 validate (12000 rels): expected <= 8x for 4x size, got ${vRatio.toFixed(2)}x (${vq.toFixed(1)}ms -> ${vf.toFixed(1)}ms)`);
+});

@@ -105,16 +105,23 @@ function dynProblems(model, view) {
   out.push(...c4Problems({ ...model, views: views.map(v => (v === view ? as : v)) }, as).map(p => (p.rule === 'c4-level' ? { ...p, message: p.message.replace(`in a ${kind} view`, () => `in a dynamic view${lvl && view.subject != null ? ' of ' + q(view.subject) : ''}`) } : p)));
   // its steps (§5.1): each a model relationship, each once, between elements the view shows
   const pic = c4Pic(model, view), ends = new Set(pic.ids.filter(id => !pic.open.has(id))), rel = new Set(I.rels.map(r => r.id)), seen = new Set();
-  const named = x => (V_OBJ(x) && typeof x.id === 'string' && typeof x.change === 'string' && (rel.has(x.id) || I.E.some(e => e.id === x.id && e.type === 'uml.CommentLink')) ? x.id : x); // diff()'s marked copy: the line it names
-  V_ARR(view.edges).map(named).forEach((x, k) => { const p = `${at}.edges[${k}]`;
+  const firstEdge = new Map(), noteIds = new Set();
+  for (const e of I.E) {
+    if (!firstEdge.has(e.id)) firstEdge.set(e.id, e);
+    if (e.type === 'uml.CommentLink') noteIds.add(e.id);
+  }
+  const named = x => (V_OBJ(x) && typeof x.id === 'string' && typeof x.change === 'string' && (rel.has(x.id) || noteIds.has(x.id)) ? x.id : x); // diff()'s marked copy: the line it names
+  let hasStep = false;
+  V_ARR(view.edges).forEach((raw, k) => { const x = named(raw), p = `${at}.edges[${k}]`;
     if (V_OBJ(x) && x.type === 'c4.Relationship') return out.push(say('error', 'c4-steps', p, [x.id], `step ${typeof x.id === 'string' ? x.id : `at edges[${k}]`} is written in the view: a step names a relationship of the model`));
     if (V_OBJ(x)) return out.push(say('error', 'c4-steps', p, [typeof x.id === 'string' ? x.id : null], `step ${jsonText(typeof x.id === 'string' ? x.id : null)} is written in the view and is no relationship: a step names a relationship of the model`));
-    if (typeof x !== 'string' || !(rel.has(x) || I.E.some(e => e.id === x && e.type === 'uml.CommentLink'))) return out.push(say('error', 'c4-steps', p, [String(x)], `step ${jsonText(String(x))} is no relationship of the model`));
+    if (typeof x !== 'string' || !(rel.has(x) || noteIds.has(x))) return out.push(say('error', 'c4-steps', p, [String(x)], `step ${jsonText(String(x))} is no relationship of the model`));
     if (!rel.has(x)) return null;
+    hasStep = true;
     if (seen.has(x)) return out.push(say('error', 'c4-steps', p, [x], `${x} is a step twice: each relationship is one step`));
-    seen.add(x); const e = I.E.find(r => r.id === x), gone = [e.from, e.to].filter(id => !ends.has(id));
+    seen.add(x); const e = firstEdge.get(x), gone = [e.from, e.to].filter(id => !ends.has(id));
     if (gone.length) out.push(say('warning', 'c4-steps', p, [x, ...gone], `${x}, from ${q(e.from)} to ${q(e.to)}, is not drawn: the view ${gone.map(id => (pic.open.has(id) ? `draws ${q(id)} as a boundary` : `does not show ${q(id)}`)).join(' and ')}`)); return null; });
-  if (!V_ARR(view.edges).map(named).some(x => typeof x === 'string' && rel.has(x))) out.push(say('warning', 'c4-steps', `${at}.edges`, [], `view ${jsonText(String(view.id))} lists no step: a dynamic view draws its steps alone`));
+  if (!hasStep) out.push(say('warning', 'c4-steps', `${at}.edges`, [], `view ${jsonText(String(view.id))} lists no step: a dynamic view draws its steps alone`));
   return out;
 }
 function dynDescribe(model, viewId) {

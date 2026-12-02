@@ -153,3 +153,35 @@ test('3.5: a type with layout.rank false gets pos as the view\'s pins (or {}), a
   assert.deepEqual(seen, [{ a: [4, 4] }, {}], 'the pin as given, b not filled in by a ranking');
   assert.equal(ctx.layoutCache.n, undefined); assert.equal(ctx.layoutCache.e, undefined, 'no ranking for rank false');
 });
+
+test('withOwnNodes wraps rankFlip and memoizes view.nodes merge per (model, view) (audit 83)', () => {
+  const seen = new Set();
+  let calls = 0;
+  const checkModel = (m, need) => {
+    calls++;
+    seen.add(m);
+    assert.ok(Array.isArray(m.nodes) && m.nodes.some(n => n.id === need), 'view.nodes merged into model');
+  };
+  const T = registerDiagramType('test.ownrank', {
+    flowRole: (e, m, view) => { if (view) checkModel(m, 'u'); return 'branch'; },
+    zoneOf: (n, m, view) => { if (view) checkModel(m, 'u'); return n.type === 'person' ? 'first' : null; },
+    rankFlip: (e, m, view) => { if (view) checkModel(m, 'u'); const p = new Set(m.nodes.filter(n => n.type === 'person').map(n => n.id)); return p.has(e.to) && !p.has(e.from); },
+  });
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 's', type: 'sys', label: 'S' }],
+    edges: [{ id: 'e', from: 's', to: 'u' }, { id: 'e2', from: 'u', to: 's' }],
+    views: [{ id: 'v', diagram: 'test.ownrank', nodeIds: ['s', 'u'], nodes: [{ id: 'u', type: 'person', label: 'U' }] }],
+  };
+  const v = m.views[0], vClone = { ...v };
+  assert.equal(T.rankFlip(m.edges[0], m, v), true, 'rankFlip sees person in view.nodes');
+  assert.equal(T.rankFlip(m.edges[1], m, v), false);
+  assert.equal(T.rankFlip(m.edges[0], m, vClone), true, 'shallow view clone sharing view.nodes reuses merge');
+  assert.equal(T.flowRole(m.edges[0], m, v), 'branch');
+  assert.equal(T.zoneOf(v.nodes[0], m, v), 'first');
+  assert.equal(T.zoneOf(m.nodes[0], m, v), null);
+  assert.equal(calls, 6);
+  assert.equal(seen.size, 1, 'identical merged model object returned across hooks and view copies');
+  // Calling rankFlip without view still passes raw model safely without throwing
+  assert.equal(diagramOf({ diagram: 'test.ownrank' }).rankFlip(m.edges[0], m), false);
+});

@@ -377,15 +377,36 @@ function dfdKey(model, view, ids, key) {
    arrange "flow": a flow into or out of a data store is a dependency (it ranks nothing), as is a comment link; an external
    entity that only sends goes first, one that only receives last, a data store in the band under the flow. Each by the view's
    flows (dfdLines), read once a view */
-const dfdTy = (model, id) => { const x = DFD_ARR(model && model.nodes).find(n => DFD_OBJ(n) && n.id === id); return x ? x.type : undefined; };
+const DFD_TY = new WeakMap();
+function dfdTy(model, id) {
+  if (!DFD_OBJ(model)) return undefined;
+  const ns = DFD_ARR(model.nodes);
+  let c = DFD_TY.get(model);
+  if (!c || c.nodes !== model.nodes || c.len !== ns.length) {
+    const map = new Map();
+    for (let i = 0; i < ns.length; i++) {
+      const n = ns[i];
+      if (DFD_OBJ(n) && !map.has(n.id)) map.set(n.id, n.type);
+    }
+    c = { nodes: model.nodes, len: ns.length, map };
+    DFD_TY.set(model, c);
+  }
+  return c.map.get(id);
+}
 const dfdFlowRole = (e, model) => !DFD_OBJ(e) ? null : e.type === 'uml.CommentLink' || [e.from, e.to].some(id => dfdTy(model, id) === 'dfd.DataStore') ? 'dep' : 'branch';
 const DFD_ENDS = new WeakMap();
 function dfdZoneOf(x, model, view) {
   if (!DFD_OBJ(x) || !DFD_OBJ(view)) return null;
   if (x.type === 'dfd.DataStore') return 'under';
   if (x.type !== 'dfd.ExternalEntity') return null;
-  let by = DFD_ENDS.get(view); if (!by || by.model !== model) { by = { model, ends: new Map() }; DFD_ENDS.set(view, by);
-    dfdLines(model, view).filter(e => e.type !== 'uml.CommentLink' && e.from !== e.to).forEach(e => [[e.from, 0], [e.to, 1]].forEach(([id, k]) => { const s = by.ends.get(id) || [0, 0]; s[k]++; by.ends.set(id, s); })); }
+  const mNodes = model && model.nodes, mEdges = model && model.edges, mLen = DFD_ARR(mNodes).length, eLen = DFD_ARR(mEdges).length;
+  const vnLen = DFD_ARR(view.nodeIds).length, veLen = DFD_ARR(view.edges).length;
+  let by = DFD_ENDS.get(view);
+  if (!by || by.model !== model || by.mNodes !== mNodes || by.mLen !== mLen || by.mEdges !== mEdges || by.eLen !== eLen || by.vNodes !== view.nodeIds || by.vnLen !== vnLen || by.vEdges !== view.edges || by.veLen !== veLen) {
+    by = { model, mNodes, mLen, mEdges, eLen, vNodes: view.nodeIds, vnLen, vEdges: view.edges, veLen, ends: new Map() };
+    DFD_ENDS.set(view, by);
+    dfdLines(model, view).filter(e => e.type !== 'uml.CommentLink' && e.from !== e.to).forEach(e => [[e.from, 0], [e.to, 1]].forEach(([id, k]) => { const s = by.ends.get(id) || [0, 0]; s[k]++; by.ends.set(id, s); }));
+  }
   const [out, inn] = by.ends.get(x.id) || [0, 0];
   return out && !inn ? 'first' : inn && !out ? 'last' : null;
 }

@@ -717,3 +717,58 @@ test('audit 82: depPic().ids behaves as an array while c4-box-line, c4-label, c4
   const probs = ours(m).map(p => `${p.rule}:${p.path}`);
   assert.deepEqual(probs.sort(), ['c4-box-line:edges[1]', 'c4-box-line:views[0].edges[2]', 'c4-label:edges[0].label', 'c4-label:views[0].edges[3].label', 'c4-note-box:views[0].edges[4]']);
 });
+
+test('audit 83: c4.dynamic rankFlip respects c4.Person in view.nodes', () => {
+  const base = {
+    schemaVersion: 2,
+    nodes: [{ id: 'sys', type: 'c4.SoftwareSystem', label: 'App', props: { description: 'Main app' } }],
+    edges: [],
+    views: [{ id: 'v', title: 'Dynamic', diagram: 'c4.dynamic', direction: 'right', nodeIds: ['sys'], edges: [] }],
+  };
+  const m = apply(base, [
+    { op: 'add', element: { id: 'user', type: 'c4.Person', label: 'User', props: { description: 'Reader' } }, view: 'v', in: 'view' },
+    { op: 'add', element: { id: 'r1', type: 'c4.Relationship', label: 'notifies', from: 'sys', to: 'user' }, view: 'v' },
+  ]);
+  assert.deepEqual(validate(m), []);
+  assert.equal(DYN.rankFlip(m.edges[0], m, m.views[0]), true);
+  const g = layout(m, 'v');
+  assert.equal(g.byId.user.col, 0);
+  assert.ok(g.byId.user.col < g.byId.sys.col);
+});
+
+test('audit 83: c4.dynamic validate() and dynProblems() scale near-linearly for 4x size across relationships and comment links (timed)', async () => {
+  const { dynProblems } = await import('../src/c4/views.js');
+  const makeDyn = n => {
+    const nodes = Array.from({ length: 20 }, (_, i) => ({ id: `s${i}`, type: 'c4.SoftwareSystem', label: 'S', props: { description: 'd' } }));
+    const edges = [], ve = [];
+    for (let i = 0; i < n; i++) {
+      const id = `r${i}`;
+      edges.push({ id, type: 'c4.Relationship', label: 'g', from: `s${i % 20}`, to: `s${(i + 1) % 20}` });
+      ve.push(id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'T', diagram: 'c4.dynamic', nodeIds: nodes.map(x => x.id), edges: ve }] };
+  };
+  const makeNotes = (n, diffMarked) => {
+    const nodes = [{ id: 's0', type: 'c4.SoftwareSystem', label: 'S0', props: { description: 'd' } }, { id: 'c0', type: 'uml.Comment', label: 'N' }];
+    const edges = [{ id: 'r0', type: 'c4.Relationship', label: 'g', from: 's0', to: 's0' }], ve = ['r0'];
+    for (let i = 0; i < n; i++) {
+      const id = `nl${i}`;
+      edges.push({ id, type: 'uml.CommentLink', from: 'c0', to: 's0' });
+      ve.push(diffMarked ? { id, change: 'removed' } : id);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'T', diagram: 'c4.dynamic', nodeIds: ['s0', 'c0'], edges: ve }] };
+  };
+  const best = (fn, k) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeDyn(300)), []);
+  dynProblems(makeNotes(200, true), makeNotes(200, true).views[0]);
+  for (const [name, mk, q, run, wantLen] of [
+    ['dyn validate rels', makeDyn, 3000, m => validate(m), 0],
+    ['dynProblems rels', makeDyn, 3000, m => dynProblems(m, m.views[0]), 0],
+    ['dynProblems notes', n => makeNotes(n, false), 1500, m => dynProblems(m, m.views[0]), 0],
+    ['dynProblems diff notes', n => makeNotes(n, true), 1500, m => dynProblems(m, m.views[0]), 0],
+  ]) {
+    const [tq] = best(() => run(mk(q)), 3), [tf, out] = best(() => run(mk(4 * q)), 2), ratio = tf / Math.max(tq, 1);
+    assert.equal(out.length, wantLen, name);
+    assert.ok(ratio <= 8, `${name}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});

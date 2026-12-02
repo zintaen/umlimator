@@ -248,8 +248,14 @@ function fcZoneOf(x, model, view) {
   if (!FC_OBJ(x) || !FC_OBJ(view)) return null;
   if (FC_UNDER.includes(x.type)) return 'under';
   if (x.type !== 'flow.Terminator') return null;
-  let by = FC_ENDS.get(view); if (!by || by.model !== model) { by = { model, ends: new Map() }; FC_ENDS.set(view, by);
-    fcIndex(model, view).flows.filter(e => e.from !== e.to).forEach(e => [[e.from, 0], [e.to, 1]].forEach(([id, k]) => { const s = by.ends.get(id) || [0, 0]; s[k]++; by.ends.set(id, s); })); }
+  const mNodes = model && model.nodes, mEdges = model && model.edges, mLen = FC_ARR(mNodes).length, eLen = FC_ARR(mEdges).length;
+  const vnLen = FC_ARR(view.nodeIds).length, veLen = FC_ARR(view.edges).length;
+  let by = FC_ENDS.get(view);
+  if (!by || by.model !== model || by.mNodes !== mNodes || by.mLen !== mLen || by.mEdges !== mEdges || by.eLen !== eLen || by.vNodes !== view.nodeIds || by.vnLen !== vnLen || by.vEdges !== view.edges || by.veLen !== veLen) {
+    by = { model, mNodes, mLen, mEdges, eLen, vNodes: view.nodeIds, vnLen, vEdges: view.edges, veLen, ends: new Map() };
+    FC_ENDS.set(view, by);
+    fcIndex(model, view).flows.filter(e => e.from !== e.to).forEach(e => [[e.from, 0], [e.to, 1]].forEach(([id, k]) => { const s = by.ends.get(id) || [0, 0]; s[k]++; by.ends.set(id, s); }));
+  }
   const [out, inn] = by.ends.get(x.id) || [0, 0];
   return out && !inn ? 'first' : inn && !out ? 'last' : null;
 }
