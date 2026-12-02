@@ -476,7 +476,10 @@ def local_items(v, edge_by_id=None):
 def view_inventory(m):
     """Per-view sets of drawn nodes/boxes and raw edges, shared by known(), view_for(), and tour()."""
     vs = views(m)
-    by_id = {e["id"]: e for e in m.get("edges") or [] if isinstance(e, dict) and isinstance(e.get("id"), str)}
+    by_id = {}
+    for e in m.get("edges") or []:
+        if isinstance(e, dict) and isinstance(e.get("id"), str):
+            by_id.setdefault(e["id"], e)
     raw_lines = {}
     for es in [m.get("edges"), *(v.get("edges") for v in vs.values())]:
         seen = {}
@@ -492,6 +495,125 @@ def view_inventory(m):
         v_nodes[vid] = set(v.get("nodeIds") or []) | lnodes | set(d.get("nodes") or ())
         v_boxes[vid] = {c.get("id") for c in v.get("containers") or [] if isinstance(c, dict) and isinstance(c.get("id"), str)} | set(d.get("boxes") or ())
     return vs, by_id, raw_lines, td, v_nodes, v_boxes
+
+
+def member_owners(m):
+    """Map each nested member id to its owning top-level card id (first owner wins)."""
+    owner, todo = {}, [(x, n["id"]) for n in every(m, "nodes") for x in n.get("members") or []]
+    while todo:
+        x, card = todo.pop()
+        if isinstance(x, dict):
+            if isinstance(x.get("id"), str):
+                owner.setdefault(x["id"], card)
+            todo += [(y, card) for y in x.get("members") or []]
+    return owner
+
+
+def map_edges_by_view(m, vs=None, drawn_anywhere=None, owner=None):
+    """Per-view drawn edge ids for map views, matching context.js viewEdges()/boxHolds() and layered.js endpoint/self-loop rules."""
+    vs = views(m) if vs is None else vs
+    if drawn_anywhere is None:
+        _, _, _, _, v_nodes, _ = view_inventory(m)
+        drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
+    if owner is None:
+        owner = member_owners(m)
+    all_nodes = {
+        n["id"]
+        for src in [m.get("nodes"), *(vv.get("nodes") for vv in vs.values())]
+        for n in (src if isinstance(src, list) else ())
+        if isinstance(n, dict) and isinstance(n.get("id"), str)
+    }
+    seen_m, m_edges, m_by_id = {}, [], {}
+    for e in m.get("edges") if isinstance(m.get("edges"), list) else ():
+        if not isinstance(e, dict):
+            continue
+        k = f"{e.get('from')}->{e.get('to')}"
+        seen_m[k] = seen_m.get(k, -1) + 1
+        eid = str(e["id"]) if e.get("id") is not None else f"{k}#{seen_m[k]}"
+        m_edges.append((e, eid))
+        if isinstance(e.get("id"), str):
+            m_by_id.setdefault(e["id"], (e, eid))
+    out = {}
+    for vid, v in vs.items():
+        drawn_cards = {i for i in (v.get("nodeIds") or []) if isinstance(i, str) and i in all_nodes}
+        by, at, kids = {}, {}, {}
+        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+            if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"] not in by:
+                by[c["id"]] = c
+                for nid in c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ():
+                    if isinstance(nid, str):
+                        at.setdefault(nid, []).append(c["id"])
+        for cid, c in by.items():
+            p = c.get("parent")
+            if isinstance(p, str) and p in by:
+                kids.setdefault(p, []).append(cid)
+        drawn_boxes = set()
+
+        def is_drawn_box(cid, trail=None):
+            if cid in drawn_boxes:
+                return True
+            trail = set() if trail is None else trail
+            if cid in trail:
+                return False
+            trail.add(cid)
+            c = by[cid]
+            c_nids = c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ()
+            if any(isinstance(nid, str) and nid in drawn_cards for nid in c_nids) or any(
+                is_drawn_box(kid, trail) for kid in kids.get(cid, ())
+            ):
+                drawn_boxes.add(cid)
+                return True
+            return False
+
+        for cid in by:
+            is_drawn_box(cid)
+
+        def inside(b, x):
+            if b not in by or is_typed(m, v):
+                return False
+            stack = [by[x].get("parent")] if x in by else list(at.get(x, ()))
+            seen = set()
+            while stack:
+                p = stack.pop()
+                if p == b:
+                    return True
+                if isinstance(p, str) and p in by and p not in seen:
+                    seen.add(p)
+                    stack.append(by[p].get("parent"))
+            return False
+
+        if isinstance(v.get("edges"), list):
+            seen_v, raw_list, once = {}, [], set()
+            for item in v["edges"]:
+                if isinstance(item, dict):
+                    k = f"{item.get('from')}->{item.get('to')}"
+                    seen_v[k] = seen_v.get(k, -1) + 1
+                    eid = str(item["id"]) if item.get("id") is not None else f"{k}#{seen_v[k]}"
+                    raw_list.append((item, eid))
+                elif isinstance(item, str) and item not in once:
+                    once.add(item)
+                    if item in m_by_id:
+                        raw_list.append(m_by_id[item])
+        else:
+            raw_list = m_edges
+        valid_ends = drawn_cards | drawn_boxes
+        typed = is_typed(m, v)
+
+        def resolve_end(e, k):
+            x = end(e, k)
+            return x if x in drawn_anywhere else owner.get(x, x)
+
+        out[vid] = {
+            eid
+            for e, eid in raw_list
+            if e.get("type") != "uml.InteractionUse"
+            and (typed or e.get("from") != e.get("to"))
+            and (ef := resolve_end(e, "from")) in valid_ends
+            and (et := resolve_end(e, "to")) in valid_ends
+            and not inside(ef, et)
+            and not inside(et, ef)
+        }
+    return out
 
 
 counted = [None, {}]  # the model's version last counted, and each typed view's element count in it
@@ -1019,9 +1141,9 @@ def given_story(m, s):
 
 
 # for each view asked, in turn until one rides: why the page's tour() would not ride it there, or null. The page lays the
-# view out and rides geo.edges between cards geo.byId has, so the view is laid out here as the page does: a card the view
-# draws as a box (a package that holds cards, a deployment node with its instances) is no stop, and two cards in turn
-# ride only a line drawn between them, either way, a card and itself only its own self-line (audit 52)
+# view out and rides geo.edges between cards or boxes (geo.byId and geo.families), so the view is laid out here as the
+# page does, and two stops in turn ride only a line drawn between them, either way, a stop and itself only its own
+# self-line (audit 52, audit 85)
 RIDES = ("const [m, vs, cards] = a, out = {}; for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
          "fam = new Set((geo.families || []).map(f => f && f.id).filter(Boolean)); "
          "const key = (x, y) => JSON.stringify([x, y]); for (const e of geo.edges || []) { near.add(key(e.from, e.to)); near.add(key(e.to, e.from)); } "
@@ -1041,11 +1163,11 @@ def unridden(v, g, alone):
 
 
 def rides(m, cards, at):
-    """A tour's dot rides a line the view draws between each card and the next, either way, as the page's tour() does:
-    it lays the view out and rides the lines it draws between the cards it draws (a port's between the cards it is on); a
-    card drawn as a box is no stop. at: the views that may show the tour, in the order to try them; the first that rides
-    it is returned. Fewer than two cards, a box, or two in turn that no line joins on any of them, is a tour the page
-    would not ride, or would skip, so the tool says why and draws nothing."""
+    """A tour's dot rides a line the view draws between each stop (card or box) and the next, either way, as the page's
+    tour() does: it lays the view out and rides the lines it draws between the cards or boxes it draws (a port's between
+    the cards it is on). at: the views that may show the tour, in the order to try them; the first that rides it is
+    returned. Fewer than two stops, or two in turn that no line joins on any of them, is a tour the page would not ride,
+    or would skip, so the tool says why and draws nothing."""
     if len(cards) < 2:
         raise Fail(f"a tour rides the lines between cards in turn, so it needs two cards or more (it was given {len(cards)})")
     at = [at] if isinstance(at, str) else list(at or [])
@@ -1109,14 +1231,7 @@ def view_for(m, lit, current, every_view=False):
     vs, _, raw_lines, td, v_nodes, v_boxes = view_inventory(m)
     lines = known(m)[2]  # local/derived typed edges and "<from>-><to>#<n>" too
     drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
-    owner = {}
-    todo = [(x, n["id"]) for n in every(m, "nodes") for x in n.get("members") or []]
-    while todo:  # a port or part not drawn directly as a card stands for its card (audit 12)
-        x, card = todo.pop()
-        if isinstance(x, dict):
-            if isinstance(x.get("id"), str):
-                owner.setdefault(x["id"], card)
-            todo += [(y, card) for y in x.get("members") or []]
+    owner = member_owners(m)
     raw_cards = {n["id"] for n in every(m, "nodes")}
     allboxes = {b for bs in v_boxes.values() for b in bs}
     node_need = {r.get("id") for r in lit if r.get("type") == "node"} | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and r.get("node")}
@@ -1128,13 +1243,18 @@ def view_for(m, lit, current, every_view=False):
     node_need -= boxes
     edge_need -= boxes
     req_edges = {i for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] if isinstance(i, str)}
+    map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner)
 
     def ok_edges(vid):
         if not req_edges:
             return True
-        if td.get(vid, {}).get("ok"):
-            return req_edges <= set(td[vid].get("edges") or {})
-        return all(i in raw_lines for i in req_edges)
+        if is_typed(m, vs[vid]):
+            if td.get(vid, {}).get("ok"):
+                return req_edges <= set(td[vid].get("edges") or {})
+            if vid in td:
+                return False
+            return all(i in lines for i in req_edges)
+        return req_edges <= map_edges[vid]
 
     fit = [v for v in dict.fromkeys([current, *vs]) if v in vs and node_need <= v_nodes[v]
            and edge_need <= (v_nodes[v] | v_boxes[v]) and boxes <= v_boxes[v] and ok_edges(v)]

@@ -74,12 +74,14 @@ const drawnGeo = (geo, id, fam = false) => isObj(geo) && typeof id === 'string' 
 
 /* the views that show an element: those that list it, then those that hold it as their own, then those that draw it */
 function viewsShowing(m, id) {
-  const vs = arr(m.views).filter(isObj), lists = v => arr(v.nodeIds).includes(id) || arr(v.edges).some(e => e === id || (isObj(e) && e.id === id))
-    || hasId(v.nodes, id) || hasId(v.fragments, id)
+  const vs = arr(m.views).filter(isObj), hasBox = v => !typedView(m, v) && arr(v.containers).some(c => isObj(c) && c.id === id);
+  const lists = v => arr(v.nodeIds).includes(id) || arr(v.edges).some(e => e === id || (isObj(e) && e.id === id))
+    || hasId(v.nodes, id) || hasId(v.fragments, id) || hasBox(v)
     || (isObj(v.timeline) && (hasId(v.timeline.changes, id) || hasId(v.timeline.constraints, id)));
   const at = elements(m), top = x => { let e = at.get(x); while (e && e.owner) e = at.get(e.owner.id); return e ? e.x.id : x; };
   const line = at.get(id) && at.get(id).kind === 'edge' ? at.get(id).x : null;
-  const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && arr(v.nodeIds).includes(top(line.from)) && arr(v.nodeIds).includes(top(line.to)) && !Array.isArray(v.edges))))];
+  const onEnd = (v, x) => arr(v.nodeIds).includes(x) || (!typedView(m, v) && arr(v.containers).some(c => isObj(c) && c.id === x));
+  const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && onEnd(v, top(line.from)) && onEnd(v, top(line.to)) && !Array.isArray(v.edges))))];
   if (shown.length || at.has(id) || typeof id !== 'string' || !id.includes('->')) return shown;
   return vs.filter(v => typedView(m, v) && drawnGeo(safe(() => u.layout(m, v.id), null), id, true));
 }
