@@ -616,6 +616,10 @@ test('audit 86 [15]: writeMermaidEr survives Proxy models, prototype getters, an
   const unprobedView = new Proxy({ id: 'v', diagram: 'er', nodeIds: ['OK'] }, {
     get(t, k) { if (k === 'notation') throw new Error('notation boom'); return t[k]; },
   });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'er.Entity', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
 
   assert.equal(typeof write(proxyBomb), 'string');
   assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: [] }] }), 'string');
@@ -625,6 +629,8 @@ test('audit 86 [15]: writeMermaidEr survives Proxy models, prototype getters, an
     const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['OK'] }] });
     assert.match(out, /\bOK\b/);
   }
-  const caught = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }], edges: [], views: [unprobedView] });
-  assert.match(caught, /^%% not written: the model \(notation boom\)/);
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }], edges: [], views: [unprobedView] });
+  assert.match(scrubbed, /\bOK\b/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
