@@ -1216,3 +1216,74 @@ test('audit 85 [21]: unreadable(), textOf(), validate(), and Mermaid writers han
     }
   }
 });
+
+test('audit 86 [15]: unreadable(), nameTable(), validate(), and all Mermaid writers survive root Proxy, prototype getters, non-enumerable getters, and stealth Proxy nodes/views', async () => {
+  const { unreadable, textOf, nameTable } = await import('../src/core/model.js');
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  const selectiveRoot = new Proxy({}, { get(t, k) { if (k === 'views') throw new Error('views proxy boom'); return t[k]; } });
+  const { proxy: revokedProxy, revoke } = Proxy.revocable({ nodes: [] }, {});
+  revoke();
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const nonEnumGetter = Object.defineProperty({}, 'id', { get() { throw new Error('non-enum id boom'); } });
+  const rootTagBomb = { get [Symbol.toStringTag]() { throw new Error('root tag boom'); }, nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] };
+  const nullProtoTag = Object.create(null);
+  Object.defineProperty(nullProtoTag, Symbol.toStringTag, { get() { throw new Error('null tag boom'); } });
+
+  assert.equal(textOf(proxyBomb), 'undefined');
+  assert.equal(textOf(nullProtoTag), '[object Object]');
+  assert.equal(nameTable(proxyBomb).size, 0);
+  assert.equal(nameTable(revokedProxy).size, 0);
+
+  for (const [label, m] of [
+    ['proxyBomb root', proxyBomb],
+    ['selectiveRoot views', selectiveRoot],
+    ['revokedProxy root', revokedProxy],
+    ['rootTagBomb', rootTagBomb],
+    ['BadNode', { schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }],
+    ['BadView', { schemaVersion: 2, nodes: [], edges: [], views: [new BadView('uml.class')] }],
+    ['idProxy', { schemaVersion: 2, nodes: [idProxy], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }],
+    ['nonEnumGetter', { schemaVersion: 2, nodes: [nonEnumGetter], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }],
+  ]) {
+    assert.doesNotThrow(() => unreadable(m), `${label} unreadable`);
+    let ps;
+    assert.doesNotThrow(() => { ps = validateAll(m); }, `${label} validateAll`);
+    assert.ok(Array.isArray(ps) && ps.some(p => p.level === 'error'), `${label} reports error`);
+  }
+  assert.equal(validateAll(rootTagBomb).some(p => p.path === ''), true);
+
+  const writers = [
+    ['mermaid-class', 'uml.class', 'uml.Class', /class OK/],
+    ['mermaid-sequence', 'uml.sequence', 'uml.Lifeline', /participant OK/],
+    ['mermaid-state', 'uml.state-machine', 'uml.State', /\bOK\b/],
+    ['mermaid-er', 'er', 'er.Entity', /\bOK\b/],
+    ['mermaid-flowchart', 'flowchart', 'flow.Process', /\bOK\b/],
+    ['mermaid-requirement', 'sysml.requirement', 'sysml.Requirement', /requirement OK/],
+    ['mermaid-mindmap', 'mindmap', 'mindmap.Topic', /OK/],
+  ];
+  for (const [file, diagram, nodeType, wantOk] of writers) {
+    const mod = await import(`../src/readers/${file}.js`);
+    const write = Object.values(mod).find(fn => typeof fn === 'function' && /^write/.test(fn.name));
+    const okNode = nodeType === 'sysml.Requirement' ? { id: 'OK', type: nodeType, label: 'OK', props: { reqId: 'R1', text: 'need' } } : { id: 'OK', type: nodeType, label: 'OK' };
+
+    for (const [kind, m] of [
+      ['proxyBomb', proxyBomb],
+      ['revokedProxy', revokedProxy],
+      ['BadNode', { schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram, nodeIds: [] }] }],
+      ['BadView', { schemaVersion: 2, nodes: [], edges: [], views: [new BadView(diagram)] }],
+      ['idProxy', { schemaVersion: 2, nodes: [idProxy], edges: [], views: [{ id: 'v', diagram, nodeIds: [] }] }],
+    ]) {
+      let out;
+      assert.doesNotThrow(() => { out = write(m); }, `${file} ${kind}`);
+      assert.equal(typeof out, 'string', `${file} ${kind}`);
+    }
+
+    for (const [kind, hostile] of [['BadNode sibling', new BadNode()], ['idProxy sibling', idProxy], ['proxyBomb sibling', proxyBomb]]) {
+      const m = { schemaVersion: 2, nodes: [okNode, hostile], edges: [], views: [{ id: 'v', diagram, nodeIds: ['OK'] }] };
+      let out;
+      assert.doesNotThrow(() => { out = write(m); }, `${file} ${kind}`);
+      assert.match(out, wantOk, `${file} ${kind} preserves valid sibling:\n${out}`);
+    }
+  }
+});

@@ -46,7 +46,7 @@ const DB_RAW = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/u, DB_RAWS = /[\0-
 function dbLegal(s, bad) {
   const m = DB_RAW.exec(s);
   if (!m) return s;
-  bad(`the character U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, which SVG or XML cannot hold, is read as U+FFFD`);
+  bad?.(`the character U+${m[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, which SVG or XML cannot hold, is read as U+FFFD`);
   return s.replace(DB_RAWS, '\uFFFD');
 }
 
@@ -68,6 +68,7 @@ function readDbml(database) {
   // a name or type as the model keeps it: a character XML cannot hold as U+FFFD, said (audit 48); the source's own text
   // stays the key refs and indexes look it up by
   const legal = (v, at) => v && dbLegal(v, message => say(at, 'approximated', message));
+  const clean = s => (typeof s === 'string' ? dbLegal(s) : s);
   const named = () => { // columns after every table (names first, R3)
     for (const n of nodes) for (const c of n.members) if (!c.id) c.id = free(`${n.id}.${c.label}`);
   };
@@ -105,15 +106,17 @@ function readDbml(database) {
     database.schemas.forEach((s, si) => {
       const sat = `schemas[${si}]`;
       if (!dbObj(s)) return say(sat, 'skipped', 'a schema that is not an object');
-      const sname = dbName(s.name) || DB_SCHEMA;
+      const sname = dbName(s.name) || DB_SCHEMA, safeSname = clean(sname);
       for (const [k, word] of [['enums', 'enum'], ['tableGroups', 'table group']]) {
         if (s[k] == null) continue;
         if (!Array.isArray(s[k])) { say(`${sat}.${k}`, 'skipped', `${k} is not a list`); continue; }
-        s[k].forEach((x, i) =>
-          say(`${sat}.${k}[${i}]`, 'skipped', `${word} ${dbName(x && x.name) || '(unnamed)'}: not read`));
+        s[k].forEach((x, i) => {
+          const ename = dbName(x && x.name);
+          say(`${sat}.${k}[${i}]`, 'skipped', `${word} ${ename ? clean(ename) : '(unnamed)'}: not read`);
+        });
       }
       if (Array.isArray(s.deps) && s.deps.length) {
-        say(`${sat}.deps`, 'skipped', `schema ${sname}: its dependencies are not read`);
+        say(`${sat}.deps`, 'skipped', `schema ${safeSname}: its dependencies are not read`);
       }
       if (s.refs != null && !Array.isArray(s.refs)) say(`${sat}.refs`, 'skipped', 'refs is not a list');
       else (s.refs || []).forEach((r, i) => refs.push([r, `${sat}.refs[${i}]`]));
@@ -123,15 +126,15 @@ function readDbml(database) {
         const at = `${sat}.tables[${ti}]`, name = dbObj(t) && dbName(t.name);
         if (!name) return say(at, 'skipped', 'a table with no name');
         if (full('tables', at)) return;
-        const key = `${sname}.${name}`;
-        if (tables.has(key)) return say(at, 'skipped', `table ${key} is named twice: the second is not read`);
+        const key = `${sname}.${name}`, safeName = clean(name), safeKey = `${safeSname}.${safeName}`;
+        if (tables.has(key)) return say(at, 'skipped', `table ${safeKey} is named twice: the second is not read`);
         if (sname !== DB_SCHEMA) {
-          say(at, 'approximated', `table ${key}: its schema is not kept, so it is read as ${name}`);
+          say(at, 'approximated', `table ${safeKey}: its schema is not kept, so it is read as ${safeName}`);
         }
-        extra(t, at, `table ${name}`,
+        extra(t, at, `table ${safeName}`,
           [['note', 'its note is'], ['headerColor', 'its header colour is'], ['checks', 'its checks are']]);
         if (Array.isArray(t.partials) && t.partials.length) {
-          say(at, 'approximated', `table ${name}: its partials' fields are read as its own`);
+          say(at, 'approximated', `table ${safeName}: its partials' fields are read as its own`);
         }
         const label = legal(name, at), node = { id: free(label), type: 'er.Entity', label, members: [] };
         const cols = new Map(), rec = { node, cols };
@@ -139,28 +142,29 @@ function readDbml(database) {
         if (dbName(t.alias) && !aliases.has(t.alias)) aliases.set(t.alias, rec);
         nodes.push(node);
         if (!Array.isArray(t.fields)) {
-          if (t.fields != null) say(`${at}.fields`, 'skipped', `table ${name}: fields is not a list`);
+          if (t.fields != null) say(`${at}.fields`, 'skipped', `table ${safeName}: fields is not a list`);
         }
         else t.fields.forEach((f, fi) => {
           const fat = `${at}.fields[${fi}]`, fname = dbObj(f) && dbName(f.name);
-          if (!fname) return say(fat, 'skipped', `table ${name}: a field with no name`);
+          if (!fname) return say(fat, 'skipped', `table ${safeName}: a field with no name`);
           if (full('columns', fat)) return;
+          const safeFname = clean(fname);
           if (cols.has(fname)) {
-            return say(fat, 'skipped', `${name}.${fname} is named twice: the second is not read`);
+            return say(fat, 'skipped', `${safeName}.${safeFname} is named twice: the second is not read`);
           }
           const type = dbObj(f.type) ? legal(dbName(f.type.type_name), fat) : null, props = {};
           if (type) props.dataType = type;
-          else say(fat, 'approximated', `${name}.${fname}: its type is not text, so it has none`);
+          else say(fat, 'approximated', `${safeName}.${safeFname}: its type is not text, so it has none`);
           if (f.pk === true) props.primaryKey = true;
           if (f.unique === true) props.unique = true;
-          extra(f, fat, `${name}.${fname}`, [['note', 'its note is'], ['dbdefault', 'its default is'],
+          extra(f, fat, `${safeName}.${safeFname}`, [['note', 'its note is'], ['dbdefault', 'its default is'],
             ['increment', 'its increment is'], ['checks', 'its checks are'], ['checkIds', 'its checks are']]);
           const col = { id: '', type: 'er.Column', label: legal(fname, fat), props }; // its id by named()
           if (f.not_null === true) notNull.add(col);
           cols.set(fname, col); node.members.push(col);
         });
         if (t.indexes != null && !Array.isArray(t.indexes)) {
-          say(`${at}.indexes`, 'skipped', `table ${name}: indexes is not a list`);
+          say(`${at}.indexes`, 'skipped', `table ${safeName}: indexes is not a list`);
         }
         else (t.indexes || []).forEach((x, xi) => { // a [pk] index is the table's key; any other index is not read
           const xat = `${at}.indexes[${xi}]`, pk = dbObj(x) && x.pk === true;
@@ -168,7 +172,7 @@ function readDbml(database) {
           const picked = list && list.map(c => (dbObj(c) && c.type === 'column' ? cols.get(c.value) : undefined));
           if (!picked || !picked.length || picked.includes(undefined)) {
             const what = pk ? 'a primary key index not of its columns' : 'an index';
-            return say(xat, 'skipped', `table ${name}: ${what} is not read`);
+            return say(xat, 'skipped', `table ${safeName}: ${what} is not read`);
           }
           picked.forEach(c => { c.props.primaryKey = true; });
         });
@@ -183,7 +187,7 @@ function readDbml(database) {
         || (e.schemaName == null ? aliases.get(e.tableName) : undefined);
       const cols = rec && e.fieldNames.map(n => rec.cols.get(n));
       if (!cols || cols.includes(undefined)) return null;
-      return { rec, cols, one: e.relation === '1', name: `${e.tableName}.(${e.fieldNames.join(', ')})` };
+      return { rec, cols, one: e.relation === '1', name: clean(`${e.tableName}.(${e.fieldNames.join(', ')})`) };
     };
     const width = e => (dbObj(e) && Array.isArray(e.fieldNames) ? e.fieldNames.length : 0);
     for (const [r, at] of refs) {
@@ -233,7 +237,7 @@ function readDbml(database) {
     }
   } catch (e) { // a host's object whose getter throws: what was read is kept
     let why = 'an error';
-    try { if (e && typeof e.message === 'string') why = e.message; } catch { /* a getter that throws again */ }
+    try { if (e && typeof e.message === 'string') why = clean(e.message); } catch { /* a getter that throws again */ }
     say('', 'skipped', `the Database could not be read to its end (${why}): the rest is not read`);
   }
   named();
