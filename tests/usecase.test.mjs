@@ -736,3 +736,44 @@ test('audit 85 [10]: ucProblems skips extend-points on removed uml.Extend edges 
   const dInline = diff(inlineUc, apply(inlineUc, { op: 'delete', id: 'ep1' }));
   assert.deepEqual(validate(dInline.model), []);
 });
+
+test('audit 86 [10]: UC_TYPE.edits.owner and ucProblems enforce ownership for Subject, UseCase, Actor, Package, and Comment', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Shop' },
+      { id: 'sub', type: 'uml.Subject', label: 'Store' },
+      { id: 'sub2', type: 'uml.Subject', label: 'Other' },
+      { id: 'act', type: 'uml.Actor', label: 'Buyer' },
+      { id: 'uc1', type: 'uml.UseCase', label: 'Checkout' },
+      { id: 'uc2', type: 'uml.UseCase', label: 'Pay' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.use-case', nodeIds: ['pkg', 'sub', 'sub2', 'act', 'uc1', 'uc2', 'cmt'] }],
+  };
+  const v = m.views[0];
+
+  // Invalid ownership is rejected by UC_TYPE.edits.owner with use-case-owner
+  assert.match(T.edits.owner(m, v, 'sub', 'uc1').error, /use-case-owner:.*subject/i);
+  assert.match(T.edits.owner(m, v, 'sub', 'act').error, /use-case-owner:.*subject/i);
+  assert.match(T.edits.owner(m, v, 'sub', 'sub2').error, /use-case-owner:.*subject/i);
+  assert.match(T.edits.owner(m, v, 'uc1', 'act').error, /use-case-owner:.*use case/i);
+  assert.match(T.edits.owner(m, v, 'uc1', 'uc2').error, /use-case-owner:.*use case/i);
+  assert.match(T.edits.owner(m, v, 'act', 'sub').error, /use-case-owner:.*actor/i);
+  assert.match(T.edits.owner(m, v, 'cmt', 'sub').error, /use-case-owner:.*comment/i);
+
+  // Valid ownership and clearing parent to null succeed cleanly
+  assert.equal(T.edits.owner(m, v, 'uc1', 'sub'), null);
+  assert.equal(T.edits.owner(m, v, 'uc1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, v, 'act', 'pkg'), null);
+  assert.equal(T.edits.owner(m, v, 'sub', 'pkg'), null);
+  assert.equal(T.edits.owner(m, v, 'cmt', 'pkg'), null);
+  assert.deepEqual(T.edits.owner(m, v, 'sub', null), []);
+
+  // Hand-written invalid Subject ownership warns with use-case-owner (and does not trigger named or point-names)
+  const bad = apply(m, [{ op: 'reparent', id: 'sub', parent: 'uc1' }]);
+  const warns = validate(bad).filter(p => p.ids.includes('sub'));
+  assert.deepEqual(warns.map(p => [p.level, p.rule]), [['warning', 'use-case-owner']]);
+  assert.equal(T.edits.owner(bad, bad.views[0], 'sub', null), null);
+});

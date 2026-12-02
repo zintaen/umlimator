@@ -367,7 +367,12 @@ test('the Owner field: every state and region by its name from the top; deleting
   const del = T.edits.remove(SM, V, ['fulfilling.parcel'], true);
   assert.deepEqual(del, { commands: [{ op: 'delete', id: 'fulfilling.parcel' }], say: 'Deleted region Parcel and the 3 elements it held' });
   assert.equal(apply(SM, del.commands).nodes.filter(n => ['parcel-start', 'picking', 'packed'].includes(n.id)).length, 0);
-  assert.equal(T.edits.remove(SM, V, ['fulfilling.parcel'], false), null); assert.equal(T.edits.remove(SM, V, ['placed'], true), null);
+  const rm = T.edits.remove(SM, V, ['fulfilling.parcel'], false);
+  assert.ok(rm && Array.isArray(rm.commands) && rm.commands.length === 3);
+  assert.ok(!rm.commands.some(c => c.id === 'fulfilling.parcel'), 'model region member is not emitted as hide');
+  assert.deepEqual(rm.commands, ['parcel-start', 'picking', 'packed'].map(id => ({ op: 'hide', id, view: 'order-life' })));
+  assert.deepEqual(apply(SM, rm.commands).views[0].nodeIds.filter(id => ['parcel-start', 'picking', 'packed'].includes(id)), []);
+  assert.equal(T.edits.remove(SM, V, ['placed'], true), null);
   const m = apply(SM, [{ op: 'delete', id: 'fulfilling' }]);
   assert.ok(!m.nodes.some(n => ['picking', 'packed', 'capturing', 'captured', 'parcel-start', 'payment-start'].includes(n.id)));
 });
@@ -1224,4 +1229,54 @@ test('tablesOf() scales near-linearly on uml.state-machine with composite states
   assert.match(out[0].rows[2], /entry \/ init\(\)/);
   assert.equal(out[1].rows.length, 2000);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+test('audit 86 [7]: stRemove with fromModel=false hides shown substates of a model region or returns { error } when none are shown', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'comp', type: 'uml.State', label: 'Comp',
+        members: [
+          { id: 'r1', type: 'uml.Region', label: 'R1' },
+          { id: 'r2', type: 'uml.Region', label: 'R2' },
+          { id: 'rEmpty', type: 'uml.Region', label: 'Empty' },
+        ],
+      },
+      { id: 's1', type: 'uml.State', label: 'S1', parent: 'r1' },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1' },
+      { id: 's3', type: 'uml.State', label: 'S3', parent: 'r2' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Transition', from: 's1', to: 's2' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['comp', 's1', 's2', 's3'], edgeIds: ['e1'] }],
+  };
+  const view = m.views[0];
+
+  // Selecting only a model region with shown substates hides its substates (never emits hide on r1)
+  const r1Only = T.edits.remove(m, view, ['r1'], false);
+  assert.deepEqual(r1Only.commands, [{ op: 'hide', id: 's1', view: 'v' }, { op: 'hide', id: 's2', view: 'v' }]);
+  assert.match(r1Only.say, /region R1/);
+  const afterR1 = apply(m, r1Only.commands);
+  assert.deepEqual(afterR1.views[0].nodeIds, ['comp', 's3']);
+  assert.ok(afterR1.nodes[0].members.some(x => x.id === 'r1'));
+
+  // Selecting composite state + region emits no hide on r1 and hides composite + all substates cleanly
+  const compAndR1 = T.edits.remove(m, view, ['comp', 'r1'], false);
+  assert.ok(!compAndR1.commands.some(c => c.id === 'r1'));
+  assert.deepEqual(compAndR1.commands.map(c => c.id), ['comp', 's1', 's2', 's3']);
+  const afterAll = apply(m, compAndR1.commands);
+  assert.deepEqual(afterAll.views[0].nodeIds, []);
+
+  // Model region holding the only explicitly selected substate skips region without failing apply()
+  const r2AndS3 = T.edits.remove(m, view, ['r2', 's3'], false);
+  assert.deepEqual(r2AndS3.commands, [{ op: 'hide', id: 's3', view: 'v' }]);
+  assert.deepEqual(apply(m, r2AndS3.commands).views[0].nodeIds, ['comp', 's1', 's2']);
+
+  // Empty model region (no shown children) returns clear { error } rather than emitting invalid hide
+  const emptyErr = T.edits.remove(m, view, ['rEmpty'], false);
+  assert.match(emptyErr.error, /Empty.*member of Comp.*Shift \+ Delete/s);
+
+  // Shift + Delete (fromModel=true) still deletes the model region and counts its held elements
+  const delR1 = T.edits.remove(m, view, ['r1'], true);
+  assert.deepEqual(delR1, { commands: [{ op: 'delete', id: 'r1' }], say: 'Deleted region R1 and the 2 elements it held' });
 });
