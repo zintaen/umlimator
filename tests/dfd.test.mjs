@@ -798,3 +798,25 @@ test('audit 84 #17: planar 3-node DFD request/reply pairs across unequal node he
     }
   }
 });
+
+test('audit 85 [16]: validate() arrangeProblems scales near-linearly (<= 8x for 4x size) on arranged DFD views (timed)', () => {
+  const makeDfd = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const id = `p${i}`;
+      nodeIds.push(id);
+      nodes.push(i === 0 || i === n - 1 ? X(id, `E${i}`) : P(id, `Step ${i}`, String(i)));
+      if (i > 0) edges.push(F(`f${i}`, `p${i - 1}`, id, `d${i}`));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', title: 'V', diagram: 'dfd', arrange: 'flow', nodeIds }] };
+  };
+  const best = (m, k) => { let b = Infinity, out = []; for (let i = 0; i < k; i++) { const t = performance.now(); out = validate(m); b = Math.min(b, performance.now() - t); } return [b, out]; };
+  assert.deepEqual(validate(makeDfd(200)), []);
+  const m1 = makeDfd(1500), m2 = makeDfd(6000);
+  assert.ok(JSON.stringify(m2).length < 1048576);
+  const [tq, qOut] = best(m1, 3), [tf, fOut] = best(m2, 3);
+  assert.deepEqual(qOut, []);
+  assert.deepEqual(fOut, []);
+  const ratio = tf / Math.max(tq, 1);
+  assert.ok(ratio <= 8, `dfd arrange:'flow' validate(): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});

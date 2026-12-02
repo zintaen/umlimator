@@ -8,16 +8,58 @@ const measured = (M, f) => { const prev = measureText; measureText = M; try { re
    One code unit for one: a text is as wide, and wraps where it did */
 const XML_BAD = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/u, XML_BADS = /[\0-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/gu;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])).replace(XML_BADS, '\uFFFD');
-const formatInline = t => t
-  .replace(/`([^`]+)`/g, '<code>$1</code>')
-  .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-  .replace(/==([^=]+)==/g, '<mark>$1</mark>');
-// Extract [label](url) links before formatting markers so URLs containing `, **, or == keep href intact (as mdPlain())
-const inline = s => {
-  const links = [];
-  return formatInline(esc(s).replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, (_, label, url) => `\0${links.push(`<a href="${url}" target="_blank" rel="noopener">${formatInline(label)}</a>`) - 1}\0`))
-    .replace(/\0(\d+)\0/g, (_, i) => links[i]);
+const LINK_URL = /\((https?:[^)\s]+)\)/y;
+const HTML_FMT = {
+  code: c => `<code>${c}</code>`,
+  link: (label, url) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`,
+  bold: b => `<b>${b}</b>`,
+  mark: m => `<mark>${m}</mark>`,
 };
+const PLAIN_FMT = { code: c => c, link: label => label, bold: b => b, mark: m => m };
+const sentinel = t => { let c = 0; while (t.includes(String.fromCodePoint(c))) c = c ? c + 1 : 0xE000; return String.fromCodePoint(c); };
+// Mask backtick code spans and [label](url) links left-to-right before applying bold/highlight so code spans stay verbatim and URL markers stay intact
+function formatMd(t, fmt, p = sentinel(t)) {
+  const tokens = [];
+  let out = '', noTick = false, failUntil = 0;
+  for (let i = 0; i < t.length;) {
+    if (t[i] === '`' && !noTick) {
+      const j = t.indexOf('`', i + 1);
+      if (j < 0) noTick = true;
+      else if (j > i + 1) {
+        out += p + (tokens.push(fmt.code(t.slice(i + 1, j))) - 1) + p;
+        i = j + 1;
+        continue;
+      }
+    } else if (t[i] === '[' && i >= failUntil) {
+      let k = i + 1, stop = -1, m = null;
+      while (k < t.length) {
+        if (t[k] === '`' && !noTick) {
+          const e = t.indexOf('`', k + 1);
+          if (e < 0) noTick = true;
+          else if (e > k + 1) { k = e + 1; continue; }
+        } else if (t[k] === ']') {
+          stop = k;
+          if (k > i + 1 && t[k + 1] === '(') { LINK_URL.lastIndex = k + 1; m = LINK_URL.exec(t); }
+          break;
+        }
+        k++;
+      }
+      if (m) {
+        const url = m[1], end = LINK_URL.lastIndex;
+        out += p + (tokens.push(fmt.link(formatMd(t.slice(i + 1, stop), fmt, p), url)) - 1) + p;
+        i = end;
+        continue;
+      }
+      failUntil = stop >= 0 ? stop : t.length;
+    }
+    out += t[i++];
+  }
+  const styled = out
+    .replace(/\*\*([^*]+)\*\*/g, (_, x) => fmt.bold(x))
+    .replace(/==([^=]+)==/g, (_, x) => fmt.mark(x));
+  return tokens.length ? styled.replace(new RegExp(`${p}(\\d+)${p}`, 'g'), (_, idx) => tokens[idx]) : styled;
+}
+const inline = s => formatMd(esc(s), HTML_FMT);
 const md = s => String(s ?? '').trim().split(/\n{2,}/).map(b => /^\s*[-*] /.test(b)
     ? '<ul>' + b.split(/\n/).map(l => '<li>' + inline(l.replace(/^\s*[-*] /, '')) + '</li>').join('') + '</ul>'
     : '<p>' + inline(b).replace(/\n/g, '<br>') + '</p>').join('');
@@ -61,8 +103,7 @@ const mdPlain = s => { const b = String(s ?? '').split(/\n[ \t\r]*\n/).find(p =>
   const q = b.split(/\r?\n/).filter(l => l.trim()).map((l, i) => { const li = /^\s*[-*] /.test(l), x = li ? l.replace(/^\s*[-*] /, '') : l; return i && li ? '\0' + x : x; });
   const u = q.map((x, i) => q[i + 1]?.[0] === '\0' ? unstop(x) : x); // a line break kept only before a list number (audit 58, below)
   const t = u.reduce((a, x, i) => a + (!i ? '' : LISTLINE.test(x) && (/[.:!?]\s*$/.test(u[i - 1]) || LISTLINE.test(u[i - 1]) || LISTLINE.test(u[i + 1] ?? '')) ? '\n' : ' ') + x, '').replace(/(:?)\s*\0/g, (_, c) => c ? ': ' : '; ');
-  return firstSentence(t.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '$1').replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1').replace(/==([^=]+)==/g, '$1').trim()).replace(/\s+/g, ' ').trim(); };
+  return firstSentence(formatMd(t, PLAIN_FMT).trim()).replace(/\s+/g, ' ').trim(); };
 const textW = (s, px) => measureText ? measureText(String(s ?? ''), px) : String(s ?? '').length * px * 0.6;
 // a text's lines where its author broke it (a Mermaid <br>, F2's Shift+Enter), one line where it has none: each drawn on its
 // own line, not as a space (audit 22, as flowWrap since audit 21); a broken text is as wide as its widest line (audit 24)

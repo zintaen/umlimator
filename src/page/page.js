@@ -408,7 +408,8 @@ export function mountPage(container, model, options = {}) {
     if ((e.metaKey || e.ctrlKey) && (k === 'k' || k === 'K')) { own(); return top === 'search' ? closePal(true) : openPal(); }
     if (e.metaKey || e.ctrlKey || e.altKey || (t && t.matches && t.matches('input, textarea, select, [contenteditable]'))) return; // the browser's own shortcuts; typing
     const inCanvas = e.composedPath().includes(X.stage), row = KEYS.find(r => r[2] && r[2].includes(k));
-    if (top === 'search' && k !== 'Escape' && k !== 'Backspace') return; // search covers the map: its field and hits take their own keys
+    if (top === 'search' && k !== 'Escape' && k !== 'Backspace') { if (inCanvas) own(); return; } // search covers the map: its field and hits take their own keys
+    if (top === 'help' && k !== 'Escape' && k !== 'Backspace' && k !== '?') { if (inCanvas) own(); return; } // Keys dialog is modal: keep Escape, Backspace, ?, Tab and Cmd/Ctrl+K; let scrolling keys work natively
     if (row) { if (row[3](e, inCanvas) !== false) own(); return; }
     if (inCanvas || (t && t.closest && t.closest(CONTROL) && /^(Enter| |Arrow|Page|Home|End)/.test(k))) return; // the canvas's own keys; a control's own
     if (X.key(e)) own(); // the map's keys, from anywhere else on the page

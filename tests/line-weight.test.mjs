@@ -258,3 +258,47 @@ test('audit 84 #3: inline() and md() protect Markdown link URLs containing backt
   assert.ok(cardsHtml.includes('<a href="https://example.com/`code`" target="_blank" rel="noopener">api</a>'), cardsHtml);
   assert.ok(cardsHtml.includes('<a href="https://example.com/?a==1&amp;b==2" target="_blank" rel="noopener">q</a>'), cardsHtml);
 });
+
+test('audit 85 [3]: inline(), md(), and mdPlain() keep link, bold, and highlight syntax literal inside backtick code spans', async () => {
+  const { inline, md, mdPlain } = await import('../src/core/text.js');
+  const { mapContext } = await import('../src/map/context.js');
+  const { tablesOf } = await import('../src/page/print.js');
+  const cases = [
+    ['`[not a link](https://example.com)`', '<code>[not a link](https://example.com)</code>', '[not a link](https://example.com)'],
+    ['`a**b**c`', '<code>a**b**c</code>', 'a**b**c'],
+    ['`x ==y== z`', '<code>x ==y== z</code>', 'x ==y== z'],
+    ['`**bold**` and `==hi==`', '<code>**bold**</code> and <code>==hi==</code>', '**bold** and ==hi=='],
+    ['**`a**b`**', '<b><code>a**b</code></b>', 'a**b'],
+    ['**`a**b**`**', '<b><code>a**b**</code></b>', 'a**b**'],
+    ['==`a==b`==', '<mark><code>a==b</code></mark>', 'a==b'],
+    ['**not `bold**`', '**not <code>bold**</code>', '**not bold**'],
+    ['[x `a](https://example.com)`', '[x <code>a](https://example.com)</code>', '[x a](https://example.com)'],
+    ['[`a**b**c` and ==hi==](https://example.com/`u`)', '<a href="https://example.com/`u`" target="_blank" rel="noopener"><code>a**b**c</code> and <mark>hi</mark></a>', 'a**b**c and hi'],
+    ['[a](https://example.com/`x`) and [b](https://example.com/`y`)', '<a href="https://example.com/`x`" target="_blank" rel="noopener">a</a> and <a href="https://example.com/`y`" target="_blank" rel="noopener">b</a>', 'a and b'],
+    ['`$100 $& $$`', '<code>$100 $&amp; $$</code>', '$100 $& $$'],
+    ['`unclosed **bold** [link](https://example.com)', '`unclosed <b>bold</b> <a href="https://example.com" target="_blank" rel="noopener">link</a>', '`unclosed bold link'],
+  ];
+  for (const [src, wantInline, wantPlain] of cases) {
+    assert.equal(inline(src), wantInline, src);
+    assert.equal(md(src), `<p>${wantInline}</p>`, src);
+    assert.equal(mdPlain(src), wantPlain, src);
+  }
+  assert.equal(
+    md('- `a**b**c`\n- `[x](https://ex.com)`'),
+    '<ul><li><code>a**b**c</code></li><li><code>[x](https://ex.com)</code></li></ul>'
+  );
+  assert.equal(mdPlain('- `a**b**c`\n- `[x](https://ex.com)`'), 'a**b**c; [x](https://ex.com)');
+
+  // public flows: svgOf() tooltips/aria-labels and PDF tablesOf()
+  const txt = '`[not a link](https://example.com)` and `a**b**c` and `x ==y== z`.';
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', label: 'A', what: txt }, { id: 'b', label: 'B' }],
+    edges: [{ from: 'a', to: 'b', weight: 2, what: txt }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+  };
+  const g = layout(m, 'v'), s = svgOf(g), ctx = mapContext(m), pdfRow = tablesOf(ctx, ctx.V.v, g)[0].rows[0];
+  assert.ok(s.includes('A · [not a link](https://example.com) and a**b**c and x ==y== z.'), s);
+  assert.ok(s.includes('aria-label="Line from A to B, [not a link](https://example.com) and a**b**c and x ==y== z."'), s);
+  assert.ok(pdfRow.includes('<code>[not a link](https://example.com)</code> and <code>a**b**c</code> and <code>x ==y== z</code>.'), pdfRow);
+});

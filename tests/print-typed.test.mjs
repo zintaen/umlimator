@@ -442,3 +442,53 @@ test('audit 84 #12: M2 tablesOf scales sub-quadratically across er, flowchart, d
     assert.ok(ratio <= 8, `${mode}: expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
   }
 });
+
+test('audit 85 [4]: tablesOf().cardIds excludes undrawn elements on typed views and matches Elements table rows', () => {
+  const mm = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 't1', type: 'mindmap.Topic', label: 'Root' },
+      { id: 't2', type: 'mindmap.Topic', parent: 't1', label: 'Leaf' },
+      { id: 'c1', type: 'uml.Class', label: 'UndrawnClass' },
+    ],
+    edges: [],
+    views: [{ id: 'mm', diagram: 'mindmap', title: 'Mindmap', nodeIds: ['t1', 't2', 'c1'] }],
+  };
+  const mmCtx = mapContext(mm), mmT = tablesOf(mmCtx, mmCtx.V.mm, layout(mm, 'mm'));
+  assert.deepEqual(mmT.cardIds, ['t1', 't2']);
+  assert.equal(mmT[0].rows.length, 2);
+
+  const tm = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'l1', type: 'uml.Lifeline', label: 'Client' },
+      { id: 'l2', type: 'uml.Lifeline', label: 'Server' },
+      { id: 'c1', type: 'uml.Class', label: 'UndrawnClass' },
+    ],
+    edges: [],
+    views: [{ id: 'tm', diagram: 'uml.timing', title: 'Timing', nodeIds: ['l1', 'l2', 'c1'] }],
+  };
+  const tmCtx = mapContext(tm), tmT = tablesOf(tmCtx, tmCtx.V.tm, layout(tm, 'tm'));
+  assert.deepEqual(tmT.cardIds, ['l1', 'l2']);
+  assert.equal(tmT[0].rows.length, 2);
+
+  const pkg = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'uml.Package', label: 'sales' },
+      { id: 'a', type: 'uml.Class', label: 'Order', parent: 'p' },
+    ],
+    edges: [],
+    views: [{ id: 'pk', diagram: 'uml.package', nodeIds: ['p', 'a'] }],
+  };
+  const pkCtx = mapContext(pkg), pkT = tablesOf(pkCtx, pkCtx.V.pk, layout(pkg, 'pk'));
+  assert.deepEqual(pkT.cardIds, ['p', 'a']);
+
+  const mp = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [],
+    views: [{ id: 'v', nodeIds: ['a', 'a', 'b', 'missing'] }],
+  };
+  const mpCtx = mapContext(mp), mpT = tablesOf(mpCtx, mpCtx.V.v, layout(mp, 'v'));
+  assert.deepEqual(mpT.cardIds, ['a', 'b']);
+});

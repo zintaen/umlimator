@@ -52,7 +52,8 @@ function arrangeProblems(m, views, warn) {
   const edgeAt = new Map(), byId = new Map(arr(m.edges).filter(obj).filter(e => e.id != null).map(e => [e.id, e]));
   const card = new Map(arr(m.nodes).filter(obj).map(n => [n.id, n]));
   arr(m.edges).forEach((e, i) => { if (obj(e)) edgeAt.set(e, `edges[${i}]`); }); // forEach: a hole in a list is no line (audit 57)
-  views.forEach(v => { const i = arr(m.views).indexOf(v), at = `views[${i}]`;
+  const viewAt = new Map(arr(m.views).map((x, idx) => [x, idx]));
+  views.forEach(v => { const i = viewAt.get(v), at = `views[${i}]`;
     arr(v.nodes).forEach((n, j) => zoneIs(n, `${at}.nodes[${j}]`));
     if (obj(v.nodeOverrides)) Object.entries(v.nodeOverrides).forEach(([id, o]) => zoneIs(o, `${at}.nodeOverrides.${id}`));
     arr(v.edges).forEach((e, j) => { flowIs(e, `${at}.edges[${j}]`); if (obj(e)) edgeAt.set(e, `${at}.edges[${j}]`); });
@@ -72,12 +73,20 @@ function arrangeProblems(m, views, warn) {
       .filter(e => obj(e) && ids.has(e.from) && ids.has(e.to));
     // the lines that close a loop, as loopsOf (context.js) finds them: marked loop: true, else depth-first in run order from the cards no line comes into
     const back = new Set(), st = new Map(), cards = arr(v.nodeIds).filter(id => typeof id === 'string');
-    lines.forEach((e, k) => { if (e.loop) back.add(k); });
-    const dfs = u => { const fr = [[u, 0]]; st.set(u, 1);
-      while (fr.length) { const f = fr[fr.length - 1]; if (f[1] === lines.length) { fr.pop(); st.set(f[0], 2); continue; }
-        const k = f[1]++, e = lines[k]; if (e.from !== f[0] || e.from === e.to || e.loop) continue; if (st.get(e.to) === 1) back.add(k); else if (!st.get(e.to)) { st.set(e.to, 1); fr.push([e.to, 0]); } } };
-    [...cards.filter(c => !lines.some(e => e.to === c && e.from !== c && !e.loop)), ...cards].forEach(c => { if (!st.get(c)) dfs(c); });
-    if (v.render === 'sequence') { const first = new Map(); lines.forEach((e, k) => { if (!first.has(e.from) && !lines.some((x, j) => j < k && x.to === e.from)) first.set(e.from, -1); if (!first.has(e.to)) first.set(e.to, k); });
+    const outs = new Map(), into = new Set();
+    lines.forEach((e, k) => {
+      if (e.loop) back.add(k);
+      if (e.from !== e.to && !e.loop) {
+        const l = outs.get(e.from); if (l) l.push(k); else outs.set(e.from, [k]);
+        into.add(e.to);
+      }
+    });
+    const dfs = u => { const fr = [[u, outs.get(u) || [], 0]]; st.set(u, 1);
+      while (fr.length) { const f = fr[fr.length - 1]; if (f[2] === f[1].length) { fr.pop(); st.set(f[0], 2); continue; }
+        const k = f[1][f[2]++], e = lines[k]; if (st.get(e.to) === 1) back.add(k); else if (!st.get(e.to)) { st.set(e.to, 1); fr.push([e.to, outs.get(e.to) || [], 0]); } } };
+    [...cards.filter(c => !into.has(c)), ...cards].forEach(c => { if (!st.get(c)) dfs(c); });
+    if (v.render === 'sequence') { const first = new Map(), had = new Set();
+      lines.forEach((e, k) => { if (!first.has(e.from) && !had.has(e.from)) first.set(e.from, -1); if (!first.has(e.to)) first.set(e.to, k); had.add(e.to); });
       lines.forEach((e, k) => { if (first.get(e.to) < k && (card.get(e.to) || {}).kind !== 'board' && e.from !== e.to) back.add(k); }); }
     const main = lines.map((e, k) => [e, k]).filter(([e]) => e.flow === 'main'), name = id => String(labelOr((card.get(id) || {}).label, id));
     main.forEach(([e, k]) => { if (back.has(k)) warn(edgeAt.get(e) || at, `a main-flow line from "${name(e.from)}" to "${name(e.to)}" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line`); });
