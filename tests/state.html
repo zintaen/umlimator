@@ -209,6 +209,108 @@ try {
   await wait(800);
   check('on the page, a setView() before the first draw is kept: the first draw does not put the root back', await pr === true && hp.view === 'trips' && pe.join() === 'trips' && /view=trips/.test(location.hash), [hp.view, pe, location.hash]);
   hp.destroy();
+
+  // ---- audit 85 #30: state.speed setter, speed pill click, no-op, batching, motion.speed update, and mountPage
+  {
+    const evs = [];
+    mount(FX, { view: 'system', details: true, on: { state: e => evs.push(e) } });
+    h.speed = 2;
+    await until(() => evs.length > 0);
+    const sSet = evs.shift();
+    pick('[data-z="speed"]').click();
+    await until(() => evs.length > 0);
+    const sClick = evs.shift();
+    const curSpeed = h.speed;
+    h.speed = curSpeed;
+    await wait(60);
+    const noopCount = evs.length;
+    const nextFlow = !h.state.flow;
+    h.speed = 1;
+    h.flow = nextFlow;
+    await until(() => evs.length > 0);
+    const sBatch = evs.shift();
+    h.flow = !nextFlow;
+    await until(() => evs.length > 0);
+    evs.length = 0;
+    h.speed = null;
+    await until(() => evs.length > 0);
+    evs.length = 0;
+    const fxFast = structuredClone(FX);
+    fxFast.motion = { speed: 1.5 };
+    h.update(fxFast);
+    await until(() => evs.length > 0);
+    const sUpd = evs.shift();
+    check('audit 85 #30: handle.speed, speed pill click, coalesced batch, and motion.speed update emit state events with changed speed',
+      sSet?.changed.join() === 'speed' && sSet.state.speed === 2
+      && sClick?.changed.join() === 'speed' && sClick.state.speed === 0.5
+      && noopCount === 0
+      && sBatch?.changed.includes('speed') && sBatch.changed.includes('flow') && sBatch.state.speed === 1 && sBatch.state.flow === nextFlow
+      && sUpd?.changed.includes('speed') && sUpd.state.speed === 1.5,
+      { sSet: sSet?.changed, sClick: sClick?.changed, noopCount, sBatch: sBatch?.changed, sUpd });
+    const pgEv = [];
+    const pg = mountPage(document.getElementById('page'), FX, { params: new URLSearchParams() });
+    pg.on('state', e => pgEv.push(e));
+    await until(() => pg.view);
+    pgEv.length = 0;
+    pg.speed = 2;
+    await until(() => pgEv.length > 0);
+    check('audit 85 #30: mountPage forwards speed changes on state events', pgEv[0]?.changed.includes('speed') && pgEv[0].state.speed === 2, pgEv[0]);
+    pg.destroy();
+  }
+
+  // ---- audit 85 #2: unpinning a collided typed card re-lays it out, while drag undo/redo still restores moves positions
+  {
+    const { render: renderAll } = await import('../lib/umlimator-all.js');
+    const pinModel = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st1', type: 'uml.Stereotype', label: 'Entity' },
+        { id: 'mc1', type: 'uml.Metaclass', label: 'Class' },
+        { id: 'p1', type: 'uml.Property', label: 'id' },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Extension', from: 'st1', to: 'mc1' },
+        { id: 'e2', type: 'uml.Association', from: 'st1', to: 'p1' },
+      ],
+      views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['mc1', 'st1', 'p1'], layout: { mc1: [0, 0], st1: [0, 0] } }],
+    };
+    const unpinnedModel = structuredClone(pinModel);
+    delete unpinnedModel.views[0].layout.st1;
+    const posOf = (root, id) => {
+      const b = root.querySelector(`.node[data-id="${id}"]`)?.getBBox();
+      return b ? [b.x, b.y] : null;
+    };
+    const d1 = document.createElement('div'); d1.style.cssText = 'width:900px;height:600px';
+    const d2 = document.createElement('div'); d2.style.cssText = 'width:900px;height:600px';
+    document.body.append(d1, d2);
+    const h1 = renderAll(d1, pinModel, { view: 'v', ease: false });
+    const h2 = renderAll(d2, unpinnedModel, { view: 'v', ease: false });
+    h1.update(unpinnedModel);
+    const got = posOf(d1.querySelector('.umlimator').shadowRoot, 'st1');
+    const want = posOf(d2.querySelector('.umlimator').shadowRoot, 'st1');
+    check('audit 85 #2: removing a collided pin in uml.profile settles the card at its natural slot after update()',
+      !!got && !!want && Math.abs(got[0] - want[0]) < 1 && Math.abs(got[1] - want[1]) < 1, { got, want });
+    h1.destroy(); h2.destroy(); d1.remove(); d2.remove();
+
+    // reorder undo/redo via update() preserves moves history
+    let gotCh = null;
+    mount(EDIT, { editable: true, view: 'top', ease: false, on: { change: e => { gotCh = e; } } });
+    const yb0 = posOf(sr, 'b')?.[1], yc0 = posOf(sr, 'c')?.[1];
+    click('.node[data-id="b"] .n-label');
+    key(stage(), 'ArrowDown', { altKey: true });
+    const afterM = structuredClone(EDIT);
+    afterM.views[0].layout = { b: [gotCh.hint.col, gotCh.hint.row] };
+    h.update(afterM);
+    const yb1 = posOf(sr, 'b')?.[1], yc1 = posOf(sr, 'c')?.[1];
+    h.update(EDIT);
+    const ybUndo = posOf(sr, 'b')?.[1], ycUndo = posOf(sr, 'c')?.[1];
+    h.update(afterM);
+    const ybRedo = posOf(sr, 'b')?.[1], ycRedo = posOf(sr, 'c')?.[1];
+    check('audit 85 #2: host undo and redo after reorder still restore card placement',
+      gotCh?.op === 'reorder'
+      && yb0 < yc0 && yb1 > yc1 && ybUndo < ycUndo && ybRedo > ycRedo,
+      { gotCh, yb0, yc0, yb1, yc1, ybUndo, ycUndo, ybRedo, ycRedo });
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 removeEventListener('error', onError); console.warn = warn0;
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
