@@ -93,7 +93,7 @@ function actIndex(model, view) {
   const up = once(id => { const seen = new Set([id]); for (let p = (N.get(id) || {}).parent; p != null && N.has(p) && !seen.has(p); p = N.get(p).parent) { if (lanes.has(p)) return p; seen.add(p); } return null; });
   // a lane's own owner lane, or null at the top: a lane whose chain of shown owners comes back to it is at the top (laneRows')
   const outer = once(id => { const seen = new Set(); for (let l = up(id); l != null && !seen.has(l); l = up(l)) { if (l === id) return null; seen.add(l); } return up(id); });
-  const laneOf = once(id => { if (lanes.has(id)) return null; for (let x = id, k = 0; k <= boxes.length; k++, x = inBox.get(x)) { const u = up(x); if (u != null || !inBox.has(x)) return u; } return null; });
+  const laneOf = once(id => { if (lanes.has(id) || (N.get(id) || {}).type === 'uml.Comment') return null; for (let x = id, k = 0; k <= boxes.length; k++, x = inBox.get(x)) { const u = up(x); if (u != null || !inBox.has(x)) return u; } return null; });
   const drawn = ids.filter(id => !isPart(id)), on = new Set([...drawn, ...boxes.map(b => b.id)]);
   const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => AC_LINES.includes(e.type));
   const lines = list.filter(e => AC_OBJ(e) && typeof e.id === 'string' && on.has(e.from) && on.has(e.to));
@@ -354,7 +354,7 @@ function actDraw(g) {
 const ACT_RULES = {
   ...FLOW_RULES,
   'object-flow': 'an object flow has an object node or a data store at one end, or reaches one through decisions, merges, forks and joins; a control flow has none at either end',
-  'partition-owner': 'a partition\'s owner is a partition or none; a node\'s owner is a partition or none',
+  'partition-owner': 'a partition\'s owner is a partition or none; a node\'s owner is a partition or none; a comment has no owner',
   'in-lane': 'on a view that shows a partition, every node is in one',
   'calls-view': 'a call behaviour action opens an activity view of the model',
   'comment-link': 'a comment link the view draws has a comment at one end, at least',
@@ -385,8 +385,10 @@ function actProblems(model, view) {
     if (e.type === 'uml.ObjectFlow') { if (!good.has(e.from) && !good.has(e.to)) say('object-flow', path, [id, e.from, e.to], `object flow ${id} joins ${q(e.from)} and ${q(e.to)}, neither an object node nor a data store`); }
     else if (e.type === 'uml.ControlFlow') { const objs = [e.from, e.to].filter(x => I.N.has(x) && AC_OBJ_SET.has(I.N.get(x).type));
       if (objs.length) say('object-flow', path, [id, ...objs], `control flow ${id} ends on ${objs.map(q).join(' and ')}: a flow to or from an object node is an object flow`); } }
-  I.N.forEach((x, id) => { if (!seen(id) || !(AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') || x.parent == null || !I.N.has(x.parent)) return;
-    const p = I.N.get(x.parent); if (p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
+  I.N.forEach((x, id) => { if (!seen(id) || x.parent == null || !I.N.has(x.parent)) return;
+    const p = I.N.get(x.parent);
+    if (x.type === 'uml.Comment') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}: a comment is in no lane and has no owner`, 'error');
+    else if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
   I.N.forEach((x, id) => { if (x.type !== 'uml.CallBehaviorAction' || !seen(id)) return;
     const v = I.viewById(x.opensView);
     if (!v || v.diagram !== 'uml.activity') say('calls-view', I.path.get(id), [id], `${q(id)} ${x.opensView == null ? 'opens no view' : `opens ${jsonText(x.opensView)}, which is ${v ? 'not an activity view' : 'no view of the model'}`}`); });
@@ -469,7 +471,7 @@ function actMoveTo(model, view, id, at) {
 function actAdd(model, view, entry, label, at) {
   if (!AC_OBJ(view) || !AC_OBJ(entry) || !Object.hasOwn(AC_LOOK, entry.type)) return null;
   const N = new Map(AC_ARR(model.nodes).filter(AC_OBJ).map(n => [n.id, n])), part = AC_ARR(AC_OBJ(at) ? at.sel : null).find(id => (N.get(id) || {}).type === 'uml.ActivityPartition');
-  const lane = part ?? (AC_OBJ(at) && at.parent != null && AC_ARR(at.sel).includes(at.after) ? at.parent : null);
+  const lane = part ?? (AC_OBJ(at) && at.parent != null && (N.get(at.parent) || {}).type === 'uml.ActivityPartition' && AC_ARR(at.sel).includes(at.after) ? at.parent : null);
   const t = AC_PART(label), el = { id: acFreshId(model, t || AC_LOOK[entry.type][1]), type: entry.type, ...(t ? { label: t } : {}), ...(lane != null && entry.type !== 'uml.Comment' ? { parent: lane } : {}) };
   const make = opens => [{ op: 'add', element: { ...el, ...(opens != null ? { opensView: opens } : {}) }, view: view.id }];
   if (entry.type !== 'uml.CallBehaviorAction') return make();
@@ -499,9 +501,25 @@ function actRename(model, view, id, text) {
   if (!e || !AC_FLOWS.includes(e.type)) return null;
   return flowRename(e, text);
 }
+// owner: only a partition (or none) may own a node or partition; a comment has no owner (clearing a malformed parent is allowed)
+function actOwner(model, view, id, parent) {
+  const N = new Map();
+  AC_ARR(model && model.nodes).forEach(n => { if (AC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
+  AC_ARR(AC_OBJ(view) && view.nodes).forEach(n => { if (AC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
+  const x = N.get(id); if (!x || x.from != null) return null;
+  if ((x.parent ?? null) === (parent ?? null)) return [];
+  const q = y => (AC_HAS(y.label) ? `${y.id} ("${y.label}")` : y.id);
+  if (x.type === 'uml.Comment') return parent == null ? null : { error: `partition-owner: ${q(x)} is a comment and has no owner: a comment is in no lane` };
+  if (parent == null) return null;
+  const p = N.get(parent); if (!p) return { error: `No owner ${jsonText(parent)}` };
+  if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') return { error: `partition-owner: ${q(x)} cannot be owned by ${q(p)}, ${aKind(ACT_TYPE, p)}, not a partition` };
+  return null;
+}
 // the Owner field: every partition of the model, by its name from the top
 function actOwners(model, x) {
-  if (!AC_OBJ(x) || x.from != null || !(AC_NODES.includes(x.type) || x.type === 'uml.ActivityPartition')) return null;
+  if (!AC_OBJ(x) || x.from != null) return null;
+  if (x.type === 'uml.Comment') return x.parent != null ? [] : null;
+  if (!(AC_NODES.includes(x.type) || x.type === 'uml.ActivityPartition')) return null;
   const N = new Map(AC_ARR(model.nodes).filter(AC_OBJ).map(n => [n.id, n])), full = id => { const out = [], seen = new Set(); for (let p = id; p != null && N.has(p) && !seen.has(p); p = N.get(p).parent) { seen.add(p); out.unshift(acName(N.get(p))); } return out.join('::'); };
   return [...N.values()].filter(n => n.type === 'uml.ActivityPartition').map(n => ({ id: n.id, label: full(n.id) }));
 }
@@ -552,10 +570,10 @@ const ACT_TYPE = registerDiagramType('uml.activity', {
   describe: actDescribe,
   unfolds: true, // a call behaviour action unfolds its activity in place (notes/milestone-2.md §6.3): a box, laid out as a block
   boxes: (model, view) => actIndex(model, view).boxes,
-  edits: { connect: actConnect, moveTo: actMoveTo, add: actAdd, remove: actRemove, rename: actRename },
+  edits: { connect: actConnect, moveTo: actMoveTo, add: actAdd, remove: actRemove, rename: actRename, owner: actOwner },
   // the PDF's tables (§15): a node's kind, and its partition
   word: (model, id) => { const x = acWordIdx(model).get(id); return x && (Object.hasOwn(AC_LOOK, x.type) || !x.type) ? acLook(x)[1] : null; }, // no type (or ""): "Element", as named (audits 28, 29)
   rows: (model, view, id) => { const I = acPdfIdx(model, view), l = I.N.has(id) ? I.laneOf(id) : null; return l != null ? [`in ${acName(I.N.get(l))}`] : null; },
 });
 
-export { ACT_TYPE, ACT_RULES, actFlowRole, actZoneOf, AC_NODES, actGeo, actProblems, actDescribe, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwners };
+export { ACT_TYPE, ACT_RULES, actFlowRole, actZoneOf, AC_NODES, actGeo, actProblems, actDescribe, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwner, actOwners };

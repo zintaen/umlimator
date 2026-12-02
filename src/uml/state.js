@@ -514,19 +514,33 @@ function stRemove(model, view, ids, fromModel) {
 // region, with it, said on the hint line (docs/editing.md), as a BPMN sub-process takes what it shows (audit 26): a substate
 // is not drawn loose at the top, its regions' orthogonality lost. A selection with none under it is the canvas's (null)
 function stHide(model, view, ids, I, own) {
-  const shown = [...new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)])], tops = ids.filter(id => I.N.has(id));
+  const shown = [...new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)])];
+  const isModelReg = id => !own.has(id) && I.M.has(id) && I.M.get(id).x.type === 'uml.Region';
+  const tops = ids.filter(id => I.N.has(id) || isModelReg(id));
   const under = shown.filter(n => !ids.includes(n) && I.N.has(n) && tops.some(t => n !== t && stWithin(I, n, t)));
-  if (!under.length) return null;
-  const E = new Set(ST_ARR(model.edges).filter(ST_OBJ).map(e => e.id)), all = [...ids, ...under];
+  const badMems = ids.filter(id => I.M.has(id) && !own.has(id));
+  if (!under.length && !badMems.length) return null;
+  const E = new Set(ST_ARR(model.edges).filter(ST_OBJ).map(e => e.id));
+  const all = [...new Set([...ids.filter(id => !I.M.has(id) || own.has(id)), ...under])];
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, said, as the canvas's Delete does
   const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id));
   // a view-own line first, deleted: a hide or delete of a state after it takes the lines to it out of the view (audit 22)
   const ownLine = id => own.has(id) && !I.N.has(id) && !I.M.has(id);
   const commands = [...all.filter(ownLine).map(id => ({ op: 'delete', id })),
     ...all.filter(id => !ownLine(id) && !(kept && E.has(id) && !own.has(id))).map(id => (own.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id }))];
-  const hosts = tops.filter(t => under.some(n => stWithin(I, n, t))).map(t => stName(I.N.get(t).x));
-  return { commands, say: [`Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`,
-    ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : [])].join('; ') };
+  const labelOf = id => { const r = I.N.get(id) || I.M.get(id); return r && ST_HAS(r.x.label) ? r.x.label : id; };
+  if (!commands.length) {
+    const id = badMems[0], m = I.M.get(id), owner = stName(m.owner);
+    if (m.x.type === 'uml.Region') return { error: `Region ${labelOf(id)} is a member of ${owner} with no shown elements to hide: remove ${owner} from the view, or Shift + Delete deletes it` };
+    return { error: `${labelOf(id)} is a member of ${owner}, shown with its owner: Shift + Delete deletes it` };
+  }
+  const hostName = t => (isModelReg(t) ? 'region ' + labelOf(t) : stName(I.N.get(t).x));
+  const hosts = tops.filter(t => !tops.some(o => o !== t && stWithin(I, t, o)) && under.some(n => stWithin(I, n, t))).map(hostName);
+  const shownLeft = all.filter(id => I.N.has(id) && !under.includes(id));
+  const head = hosts.length ? `Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`
+    : shownLeft.length ? `Removed ${shownLeft.map(id => stName(I.N.get(id).x)).join(', ')} from the view`
+    : `Removed ${stPlural(commands.length, 'element')} from the view`;
+  return { commands, say: [head, ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : [])].join('; ') };
 }
 
 /* the panel's member rows (edits.member, src/typed/edit.js; notes/stage-5.md §12.1): a row `entry / …` typed on a selected
