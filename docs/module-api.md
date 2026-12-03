@@ -5910,9 +5910,9 @@ What changes for callers:
 
 Size: `lib/umlimator.js`, what a map host loads, is 354.3 kB (354,322 B) with `gzip -9` (1,092,408 B raw), 114.80% over 0.16.0's 164,954 B and up 5,965 B from 0.46.0's 348,357 B (1,074,152 B raw). `lib/umlimator-all.js` is 932.4 kB (932,378 B; 2,933,074 B raw), up 15,073 B from 0.46.0's 917,305 B (2,889,697 B raw). The npm package is 1,352.5 kB (`npm pack --dry-run`; 1,331.4 kB at 0.46.0). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
 
-## After 0.46.1: changes not yet released
+## 0.47.0: fixes from audits 80 to 90
 
-These changes come after 0.46.1 and are in no release yet; the release that ships them gives this section its number. They are the fixes of audits 80 to 87, each code fix with a test that fails without it; audit 80's close 0.46.1's Known gaps (its 8 low findings).
+Fixes from audits 80 to 90, each code fix with a test that fails without it; audit 80's close 0.46.1's Known gaps (its 8 low findings).
 
 What changes for callers:
 
@@ -6151,3 +6151,5 @@ What changes for callers:
 - **Profiles, inherited enum tags, class clash, editor focus, remove/hide order, BPMN/mindmap edits (audit 90 [2..8, 14..16, 24]).** Profile rows keep applied stereotypes; inherited base-profile enum tags emit selects; `classClash()` checks fallback id; `.um-editor` keeps focus; UML/canvas remove emits `hide` before `delete` across cascades; BPMN owner hooks scan sibling inline edges/BEs; mindmap clears null labels and keeps a cycle rep on delete.
 - **Container box panels, `#m-rec` focus, playground targets, and SysML owner/field guards (audit 90 [9, 12, 13, 23, 25]).** Pieces and standalone pages keep container box panels open and restore keyboard focus inside `#m-rec` (24x24 px targets); `examples/playground.html` resolves problem targets by draft id; SysML IBD and parametric views add owner guards and enforce `SYS_PAR_KEEP` across fields.
 - **Map container diff, ER inline edges, typed view validation, Structurizr styles, and Mermaid comments (audit 90 [0, 10, 11, 19, 20]).** `diff()` marks container `change` edits; cross-view ER inline edges track `readsIn`; `validate()` checks `parent`/`browserOrder` on typed views; Structurizr indexes styles in O(S); Mermaid writers quote non-text values with `jsonText()`.
+
+Size: `lib/umlimator.js`, what a map host loads, is 386.9 kB (386,899 B) with `gzip -9` (1,209,299 B raw), 134.55% over 0.16.0's 164,954 B and up 32,577 B from 0.46.1's 354,322 B (1,092,408 B raw). `lib/umlimator-all.js` is 1,024.4 kB (1,024,412 B; 3,247,090 B raw), up 92,034 B from 0.46.1's 932,378 B (2,933,074 B raw). The npm package is 1,478.2 kB (`npm pack --dry-run`; 1,352.5 kB at 0.46.1). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
