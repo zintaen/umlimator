@@ -26,8 +26,8 @@ function lineGraph(model, viewId) {
     arrOf(v.containers).forEach(c => { if (!c || typeof c.id !== 'string' || cBy[c.id] !== c) return;
       if (arrOf(c.nodeIds).some(id => cardSet.has(id))) for (let p = c.id, seen = new Set(); p != null && Object.hasOwn(cBy, p) && !seen.has(p); p = cBy[p].parent) { seen.add(p); boxes.add(p); } });
     const stops = [...ids, ...boxes], stop = id => cardSet.has(id) || boxes.has(id);
-    const all = ctx.viewEdges(v).filter(e => e.from !== e.to && stop(e.from) && stop(e.to));
-    return { ctx, v, ids, boxes, stops, edges: all.filter(live.line), gone: all };
+    const all = ctx.viewEdges(v).filter(e => e.from !== e.to);
+    return { ctx, v, ids, boxes, stops, edges: all.filter(e => stop(e.from) && stop(e.to) && live.line(e)), gone: all };
   }
   // a typed view: its lines as drawn (a port's or container box's endpoints included)
   const g = ctx.buildGeo(viewId), out = new Set(g.nodes.filter(n => isGone(n) || !live.card(n.id)).map(n => n.id)), cardOk = id => !out.has(id) && live.card(id);

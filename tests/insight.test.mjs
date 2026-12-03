@@ -400,7 +400,18 @@ test('audit 89 [1]: reach, paths, critical, and whatIf include drawn containers 
   assert.deepEqual(tp, [{ type: 'node', id: 'D', view: 'v1' }, { type: 'container', id: 'P', view: 'v1' }, { type: 'edge', ids: ['e1'], view: 'v1' }]);
   assert.deepEqual(valAll({ ...typed, stories: [{ id: 's', title: 'S', steps: [{ view: 'v1', caption: 'Pkg step', select: 'P', highlight: tp }] }] }), []);
 
-  const c4 = read('../examples/bookshop-c4.json');
+  const c4 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c4-bookshop', type: 'c4.SoftwareSystem', label: 'Bookshop' },
+      { id: 'c4-api', type: 'c4.Container', label: 'API', parent: 'c4-bookshop' },
+    ],
+    edges: [],
+    views: [
+      { id: 'c4-context', title: 'Context', diagram: 'c4.context', nodeIds: ['c4-bookshop'] },
+      { id: 'c4-containers', title: 'Containers', diagram: 'c4.container', nodeIds: ['c4-bookshop', 'c4-api'] },
+    ],
+  };
   assert.deepEqual(reach(c4, 'c4-containers', 'c4-bookshop'), [{ type: 'container', id: 'c4-bookshop', view: 'c4-containers', distance: 0 }]);
   assert.deepEqual(reach(c4, 'c4-context', 'c4-bookshop')[0], { type: 'node', id: 'c4-bookshop', view: 'c4-context', distance: 0 });
   assert.deepEqual(whatIfAll(c4, 'c4-containers', { remove: ['c4-bookshop'] }), { unreachable: [{ type: 'container', id: 'c4-bookshop', view: 'c4-containers', distance: 0 }] });
