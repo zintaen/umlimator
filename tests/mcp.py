@@ -2421,6 +2421,39 @@ try:
                 famOp: fam?.getAttribute('opacity')
               } : null;
             })()"""))
+            # audit 90 [22]: non-drawn member node/chip/badge Refs resolve to their owning drawn card on canvas while keeping asked.highlight.refs intact
+            hl_mem_dom90 = {}
+            rid90 = 2
+            for key90, refs90 in [
+                ("prop", ["order.id"]),
+                ("pair", ["customer", "order.id"]),
+                ("chip", [{"type": "chip", "node": "order.id", "index": 0, "value": "x"}]),
+                ("badge", [{"type": "badge", "node": "order.id", "index": 0, "value": "x"}]),
+                ("op", ["order.add"]),
+                ("lit", ["status.draft"]),
+            ]:
+                rid90 += 1
+                res90 = rpc88(rid90, "tools/call", {"name": "highlight", "arguments": {"view": "sales", "refs": refs90}})
+                rid90 += 1
+                ps90 = json.loads("".join(c["text"] for c in rpc88(rid90, "tools/call", {"name": "page_state", "arguments": {}})["result"]["content"]))
+                dom90 = chrome88.eval(sid88, """(() => {
+                  const sr = document.querySelector('#m-canvas .umlimator')?.shadowRoot;
+                  const stage = sr?.querySelector('.stage');
+                  const op = id => sr?.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity');
+                  return {
+                    umLit: !!stage?.classList.contains('um-lit'),
+                    order: op('order'),
+                    customer: op('customer'),
+                    line: op('line'),
+                    status: op('status'),
+                  };
+                })()""")
+                hl_mem_dom90[key90] = {
+                    "isError": res90.get("result", {}).get("isError"),
+                    "msg": "".join(c["text"] for c in res90.get("result", {}).get("content", [])),
+                    "askedRefs": (ps90.get("asked") or {}).get("highlight", {}).get("refs"),
+                    "dom": dom90,
+                }
         finally:
             stop88.cancel(); chrome88.quit(); srv88.stdin.close(); srv88.wait(timeout=30)
 
@@ -2520,6 +2553,153 @@ try:
            and isinstance(shape_err89, str) and shape_err89.startswith("refs[0] is not a Ref: ")
            and mixed_node_v89 is None and mixed_box_v89 is None,
            (c4_mcp_reach, hl_c4_reach, r_89_box, p_89_box, bad_view_errs89, shape_err89, mixed_node_v89, mixed_box_v89))
+
+        # audit 90 [21]: typed_drawn(), element_counts(), and RIDES preserve __proto__ (and other Object.prototype keys) as own keys
+        proto_ibd = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "sys", "type": "sysml.Block", "label": "Sys", "members": [
+                    {"id": "sys.p1", "type": "sysml.PartProperty", "label": "p1", "props": {"valueType": "Part"}},
+                    {"id": "sys.p2", "type": "sysml.PartProperty", "label": "p2", "props": {"valueType": "Part"}},
+                ]},
+                {"id": "part", "type": "sysml.Block", "label": "Part", "members": [
+                    {"id": "part.io", "type": "sysml.Port", "label": "io"}
+                ]},
+            ],
+            "edges": [
+                {"id": "c1", "type": "sysml.Connector", "from": "part.io", "to": "part.io",
+                 "props": {"ends": {"from": {"part": "sys.p1"}, "to": {"part": "sys.p2"}}}},
+            ],
+            "views": [
+                {"id": "__proto__", "diagram": "sysml.internal-block", "title": "Proto IBD", "subject": "sys", "nodeIds": ["sys"]},
+                {"id": "v2", "diagram": "sysml.block-definition", "title": "BDD", "nodeIds": ["sys", "part"]},
+            ],
+        }
+        mcp.typed_cache[:] = [None, {}]
+        mcp.counted[:] = [None, {}]
+        proto_ec = mcp.element_counts(proto_ibd)
+        proto_td = mcp.typed_drawn(proto_ibd)
+        def try_call_on(model_or_path, tool_name, args=None):
+            try:
+                return call_on(model_or_path, tool_name, args)
+            except mcp.Fail as e:
+                return f"FAIL: {e}"
+        proto_lv = try_call_on(proto_ibd, "list_views")
+        proto_paths = try_call_on(proto_ibd, "paths", {"view": "__proto__", "from": "sys.p1", "to": "sys.p2"})
+        proto_reach = try_call_on(proto_ibd, "reach", {"view": "__proto__", "card": "sys.p1"})
+        proto_hl_box = try_call_on(proto_ibd, "highlight", {"view": "__proto__", "refs": [{"type": "container", "id": "sys"}]})
+        proto_hl_box_w = dict(mcp.want.get("highlight") or {}) if not str(proto_hl_box).startswith("FAIL:") else proto_hl_box
+        proto_hl_edge = try_call_on(proto_ibd, "highlight", {"view": "__proto__", "refs": ["c1"]})
+        proto_hl_edge_w = dict(mcp.want.get("highlight") or {}) if not str(proto_hl_edge).startswith("FAIL:") else proto_hl_edge
+        proto_hl_port = try_call_on(proto_ibd, "highlight", {"view": "__proto__", "refs": ["sys.p1->part.io"]})
+        proto_hl_port_w = dict(mcp.want.get("highlight") or {}) if not str(proto_hl_port).startswith("FAIL:") else proto_hl_port
+
+        proto_cls = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "a", "type": "uml.Class", "label": "A"},
+                {"id": "b", "type": "uml.Class", "label": "B"},
+                {"id": "c", "type": "uml.Class", "label": "C"},
+            ],
+            "edges": [{"id": "ab", "type": "uml.Dependency", "from": "a", "to": "b"}],
+            "views": [{"id": "__proto__", "diagram": "uml.class", "title": "Proto Class", "nodeIds": ["a", "b", "c"]}],
+        }
+        proto_map = {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "ab", "from": "a", "to": "b"}],
+            "views": [{"id": "__proto__", "title": "Proto Map", "nodeIds": ["a", "b"]}],
+        }
+        proto_multi = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "type": "uml.Class", "label": "A"}, {"id": "b", "type": "uml.Class", "label": "B"}],
+            "edges": [{"id": "ab", "type": "uml.Dependency", "from": "a", "to": "b"}],
+            "views": [
+                {"id": "v1", "diagram": "uml.class", "title": "V1", "nodeIds": ["a"]},
+                {"id": "__proto__", "diagram": "uml.class", "title": "Proto Class", "nodeIds": ["a", "b"]},
+            ],
+        }
+        proto_tours = []
+        for pm, args in [
+            (proto_cls, {"cards": ["a", "b"]}),
+            (proto_cls, {"view": "__proto__", "cards": ["a", "b"]}),
+            (proto_map, {"cards": ["a", "b"]}),
+            (proto_multi, {"cards": ["a", "b"]}),
+        ]:
+            p_t = d85p / "proto_t.json"
+            p_t.write_text(json.dumps(pm), encoding="utf-8")
+            mcp.MODEL = p_t
+            mcp.want.update(view=None, highlight=None, tour=None, story=None)
+            r_t = mcp.answer(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tour", "arguments": args}}).encode())
+            proto_tours.append((r_t, dict(mcp.want)))
+        p_gap = d85p / "proto_gap.json"
+        p_gap.write_text(json.dumps(proto_cls), encoding="utf-8")
+        mcp.MODEL = p_gap
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        proto_gap = mcp.answer(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tour", "arguments": {"view": "__proto__", "cards": ["a", "c"]}}}).encode())
+
+        proto_ctrl = []
+        for vid in ("constructor", "toString", "valueOf"):
+            m_c = json.loads(json.dumps(proto_ibd))
+            m_c["views"][0]["id"] = vid
+            m_c["views"][1]["id"] = "other"
+            p_c = d85p / f"ctrl_{vid}.json"
+            p_c.write_text(json.dumps(m_c), encoding="utf-8")
+            mcp.MODEL = p_c
+            mcp.typed_cache[:] = [None, {}]
+            mcp.counted[:] = [None, {}]
+            lv_c = try_call_on(m_c, "list_views", {})
+            ps_c = try_call_on(m_c, "paths", {"view": vid, "from": "sys.p1", "to": "sys.p2"})
+            m_tc = json.loads(json.dumps(proto_cls))
+            m_tc["views"][0]["id"] = vid
+            p_tc = d85p / f"ctrl_t_{vid}.json"
+            p_tc.write_text(json.dumps(m_tc), encoding="utf-8")
+            mcp.MODEL = p_tc
+            mcp.want.update(view=None, highlight=None, tour=None, story=None)
+            r_tc = mcp.answer(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tour", "arguments": {"view": vid, "cards": ["a", "b"]}}}).encode())
+            proto_ctrl.append((vid, isinstance(lv_c, dict) and lv_c["views"][0]["cards"] == 3, isinstance(ps_c, list) and any(x.get("ids") == ["c1"] for x in ps_c), r_tc.get("result", {}).get("isError") is False))
+
+        ok("audit 90 [21] · typed_drawn(), element_counts(), and RIDES preserve __proto__ (and Object.prototype) view IDs without drops or KeyError",
+           proto_ec.get("__proto__") == 3
+           and proto_td.get("__proto__", {}).get("ok") is True
+           and isinstance(proto_lv, dict) and proto_lv["views"][0]["cards"] == 3
+           and isinstance(proto_paths, list) and any(x.get("ids") == ["c1"] for x in proto_paths)
+           and isinstance(proto_reach, list) and any(x.get("ids") == ["c1"] for x in proto_reach)
+           and proto_hl_box_w == {"refs": [{"type": "container", "id": "sys"}], "view": "__proto__"}
+           and proto_hl_edge_w == {"refs": [{"type": "edge", "ids": ["c1"]}], "view": "__proto__"}
+           and proto_hl_port_w == {"refs": [{"type": "node", "id": "sys.p1->part.io"}], "view": "__proto__"}
+           and all("result" in r and r["result"].get("isError") is False and w.get("view") == "__proto__" for r, w in proto_tours)
+           and "result" in proto_gap and proto_gap["result"].get("isError") is True
+           and "no line joins 'a' and 'c' on view '__proto__'" in proto_gap["result"]["content"][0]["text"]
+           and all(c[1] and c[2] and c[3] for c in proto_ctrl),
+           (proto_ec, list(proto_td.keys()), proto_lv, proto_paths, proto_reach, proto_hl_box_w, proto_hl_edge_w, proto_hl_port_w, proto_tours, proto_gap, proto_ctrl))
+
+        # audit 90 [22]: highlight() lights owning drawn card for non-drawn member node/chip/badge Refs while keeping asked.highlight.refs intact
+        integ90 = json.loads((ROOT / "tests" / "fixtures" / "integration.json").read_text(encoding="utf-8"))
+        integ_mem90 = [(mid, mcp.refs(integ90, [mid]), mcp.view_for(integ90, mcp.refs(integ90, [mid]), cur_v))
+                       for mid, cur_v in (("er-rider.email", None), ("ada.email", None), ("placed.address", None), ("hire.extras", None), ("battery.charge", "blocks"))]
+        ok("audit 90 [22] · MCP highlight() on non-drawn member node/chip/badge Refs lights owning card on canvas without dimming it and keeps asked.highlight.refs intact",
+           hl_mem_dom90["prop"]["isError"] is False
+           and hl_mem_dom90["prop"]["askedRefs"] == [{"type": "node", "id": "order.id"}]
+           and hl_mem_dom90["prop"]["dom"] == {"umLit": True, "order": None, "customer": "0.2", "line": "0.2", "status": "0.2"}
+           and hl_mem_dom90["pair"]["isError"] is False
+           and hl_mem_dom90["pair"]["askedRefs"] == [{"type": "node", "id": "customer"}, {"type": "node", "id": "order.id"}]
+           and hl_mem_dom90["pair"]["dom"] == {"umLit": True, "order": None, "customer": None, "line": "0.2", "status": "0.2"}
+           and hl_mem_dom90["chip"]["isError"] is False
+           and hl_mem_dom90["chip"]["dom"] == {"umLit": True, "order": None, "customer": "0.2", "line": "0.2", "status": "0.2"}
+           and hl_mem_dom90["badge"]["isError"] is False
+           and hl_mem_dom90["badge"]["dom"] == {"umLit": True, "order": None, "customer": "0.2", "line": "0.2", "status": "0.2"}
+           and hl_mem_dom90["op"]["isError"] is False
+           and hl_mem_dom90["op"]["dom"] == {"umLit": True, "order": None, "customer": "0.2", "line": "0.2", "status": "0.2"}
+           and hl_mem_dom90["lit"]["isError"] is False
+           and hl_mem_dom90["lit"]["dom"] == {"umLit": True, "order": "0.2", "customer": "0.2", "line": "0.2", "status": None}
+           and integ_mem90 == [
+               ("er-rider.email", [{"type": "node", "id": "er-rider.email"}], "trips-schema"),
+               ("ada.email", [{"type": "node", "id": "ada.email"}], "ride-snapshot"),
+               ("placed.address", [{"type": "node", "id": "placed.address"}], "ride-life"),
+               ("hire.extras", [{"type": "node", "id": "hire.extras"}], "rider-uses"),
+               ("battery.charge", [{"type": "node", "id": "battery.charge"}], "blocks"),
+           ],
+           (hl_mem_dom90, integ_mem90))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])

@@ -406,7 +406,7 @@ def typed_drawn(m):
         return typed_cache[1]
     try:
         got = script(
-            "const [m, vids] = a, out = {}; "
+            "const [m, vids] = a, out = Object.create(null); "
             "for (const vid of vids) { try { const g = u.layout(m, vid), mem = [], nodes = [], boxes = [], "
             "edges = Object.create(null), seen = Object.create(null); "
             "for (const n of g.nodes || []) { if (n && typeof n.id === 'string') { "
@@ -643,7 +643,7 @@ def element_counts(m):
     if counted[0] == at:
         return counted[1]
     code = (f"import {{ layout }} from {json.dumps(cli.LIB.as_uri())}; import {{ elementCount }} from {json.dumps(pieces.as_uri())};"
-            "let s = ''; process.stdin.setEncoding('utf8'); for await (const c of process.stdin) s += c; const [m, ids] = JSON.parse(s), out = {};"
+            "let s = ''; process.stdin.setEncoding('utf8'); for await (const c of process.stdin) s += c; const [m, ids] = JSON.parse(s), out = Object.create(null);"
             "for (const id of ids) { try { out[id] = elementCount(m.views.find(v => v && v.id === id), layout(m, id)); } catch { out[id] = null; } }"
             "process.stdout.write(JSON.stringify(out));")
     try:  # too long (a large model): the views' cards are counted, and so on each call for this version (audit bh1 6)
@@ -1293,7 +1293,7 @@ def given_story(m, s):
 # view out and rides geo.edges between cards or boxes (geo.byId and geo.families), so the view is laid out here as the
 # page does, and two stops in turn ride only a line drawn between them, either way, a stop and itself only its own
 # self-line (audit 52, audit 85)
-RIDES = ("const [m, vs, cards] = a, out = {}; for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
+RIDES = ("const [m, vs, cards] = a, out = Object.create(null); for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
          "fam = new Set((geo.families || []).map(f => f && f.id).filter(Boolean)); "
          "const key = (x, y) => JSON.stringify([x, y]); for (const e of geo.edges || []) { near.add(key(e.from, e.to)); near.add(key(e.to, e.from)); } "
          "const miss = cards.find(c => !Object.hasOwn(by, c) && !fam.has(c)); out[v] = miss != null ? { miss } : null; "

@@ -142,6 +142,55 @@ try {
     check('…and select() refuses a card named constructor on a view that does not draw it', h2.selection == null, h2.selection);
     h2.destroy(); }
 
+  // audit 90 [22]: highlight() resolves non-drawn member node/chip/badge Refs (including nested members) to their owning drawn card on the rendered view
+  { const elM = document.getElementById('a');
+    const MM = {
+      nodes: [
+        { id: 'a', label: 'A', members: [{ id: 'a.p', members: [{ id: 'a.p.q' }] }] },
+        { id: 'b', label: 'B', members: [{ id: 'b.r' }] },
+        { id: 'c', label: 'C' },
+      ],
+      edges: [{ id: 'ab', from: 'a', to: 'b' }],
+      views: [
+        { id: 'v', title: 'V', nodeIds: ['a', 'b', 'c'] },
+        { id: 'w', title: 'W', nodeIds: ['a', 'c'] },
+      ],
+    };
+    const hm = render(elM, MM, { view: 'v', measure: false }), sm = elM.querySelector('.umlimator').shadowRoot;
+    const opm = id => sm.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity');
+    const litOn = () => !!sm.querySelector('.stage')?.classList.contains('um-lit');
+    hm.highlight([{ type: 'node', id: 'a.p' }]);
+    const r1 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'a.p.q' }]);
+    const r2 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'b' }, { type: 'node', id: 'a.p' }]);
+    const r3 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'chip', node: 'a.p', index: 0, value: 'x' }]);
+    const r4 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'badge', node: 'a.p.q', index: 0, value: 'x' }]);
+    const r5 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'a.p', level: 0.7 }]);
+    const r6 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    const wSvg = hm.toSVG({ view: 'w' });
+    const wDoc = new DOMParser().parseFromString(wSvg, 'image/svg+xml');
+    const wOp = id => wDoc.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity');
+    const rw = [wOp('a'), wOp('c')];
+    hm.highlight(null);
+    hm.overlay('host', { nodes: { 'a.p': { tone: 'rose' } }, dim: true });
+    const rOv = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.overlay('host', null);
+    check('audit 90 [22]: highlight() resolves non-drawn member node/chip/badge Refs (and nested members) to owning drawn card without breaking plain overlay()',
+      r1.lit && r1.ops.join() === ',0.2,0.2'
+      && r2.lit && r2.ops.join() === ',0.2,0.2'
+      && r3.lit && r3.ops.join() === ',,0.2'
+      && r4.lit && r4.ops.join() === ',0.2,0.2'
+      && r5.lit && r5.ops.join() === ',0.2,0.2'
+      && r6.lit && r6.ops.join() === '0.7,0.2,0.2'
+      && rw.join() === '0.7,0.2'
+      && !rOv.lit && rOv.ops.join() === ',,',
+      { r1, r2, r3, r4, r5, r6, rw, rOv });
+    hm.destroy(); }
+
   // drawMarks() CJK/emoji .um-tab width, CJK box title .um-lab avoidance, and toSVG() role="img" preservation
   { const mCjk = { title: 'CJK Marks',
       nodes: [
