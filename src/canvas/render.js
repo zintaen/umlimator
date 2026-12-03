@@ -940,6 +940,32 @@ export function render(container, model, options = {}) {
      toSVG() and toPNG() draw them too, at rest: they are the host's, like the model (the selection and hover are not). */
   const layers = new Map(), DIM = .2, clamp01 = x => Math.min(1, Math.max(0, +x || 0));
   const scopes = new Map(); // layer name -> the views it is about: a highlight's Refs name theirs, and it lights those only
+  const hlLayers = new WeakSet(), ownersCache = new WeakMap(); // non-drawn member ids resolve to their owning drawn card on the view
+  function memberOwnersFor(g, vid) {
+    let byGeo = ownersCache.get(ctx);
+    if (!byGeo) { byGeo = new WeakMap(); ownersCache.set(ctx, byGeo); }
+    let map = byGeo.get(g);
+    if (map) return map;
+    map = idTable();
+    const famIds = new Set((g.families || []).map(f => f && f.id).filter(Boolean));
+    const hasNode = id => typeof id === 'string' && !!(g.byId && Object.hasOwn(g.byId, id));
+    const seen = new Set();
+    const walk = x => {
+      for (const st = [[x, null]]; st.length;) {
+        const [curX, curCard] = st.pop();
+        if (!curX || typeof curX !== 'object' || seen.has(curX)) continue;
+        seen.add(curX);
+        const xid = typeof curX.id === 'string' ? curX.id : null;
+        const nextCard = xid && hasNode(xid) ? xid : xid && famIds.has(xid) ? null : curCard;
+        if (xid && curCard != null && !hasNode(xid) && !famIds.has(xid) && !Object.hasOwn(map, xid)) map[xid] = curCard;
+        const ms = arrOf(curX.members);
+        for (let j = ms.length - 1; j >= 0; j--) if (j in ms) st.push([ms[j], nextCard]);
+      }
+    };
+    for (const n of [...arrOf((ctx.V[vid] || {}).nodes), ...arrOf(ctx.D && ctx.D.nodes), ...ctx.views.filter(v => v.id !== vid).flatMap(v => arrOf(v.nodes))]) walk(n);
+    byGeo.set(g, map);
+    return map;
+  }
   // a drawn line that stands for several edges takes the strongest of their marks: a pulsing one, then the most lit, then the fastest
   const strongest = ms => ms.filter(Boolean).sort((a, b) => (!!b.pulse - !!a.pulse) || ((b.level ?? 1) - (a.level ?? 1)) || ((b.speed ?? 1) - (a.speed ?? 1)))[0];
   function markOf(get, here, dims) { // one card's or line's mark over the layers here: each property from the latest that sets it, the lowest level
@@ -960,7 +986,21 @@ export function render(container, model, options = {}) {
     // the layers about this view; one that dims dims only where it names something: on a view it names nothing of, nothing fades
     const named = [...layers].filter(([n]) => !scopes.has(n) || scopes.get(n).includes(vid)), here = named.map(([, L]) => L);
     const own = (o, k) => (o && Object.hasOwn(o, k) ? o[k] : undefined); // a host's layer is a plain object: a card named constructor is not lit by Object's
-    const names = L => g.nodes.some(n => own(L.nodes, n.id)) || (g.families || []).some(f => f && own(L.nodes, f.id)) || g.edges.some(e => edgeRefIds(e).some(x => own(L.edges, x)));
+    const resolved = new Map(), nodesOf = L => {
+      if (!L || !hlLayers.has(L) || !L.nodes) return L && L.nodes;
+      let r = resolved.get(L);
+      if (r) return r;
+      const owners = memberOwnersFor(g, vid);
+      r = idTable();
+      for (const k of Object.keys(L.nodes)) {
+        const m = L.nodes[k], target = !(g.byId && Object.hasOwn(g.byId, k)) && Object.hasOwn(owners, k) ? owners[k] : k;
+        const prev = r[target];
+        r[target] = prev ? { ...prev, ...m, level: Math.max(m.level ?? 1, prev.level ?? 0) } : m;
+      }
+      resolved.set(L, r);
+      return r;
+    };
+    const names = L => { const ns = nodesOf(L); return g.nodes.some(n => own(ns, n.id)) || (g.families || []).some(f => f && own(ns, f.id)) || g.edges.some(e => edgeRefIds(e).some(x => own(L.edges, x))); };
     let dims = new Set(here.filter(L => L.dim && names(L)));
     // a story's step dims alone (0.14.0): a layer that dimmed before the step keeps its marks but not its dimming, and one set
     // while the step shows dims in its place, so a step looks as it was told and what the reader lights later still shows
@@ -975,7 +1015,7 @@ export function render(container, model, options = {}) {
     const fams = new Map([...s.querySelectorAll('.family[data-family]')].map(x => [x.dataset.family, x]));
     let under = '', over = '';
     const look = lookIn(g);
-    const markBox = (n, el, L, box) => { const m = markOf2(l => own(l.nodes, n.id)); if (!m || !el) return;
+    const markBox = (n, el, L, box) => { const m = markOf2(l => own(nodesOf(l), n.id)); if (!m || !el) return;
       if (m.level < 1) el.setAttribute('opacity', m.level);
       const sh = (m.tone || m.pulse) && L; // a shape's ring: its outline, 5 px out (0.15.0)
       if (m.tone || m.pulse) under += `<g${op(m)}>${sh ? `<path d="${sh.S.out(sh, 5)}"` : `<rect x="${num(n.x - 5)}" y="${num(n.y - 5)}" width="${num(n.w + 10)}" height="${num(n.h + 10)}" rx="14"`} class="um-ring${m.pulse ? ' um-pulse' : ''}" stroke="${tone(m.tone)}"/></g>`;
@@ -1055,6 +1095,7 @@ export function render(container, model, options = {}) {
           ctx.viewEdges(ctx.V[vid]).forEach(e => { if (at(e.from) && at(e.to) && e._id) lit(L.edges, e._id, r); });
           ((g && g.edges) || []).forEach(e => { if (at(e.from) && at(e.to)) edgeRefIds(e).forEach(x => lit(L.edges, x, r)); }); } } });
     const views = list.every(r => typeof r.view === 'string') ? [...new Set(list.map(r => r.view))] : null;
+    hlLayers.add(L);
     overlay(name, L, views);
   }
   /* lenses (#94): one of the model's saved ways to look at the map, as the 'lens' layer, on every view it is shown on; the
