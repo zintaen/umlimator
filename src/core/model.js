@@ -240,13 +240,14 @@ function unreadable(model) {
         }
         if (!list && !(p === '' && rootBad)) {
           const probes = p === '' ? CORE_ROOT_KEYS : CORE_ITEM_KEYS;
-          const nameSet = names.length > 12 ? new Set(names) : null;
+          const nameSet = names.length > 6 ? new Set(names) : null;
           for (let i = 0; i < probes.length; i++) {
             const k = probes[i];
             if ((nameSet ? nameSet.has(k) : names.includes(k)) || (checked && checked.has(k))) continue;
-            const q = p ? `${p}.${k}` : k;
-            let v; try { v = o[k]; } catch { at.push(q); thrown.add(q); continue; }
-            probeVal(k, v, q);
+            let v; try { v = o[k]; } catch { const q = p ? `${p}.${k}` : k; at.push(q); thrown.add(q); continue; }
+            if (v !== null && v !== undefined && (typeof v === 'object' || typeof v === 'symbol')) {
+              probeVal(k, v, p ? `${p}.${k}` : k);
+            }
           }
         }
         if (list && len > 0 && (len > keys.length || !hasKey('0'))) {
