@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 import { parseTransition, printTransition, trScan } from '../uml/transition.js';
 /* ---------- Mermaid stateDiagram: a reader and a writer (notes/stage-4.md §13, S12, S22; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's state diagram page (docs/syntax/stateDiagram.md, read 13 Nov 2026) and its lexer, as
@@ -456,6 +456,9 @@ function mtWrite(model, viewId) {
   const enc = s => txt(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
   const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
+  // a label written as text: a number or true is (audit 30); another (an object, a list) is not written and is said, as
+  // validate() quotes it, never as [object Object] (audit 89)
+  const said = (x, then = '') => (has(x.label) && !str(mermaidText(x.label)) ? (lose(x.id, `label ${jsonText(x.label)}, which is not text${then}`), undefined) : x.label);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
@@ -606,12 +609,12 @@ function mtWrite(model, viewId) {
   const writeComments = (n, d) => {
     for (const c of notesOn.get(n.id) || []) {
       const link = links.get(c.id)[0], ch = idOf(c.id, `note-${++notes}`), lh = idOf(link.id, `${c.id}-link`), desc = c.ext?.mermaid?.description === true;
-      const heads = [...(ch ? [`%% id: ${ch}`] : []), ...(lh ? [`%% link-id: ${lh}`] : [])];
-      if (desc && has(c.label) && mtLine(txt(c.label)).description) put(d, ...heads, textLine(n, c.label));
+      const heads = [...(ch ? [`%% id: ${ch}`] : []), ...(lh ? [`%% link-id: ${lh}`] : [])], cl = said(c);
+      if (desc && has(cl) && mtLine(txt(cl)).description) put(d, ...heads, textLine(n, cl));
       else {
         // a note with no text reads back as the comment it is: said only of a description, which is written as a note (audit 56)
-        if (desc) lose(c.id, has(c.label) ? 'its text reads as an activity or a transition, so it is written as a note' : 'a description with no text, so it is written as a note');
-        put(d, ...heads, `note right of ${names.get(n.id)} : ${has(c.label) ? enc(c.label) : ''}`);
+        if (desc) lose(c.id, has(cl) ? 'its text reads as an activity or a transition, so it is written as a note' : 'a description with no text, so it is written as a note');
+        put(d, ...heads, `note right of ${names.get(n.id)} : ${has(cl) ? enc(cl) : ''}`);
       }
       Object.keys(c).filter(p => !['id', 'type', 'label', 'ext'].includes(p)).forEach(p => lose(c.id, p));
       lostExt(c, 'description');
@@ -633,16 +636,17 @@ function mtWrite(model, viewId) {
       put(d, ...heads, `state ${name} <<${kind}>>`);
     } else if (plain.has(n.id)) {
       lose(n.id, `it would be ${plain.get(n.id)}: written as a state`);
-      put(d, ...heads, `state "${enc(has(n.label) ? n.label : MT_KINDS[kind])}" as ${name}`);
+      const l = said(n);
+      put(d, ...heads, `state "${enc(has(l) ? l : MT_KINDS[kind])}" as ${name}`);
     } else if (n.type !== 'uml.State') {
-      const k = n.type === 'uml.FinalState' ? 'final' : kind;
-      if (has(n.label) && n.label === MT_KINDS[k]) lose(n.id, `label ${flat(n.label)}, read as none`);
-      put(d, ...heads, `%% kind: ${k}`, `state "${enc(has(n.label) ? n.label : MT_KINDS[k])}" as ${name}`);
+      const k = n.type === 'uml.FinalState' ? 'final' : kind, l = said(n, ', read as none');
+      if (has(l) && l === MT_KINDS[k]) lose(n.id, `label ${flat(l)}, read as none`);
+      put(d, ...heads, `%% kind: ${k}`, `state "${enc(has(l) ? l : MT_KINDS[k])}" as ${name}`);
     } else {
       const rs = regionsOf.get(n.id), inner = rs.length > 0 || kids.has(n.id);
       if (inner) inners.add(n.id);
       if (!has(n.label)) lose(n.id, 'no label, read as its name');
-      const head = has(n.label) && n.label !== name ? `state "${enc(n.label)}" as ${name}` : inner ? `state ${name}` : name;
+      const l = said(n, ', read as its name'), head = has(l) && l !== name ? `state "${enc(l)}" as ${name}` : inner ? `state ${name}` : name;
       if (!inner) put(d, ...heads, head);
       else {
         put(d, ...heads, head + ' {');
@@ -652,7 +656,8 @@ function mtWrite(model, viewId) {
           const h = idOf(r.id, `${n.id}.r${k + 1}`);
           if (r.label === '') lose(r.id, 'an empty label');
           lostKeys(r, ['id', 'type', 'label']);
-          if (rs.length === 1 || h || has(r.label)) put(d + 1, `%% region: ${r.id}${has(r.label) ? ' ' + enc(r.label) : ''}`);
+          const rl = said(r);
+          if (rs.length === 1 || h || has(r.label)) put(d + 1, `%% region: ${r.id}${has(rl) ? ' ' + enc(rl) : ''}`);
           writeScope(r.id, d + 1);
         });
         put(d, '}');

@@ -607,3 +607,23 @@ test('audit 88 [22]: writeMermaidMindmap reports self-parented and hidden-cycle 
     assert.doesNotMatch(mixed, new RegExp(`%% not written: ${id}: a further root`), mixed);
   }
 });
+
+test('audit 89 [17]: writeMermaidMindmap escapes %% after Unicode whitespace in markdown topics, so they read back whole', () => {
+  const labels = {
+    nbsp_end: 'line1\n\u00a0%% comment', emsp_end: 'line1\n\u2003%% comment', ideo_end: 'line1\n\u3000%% comment',
+    ls_end: 'line1\n\u2028%% comment', nbsp_middle: 'line1\n\u00a0%% mid\nline3', mixed_ws: 'a\n \u00a0\t\ufeff%% x\nb',
+  };
+  const ids = Object.keys(labels);
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'root', type: 'mindmap.Topic', label: 'Root' }, ...ids.map(id => ({ id, type: 'mindmap.Topic', parent: 'root', label: labels[id], ext: { mermaid: { markdown: true } } }))],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', ...ids] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /\n\s*%%(?! id:| not written:)/, out);
+  const back = read(out);
+  assert.deepEqual(back.report, [{ line: 4, status: 'approximated', message: 'a Markdown string is kept, drawn as plain text' }], out);
+  const byId = Object.fromEntries(back.model.nodes.map(n => [n.id, n.label]));
+  for (const id of ids) assert.equal(byId[id], labels[id], id);
+});

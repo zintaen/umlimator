@@ -329,7 +329,7 @@ function mmrWrite(model, viewId) {
     if (!sh && !md && bareOk(label) && n.id === mmrSlug(label)) out.push(pad + label);
     else {
       const [o, c] = sh || ['[', ']'];
-      const body = md ? `"\`${enc(label).replace(/\r\n|\r/g, '\n').replace(/\n([ \t]*)%%/g, '\n$1#37;%')}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
+      const body = md ? `"\`${enc(label).replace(/\r\n|\r/g, '\n').replace(/\n(\s*)%%/g, '\n$1#37;%')}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
       if (!idOk(n.id)) out.push(`${pad}%% id: ${n.id}`);
       out.push(`${pad}${idOk(n.id) ? n.id : 't'}${o}${body}${c}`);
     }

@@ -1442,3 +1442,31 @@ test('audit 88 [18, 19, 21]: empty class members, empty package labels, and mult
   assert.equal(multiClass.model.nodes.find(n => n.id === 'A').label, 'head  \n    tail');
   assert.equal(multiClass.model.nodes.find(n => n.type === 'uml.Comment').label, 'line 1\t\n    line 2');
 });
+
+test('audit 89 [18]: writeMermaidClass writes no [object Object]: a label, type, default, parameter, role or multiplicity that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'P1', type: 'uml.Package', label: o },
+    { id: 'C1', type: 'uml.Class', label: o, parent: 'P1', members: [
+      { id: 'C1.p1', type: 'uml.Property', label: 'p1', props: { valueType: o, default: o } },
+      { id: 'C1.p2', type: 'uml.Property', label: 'p2', props: { valueType: ['x', 'y'], multiplicity: o } },
+      { id: 'C1.o1', type: 'uml.Operation', label: 'o1', props: { parameters: [{ name: 'a', valueType: o }], returnType: o } },
+      { id: 'C1.o2', type: 'uml.Operation', label: 'o2', props: { parameters: [{ name: 'n', valueType: 5 }], returnType: true } }] },
+    { id: 'C2', type: 'uml.Class', label: ['x', 'y'] },
+    { id: 'N1', type: 'uml.Comment', label: o }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'C1', to: 'C2', label: o, props: { ends: { from: { role: o, multiplicity: o }, to: { role: ['r', 1] } } } }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['P1', 'C1', 'C2', 'N1'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|x,y|r,1/, out);
+  for (const line of ['P1: label {"a":1}, which is not text, read as its name', 'C1: label {"a":1}, which is not text, read as its name',
+    'C2: label ["x","y"], which is not text, read as its name', 'C1.p1: type {"a":1}, which is not text', 'C1.p1: default {"a":1}, which is not text',
+    'C1.p2: type ["x","y"], which is not text', 'C1.p2: multiplicity {"a":1}, which is not text', 'C1.o1: type {"a":1}, which is not text',
+    'e1: label {"a":1}, which is not text', 'e1: role {"a":1} at the from end, which is not text', 'e1: multiplicity {"a":1} at the from end, which is not text',
+    'e1: role ["r",1] at the to end, which is not text', 'N1: label {"a":1}, which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+  // a number or true is still written as its text
+  assert.match(out, /^ {6}o2\(n : 5\) true$/m, out);
+  assert.match(out, /^ {6}p1$/m, out);
+});
