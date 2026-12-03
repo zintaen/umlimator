@@ -581,30 +581,32 @@ test('audit 84 #23: placeTabs places tabs identically across multiple packages, 
 
 test('audit 84 #23: placeTabs scales near-linearly with closed packages and edges, and sub-quadratically on star hubs (timed)', () => {
   const bestOf5 = (mk, qN, fN) => {
-    const prep = n => Array.from({ length: 6 }, () => mk(n));
+    const prep = n => Array.from({ length: 7 }, () => mk(n));
     const qRuns = prep(qN), fRuns = prep(fN);
     placeTabs(qRuns[0]);
     placeTabs(fRuns[0]);
+    placeTabs(qRuns[1]);
+    placeTabs(fRuns[1]);
     let bq = Infinity, bf = Infinity;
-    for (let i = 1; i <= 5; i++) {
+    for (let i = 2; i <= 6; i++) {
       let t = performance.now(); placeTabs(fRuns[i]); bf = Math.min(bf, performance.now() - t);
       t = performance.now(); placeTabs(qRuns[i]); bq = Math.min(bq, performance.now() - t);
     }
-    return [bq, bf, bf / Math.max(bq, 0.5)];
+    return [bq, bf, bf / Math.max(bq, 1)];
   };
 
   const [cq, cf, cRatio] = bestOf5(n => ({
     nodes: Array.from({ length: n }, (_, i) => ({ id: 'p' + i, shape: 'package', x: i * 120, y: 0, w: 100, h: 50 })),
     edges: Array.from({ length: n - 1 }, (_, i) => ({ from: 'p' + i, to: 'p' + (i + 1), pts: [[i * 120 + 50, 0], [(i + 1) * 120 + 50, 0]] })),
-  }), 1000, 4000);
-  console.log(`# placeTabs chain 1000=${cq.toFixed(1)}ms 4000=${cf.toFixed(1)}ms (${cRatio.toFixed(2)}x)`);
+  }), 4000, 16000);
+  console.log(`# placeTabs chain 4000=${cq.toFixed(1)}ms 16000=${cf.toFixed(1)}ms (${cRatio.toFixed(2)}x)`);
   assert.ok(cRatio < 8, `expected near-linear placeTabs chain (< 8x for 4x), got ${cRatio.toFixed(2)}x (${cq.toFixed(1)}ms -> ${cf.toFixed(1)}ms)`);
 
   const [hq, hf, hRatio] = bestOf5(n => ({
     nodes: [{ id: 'hub', shape: 'package', x: 0, y: 100, w: 320, h: 50 }],
     edges: Array.from({ length: n }, (_, i) => ({ from: 'src' + i, to: 'hub', pts: [[0, 0], [(i * 319) / Math.max(1, n - 1), 100]] })),
-  }), 500, 2000);
-  console.log(`# placeTabs hub 500=${hq.toFixed(1)}ms 2000=${hf.toFixed(1)}ms (${hRatio.toFixed(2)}x)`);
+  }), 2000, 8000);
+  console.log(`# placeTabs hub 2000=${hq.toFixed(1)}ms 8000=${hf.toFixed(1)}ms (${hRatio.toFixed(2)}x)`);
   assert.ok(hRatio < 8, `expected sub-quadratic placeTabs hub (< 8x for 4x), got ${hRatio.toFixed(2)}x (${hq.toFixed(1)}ms -> ${hf.toFixed(1)}ms)`);
 });
 
