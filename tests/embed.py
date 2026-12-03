@@ -72,7 +72,7 @@ tests/core-diet.html: the markup render() draws from lib/umlimator.js (three ver
 examples/edit.html, embed.html, live.html, playground.html, ask.html, replay.html, timelapse.html, drift.html, element.html, notations.html: the host pages load and draw.
 Each test page reports in <pre id="result">{"ok": [...], "fail": [...]}</pre>.
 """
-import functools, html, html.parser, http.server, importlib.util, json, re, subprocess, sys, tempfile, threading, time
+import functools, html, html.parser, http.server, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,6 +133,68 @@ def dom(path, done, wait=60, motion=False, extra=()):
                           *extra, "--dump-dom", base + path, done=done, timeout=90)
         if done(t) or time.monotonic() > end:
             return t
+
+
+class PipeChrome:
+    """Drive headless Chrome over --remote-debugging-pipe for interactive page checks (stdlib only)."""
+
+    def __init__(self):
+        self.prof = tempfile.mkdtemp()
+        r_in, w_in = os.pipe()
+        r_out, w_out = os.pipe()
+        def fds():
+            os.dup2(r_in, 3); os.dup2(w_out, 4)
+        self.p = subprocess.Popen([binary, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+                                   "--no-default-browser-check", "--mute-audio", "--remote-debugging-pipe",
+                                   f"--user-data-dir={self.prof}", "--window-size=1280,800", "about:blank"],
+                                  pass_fds=(3, 4, r_in, w_out), preexec_fn=fds, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(r_in); os.close(w_out)
+        self.w, self.r, self.buf, self.n, self.warnings = os.fdopen(w_in, "wb", buffering=0), os.fdopen(r_out, "rb", buffering=0), b"", 0, []
+
+    def call(self, method, params=None, sid=None):
+        self.n += 1
+        self.w.write(json.dumps({"id": self.n, "method": method, "params": params or {}, **({"sessionId": sid} if sid else {})}).encode() + b"\0")
+        while True:
+            while b"\0" not in self.buf:
+                chunk = self.r.read(1 << 16)
+                if not chunk:
+                    raise RuntimeError("Chrome closed its pipe")
+                self.buf += chunk
+            raw, self.buf = self.buf.split(b"\0", 1)
+            m = json.loads(raw)
+            if m.get("method") == "Runtime.consoleAPICalled" and m.get("params", {}).get("type") == "warning":
+                self.warnings.append(" ".join(str(a.get("value", a.get("description", ""))) for a in m["params"].get("args", [])))
+            if m.get("id") == self.n:
+                if "error" in m:
+                    raise RuntimeError(m["error"])
+                return m.get("result", {})
+
+    def open(self, url):
+        tid = self.call("Target.createTarget", {"url": url})["targetId"]
+        sid = self.call("Target.attachToTarget", {"targetId": tid, "flatten": True})["sessionId"]
+        self.call("Runtime.enable", {}, sid)
+        self.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]}, sid)
+        return tid, sid
+
+    def eval(self, sid, expr):
+        r = self.call("Runtime.evaluate", {"expression": expr, "returnByValue": True, "awaitPromise": True}, sid)
+        if "exceptionDetails" in r:
+            raise RuntimeError(r["exceptionDetails"])
+        return r.get("result", {}).get("value")
+
+    def until(self, sid, expr, seconds=15):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            v = self.eval(sid, expr)
+            if v:
+                return v
+            time.sleep(0.05)
+        raise TimeoutError(f"timed out waiting for: {expr}")
+
+    def quit(self):
+        self.p.kill(); self.p.wait()
+        self.w.close(); self.r.close()
+        shutil.rmtree(self.prof, ignore_errors=True)
 
 
 failed = False
@@ -197,12 +259,106 @@ if part("the playground's own icons"):
     c = _z.compressobj(9, _z.DEFLATED, -15); packed = _b.urlsafe_b64encode(c.compress(json.dumps(own).encode()) + c.flush()).decode().rstrip("=")
     asked.clear()
     # (the map is in a shadow root, which a dumped page leaves out: tests/cloud.test.mjs draws the glyph withIcons keeps)
-    pg = dom("examples/playground.html#m=" + packed, lambda t: "icons.logo" in t)
+    pg_page = "examples/playground.html"; pg = dom(pg_page + "#m=" + packed, lambda t: "icons.logo" in t)
     said = "".join(re.findall(r'<section id="problems".*?</section>', pg, re.S))
     pg_ok = "icons.logo" in said and "never loads" in said and not any("__model-logo" in a for a in asked)
     print(("ok  " if pg_ok else "FAIL"), "examples/playground.html · a shared model's image icon is never loaded and is said in the problems",
           "" if pg_ok else (said, [a for a in asked if "model" in a]))
     failed |= not pg_ok
+    # audit 90 [25]: clicking a problem when the draft has an error resolves ids/views from the draft model and looks them
+    # up by id in the rendered map, instead of indexing stale model.nodes/edges/views by draft offsets
+    m0 = {"nodes": [{"id": "n0", "label": "Stale Node Zero"}, {"id": "n1", "label": "Stale Node One"}],
+          "edges": [{"id": "e0", "from": "n0", "to": "n1", "label": "calls"}],
+          "views": [{"id": "v0", "title": "View Zero", "nodeIds": ["n0", "n1", "vn0"],
+                     "nodes": [{"id": "vn0", "label": "Local Zero"}],
+                     "edges": ["e0", {"id": "ve0", "from": "n1", "to": "vn0", "label": "local"}],
+                     "containers": [{"id": "vb0", "label": "Box Zero", "nodeIds": ["n0"]}]},
+                    {"id": "v1", "title": "View One", "nodeIds": ["n1"]}]}
+    c0 = _z.compressobj(9, _z.DEFLATED, -15); p0 = _b.urlsafe_b64encode(c0.compress(json.dumps(m0).encode()) + c0.flush()).decode().rstrip("=")
+    draft1 = {"nodes": [{"id": "draft-new", "label": "Draft New", "kind": "bad-kind"},
+                        {"id": "n0", "label": "Stale Node Zero", "kind": "bad-kind"},
+                        {"id": "n1", "label": "Stale Node One"}],
+              "edges": [{"id": "draft-e", "from": "n0", "to": "n1", "kind": "bad-wire"},
+                        {"id": "e0", "from": "n0", "to": "n1", "kind": "bad-wire"}],
+              "views": [{"id": "draft-v", "title": "Draft View", "nodeIds": ["n0", "missing-card"]},
+                        {"id": "v0", "title": "View Zero", "nodeIds": ["n0", "n1", "vn0"],
+                         "nodes": [{"id": "draft-vn2", "label": "Draft Local 2", "kind": "bad-kind"},
+                                   {"id": "vn0", "label": "Local Zero", "kind": "bad-kind"}],
+                         "edges": ["e0", {"id": "draft-ve2", "from": "n1", "to": "vn0", "kind": "bad-wire"},
+                                   {"id": "ve0", "from": "n1", "to": "vn0", "kind": "bad-wire"}],
+                         "containers": [{"id": "draft-vb2", "label": "Draft Box 2", "nodeIds": ["n1"], "tone": 42},
+                                        {"id": "vb0", "label": "Box Zero", "nodeIds": ["n0"], "tone": 42}]},
+                        {"id": "v1", "title": "View One", "nodeIds": ["n1"], "arrange": "bogus"}]}
+    ch = PipeChrome()
+    try:
+        _, sid = ch.open(base + pg_page + "#m=" + p0)
+        ch.until(sid, "!!window.map && document.getElementById('problems')?.innerText?.includes('No problems')")
+        ch.eval(sid, f"""(() => {{
+            const ta = document.getElementById('src');
+            ta.value = {json.dumps(json.dumps(draft1, indent=2))};
+            ta.dispatchEvent(new Event('input', {{ bubbles: true }}));
+        }})()""")
+        ch.until(sid, "document.getElementById('problems')?.innerText?.includes('missing-card')")
+        click_btn = lambda needle: ch.eval(sid, f"""(async () => {{
+            const b = [...document.querySelectorAll('#problems button')].find(x => x.innerText.includes({json.dumps(needle)}));
+            if (!b) return {{ missing: true }};
+            b.click();
+            await new Promise(r => setTimeout(r, 30));
+            return {{ view: window.map.view, sel: window.map.selection }};
+        }})()""")
+        clear_sel = lambda: ch.eval(sid, "window.map.select(null)")
+        r_new_n = click_btn("nodes[0].kind")
+        clear_sel()
+        r_old_n = click_btn("nodes[1].kind")
+        clear_sel()
+        r_new_e = click_btn("edges[0].kind")
+        clear_sel()
+        r_old_e = click_btn("edges[1].kind")
+        clear_sel()
+        r_old_v = click_btn("views[2].arrange")
+        ch.eval(sid, """(() => {
+            const s = document.getElementById('view'); s.value = 'v1';
+            s.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        ch.until(sid, "window.map.view === 'v1'")
+        r_new_v = click_btn("views[0].nodeIds[1]")
+        ch.eval(sid, """(() => {
+            const s = document.getElementById('view'); s.value = 'v0';
+            s.dispatchEvent(new Event('change', { bubbles: true }));
+        })()""")
+        ch.until(sid, "window.map.view === 'v0'")
+        r_new_vn = click_btn("views[1].nodes[0].kind")
+        clear_sel()
+        r_old_vn = click_btn("views[1].nodes[1].kind")
+        clear_sel()
+        r_new_ve = click_btn("views[1].edges[1].kind")
+        clear_sel()
+        r_old_ve = click_btn("views[1].edges[2].kind")
+        clear_sel()
+        r_new_vb = click_btn("views[1].containers[0].tone")
+        clear_sel()
+        r_old_vb = click_btn("views[1].containers[1].tone")
+        stale_checks = {
+            "new_node": r_new_n == {"view": "v0", "sel": None},
+            "shifted_node": r_old_n == {"view": "v0", "sel": {"type": "node", "id": "n0", "view": "v0"}},
+            "new_edge": r_new_e == {"view": "v0", "sel": None},
+            "shifted_edge": r_old_e == {"view": "v0", "sel": {"type": "edge", "ids": ["e0"], "view": "v0"}},
+            "shifted_view": r_old_v == {"view": "v1", "sel": None},
+            "new_view": r_new_v == {"view": "v1", "sel": None},
+            "new_vnode": r_new_vn == {"view": "v0", "sel": None},
+            "shifted_vnode": r_old_vn == {"view": "v0", "sel": {"type": "node", "id": "vn0", "view": "v0"}},
+            "new_vedge": r_new_ve == {"view": "v0", "sel": None},
+            "shifted_vedge": r_old_ve == {"view": "v0", "sel": {"type": "edge", "ids": ["ve0"], "view": "v0"}},
+            "new_vbox": r_new_vb == {"view": "v0", "sel": None},
+            "shifted_vbox": r_old_vb == {"view": "v0", "sel": {"type": "container", "id": "vb0", "view": "v0"}},
+            "no_setview_warn": not any("no such view" in w for w in ch.warnings),
+        }
+        stale_ok = all(stale_checks.values())
+        print(("ok  " if stale_ok else "FAIL"), "the playground · clicking a problem with draft errors resolves ids/views from the draft model, never stale offsets",
+              "" if stale_ok else (stale_checks, r_new_n, r_old_n, r_new_e, r_old_e, r_old_v, r_new_v, r_new_vn, r_old_vn, r_new_ve, r_old_ve, r_new_vb, r_old_vb, ch.warnings))
+        failed |= not stale_ok
+    finally:
+        ch.quit()
 if part("the time-lapse slider"):
     # audit 61: the slider is a 0-based range input, so a screen reader said "0" next to "1 of 3". The page umlimator.py
     # timelapse writes, from a small repository of three versions, then tests/timelapse.html reads it and the example's
