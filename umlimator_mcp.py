@@ -715,7 +715,7 @@ def refs(m, items, view_id=None):
 
     def check_node(nid, tv, idx, what):
         if not isinstance(nid, str) or not nid:
-            raise Fail(f"refs[{idx}] {what}")
+            raise Fail(f"refs[{idx}] is not a Ref: {what}")
         if tv is not None and nid in v_boxes[tv] and nid not in v_nodes[tv]:
             raise Fail(f"refs[{idx}] {nid!r} is a box on view {tv!r}, not a card")
         if nid in box_only:
@@ -725,7 +725,7 @@ def refs(m, items, view_id=None):
 
     def check_box(bid, tv, idx, what):
         if not isinstance(bid, str) or not bid:
-            raise Fail(f"refs[{idx}] {what}")
+            raise Fail(f"refs[{idx}] is not a Ref: {what}")
         if bid not in drawn_boxes:
             raise Fail(f"refs[{idx}] names {bid!r}: no card, line or box in the model")
         if tv is not None and bid not in v_boxes[tv]:
@@ -753,29 +753,29 @@ def refs(m, items, view_id=None):
             tv = x.get("view") or view_id
             if t == "node":
                 if any(k in x for k in ("node", "container", "ids")):
-                    raise Fail(f"refs[{i}] node Ref uses id, not node, container or ids")
+                    raise Fail(f"refs[{i}] is not a Ref: node Ref uses id, not node, container or ids")
                 check_node(x.get("id"), tv, i, "node Ref needs an id string")
             elif t == "container":
                 if any(k in x for k in ("node", "container", "ids")):
-                    raise Fail(f"refs[{i}] container Ref uses id, not node, container or ids")
+                    raise Fail(f"refs[{i}] is not a Ref: container Ref uses id, not node, container or ids")
                 check_box(x.get("id"), tv, i, "container Ref needs an id string")
             elif t == "edge":
                 if any(k in x for k in ("id", "node", "container")):
-                    raise Fail(f"refs[{i}] edge Ref uses ids, not id, node or container")
+                    raise Fail(f"refs[{i}] is not a Ref: edge Ref uses ids, not id, node or container")
                 eids = x.get("ids")
                 if not isinstance(eids, list) or not eids or not all(isinstance(j, str) and j for j in eids):
-                    raise Fail(f"refs[{i}] edge Ref needs a non-empty list of line id strings in ids")
+                    raise Fail(f"refs[{i}] is not a Ref: edge Ref needs a non-empty list of line id strings in ids")
                 if gone := [j for j in eids if j not in lines]:
                     raise Fail(f"refs[{i}] names {', '.join(map(repr, gone))}: no card, line or box in the model")
             elif t == "chip":
                 if any(k in x for k in ("id", "container", "ids")):
-                    raise Fail(f"refs[{i}] chip Ref uses node, not id, container or ids")
+                    raise Fail(f"refs[{i}] is not a Ref: chip Ref uses node, not id, container or ids")
                 check_node(x.get("node"), tv, i, "chip Ref needs a node string")
             else:  # badge
                 if any(k in x for k in ("id", "ids")):
-                    raise Fail(f"refs[{i}] badge Ref uses node or container, not id or ids")
+                    raise Fail(f"refs[{i}] is not a Ref: badge Ref uses node or container, not id or ids")
                 if ("node" in x) == ("container" in x):
-                    raise Fail(f"refs[{i}] badge Ref needs either node or container, not neither or both")
+                    raise Fail(f"refs[{i}] is not a Ref: badge Ref needs either node or container, not neither or both")
                 if "container" in x:
                     check_box(x["container"], tv, i, "badge Ref needs a non-empty container string")
                 else:
