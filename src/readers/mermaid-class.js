@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid classDiagram: a reader and a writer (plan.md 1.10; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's class diagram page (docs/syntax/classDiagram.md, read 11 Nov 2026). Internal: the CLI
    (`umlimator.py import`) imports this file through Node; a host gets it once the registry is public.
@@ -620,7 +620,7 @@ function mcWrite(model, viewId) {
   // a model with views is written through its class view; one with none, whole
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return '%% not written: the model, which has no uml.class view\n';
-  if (view && view.diagram !== 'uml.class') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a uml.class one\n`;
+  if (view && view.diagram !== 'uml.class') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a uml.class one\n`;
   const byId = new Map();
   for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
@@ -656,17 +656,17 @@ function mcWrite(model, viewId) {
   for (const id of shown) {
     const n = byId.get(id), up = shownSet.has(n.parent) ? byId.get(n.parent) : null;
     // an owner the view does not show is not written, and the element is written at the top (notes/stage-2.md §11)
-    const hidden = has(n.parent) && !up && `its parent ${flat(n.parent)}, which the ${byId.has(n.parent) ? 'view does not show' : 'model does not have'}`;
+    const hidden = has(n.parent) && !up && `its parent ${mermaidSaid(n.parent)}, which the ${byId.has(n.parent) ? 'view does not show' : 'model does not have'}`;
     if (n.type === 'uml.Comment') {
       if (badId(n.id)) skip(n);
-      else { notes.push(n); if (has(n.parent)) lose(n.id, hidden || `its parent ${flat(n.parent)}: a note is written outside namespaces`); }
+      else { notes.push(n); if (has(n.parent)) lose(n.id, hidden || `its parent ${mermaidSaid(n.parent)}: a note is written outside namespaces`); }
     } else if ((!isPkg(n) && !(n.type in KIND) && !untyped(n)) || badId(n.id) || String(n.id).includes('`')) skip(n); // a name is one line, in `...` at most
     else if (up && isPkg(up)) { boxes.push(n); if (!kids.has(n.parent)) kids.set(n.parent, []); kids.get(n.parent).push(n); }
     else {
       // Mermaid splits a namespace's name at its dots, in backticks too, so one whose id is its hidden parent's dotted path
       // has that parent drawn all the same; the line says so once the namespace is known to be written
       if (hidden && isPkg(n) && typeof n.parent === 'string' && String(n.id).startsWith(`${n.parent}.`)) splits.push([notWritten.length, n]);
-      if (up || hidden) lose(n.id, hidden || `its parent ${flat(n.parent)}, a ${flat(up.type)}, which only a namespace can be`);
+      if (up || hidden) lose(n.id, hidden || `its parent ${mermaidSaid(n.parent)}, a ${flat(up.type)}, which only a namespace can be`);
       roots.push(n);
     }
   }
@@ -679,7 +679,7 @@ function mcWrite(model, viewId) {
   const full = new Set();
   for (let k = tree.length - 1; k >= 0; k--) if (!isPkg(tree[k]) || full.has(tree[k].id)) full.add(tree[k].parent);
   for (const n of tree) if (isPkg(n)) { if (full.has(n.id)) { if (!has(n.label)) lose(n.id, 'no label, read as its name'); said(n.id, 'label', n.label, '', ', read as its name'); extra(n, ['id', 'type', 'label', 'parent']); } else skip(n); }
-  for (const [at, n] of splits) if (full.has(n.id)) notWritten[at] += `, though Mermaid draws ${flat(n.parent)}, as it splits ${flat(n.id)} at its dots`;
+  for (const [at, n] of splits) if (full.has(n.id)) notWritten[at] += `, though Mermaid draws ${mermaidSaid(n.parent)}, as it splits ${flat(n.id)} at its dots`;
   const written = new Set(tree.filter(n => !isPkg(n)).map(n => n.id));
   const used = new Set(tree.filter(n => !isPkg(n) || full.has(n.id)).map(n => n.id)), next = new Map();
   const idOf = (id, base) => { const d = mcFree(used, next, mcId(base)); used.add(id); return d === id ? null : id; }; // the hint, if one is needed
@@ -693,10 +693,10 @@ function mcWrite(model, viewId) {
     extra(n, ['id', 'type', 'label', 'members', 'parent'], ['isAbstract', 'stereotypes', 'associationClass']);
     // an association class (props.associationClass): Mermaid has no notation for one, so the class and its association are written
     // apart, and the tie between them is said
-    if (np.associationClass != null) lose(n.id, `association class of ${flat(np.associationClass)}, which Mermaid has no notation for: the class and the association are written apart`);
+    if (np.associationClass != null) lose(n.id, `association class of ${mermaidSaid(np.associationClass)}, which Mermaid has no notation for: the class and the association are written apart`);
     const anns = [...(KIND[n.type] ? [KIND[n.type]] : []), ...(np.isAbstract ? ['abstract'] : []), ...arr(np.stereotypes).filter(s => {
       const k = typeof s === 'string' ? s.toLowerCase() : '', ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && k !== 'abstract' && !(k in MC_TYPES); // one the reader reads back as itself
-      if (!ok) lose(n.id, `stereotype ${flat(s)}`);
+      if (!ok) lose(n.id, `stereotype ${mermaidSaid(s)}`);
       return ok;
     })];
     for (const x of arr(n.members).filter(isObj)) {
@@ -705,7 +705,7 @@ function mcWrite(model, viewId) {
       if (Array.isArray(p.parameters)) p.parameters = p.parameters.filter(isObj).map(a => ({ ...a, name: said(x.id, 'parameter', a.name), valueType: said(x.id, 'type', a.valueType), direction: said(x.id, 'direction', a.direction) }));
       for (const t of [p.valueType, p.returnType, ...arr(p.parameters).filter(isObj).map(a => a.valueType)]) if (has(t) && txt(t).trim() !== txt(t)) lose(x.id, `type ${txt(t)}, read back trimmed`);
       let text, vis = '';
-      if (has(p.visibility)) { if (typeof p.visibility === 'string' && p.visibility in VIS) vis = VIS[p.visibility]; else lose(x.id, `visibility ${txt(p.visibility)}`); }
+      if (has(p.visibility)) { if (typeof p.visibility === 'string' && p.visibility in VIS) vis = VIS[p.visibility]; else lose(x.id, `visibility ${mermaidSaid(p.visibility)}`); }
       // a label that is a number or true is written as its text, as the other writers write one (audit 30); another value
       // (an object) is not text a member line holds, so the member is not written and is said
       const lab = mermaidText(x.label);
@@ -732,7 +732,7 @@ function mcWrite(model, viewId) {
       if (!lab || !back || drift || back.type !== x.type || back.label !== lab || badId(x.id) || nl(text) || /^(<<|%%)/.test(text.trim()) || /[{}]/.test(text)) { skip(x); continue; }
       // its stereotypes as <<x>> in front, which the reader takes off as them (audit 17); one it would not read back as itself is said
       const st = arr(p.stereotypes).filter(s => { const ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && !s.startsWith('<') && !text.trim().endsWith('>>');
-        if (!ok) lose(x.id, `stereotype ${flat(s)}`); return ok; });
+        if (!ok) lose(x.id, `stereotype ${mermaidSaid(s)}`); return ok; });
       extra(x, ['id', 'type', 'label'], [...(x.type === 'uml.Property' ? ['visibility', 'valueType', 'multiplicity', 'default', 'isStatic', 'isDerived']
         : x.type === 'uml.Operation' ? ['visibility', 'parameters', 'returnType', 'isAbstract', 'isStatic'] : []), 'stereotypes']);
       rows.push([idOf(x.id, `${n.id}.${x.label}`), st.map(s => `<<${s}>> `).join('') + text]);
@@ -766,7 +766,7 @@ function mcWrite(model, viewId) {
     // the label's own « and its spaces at either end as entities: the reader takes its «stereotypes» before it decodes, and trims
     // a stereotype's » as an entity too, or it would end there; the reader trims one, so one with spaces at its ends is not written;
     // and a } at its end, which the reader would take for a block's end (audit 19)
-    const label = [...arr(p.stereotypes).filter(s => !badStr(s) || (lose(e.id, `stereotype ${flat(s)}`), false)).map(s => `«${enc(s).replace(/»/g, c => `#${c.codePointAt(0)};`)}»`), ...(has(said(e.id, 'label', e.label)) ? [enc(e.label).replace(/^\s|\s$|«|\}$/g, c => `#${c.codePointAt(0)};`)] : [])].join(' ');
+    const label = [...arr(p.stereotypes).filter(s => !badStr(s) || (lose(e.id, `stereotype ${mermaidSaid(s)}`), false)).map(s => `«${enc(s).replace(/»/g, c => `#${c.codePointAt(0)};`)}»`), ...(has(said(e.id, 'label', e.label)) ? [enc(e.label).replace(/^\s|\s$|«|\}$/g, c => `#${c.codePointAt(0)};`)] : [])].join(' ');
     let arrow = ARROW[e.type], c1 = '', c2 = '';
     if (!arrow) { // an end has one mark: a diamond, or else an arrowhead
       const mark = (end, nav, w) => {
@@ -827,7 +827,7 @@ function mcWrite(model, viewId) {
         const inner = (kids.get(n.id) || []).filter(k => !isPkg(k) || (full.has(k.id) && !dotted.has(k.id)));
         const as = dotted.has(n.id) ? String(n.id).slice(String(n.parent).length + 1) : n.id; // the name the reader gives its label
         if (!full.has(n.id)) continue;
-        if (!inner.length) { if (has(n.label) && str(n.label) && n.label !== as) lose(n.id, `its label ${typeof n.label === 'string' ? n.label : jsonText(n.label)}: it holds only namespaces, written by their dotted names`); continue; }
+        if (!inner.length) { if (has(n.label) && str(n.label) && n.label !== as) lose(n.id, `its label ${mermaidSaid(n.label)}: it holds only namespaces, written by their dotted names`); continue; }
         out.push(`${pad}namespace ${dotted.has(n.id) ? n.id : name(n.id)}${labelled(n, as)} {`);
         st.push([`${pad}}`]);
         const in2 = pad.length < 64 ? pad + '  ' : pad; // indented 32 deep at most, so a deep model's text is not deep * deep long

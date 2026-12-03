@@ -1039,3 +1039,26 @@ test('audit 89 [18]: writeMermaidState writes no [object Object]: a state, regio
   assert.deepEqual(back.report, []);
   assert.ok(!JSON.stringify(back.model).includes('object Object'));
 });
+
+test('audit 90 [20]: writeMermaidState quotes non-text objects with jsonText across activity, region, and parent %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'S1', type: 'uml.State', label: 'S1', members: [{ id: o, type: 'uml.Region', label: 'r' }], props: { entry: o, exit: ['x'], do: 42 } },
+    { id: 'S2', type: 'uml.State', label: 'S2', parent: o, props: { entry: ' padded' } }],
+    edges: [{ id: 't1', type: 'uml.Transition', from: 'S1', to: 'S2' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['S1', 'S2'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'S1: region {"a":1}, whose id the reader cannot carry',
+    'S2: parent {"a":1}, not a state in the view: written at the top',
+    'S1: entry {"a":1}',
+    'S1: exit ["x"]',
+    'S1: do 42',
+    'S2: entry  padded',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.state-machine one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});
