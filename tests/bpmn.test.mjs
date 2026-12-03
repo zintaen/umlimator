@@ -1843,3 +1843,140 @@ test('audit 89 [15]: bzOwners respects inline view.edges SequenceFlows with and 
   assert.deepEqual(bzOwners(mBe, mBe.nodes.find(n => n.id === 't1'), V(mBe, 'v1')).map(o => o.id), ['l1']);
   assert.deepEqual(bzOwners(mBe, mBe.nodes.find(n => n.id === 't1')).map(o => o.id), ['l1']);
 });
+
+test('audit 90 [14]: multi-view inline view.edges and view.nodes BoundaryEvents guard bzOwners, bzReown, and bzGuard without filtering DataObject bzOwners', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  const L = (id, label) => ({ id, type: 'bpmn.Lane', label });
+
+  // 1) Multi-view inline SequenceFlow in v2.edges constrains bzOwners(v1), bzOwner(v1), bzMoveTo(v1), and move_to_box(v1)
+  const mSeq = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p1' })],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 't1', 't2'], edges: [F('sf2', 't1', 't2')] },
+    ],
+  };
+  const v1 = V(mSeq, 'v1'), t1 = mSeq.nodes.find(n => n.id === 't1');
+  assert.deepEqual(bzOwners(mSeq, t1, v1).map(o => o.id), ['p1']);
+  assert.deepEqual(T.owners(mSeq, t1, v1).map(o => o.id), ['p1']);
+  assert.deepEqual(bzOwners(mSeq, t1).map(o => o.id), ['p1']);
+  assert.equal(bzOwner(mSeq, v1, 't1', 'p2').error, 'Move its sequence flows first: a sequence flow stays in its pool');
+  assert.equal(T.edits.owner(mSeq, v1, 't1', 'p2').error, 'Move its sequence flows first: a sequence flow stays in its pool');
+  const gSeq = layout(mSeq, 'v1'), bP2 = gSeq.bands.find(b => b.id === 'p2');
+  assert.equal(bzMoveTo(mSeq, v1, 't1', { pt: [bP2.x + bP2.w / 2, bP2.y + bP2.h / 2], geo: gSeq }).error, 'Move its sequence flows first: a sequence flow stays in its pool');
+  assert.match(runEdit(mSeq, [{ tool: 'move_to_box', view: 'v1', id: 't1', box: 'p2' }]).error, /Move its sequence flows first/);
+
+  // 2) SubProcess task with SequenceFlow in v2.edges: moving out of SubProcess into same-pool p1 is blocked
+  const mSub = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'),
+      N('sub1', 'SubProcess', 'Sub 1', { parent: 'p1' }),
+      N('t1', 'Task', 'T1', { parent: 'sub1' }), N('t2', 'Task', 'T2', { parent: 'sub1' }),
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'sub1', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 'sub1', 't1', 't2'], edges: [F('sf2', 't1', 't2')] },
+    ],
+  };
+  assert.deepEqual(bzOwners(mSub, mSub.nodes[3], V(mSub, 'v1')).map(o => o.id), ['sub1']);
+  assert.deepEqual(bzOwners(mSub, mSub.nodes[3]).map(o => o.id), ['sub1']);
+  assert.match(bzOwner(mSub, V(mSub, 'v1'), 't1', 'p1').error, /^sequence-scope:/);
+
+  // 3) Inline BoundaryEvent in v2.nodes attached to model task t1 (with v2.edges SF, model.edges SF, and lane reparent)
+  const mBe = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool 1', { members: [L('l1', 'Lane 1'), L('l2', 'Lane 2')] }),
+      N('p2', 'Participant', 'Pool 2'),
+      N('t1', 'Task', 'T1', { parent: 'l1' }), N('esc', 'Task', 'Esc', { parent: 'l1' }),
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 't1', 'p2'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 't1', 'be2', 'esc'], nodes: [N('be2', 'BoundaryEvent', 'BE2', { parent: 'l1', props: { attachedTo: 't1', definition: 'timer' } })], edges: [F('sf2', 'be2', 'esc')] },
+    ],
+  };
+  assert.deepEqual(bzOwners(mBe, mBe.nodes[2], V(mBe, 'v1')).map(o => o.id), ['l1', 'l2']);
+  assert.deepEqual(T.owners(mBe, mBe.nodes[2], V(mBe, 'v1')).map(o => o.id), ['l1', 'l2']);
+  assert.deepEqual(bzOwners(mBe, mBe.nodes[2]).map(o => o.id), ['l1', 'l2']);
+  assert.equal(bzOwner(mBe, V(mBe, 'v1'), 't1', 'p2').error, 'Move its sequence flows first: a sequence flow stays in its pool');
+
+  const mBeModelEdge = structuredClone(mBe);
+  mBeModelEdge.views[1].edges = [];
+  mBeModelEdge.edges = [F('sfM', 'be2', 'esc')];
+  assert.deepEqual(bzOwners(mBeModelEdge, mBeModelEdge.nodes[2], V(mBeModelEdge, 'v1')).map(o => o.id), ['l1', 'l2']);
+  assert.equal(bzOwner(mBeModelEdge, V(mBeModelEdge, 'v1'), 't1', 'p2').error, 'Move its sequence flows first: a sequence flow stays in its pool');
+
+  // Moving t1 across lanes in v1 also reparents inline be2 in v2.nodes so boundary-host stays clean
+  const mBeFree = structuredClone(mBe);
+  mBeFree.views[1].edges = [];
+  const laneMove = bzOwner(mBeFree, V(mBeFree, 'v1'), 't1', 'l2');
+  assert.ok(Array.isArray(laneMove));
+  const afterLane = apply(mBeFree, laneMove);
+  assert.equal(afterLane.views[1].nodes[0].parent, 'l2');
+  assert.deepEqual(validate(afterLane).filter(p => p.rule === 'boundary-host' || p.level === 'error'), []);
+
+  // 4) Single-view DataObject bzOwners stays unfiltered (pinned by existing test), while multi-view DataAssociation is guarded in bzReown/bzGuard
+  const mData = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'), N('t1', 'Task', 'Work', { parent: 'p1' }), N('d1', 'DataObject', 'Doc', { parent: 'p1' })],
+    edges: [F('da1', 't1', 'd1', 'DataAssociation')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 'p2', 't1', 'd1'] }],
+  };
+  assert.deepEqual(bzOwners(mData, mData.nodes[3], V(mData, 'v')).map(o => o.id), ['p1', 'p2']);
+  assert.equal(bzOwner(mData, V(mData, 'v'), 'd1', 'p2').error, 'Data stays in the pool of what it is associated with');
+
+  const mData2 = {
+    ...structuredClone(mData),
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'd1', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 't1', 'd1'], edges: [F('da2', 't1', 'd1', 'DataAssociation')] },
+    ],
+  };
+  assert.deepEqual(bzOwners(mData2, mData2.nodes[3], V(mData2, 'v1')).map(o => o.id), ['p1', 'p2']);
+  assert.equal(bzOwner(mData2, V(mData2, 'v1'), 'd1', 'p2').error, 'Data stays in the pool of what it is associated with');
+  assert.equal(T.edits.owner(mData2, V(mData2, 'v1'), 'd1', 'p2').error, 'Data stays in the pool of what it is associated with');
+  assert.match(bzOwner(mData2, V(mData2, 'v1'), 't1', 'p2').error, /^data-ends:/);
+
+  const mDataOwn = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'), N('d1', 'DataObject', 'Doc', { parent: 'p1' })],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'd1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 'tv2', 'd1'], nodes: [N('tv2', 'Task', 'TV2', { parent: 'p1' })], edges: [F('daOwn', 'tv2', 'd1', 'DataAssociation')] },
+    ],
+  };
+  assert.equal(bzOwner(mDataOwn, V(mDataOwn, 'v1'), 'd1', 'p2').error, 'Data stays in the pool of what it is associated with');
+
+  // 5) Multi-view MessageFlow in v2.edges blocks moving t1 into target pool p2
+  const mMsg = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p2' })],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 'p2', 't1', 't2'], edges: [F('mf2', 't1', 't2', 'MessageFlow')] },
+    ],
+  };
+  assert.match(bzOwner(mMsg, V(mMsg, 'v1'), 't1', 'p2').error, /^message-scope:/);
+
+  // 6) View-own node in v1.nodes is not constrained by unrelated v2.edges colliding on id
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool 1'), N('p2', 'Participant', 'Pool 2'), N('t2', 'Task', 'T2', { parent: 'p1' })],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'tOwn'], nodes: [N('tOwn', 'Task', 'Own', { parent: 'p1' })] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 'tOwn', 't2'], nodes: [N('tOwn', 'Task', 'Other', { parent: 'p1' })], edges: [F('sfOwn', 'tOwn', 't2')] },
+    ],
+  };
+  assert.deepEqual(T.owners(mOwn, mOwn.views[0].nodes[0], V(mOwn, 'v1')).map(o => o.id), ['p1', 'p2']);
+  assert.deepEqual(T.edits.owner(mOwn, V(mOwn, 'v1'), 'tOwn', 'p2'), [{ op: 'reparent', id: 'tOwn', parent: 'p2' }]);
+});

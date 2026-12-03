@@ -340,13 +340,36 @@ function mmOwner(model, view, id, parent) {
 function mmRemove(model, view, ids, fromModel) {
   const V = mmView(model, view); if (!V) return null;
   const X = mmIndex(model, V), mine = [...new Set(MM_ARR(ids))]; if (!mine.length || mine.some(id => !X.topic(id))) return null;
-  const top = mine.filter(id => !mine.some(o => o !== id && (fromModel ? mmUnder(X, o, id) : mmInside(X, o, id)))); // one under another goes with it
   const said = (list, k, verb) => `${verb} ${list.map(id => mmOne(X.N.get(id))).join(', ')}${k ? ` and ${list.length === 1 ? 'its' : 'their'} ${mmPlural(k, 'subtopic')}` : ''}`;
   // every view's own topics too: apply() deletes another view's own topic under a model topic, so the hint counts it (audit 52, as clRemove)
-  if (fromModel) { const M = everyOwn(model, V), all = mmAllKids(mmIndex(M.model, V)), gone = new Set(), own = new Set(MM_ARR(M.model.nodes).slice(M.k).filter(MM_OBJ).map(x => x.id));
+  if (fromModel) { const M = everyOwn(model, V), MX = mmIndex(M.model, V), all = mmAllKids(MX), gone = new Set(), own = new Set(MM_ARR(M.model.nodes).slice(M.k).filter(MM_OBJ).map(x => x.id));
+    // keep one representative per selected parent cycle, preferring model topics over view-own ones that would lift them (audit 90 [16])
+    const delParent = c => { const p = MX.parentOf(c); return p != null && (!own.has(p) || own.has(c)) ? p : null; };
+    const minePos = new Map(mine.map((id, i) => [id, i])), state = new Map(), rep = new Map();
+    for (const id of mine) {
+      if (state.has(id)) continue;
+      const path = []; let p = id;
+      for (; p != null && !state.has(p); p = delParent(p)) { state.set(p, 1); path.push(p); }
+      let k = path.length;
+      if (p != null && state.get(p) === 1) {
+        k = path.indexOf(p); const cyc = path.slice(k);
+        const cycRep = cyc.filter(c => minePos.has(c)).sort((a, b) => minePos.get(a) - minePos.get(b))[0] ?? null;
+        cyc.forEach(c => rep.set(c, cycRep));
+      }
+      let above = p == null ? null : rep.get(p);
+      for (let i = k - 1; i >= 0; i--) {
+        const c = path[i];
+        if (above != null) rep.set(c, above);
+        else if (minePos.has(c)) { above = c; rep.set(c, c); }
+        else rep.set(c, null);
+      }
+      path.forEach(c => state.set(c, 2));
+    }
+    const top = mine.filter(id => rep.get(id) === id);
     // a model topic under one a view alone holds is not taken with it: apply() lifts it (audit 23)
     top.forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); if (gone.has(k)) continue; gone.add(k); MM_ARR(all.get(k)).forEach(c => (!own.has(k) || own.has(c)) && s.push(c)); } });
     return { commands: [...mmPinsAt(model, X, V, null, gone), ...top.map(id => ({ op: 'delete', id }))], say: said(top, gone.size - top.length, 'Deleted') }; }
+  const top = mine.filter(id => !mine.some(o => o !== id && mmInside(X, o, id))); // one under another goes with it
   const hide = []; top.filter(id => X.shown.has(id)).forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); hide.push(k); s.push(...X.kids.get(k)); } });
   if (!hide.length) return [];
   // a topic in the view's own nodes lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
@@ -388,7 +411,15 @@ function mmRename(model, view, id, text) {
   const s = String(text ?? '').trim(); if (!s) return mmErr('a topic needs its text');
   return [...mmPinsAt(model, X, V, null), { op: 'set', id, path: 'label', value: s }];
 }
-const mmField = (model, view, id, path, value) => (String(path) === 'label' && typeof value === 'string' ? mmRename(model, view, id, value) : null);
+const mmField = (model, view, id, path, value) => {
+  if (!(path === 'label' || (Array.isArray(path) && path.length === 1 && path[0] === 'label'))) return null;
+  if (typeof value === 'string' || value == null) return mmRename(model, view, id, value);
+  if (typeof value === 'number') {
+    const V = mmView(model, view), X = V && mmIndex(model, V);
+    return X && X.topic(id) ? [...mmPinsAt(model, X, V, null), { op: 'set', id, path: 'label', value }] : null;
+  }
+  return null;
+};
 const mmConnect = () => mmErr('A mindmap has no lines; drop a topic on another to move it');
 
 /* the outline's Show on a topic: the topic and the descendants hidden with it (under it through hidden topics only), in
