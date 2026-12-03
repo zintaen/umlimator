@@ -174,7 +174,7 @@ export function mountPage(container, model, options = {}) {
      written once the move lands; anything else rewrites the entry. Nothing is written while a link is being followed */
   function write(push = false) {
     if (!X || linking || handle.destroyed) return;
-    const p = new URLSearchParams(); p.set('view', cur); if (sel) p.set('node', sel);
+    const p = new URLSearchParams(); p.set('view', cur); if (sel && sel.type === 'node') p.set('node', sel.id);
     if (told && !told.chapter && !X.storyOwn()) { p.set('story', told.id); p.set('step', told.step + 1); } // the story shown, at its step (#69); one played as given, or a chapter's step, is in no link
     if (lensOn) p.set('lens', lensOn); // the lens on the map (#94)
     if (Q.get('theme')) p.set('theme', document.documentElement.dataset.theme || Q.get('theme'));
@@ -203,8 +203,10 @@ export function mountPage(container, model, options = {}) {
     if (played) { handle.play(sid, { step: k, auto: false }); await idle(); if (my !== follows || !linking || handle.destroyed) return; } // the story at the link's step, shown and not playing on
     else if (!step && shown) handle.play(null); // a link with no story: the one shown stops
     if (!played) { // the link's card, unless a step just chose the selection
-      const node = p.get('node') || (load && Q.get('shot') && cur !== rootId ? subjectOf(V[cur]) || (V[cur].nodeIds || [])[0] : null);
-      if (node) { if (node !== sel && !X.select({ type: 'node', id: node }, { reveal: !load })) lacks.push(`no card “${node}” here`); }
+      const node = p.get('node'), shot = !node && load && Q.get('shot') && cur !== rootId ? subjectOf(V[cur]) || (V[cur].nodeIds || [])[0] : null;
+      if (node) { if ((!sel || sel.type !== 'node' || sel.id !== node) && !X.select({ type: 'node', id: node }, { reveal: !load })) lacks.push(`no card “${node}” here`); }
+      else if (shot) { const ref = { type: X.boxHere(shot) ? 'container' : 'node', id: shot };
+        if ((!sel || sel.type !== ref.type || sel.id !== ref.id) && !X.select(ref, { reveal: !load })) lacks.push(`no card “${shot}” here`); }
       else if (handle.selection) X.select(null);
     }
     if (handle.destroyed) return;
@@ -259,7 +261,8 @@ export function mountPage(container, model, options = {}) {
   if (typeof MutationObserver === 'function') { const mo = new MutationObserver(themed); mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); signal.addEventListener('abort', () => mo.disconnect()); }
   $('m-theme').addEventListener('click', () => { toggleTheme(); themed(); write(); }); // a link that names the theme names the one shown
   $('m-pause').addEventListener('click', e => { paused = !paused; const b = e.currentTarget, l = paused ? 'Play' : 'Pause'; X.pause(paused); b.setAttribute('aria-pressed', paused); b.title = l; b.setAttribute('aria-label', l); b.textContent = paused ? '▶' : '❚❚'; });
-  $('m-export-pop').addEventListener('click', e => { const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return; openMenu(null); exportView(x); });
+  $('m-export-pop').addEventListener('click', e => { const x = e.target.closest('[data-x]')?.dataset.x; if (!x) return;
+    const a = document.activeElement, from = a && $('m-export-pop').contains(a) ? $('m-export') : a; openMenu(null); exportView(x, from); });
 
   /* stories (#69): the Stories menu plays one; the link names the story and step shown, in the entry of the step's own view
      (0.14.0); Export ▸ Record a story… */
@@ -292,44 +295,76 @@ export function mountPage(container, model, options = {}) {
   let rec = null;
   const unsaved = () => !!rec && (rec.steps.length > 1 || rec.steps.some(s => s.caption)) && rec.json() !== rec.saved;
   const leaving = e => { if (unsaved()) { e.preventDefault(); e.returnValue = ''; } };
-  function closeRec() { // false: the reader kept it
+  const recTarget = el => [el, $('m-export'), $('m-find')].find(x => x && x.isConnected && x !== document.body && !x.closest('[hidden]') && (typeof getComputedStyle !== 'function' || (getComputedStyle(x).display !== 'none' && (!x.parentElement || getComputedStyle(x.parentElement).display !== 'none'))));
+  function closeRec(back = false) { // false: the reader kept it
     if (!rec || (unsaved() && !confirm(`Close the recorder? Its ${rec.steps.length} steps are not saved.`))) return false;
-    clearTimeout(rec.t); rec = null; $('m-rec').remove(); removeEventListener('beforeunload', leaving); return true;
+    const box = $('m-rec'), inside = !!(box && box.contains(document.activeElement)), ret = rec.back;
+    clearTimeout(rec.t); rec = null; if (box) box.remove(); removeEventListener('beforeunload', leaving);
+    if (inside || (back && (!document.activeElement || document.activeElement === document.body))) {
+      const to = recTarget(ret);
+      if (to) to.focus(); else X && X.focus();
+    }
+    return true;
   }
-  function record() {
-    if (rec) return;
+  function record(from = document.activeElement) {
+    if (rec) { $('m-rec-title')?.focus(); return; }
+    const back = from && from.nodeType === 1 && from.isConnected && from !== document.body && (!from.closest || !from.closest('#m-export-pop')) ? from : $('m-export');
     stage.insertAdjacentHTML('beforeend', `<div class="m-rec" id="m-rec" role="region" aria-label="Recording a story">
       <div class="t"><b>● Recording a story</b><span id="m-rec-n"></span></div>
       <input id="m-rec-title" type="text" aria-label="Story title" placeholder="Story title" value="${esc(labelOr(D.title, 'Map') + ': a walk-through')}">
       <ol id="m-rec-list"></ol>
       <div class="b"><button type="button" data-r="add">Add step</button><button type="button" data-r="save">Save JSON</button><button type="button" data-r="close">Close</button></div></div>`);
     const box = $('m-rec'), same = (a, b) => JSON.stringify([a.view, a.select, a.camera]) === JSON.stringify([b.view, b.select, b.camera]);
-    rec = { steps: [], t: 0, saved: null };
+    const stepLabel = (id, vid) => { const c = ((V[vid] || {}).containers || []).find(x => x && x.id === id);
+      let f = null; if (!c) try { f = (X.geoOf(vid)?.families || []).find(x => x && x.id === id); } catch {}
+      return nodeIn(id, vid).label || (c && c.label) || (f && (f.label || f.title)) || id; };
+    rec = { steps: [], t: 0, saved: null, back };
     const story = () => { const title = $('m-rec-title').value.trim() || 'A walk-through', id = namePart(title, Infinity) || 'story';
       return { id, title, steps: rec.steps.map(({ caption, ...s }) => caption ? { view: s.view, caption, ...s } : s) }; };
     rec.json = () => JSON.stringify(story());
     addEventListener('beforeunload', leaving, { signal });
-    const draw = () => { $('m-rec-n').textContent = rec.steps.length === 1 ? '1 step' : rec.steps.length + ' steps'; box.querySelector('[data-r="save"]').disabled = !rec.steps.length; // nothing to save: a story needs steps
-      $('m-rec-list').innerHTML = rec.steps.map((s, i) => `<li><span>${esc(shortT(labelOr((V[s.view] || {}).title, s.view)))}${s.select ? ' · ' + esc(nodeIn(s.select, s.view).label || s.select) : ''}${s.camera ? ' · zoomed' : ''}</span>
-        <input type="text" data-i="${i}" aria-label="Caption of step ${i + 1}" placeholder="Caption" value="${esc(s.caption)}"><button type="button" data-del="${i}" aria-label="Remove step ${i + 1}">✕</button></li>`).join(''); };
-    rec.take = force => { // the map as it is: its view, selected card and, once moved by hand, its camera
+    const draw = (delIdx = null) => {
+      $('m-rec-n').textContent = rec.steps.length === 1 ? '1 step' : rec.steps.length + ' steps'; box.querySelector('[data-r="save"]').disabled = !rec.steps.length; // nothing to save: a story needs steps
+      const list = $('m-rec-list'), was = document.activeElement, inList = !!(list && list.contains(was));
+      const wasI = inList ? was.dataset.i : null, wasDel = inList ? was.dataset.del : null;
+      const s0 = wasI != null && typeof was.selectionStart === 'number' ? was.selectionStart : null, s1 = wasI != null && typeof was.selectionEnd === 'number' ? was.selectionEnd : null;
+      list.innerHTML = rec.steps.map((s, i) => `<li><span>${esc(shortT(labelOr((V[s.view] || {}).title, s.view)))}${s.select ? ' · ' + esc(stepLabel(s.select, s.view)) : ''}${s.camera ? ' · zoomed' : ''}</span>
+        <input type="text" data-i="${i}" aria-label="Caption of step ${i + 1}" placeholder="Caption" value="${esc(s.caption)}"><button type="button" data-del="${i}" aria-label="Remove step ${i + 1}">✕</button></li>`).join('');
+      if (delIdx != null && (inList || !was || was === document.body)) {
+        const next = rec.steps.length ? box.querySelector(`[data-del="${Math.min(delIdx, rec.steps.length - 1)}"]`) : null;
+        (next || box.querySelector('[data-r="add"]')).focus();
+      } else if (wasI != null) {
+        const inp = list.querySelector(`[data-i="${wasI}"]`);
+        if (inp) { inp.focus(); if (s0 != null && typeof inp.setSelectionRange === 'function') try { inp.setSelectionRange(s0, s1); } catch {} }
+      } else if (wasDel != null) {
+        const btn = list.querySelector(`[data-del="${wasDel}"]`);
+        (btn || box.querySelector('[data-r="add"]')).focus();
+      }
+    };
+    rec.take = force => { // the map as it is: its view, selected card or box and, once moved by hand, its camera
       const c = X.cam(), s = { view: cur, caption: '' }, last = rec.steps[rec.steps.length - 1];
-      if (sel) s.select = sel;
+      if (sel) s.select = sel.id;
       if (c.touched) s.camera = { x: Math.round(c.s.cx), y: Math.round(c.s.cy), zoom: +c.s.k.toFixed(2) };
       if (force || !last || !same(last, s)) { rec.steps.push(s); draw(); }
     };
     box.addEventListener('input', e => { const i = e.target.dataset.i; if (i != null) rec.steps[+i].caption = e.target.value; });
+    box.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey && layer() === 'recorder') {
+        e.preventDefault(); e.stopPropagation(); closeRec(true);
+      }
+    });
     box.addEventListener('click', e => {
       const r = e.target.closest('[data-r]')?.dataset.r, del = e.target.closest('[data-del]');
-      if (del) { rec.steps.splice(+del.dataset.del, 1); draw(); }
+      if (del) { const idx = +del.dataset.del; rec.steps.splice(idx, 1); draw(idx); }
       else if (r === 'add') rec.take(true);
       else if (r === 'save' && rec.steps.length) {
         const st = story(); rec.saved = JSON.stringify(st);
         download(st.id + '.story.json', new Blob([JSON.stringify(st, null, 2) + '\n'], { type: 'application/json' }));
         status('Saved: add it to the model\'s "stories"', 4000);
-      } else if (r === 'close') closeRec();
+      } else if (r === 'close') closeRec(true);
     });
     rec.take();
+    $('m-rec-title').focus();
   }
   const recordSoon = () => { if (rec && !handle.story) { clearTimeout(rec.t); rec.t = setTimeout(() => rec && !handle.story && rec.take(), 650); } }; // once the camera has landed; not a story's steps
 
@@ -400,7 +435,7 @@ export function mountPage(container, model, options = {}) {
     else if (top === 'help') toggleHelp(false, true);
     else if (top === 'menu') openMenu(null, true);
     else if (top === 'pill') togglePill(false);
-    else if (top === 'recorder') closeRec(); // asking first when it holds steps not saved
+    else if (top === 'recorder') closeRec(true); // asking first when it holds steps not saved
     else if (top === 'story') handle.play(null); // Backspace too
     else return !inCanvas && X.key(e); // in the canvas, the canvas takes its own
   }
@@ -445,8 +480,8 @@ export function mountPage(container, model, options = {}) {
       document.body.innerHTML = '<div id="still">' + out + '</div>'; document.body.style.margin = '0'; };
     stillT = setTimeout(tick, 300); }
   function download(name, blob) { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); }
-  function exportView(x) {
-    if (x === 'record') return record();
+  function exportView(x, from) {
+    if (x === 'record') return record(from);
     // the model's own name, then the view's: the JSON export is the whole model, named by the first alone (audit 31: cut at the view's id)
     const base = namePart(D.slug) || namePart(D.title) || 'map', stem = base + '-' + (namePart(cur, 60, false) || 'view-' + (views.findIndex(v => v && v.id === cur) + 1));
     if (x === 'svg') download(stem + '.svg', new Blob([standalone(1)], { type: 'image/svg+xml' }));
@@ -496,7 +531,7 @@ export function mountPage(container, model, options = {}) {
   });
   const destroy0 = handle.destroy;
   handle.destroy = () => { ac.abort(); clearTimeout(stillT); if (rec) { clearTimeout(rec.t); rec = null; } if (onMounted) { onMounted(); onMounted = null; } destroy0(); }; // the page's listeners go with the map
-  handle.on('select', ({ target, targets }) => { sel = target && target.type === 'node' ? target.id : null; pc.select(target, targets); if (!X.busy()) write(); recordSoon(); }); // mid-move: the view's entry, once it lands
+  handle.on('select', ({ target, targets }) => { sel = target && (target.type === 'node' || target.type === 'container') ? { type: target.type, id: target.id } : null; pc.select(target, targets); if (!X.busy()) write(); recordSoon(); }); // mid-move: the view's entry, once it lands
   handle.on('viewchange', e => { pc.unlight(); recordSoon(); offerFlow();
     if (linking && linking.view === e.view) return; // a link's own move: its entry, written once the link has settled
     linking = null; write(true); }); // a new view, a new entry (a move the reader started while a link was followed, too)

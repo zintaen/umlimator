@@ -923,6 +923,129 @@ try {
       pdfResults.light.count >= 3 && pdfResults.light.min >= 4.5 && pdfResults.dark.count >= 3 && pdfResults.dark.min >= 4.5,
       pdfResults);
   }
+  { /* ---------- audit 90 [9]: container box selection in mountPage() (Find, unfold, ?shot=1, recorder) without altering #node= ---------- */
+    const C4P = {
+      schemaVersion: 2, title: 'C4 Page Boxes', root: 'ctx',
+      nodes: [
+        { id: 'u', type: 'c4.Person', label: 'Shopper' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Bookshop', opensView: 'con' },
+        { id: 'web', type: 'c4.Container', label: 'Storefront', parent: 'sys' },
+        { id: 'pay', type: 'c4.SoftwareSystem', label: 'Payments', props: { external: true } },
+        { id: 'm1', label: 'Member One', kind: 'backend' },
+      ],
+      edges: [
+        { id: 'e1', type: 'c4.Relationship', from: 'u', to: 'web', label: 'uses' },
+        { id: 'e2', type: 'c4.Relationship', from: 'sys', to: 'pay', label: 'charges' },
+      ],
+      views: [
+        { id: 'ctx', diagram: 'c4.context', title: 'Context', nodeIds: ['u', 'sys', 'pay'] },
+        { id: 'con', diagram: 'c4.container', title: 'Containers', parent: 'ctx', subject: 'sys', nodeIds: ['sys', 'u', 'web', 'pay'] },
+        { id: 'mv', title: 'Map Boxes', parent: 'ctx', nodeIds: ['m1'], containers: [{ id: 'grp', label: 'Group Box', nodeIds: ['m1'] }] },
+      ],
+    };
+    const mountC4 = async (hash, params = '') => {
+      if (pg) pg.destroy(); box.innerHTML = ''; history.replaceState(null, '', location.pathname + (hash || ''));
+      pg = mountAll(box, C4P, { instant: true, params: new URLSearchParams(params) });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator')); await wait(40);
+      return pg;
+    };
+    await mountC4('#view=con', 'shot=1');
+    const shotOk = pg.selection?.type === 'container' && pg.selection?.id === 'sys' && panel()
+      && $('m-panel').querySelector('h2')?.textContent === 'Bookshop'
+      && !/Link corrected/.test(hint()) && !('node' in link());
+    await mountC4('#view=con&node=sys');
+    const badNodeOk = await until(() => /no card “sys” here/.test(hint())) && !('node' in link()) && pg.selection === null;
+    key('/', document.body); await until(() => !$('m-pal').hidden);
+    $('m-q').value = 'Bookshop'; $('m-q').dispatchEvent(new Event('input'));
+    const findHitOk = /this view/.test($('m-res').innerHTML);
+    key('Enter', $('m-q'));
+    const findOk = await until(() => pg.selection?.type === 'container' && pg.selection?.id === 'sys') && panel()
+      && $('m-panel').querySelector('h2')?.textContent === 'Bookshop' && !('node' in link()) && document.activeElement !== document.body;
+
+    const blobs = [], ownUrl = URL.createObjectURL, oldClick = HTMLAnchorElement.prototype.click;
+    URL.createObjectURL = b => { blobs.push(b); return ownUrl.call(URL, b); };
+    HTMLAnchorElement.prototype.click = function () {};
+    let recOk = false;
+    try {
+      $('m-export').click(); document.querySelector('#m-export-pop [data-x="record"]').click(); await until(() => $('m-rec'));
+      await pg.setView('mv'); await wait(40);
+      pg.select({ type: 'container', id: 'grp' }); await wait(40);
+      document.querySelector('#m-rec [data-r="add"]').click();
+      const recText = [...document.querySelectorAll('#m-rec-list li span')].map(s => s.textContent).join(' | ');
+      document.querySelector('#m-rec [data-r="save"]').click();
+      const savedStory = blobs.length ? JSON.parse(await blobs[blobs.length - 1].text()) : null;
+      recOk = !!savedStory && savedStory.steps.some(s => s.view === 'con' && s.select === 'sys')
+        && savedStory.steps.some(s => s.view === 'mv' && s.select === 'grp')
+        && /Bookshop/.test(recText) && /Group Box/.test(recText);
+      const oldConf = window.confirm; window.confirm = () => true;
+      document.querySelector('#m-rec [data-r="close"]').click();
+      window.confirm = oldConf;
+    } finally { URL.createObjectURL = ownUrl; HTMLAnchorElement.prototype.click = oldClick; }
+
+    await mount('#view=system');
+    pg.select({ type: 'node', id: 'trips' }); await until(panel);
+    document.querySelector('#m-panel [data-unfold]').click();
+    const unfoldPanelOk = JSON.stringify(pg.expanded) === '["trips"]' && pg.selection?.type === 'container' && pg.selection?.id === 'trips'
+      && panel() && $('m-panel').querySelector('h2')?.textContent === 'Trip service' && !('node' in link());
+    check('audit 90 [9]: mountPage() keeps box panel open (Find/unfold/?shot=1), preserves #node= card-only behavior, and records box steps',
+      shotOk && badNodeOk && findHitOk && findOk && recOk && unfoldPanelOk,
+      { shotOk, badNodeOk, findHitOk, findOk, recOk, unfoldPanelOk, hint: hint(), hash: location.hash });
+    pg.destroy(); pg = null;
+  }
+  { /* ---------- audit 90 [23]: #m-rec keyboard focus management and WCAG 2.2 SC 2.5.8 button size/spacing ---------- */
+    const rf = await frame(1200), rd = rf.contentDocument, rw = rf.contentWindow;
+    const rKey = (k, at) => { const e = new rw.KeyboardEvent('keydown', { key: k, bubbles: true, composed: true, cancelable: true }); at.dispatchEvent(e); return e; };
+    const rExp = rd.getElementById('m-export'), rItem = rd.querySelector('#m-export-pop [data-x="record"]');
+    rExp.focus(); rExp.click(); rItem.focus(); rItem.click();
+    await until(() => rd.getElementById('m-rec'));
+    const openFocusOk = rd.activeElement === rd.getElementById('m-rec-title');
+
+    const del0 = rd.querySelector('#m-rec [data-del="0"]'), inp0 = rd.querySelector('#m-rec [data-i="0"]');
+    const dR = del0.getBoundingClientRect(), iR = inp0.getBoundingClientRect();
+    const sizeSpaceOk = dR.width >= 24 && dR.height >= 24 && dR.left >= iR.right - 0.1;
+
+    inp0.focus(); inp0.value = 'Draft'; inp0.dispatchEvent(new rw.Event('input', { bubbles: true }));
+    rw.h.setView('system');
+    await until(() => rd.querySelectorAll('#m-rec-list li').length === 2, 2000);
+    const keepInputFocusOk = rd.activeElement === rd.querySelector('#m-rec [data-i="0"]');
+
+    const d0 = rd.querySelector('#m-rec [data-del="0"]'), d1 = rd.querySelector('#m-rec [data-del="1"]');
+    const d0R = d0.getBoundingClientRect(), d1R = d1.getBoundingClientRect();
+    const sibClearOk = d1R.top >= d0R.bottom;
+
+    d0.focus(); d0.click();
+    const delSurvivingOk = rd.querySelectorAll('#m-rec-list li').length === 1 && rd.activeElement === rd.querySelector('#m-rec [data-del="0"]');
+    rd.querySelector('#m-rec [data-del="0"]').focus(); rd.querySelector('#m-rec [data-del="0"]').click();
+    const delEmptyAddOk = rd.querySelectorAll('#m-rec-list li').length === 0 && rd.activeElement === rd.querySelector('#m-rec [data-r="add"]');
+
+    rd.querySelector('#m-rec [data-r="add"]').click();
+    rd.querySelector('#m-rec [data-r="add"]').click();
+    let asks = 0, allowClose = false;
+    rw.confirm = () => { asks++; return allowClose; };
+    rd.getElementById('m-rec-title').focus();
+    rKey('Escape', rd.getElementById('m-rec-title'));
+    const cancelKeepOk = asks === 1 && !!rd.getElementById('m-rec') && rd.activeElement === rd.getElementById('m-rec-title');
+    allowClose = true;
+    rKey('Escape', rd.getElementById('m-rec-title'));
+    const escTitleOk = asks === 2 && !rd.getElementById('m-rec') && rd.activeElement === rExp;
+
+    rExp.focus(); rExp.click(); rItem.focus(); rItem.click();
+    await until(() => rd.getElementById('m-rec'));
+    rd.querySelector('#m-rec [data-i="0"]').focus();
+    rKey('Escape', rd.querySelector('#m-rec [data-i="0"]'));
+    const escInpOk = !rd.getElementById('m-rec') && rd.activeElement === rExp;
+
+    rExp.focus(); rExp.click(); rItem.focus(); rItem.click();
+    await until(() => rd.getElementById('m-rec'));
+    const clsBtn = rd.querySelector('#m-rec [data-r="close"]');
+    clsBtn.focus(); clsBtn.click();
+    const closeBtnOk = !rd.getElementById('m-rec') && rd.activeElement === rExp;
+
+    check('audit 90 [23]: #m-rec preserves keyboard focus across open/delete/caption/Escape/Close and meets SC 2.5.8 target size/spacing',
+      openFocusOk && sizeSpaceOk && keepInputFocusOk && sibClearOk && delSurvivingOk && delEmptyAddOk && cancelKeepOk && escTitleOk && escInpOk && closeBtnOk,
+      { openFocusOk, sizeSpaceOk, dR: { w: dR.width, h: dR.height, gap: +(dR.left - iR.right).toFixed(1) }, keepInputFocusOk, sibClearOk, delSurvivingOk, delEmptyAddOk, cancelKeepOk, escTitleOk, escInpOk, closeBtnOk, active: rd.activeElement?.id || rd.activeElement?.tagName });
+    rf.contentWindow.h?.destroy(); rf.remove();
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

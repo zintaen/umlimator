@@ -299,8 +299,9 @@ export function render(container, model, options = {}) {
     sel = ref ? { ...copyRef(ref), view: cur } : null;
     if (!ofSel(sub)) sub = null; // a chip or badge acts for Delete and Alt + arrows only while its card or box is the one selected
     paint();
-    if (sel && sel.type === 'node' && o.reveal !== false) { const n = geo.byId[sel.id]; requestAnimationFrame(() => { if (!dead) cam.reveal({ x: n.x, y: n.y, w: n.w, h: n.h }); }); }
     emitSel(!!o.again);
+    const box = sel && (sel.type === 'node' ? geo.byId[sel.id] : sel.type === 'container' ? (geo.families || []).find(f => f && f.id === sel.id) : null);
+    if (box && o.reveal !== false) { const reveal = () => { if (!dead) cam.reveal({ x: box.x, y: box.y, w: box.w, h: box.h }); }; if (still()) reveal(); else requestAnimationFrame(reveal); }
     return true;
   }
 
@@ -740,7 +741,7 @@ export function render(container, model, options = {}) {
     if (ref) {
       if (!activate(ref, e)) return; // the host took the click (a chip as a link, say): the selection stays as it was
       if ((e.shiftKey || e.metaKey || e.ctrlKey) && sel && kinds().includes(ref.type) && kinds().includes(sel.type)) return toggle(ref); // several cards, and lines
-      return select(ref, { again: ref.type === 'node' }); }
+      return select(ref, { again: ref.type === 'node' || ref.type === 'container' }); }
     select(null);
     if (P.onBackground) P.onBackground();
   });

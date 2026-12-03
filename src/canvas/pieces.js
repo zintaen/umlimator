@@ -110,10 +110,18 @@ function pieces(X, el, o) {
   const setTree = on => { o.frame.classList.toggle('tree-open', on); if (o.toggle) o.toggle.setAttribute('aria-expanded', on); };
 
   /* the details panel: header, actions and tabs of the selected card */
+  const boxIn = (id, vid = X().view()) => {
+    let g = null;
+    try { g = vid === X().view() ? X().geo() : X().geoOf(vid); } catch {}
+    const v = X().ctx().V[vid];
+    const fam = ((g && g.families) || []).find(f => f && f.id === id);
+    const box = ((v && v.containers) || []).find(c => c && c.id === id);
+    return fam || box ? { ...(box || {}), ...(fam || {}), label: (box && box.label) || (fam && (fam.label || fam.title)) || id } : null;
+  };
   function relRows(list, dir) {
-    const { N } = X().ctx(), here = X().geo().byId || {};
+    const { N, nodeIn } = X().ctx(), here = X().geo().byId || {}, curVid = X().view();
     if (!list.length) return `<div class="rel-none">${dir === 'up' ? 'Nothing calls this here' : 'Calls nothing here'}</div>`;
-    return '<ul class="relation-list">' + list.map(({ e, id, inView, view }) => { const at = view ? X().geoOf(view).byId : here, o = N[id] || at[id] || { label: id, kind: '' }, k = kindOf(o.kind, true);
+    return '<ul class="relation-list">' + list.map(({ e, id, inView, view }) => { const vid = view || curVid, at = view ? X().geoOf(view).byId : here, o = (N[id] ? nodeIn(id, vid) : at[id] || boxIn(id, vid)) || { label: id, kind: '' }, k = kindOf(o.kind, true);
       const up = !N[id] && o.owner != null && (N[o.owner] || at[o.owner]), label = up ? `${o.label} of ${String(up.label).split(" : ")[0]}` : o.label; // a port or a parameter: of its part, as it is announced
       return `<li><button class="rel" data-n="${esc(id)}"${view ? ` data-v="${esc(view)}"` : ''} title="${esc((e.when ? e.when + ' — ' : '') + (inView ? 'Select' : 'Find in another view'))}"><i style="background:var(--um-${KIND[k][0]})"></i><span class="rel-l">${esc(label)}</span>
         <span class="rel-e">${e.step != null ? esc(e.step) + ' · ' : ''}${esc(e.label || '')}${inView ? '' : ' ↗'}</span></button></li>`; }).join('') + '</ul>';
@@ -143,8 +151,10 @@ function pieces(X, el, o) {
       : encodeURI((root ? root + '/' : '') + base + srcPath(p)));
     const srcList = n => (Array.isArray(n.source) ? n.source : n.source ? [n.source] : []).filter(s => typeof s === 'string'); // a path is text
     // a part or a port is no card: its drawn name and type, so its kind word, never the map's "Script INTERNAL" (audit 12)
-    const n = N[nid] || !geo.byId?.[nid] ? nodeIn(nid, cur) : { ...geo.byId[nid] }, ty = n.type && wordOf(D, V[cur], nid, n.type), k = kindOf(n.kind, true), c = `var(--um-${KIND[k][0]})`, pub = k === 'm-public', ext = k === 'm-ext';
-    const inView = new Set(geo.nodes.map(x => x.id)), seen = new Set();
+    const bx = !N[nid] && !geo.byId?.[nid] ? boxIn(nid, cur) : null;
+    const n = N[nid] ? nodeIn(nid, cur) : geo.byId?.[nid] ? { ...geo.byId[nid] } : bx || nodeIn(nid, cur);
+    const ty = n.type ? wordOf(D, V[cur], nid, n.type) : bx ? 'Box' : '', k = kindOf(n.kind, true), c = `var(--um-${KIND[k][0]})`, pub = k === 'm-public', ext = k === 'm-ext';
+    const inView = new Set([...geo.nodes.map(x => x.id), ...(geo.families || []).map(f => f && f.id).filter(Boolean)]), seen = new Set();
     // a typed view draws a member end (a port of a part, a constraint's parameter) as "<part>-><end>": the end's id in geometry g
     const drawnIn = (e, side, g) => { const p = (((e.props || {}).ends || {})[side] || {}).part, d = `${p}->${e[side]}`; return p != null && g.byId && g.byId[d] ? d : e[side]; };
     const elsewhere = (e, side) => { for (const v of views.filter(x => x.diagram && x.id !== cur)) { // ponytail: lays out each typed view once (pic's cache), on the first such end
@@ -187,7 +197,7 @@ function pieces(X, el, o) {
         ${(() => { const iMap = D.icons, rawI = iMap && typeof iMap === 'object' && Object.hasOwn(iMap, n.icon) ? iMap[n.icon] : null, I = rawI && typeof rawI === 'object' && !Array.isArray(rawI) ? rawI : null;
   return I && I.src ? `<span class="big logo${I.dark ? ' dark' : ''}" aria-hidden="true"><img src="${esc(I.src)}" width="22" height="22" alt=""></span>`
   : `<span class="big" style="background:${c}" aria-hidden="true"><svg viewBox="0 0 ${I && I.g ? 24 : 16} ${I && I.g ? 24 : 16}" width="20" height="20" fill="none" stroke="currentColor" stroke-width="${I && I.g ? 2 : 1.5}" stroke-linecap="round" stroke-linejoin="round">${I && I.g ? glyph(I.g) : SIGIL[k]}</svg></span>`; })()}
-        <div class="pt"><h2>${esc(n.label || nid)}</h2><small><span>${esc(ty || KIND[k][1])}</span><span class="vis ${pub ? 'pub' : ext ? 'ext' : ''}">${ty ? '' : badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : pub ? 'PUBLIC' : ext ? 'EXTERNAL' : 'INTERNAL'}</span>${by}${n.origin ? `<span class="origin">${esc(n.origin)}</span>` : ''}</small></div>
+        <div class="pt"><h2>${esc(n.label || nid)}</h2><small><span>${esc(ty || KIND[k][1])}</span><span class="vis ${pub ? 'pub' : ext ? 'ext' : ''}">${ty ? (bx && badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : '') : badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : pub ? 'PUBLIC' : ext ? 'EXTERNAL' : 'INTERNAL'}</span>${by}${n.origin ? `<span class="origin">${esc(n.origin)}</span>` : ''}</small></div>
         <div class="acts">${V[child] || later ? `<button class="obtn" data-open="${esc(nid)}" style="--c:${c}">⤢ Open ${esc(shortT(V[child] ? labelOr(V[child].title, child) : child))} <span>${count ? count + ' · ' : ''}Enter</span></button>` : ''}${!X().editable && (unfoldable(nid, cur) || later) ? `<button class="obtn" data-unfold="${esc(nid)}" style="--c:${c}">⤡ Unfold here <span>E</span></button>` : ''}${litButtons()}<button class="ibtn x" data-close title="Close (Esc)" aria-label="Close details">×</button></div>
       </div>
       <div class="ptabs"><div class="ptablist" role="tablist" aria-label="Details">${tabs.map(t => `<button class="ptab" role="tab" id="pt-${t[0]}" data-tab="${t[0]}" aria-selected="${t[0] === tab}" aria-controls="m-pbody">${t[1]}${t[2] != null ? `<em>${t[2]}</em>` : ''}</button>`).join('')}</div>
@@ -223,7 +233,7 @@ function pieces(X, el, o) {
     + `<button class="ibtn" data-lit="down" title="What if this goes down?" aria-label="What if this goes down?" aria-pressed="${litOn('down')}">⊘</button>`;
   /* what is lit is the pieces' own layer, 'lit' (0.14.0): it never takes a host's highlight() or a story's away, nor they it */
   const lv = r => Math.min(1, Math.max(0, +(r.level ?? (r.distance > 0 ? Math.max(.45, 1 - .15 * r.distance) : 1)) || 0)); // as highlight() fades a Ref
-  const isStopRef = r => r.type === 'node' || r.type === 'container';
+  const isStopRef = r => !!r && (r.type === 'node' || r.type === 'container');
   const boxTree = (vid, id) => { const ctx = X().ctx(), v = ctx.V[vid]; if (!v) return [new Set(), new Set()];
     const g = vid === X().view() ? X().geo() : X().geoOf(vid), bs = [...(v.containers || []), ...((g && g.families) || [])].filter(Boolean), ins = new Set(), boxes = new Set();
     const walk = b => { if (boxes.has(b)) return; const hit = bs.filter(x => x.id === b); if (!hit.length) return; boxes.add(b);
@@ -319,7 +329,7 @@ function pieces(X, el, o) {
   /* a story's step points at a card (0.14.0): the select its step makes is a pointer, which opens no details; a card the
      reader picks opens them, that one too. One rule, by id: a step's select is a card's id or a Ref (a chip's or a badge's
      names its card) */
-  const pointerOf = x => typeof x === 'string' ? x : x && typeof x === 'object' ? (x.type === 'node' ? x.id : x.node ?? null) : null;
+  const pointerOf = x => typeof x === 'string' ? x : x && typeof x === 'object' ? (isStopRef(x) ? x.id ?? null : x.node ?? x.container ?? null) : null;
   function story(e) { // the map's story event
     if (!e || e.step == null) { told = null; return; }
     const ch = e.chapter == null ? null : e.chapter; // a chapter's step: the chapter's own steps
@@ -334,7 +344,7 @@ function pieces(X, el, o) {
   return {
     chrome() { if (el.legend) legend(); if (el.tree) tree(); if (sel && el.panel && !el.panel.hidden) show(sel); }, // each picture of the map
     select(target, targets) { // the map's select event: the selected card's details, unless it is the select a story's step makes (a pointer)
-      sel = target && target.type === 'node' ? target.id : null; picked = (targets || []).filter(t => t.type === 'node').map(t => t.id);
+      sel = target && isStopRef(target) ? target.id : null; picked = (targets || []).filter(isStopRef).map(t => t.id);
       const pointer = !!(told && told.pending && sel != null && sel === told.pointer); if (pointer) told.pending = false;
       unlight(); if (el.panel) { if (sel && !pointer) show(sel); else hide(); }
     },
