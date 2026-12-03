@@ -218,13 +218,17 @@ const OV_RULES = {
   'comment-link': 'a comment link has a comment at one end',
   'inline-size': `an inline interaction's view has at most ${OV_MAX.heads} lifelines and ${OV_MAX.messages} messages, else it is drawn as its frame only`,
 };
+const OV_EXT_CMT = ['uml.Package', 'uml.Profile', 'sysml.Requirement'];
+const OV_EXT_PKG = ['uml.Package', 'uml.Profile'];
 function ovProblems(model, view) {
   if (!OV_OBJ(view)) return [];
   const I = ovIndex(model, view), out = [...flowProblems(model, view, OV_ENDS)], vi = OV_ARR(model.views).indexOf(view);
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
   I.ids.forEach(id => { const [x, path] = I.N.get(id), nm = `${ovWordOf(x.type).toLowerCase()} ${id}${OV_HAS(x.label) ? ` ("${x.label}")` : ''}`;
     if (!OV_NODES.includes(x.type)) say('warning', 'overview-kinds', `views[${vi}].nodeIds[${OV_ARR(view.nodeIds).indexOf(id)}]`, [id], `view ${view.id} shows ${nm}, which an interaction overview does not draw: drawn as an action`);
-    if (x.parent != null && ((x.type !== 'uml.Comment' && x.type !== 'uml.Package') || I.N.has(x.parent))) say('error', 'overview-kinds', `${path}.parent`, [id, x.parent], `${nm} has parent ${jsonText(x.parent)}: an interaction overview diagram has no owner boxes`);
+    const p = x.parent != null ? (I.N.get(x.parent) || [])[0] : null;
+    const okExt = p && !I.shown.has(x.parent) && ((x.type === 'uml.Comment' && OV_EXT_CMT.includes(p.type)) || (x.type === 'uml.Package' && OV_EXT_PKG.includes(p.type)));
+    if (x.parent != null && !okExt) say('error', 'overview-kinds', `${path}.parent`, [id, x.parent], `${nm} has parent ${jsonText(x.parent)}: an interaction overview diagram has no owner boxes`);
     if (x.type !== 'uml.InteractionUse' && x.type !== 'uml.Interaction') return;
     const v = I.V.get(x.opensView);
     if (!v || v.diagram !== 'uml.sequence') return say('error', 'opens-sequence', `${path}.opensView`, [id], `${nm} opens ${x.opensView == null ? 'no view' : !v ? `${jsonText(x.opensView)}, which is not a view of the model` : `view ${v.id}, a ${v.diagram || 'map'}, not a sequence`}`);

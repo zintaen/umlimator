@@ -553,3 +553,73 @@ test('audit 87 [10]: OVERVIEW_TYPE.edits.owner refuses nesting nodes or flows, a
   const clean = apply(bad, [{ op: 'reparent', id: 'init', parent: null }, { op: 'reparent', id: 'cf', parent: null }]);
   assert.deepEqual(validate(clean).filter(p => p.level === 'error' && p.rule === 'overview-kinds'), []);
 });
+
+test('audit 88 [10]: ovProblems catches missing Comment/Package parents directly and allows off-view external owners', () => {
+  const bogusOv = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq', parent: 'bogus' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'bogus' },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg', parent: 'bogus' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt', 'pkg'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  const directErrs = ovProblems(bogusOv, bogusOv.views[0]).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.deepEqual(directErrs.map(p => p.ids[0]), ['u', 'cmt', 'pkg']);
+  const valOv = validate(bogusOv).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.deepEqual(valOv.map(p => p.ids[0]), ['u', 'cmt', 'pkg']);
+
+  // Off-view Package, Profile, and Requirement owners for shared uml.Comment (and Package/Profile for uml.Package) produce 0 errors
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Shop'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'init', type: 'uml.InitialNode' },
+        { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Shared note', parent: ownerId },
+      ],
+      edges: [
+        { id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'cmt', to: 'u' },
+      ],
+      views: [
+        { id: 'v-ov', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf', 'cl'] },
+        { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+      ],
+    };
+    assert.deepEqual(ovProblems(multi, multi.views[0]).filter(p => p.level === 'error'), [], `direct ${ownerType}`);
+    assert.deepEqual(errors(multi), [], `validate ${ownerType}`);
+
+    // Showing the owning container itself inside the overview view fails overview-kinds
+    const withOwner = structuredClone(multi);
+    withOwner.views[0].nodeIds.push(ownerId);
+    assert.ok(ovProblems(withOwner, withOwner.views[0]).some(p => p.level === 'error' && p.rule === 'overview-kinds' && p.ids.includes('cmt')), `shown ${ownerType}`);
+  }
+
+  // Non-container off-view owner (e.g. uml.InteractionUse or uml.Comment) still fails overview-kinds
+  const badOwner = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+      { id: 'other', type: 'uml.Comment', label: 'Other' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'other' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  assert.deepEqual(ovProblems(badOwner, badOwner.views[0]).filter(p => p.level === 'error').map(p => [p.rule, p.ids[0]]), [['overview-kinds', 'cmt']]);
+});

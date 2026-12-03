@@ -59,7 +59,7 @@ test('the definition: uml.communication is registered with its palette, its line
   assert.deepEqual(T.refs, { 'uml.Message': { 'props.replyTo': 'cascade' } });
   for (const k of ['layout', 'validate', 'describe']) assert.equal(typeof T[k], 'function', k);
   assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'moveTo', 'owner', 'remove', 'rename']);
-  assert.deepEqual(Object.keys(T.rules), ['message-link', 'reply-call', 'reply-once', 'create-once', 'delete-once', 'sort']);
+  assert.deepEqual(Object.keys(T.rules), ['message-link', 'communication-kinds', 'reply-call', 'reply-once', 'create-once', 'delete-once', 'sort']);
 });
 
 test('example 12: it validates, each connector with messages carries them as a stack of rows numbered as §6.3 says, and describe() reads it', () => {
@@ -821,7 +821,10 @@ test('audit 87 [10]: COMM_TYPE.edits.owner refuses nesting lifelines or edges an
   const bad = structuredClone(MINIMAL);
   bad.nodes[0].parent = 'server';
   bad.edges[0].parent = 'server';
-  assert.equal(errors(bad).length, 2);
+  const badErrs = errors(bad);
+  assert.equal(badErrs.length, 2);
+  assert.ok(badErrs.every(p => p.rule === 'communication-kinds' && /^communication-kinds: /.test(p.message)));
+  assert.match(T.edits.owner(m, v, 'client', 'server').error, /^communication-kinds: /);
   for (const id of ['client', 'client-server']) {
     assert.equal(T.edits.owner(bad, VIEW(bad), id, null), null);
     const fixed = runEditCliComm(bad, [{ tool: 'move_to_box', view: VIEW(bad).id, id, box: null }]);
@@ -829,4 +832,178 @@ test('audit 87 [10]: COMM_TYPE.edits.owner refuses nesting lifelines or edges an
   }
   const clean = apply(bad, [{ op: 'reparent', id: 'client', parent: null }, { op: 'reparent', id: 'client-server', parent: null }]);
   assert.deepEqual(errors(clean), []);
+});
+
+test('audit 88 [10]: commProblems attaches communication-kinds rule/prefix and allows off-view external Comment owners', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+  const bad = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A', parent: 'b' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [
+      { id: 'c1', type: 'uml.Connector', from: 'a', to: 'b', parent: 'b' },
+      { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'go()', parent: 'b', props: { sort: 'call' } },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b'],
+      edges: ['c1', 'm1', { id: 'c2', type: 'uml.Connector', from: 'a', to: 'a', parent: 'b' }],
+    }],
+  };
+  const direct = commProblems(bad, bad.views[0]);
+  assert.equal(direct.length, 4);
+  for (const p of direct) {
+    assert.equal(p.level, 'error');
+    assert.equal(p.rule, 'communication-kinds');
+    assert.match(p.message, /^communication-kinds: /);
+  }
+  const errs = validate(bad).filter(p => p.level === 'error');
+  assert.equal(errs.length, 4);
+  assert.ok(errs.every(p => p.rule === 'communication-kinds' && /^communication-kinds: /.test(p.message)));
+  assert.match(T.edits.owner(bad, bad.views[0], 'b', 'a').error, /^communication-kinds: /);
+
+  // Off-view Package, Profile, and Requirement owners for shared uml.Comment produce no communication-kinds errors
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Shop'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'a', type: 'uml.Lifeline', label: 'A' },
+        { id: 'b', type: 'uml.Lifeline', label: 'B' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Shared note', parent: ownerId },
+      ],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }],
+      views: [{ id: 'v-cm', diagram: 'uml.communication', nodeIds: ['a', 'b', 'cmt'], edges: ['c1'] }],
+    };
+    assert.deepEqual(commProblems(multi, multi.views[0]), [], `direct ${ownerType}`);
+    assert.deepEqual(errors(multi), [], `validate ${ownerType}`);
+
+    // Showing the container itself on the communication view still fails communication-kinds
+    const withOwner = structuredClone(multi);
+    withOwner.views[0].nodeIds.push(ownerId);
+    const shownProbs = commProblems(withOwner, withOwner.views[0]);
+    assert.ok(shownProbs.some(p => p.level === 'error' && p.rule === 'communication-kinds' && p.ids.includes('cmt')), `shown ${ownerType}`);
+  }
+
+  // Non-external or missing Comment parent on communication view fails with communication-kinds
+  for (const parent of ['b', 'bogus']) {
+    const badCmt = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Lifeline', label: 'A' },
+        { id: 'b', type: 'uml.Lifeline', label: 'B' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Note', parent },
+      ],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }],
+      views: [{ id: 'v', diagram: 'uml.communication', nodeIds: ['a', 'b', 'cmt'], edges: ['c1'] }],
+    };
+    const probs = commProblems(badCmt, badCmt.views[0]).filter(p => p.ids.includes('cmt'));
+    assert.deepEqual(probs.map(p => [p.level, p.rule]), [['error', 'communication-kinds']], `parent=${parent}`);
+    assert.match(probs[0].message, /^communication-kinds: /);
+  }
+});
+
+test('audit 88 [12]: commRemove and cmSaid summarize view-own uml.Connector removals across messages, lifelines, editor, and CLI', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+  const mkViewOwn = (msgs = [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi()', props: { sort: 'call' } }]) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b'],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }, ...msgs],
+    }],
+  });
+
+  // 1. View-own connector carrying 1 or 2 view-own messages (fromModel false & true)
+  const oneMsg = mkViewOwn();
+  for (const fromModel of [false, true]) {
+    const res = T.edits.remove(oneMsg, oneMsg.views[0], ['c1'], fromModel);
+    assert.deepEqual(res, {
+      commands: [{ op: 'delete', id: 'c1' }, { op: 'delete', id: 'm1' }],
+      say: 'Deleted connector "A–B" and its 1 message: "hi()"',
+    }, `1 msg fromModel=${fromModel}`);
+  }
+  const twoMsgs = mkViewOwn([
+    { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi()', props: { sort: 'call' } },
+    { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'bye()', props: { sort: 'reply', replyTo: 'm1' } },
+  ]);
+  for (const fromModel of [false, true]) {
+    const res = commRemove(twoMsgs, twoMsgs.views[0], ['c1'], fromModel);
+    assert.deepEqual(res, {
+      commands: [{ op: 'delete', id: 'c1' }, { op: 'delete', id: 'm1' }, { op: 'delete', id: 'm2' }],
+      say: 'Deleted connector "A–B" and its 2 messages: "hi()", "bye()"',
+    }, `2 msgs fromModel=${fromModel}`);
+  }
+
+  // 2. View-own connector with 0 messages returns bare delete command without crashing
+  const emptyConn = mkViewOwn([]);
+  for (const fromModel of [false, true]) {
+    assert.deepEqual(T.edits.remove(emptyConn, emptyConn.views[0], ['c1'], fromModel), [{ op: 'delete', id: 'c1' }]);
+  }
+
+  // 3. View-own connector carrying a model-owned message
+  const modelMsg = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi()', props: { sort: 'call' } }],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b'],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }, 'm1'],
+    }],
+  };
+  assert.deepEqual(T.edits.remove(modelMsg, modelMsg.views[0], ['c1'], false), {
+    commands: [{ op: 'delete', id: 'c1' }, { op: 'hide', id: 'm1', view: 'v' }],
+    say: 'Deleted connector "A–B"; hid 1 message: "hi()"',
+  });
+  assert.deepEqual(T.edits.remove(modelMsg, modelMsg.views[0], ['c1'], true), {
+    commands: [{ op: 'delete', id: 'c1' }, { op: 'delete', id: 'm1' }],
+    say: 'Deleted connector "A–B" and its 1 message: "hi()"',
+  });
+
+  // 4. Cascade when deleting lifeline taking view-own connector, and mixed lifeline + view-own connector
+  assert.deepEqual(T.edits.remove(oneMsg, oneMsg.views[0], ['a'], true), {
+    commands: [{ op: 'delete', id: 'a' }],
+    say: 'Deleted lifeline "A", its 1 connector ("A–B") and its 1 message: "hi()"',
+  });
+  assert.deepEqual(T.edits.remove(oneMsg, oneMsg.views[0], ['a', 'c1'], false), {
+    commands: [{ op: 'hide', id: 'a', view: 'v' }, { op: 'delete', id: 'c1' }, { op: 'delete', id: 'm1' }],
+    say: 'Deleted connector "A–B" and its 1 message: "hi()"; hid lifeline "A"',
+  });
+
+  // 5. typedEditor status line and CLI remove emit the summary
+  const statuses = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {},
+    status: s => statuses.push(s), emit() {}, view: () => 'v', model: () => oneMsg, picked: () => [], sel: () => null,
+    geo: () => layout(oneMsg, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['c1']);
+  ed.remove(true, ['c1']);
+  assert.deepEqual(statuses, [
+    'Deleted connector "A–B" and its 1 message: "hi()"',
+    'Deleted connector "A–B" and its 1 message: "hi()"',
+  ]);
+  for (const fromModel of [false, true]) {
+    const cli = runEditCliComm(oneMsg, [{ tool: 'remove', view: 'v', ids: ['c1'], from_model: fromModel }]);
+    assert.deepEqual(cli.steps[0].said, ['Deleted connector "A–B" and its 1 message: "hi()"']);
+    assert.deepEqual(errors(cli.model), []);
+  }
 });

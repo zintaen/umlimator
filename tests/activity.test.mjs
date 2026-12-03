@@ -1032,3 +1032,53 @@ test('audit 86 [8]: ACT_TYPE.edits.owner, actProblems, and actIndex keep comment
   const noteRow = tablesOf(mapContext(bad), bad.views[0], badGeo)[0].rows.find(r => r.includes('Note'));
   assert.ok(noteRow && !noteRow.includes('Lane 1'));
 });
+
+test('audit 88 [10]: actProblems allows shared uml.Comment owned by off-view external containers while flagging invalid owners', () => {
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Shop'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'p1', type: 'uml.ActivityPartition', label: 'Lane 1' },
+        { id: 'a1', type: 'uml.Action', label: 'Do', parent: 'p1' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Shared note', parent: ownerId },
+      ],
+      edges: [{ id: 'cl', type: 'uml.CommentLink', from: 'cmt', to: 'a1' }],
+      views: [{ id: 'v-act', diagram: 'uml.activity', nodeIds: ['p1', 'a1', 'cmt'], edges: ['cl'] }],
+    };
+    assert.deepEqual(actProblems(multi, multi.views[0]).filter(p => p.level === 'error'), [], `direct ${ownerType}`);
+    assert.deepEqual(errors(multi), [], `validate ${ownerType}`);
+    assert.equal(check(multi, 'v-act').length, 0);
+    assert.ok(layout(multi, 'v-act').byId.cmt);
+
+    // Showing the owning container itself on the activity view flags partition-owner
+    const withOwner = structuredClone(multi);
+    withOwner.views[0].nodeIds.push(ownerId);
+    assert.ok(actProblems(withOwner, withOwner.views[0]).some(p => p.level === 'error' && p.rule === 'partition-owner' && p.ids.includes('cmt')), `shown ${ownerType}`);
+  }
+
+  // Off-view partition, action, or comment remains a partition-owner error
+  for (const [ownerId, ownerType] of [
+    ['pOff', 'uml.ActivityPartition'],
+    ['aOff', 'uml.Action'],
+    ['cOff', 'uml.Comment'],
+  ]) {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: 'Off' },
+        { id: 'p1', type: 'uml.ActivityPartition', label: 'Lane 1' },
+        { id: 'a1', type: 'uml.Action', label: 'Do', parent: 'p1' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: ownerId },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'a1', 'cmt'] }],
+    };
+    const probs = actProblems(bad, bad.views[0]).filter(p => p.ids.includes('cmt'));
+    assert.deepEqual(probs.map(p => [p.level, p.rule]), [['error', 'partition-owner']], `off-view ${ownerType}`);
+  }
+});

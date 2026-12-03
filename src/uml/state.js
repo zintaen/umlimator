@@ -320,7 +320,8 @@ function stProblems(model, view) {
     if (ST_VERTEX.includes(x.type) && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
       if (!(r && r.x.type === 'uml.Region' && r.owner.type === 'uml.State') && !(p && p.x.type === 'uml.State')) say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is owned by ${q(x.parent)}, which is not a state or a region of one`); }
     if (x.type === 'uml.Comment' && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
-      if (!shown || shown.has(id) || (r && r.x.type === 'uml.Region') || (p && ST_VERTEX.includes(p.x.type)))
+      const okExt = !r && p && (!shown || !shown.has(x.parent)) && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.x.type);
+      if (!okExt && (!shown || shown.has(id) || (r && r.x.type === 'uml.Region') || (p && ST_VERTEX.includes(p.x.type))))
         say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is a comment and has no owner: a comment is not nested in a state or region`); }
     stMembers(x, 'uml.Region').forEach(m => { if (x.type !== 'uml.State') say('error', 'owner-kinds', `${path}.members[${x.members.indexOf(m)}]`, [id, m.id], `region ${m.id} is a member of ${q(id)}, which is not a state`); });
     const i = ins.get(id) || [], o = outs.get(id) || [], ids = es => [id, ...es.map(([e]) => e.id)];

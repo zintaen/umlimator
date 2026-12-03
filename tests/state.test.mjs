@@ -27,6 +27,7 @@ import { stActivityRow, stProblems } from '../src/uml/state.js';
 import '../src/uml/usecase.js';
 import '../src/uml/activity.js';
 import '../src/uml/overview.js';
+import '../src/uml/communication.js';
 
 const SM = JSON.parse(readFileSync(new URL('../examples/order-states.json', import.meta.url)));
 const T = diagramOf({ diagram: 'uml.state-machine' }), V = SM.views[0];
@@ -1353,18 +1354,59 @@ test('audit 87 [9]: uml.Comment cannot be nested in uml.State or uml.Region and 
     assert.ok(els.rows.some(r => r.includes('<b>SimpleState</b></td><td>State</td>')));
   }
 
-  // Comment owned in an external package view does not trigger stProblems owner-kinds
-  const multi = {
+  // Comment owned in an external package view does not trigger stProblems owner-kinds (hidden or shown)
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Pkg'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'ext', type: 'uml.Comment', label: 'ExtNote', parent: ownerId },
+        { id: 's1', type: 'uml.State', label: 'S1' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+    };
+    assert.deepEqual(stProblems(multi, multi.views[0]).filter(p => p.rule === 'owner-kinds'), [], `hidden ${ownerType}`);
+
+    const shownExt = structuredClone(multi);
+    shownExt.views[0].nodeIds.push('ext');
+    assert.deepEqual(stProblems(shownExt, shownExt.views[0]).filter(p => p.rule === 'owner-kinds'), [], `shown ${ownerType}`);
+    assert.deepEqual(validate(shownExt).filter(p => p.level === 'error'), [], `validate ${ownerType}`);
+
+    const bothShown = structuredClone(shownExt);
+    bothShown.views[0].nodeIds.push(ownerId);
+    assert.equal(stProblems(bothShown, bothShown.views[0]).filter(p => p.rule === 'owner-kinds' && p.ids.includes('ext')).length, 1, `bothShown ${ownerType}`);
+  }
+
+  // Multi-view use-case + behavioural models: moving shared Comment into Package on use-case view leaves 0 errors
+  const multiAll = {
     schemaVersion: 2,
     nodes: [
-      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
-      { id: 'ext', type: 'uml.Comment', label: 'ExtNote', parent: 'pkg' },
-      { id: 's1', type: 'uml.State', label: 'S1' },
+      { id: 'pkg', type: 'uml.Package', label: 'Shop' },
+      { id: 'act1', type: 'uml.Actor', label: 'Customer' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Shared note' },
+      { id: 's0', type: 'uml.State', label: 'Idle' },
+      { id: 'a0', type: 'uml.Action', label: 'Do' },
+      { id: 'o0', type: 'uml.InitialNode' },
+      { id: 'l0', type: 'uml.Lifeline', label: 'L0' },
     ],
     edges: [],
-    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+    views: [
+      { id: 'v-uc', diagram: 'uml.use-case', nodeIds: ['pkg', 'act1', 'cmt'] },
+      { id: 'v-st', diagram: 'uml.state-machine', nodeIds: ['s0', 'cmt'] },
+      { id: 'v-act', diagram: 'uml.activity', nodeIds: ['a0', 'cmt'] },
+      { id: 'v-ov', diagram: 'uml.interaction-overview', nodeIds: ['o0', 'cmt'] },
+      { id: 'v-cm', diagram: 'uml.communication', nodeIds: ['l0', 'cmt'] },
+    ],
   };
-  assert.deepEqual(stProblems(multi, multi.views[0]).filter(p => p.rule === 'owner-kinds'), []);
+  const moved = runEditCliState(multiAll, [{ tool: 'move_to_box', view: 'v-uc', id: 'cmt', box: 'pkg' }]);
+  assert.equal(moved.error, undefined, moved.error);
+  assert.deepEqual(moved.problems.filter(p => p.level === 'error'), []);
+  assert.deepEqual(validate(moved.model).filter(p => p.level === 'error'), []);
 });
 
 test('audit 87 [11]: stHide excludes view.subject and its member-holders on fromModel=false while hiding other elements cleanly', () => {

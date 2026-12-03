@@ -376,7 +376,13 @@ function cmFinish(g, I, stacks, nums, view) {
 
 /* ---- validators: message-link, and the rules both interaction types share (src/uml/interaction.js). Each problem:
    { level, rule, path, message, ids } ---- */
-const CM_RULES = { 'message-link': 'a connector of the view joins a message\'s two lifelines; a self-message needs a self connector', ...INTERACTION_RULES };
+const CM_EXT_CMT = ['uml.Package', 'uml.Profile', 'sysml.Requirement'];
+const CM_EXT_PKG = ['uml.Package', 'uml.Profile'];
+const CM_RULES = {
+  'message-link': 'a connector of the view joins a message\'s two lifelines; a self-message needs a self connector',
+  'communication-kinds': 'a communication diagram has no owner boxes',
+  ...INTERACTION_RULES,
+};
 function commProblems(model, view) {
   if (!CM_OBJ(view)) return [];
   const I = commIndex(model, view), w = interactionWalk(model, view), out = [];
@@ -385,10 +391,13 @@ function commProblems(model, view) {
   CM_ARR(view.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
   CM_ARR(model && model.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `edges[${i}]`); });
   CM_ARR(view.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `${at}.edges[${i}]`); });
-  I.ids.forEach(id => { const n = I.N.get(id); if (n && n.parent != null && (n.type === 'uml.Lifeline' || I.N.has(n.parent)))
-    out.push({ level: 'error', path: (nodePath.get(id) || at) + '.parent', ids: [id, n.parent], message: `${cmHeadText(n) || id} has parent ${jsonText(n.parent)}: a communication diagram has no owner boxes` }); });
+  I.ids.forEach(id => { const n = I.N.get(id); if (!n || n.parent == null) return;
+    const p = I.N.get(n.parent), okExt = p && !I.shown.has(n.parent) && ((n.type === 'uml.Comment' && CM_EXT_CMT.includes(p.type)) || (n.type === 'uml.Package' && CM_EXT_PKG.includes(p.type)));
+    if (!okExt) out.push({ level: 'error', rule: 'communication-kinds', path: (nodePath.get(id) || at) + '.parent', ids: [id, n.parent],
+      message: `communication-kinds: ${cmHeadText(n) || id} has parent ${jsonText(n.parent)}: a communication diagram has no owner boxes` }); });
   [...I.connectors, ...I.messages].forEach(e => { if (e.parent != null)
-    out.push({ level: 'error', path: (edgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent], message: `${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` }); });
+    out.push({ level: 'error', rule: 'communication-kinds', path: (edgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent],
+      message: `communication-kinds: ${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` }); });
   w.occ.forEach(o => { if (!o.message || I.carrierOf(o.from, o.to) && I.shown.has(o.from) && I.shown.has(o.to)) return;
     const gone = [o.from, o.to].filter(id => !I.shown.has(id)), nm = `${o.id}${CM_HAS(o.el.label) ? ` ("${o.el.label}")` : ''}`;
     out.push({ level: 'error', rule: 'message-link', path: o.path, ids: [o.id, o.from, o.to], message: `message-link: ${nm} runs from ${o.from} to ${o.to}, `
@@ -533,7 +542,9 @@ function commRemove(model, view, ids, fromModel) {
 }
 // the messages a connector or a lifeline took (its own, or by apply()'s cascade), said on the hint line: { commands, say }
 function cmSaid(model, view, ids, fromModel, I, r) {
-  const what = CM_ARR(ids).filter(id => I.shown.has(id) || I.E.has(id) && I.E.get(id).type === 'uml.Connector');
+  const ownE = CM_ARR(view && view.edges).filter(CM_OBJ), ownMap = new Map(ownE.filter(e => typeof e.id === 'string').map(e => [e.id, e]));
+  const edgeOf = id => ownMap.get(id) || I.E.get(id);
+  const what = CM_ARR(ids).filter(id => I.shown.has(id) || (edgeOf(id) && edgeOf(id).type === 'uml.Connector'));
   if (!Array.isArray(r) || !what.length) return r;
   let next; try { next = apply(model, r); } catch { return r; }
   // Shift + Delete: what the core's cascade took from every view, a sequence view's own messages and a timing view's changes and
@@ -546,14 +557,14 @@ function cmSaid(model, view, ids, fromModel, I, r) {
   const tookC = (fromModel ? G.connector : I.connectors.filter(c => !leftC.has(c.id))).filter(c => !CM_ARR(ids).includes(c.id));
   if (!took.length && !tookC.length && !also) return r;
   const q = x => JSON.stringify(cmNameOf(x)), nm = id => cmNameOf(I.N.get(id) || { id });
-  const who = xs => xs.map(id => (I.shown.has(id) ? 'lifeline ' + q(I.N.get(id)) : `connector ${jsonText(nm(I.E.get(id).from) + '–' + nm(I.E.get(id).to))}`)).join(', ');
+  // a connector named by its ends, as who() names one; one another view held as its own, counted
+  const cname = c => jsonText(nm(c.from) + '–' + nm(c.to));
+  const who = xs => xs.map(id => (I.shown.has(id) ? 'lifeline ' + q(I.N.get(id)) : `connector ${cname(edgeOf(id))}`)).join(', ');
   // said as done: what the view holds as its own is deleted by Delete too, not hidden (audit 25, as timing's audit 24); a message by what became of it
   const nv = CM_ARR(next.views).find(v => CM_OBJ(v) && v.id === view.id) || {}, still = new Set([...CM_ARR(next.edges), ...CM_ARR(nv.edges)].filter(CM_OBJ).map(e => e.id));
   const deleted = id => r.some(c => CM_OBJ(c) && c.op === 'delete' && c.id === id);
-  // a message of the model or of this view is named; the ones other views held as their own (a sequence view's) are counted (audit 34)
-  const here = new Set([...I.messages, ...CM_ARR(model.edges)].filter(CM_OBJ).map(m => m.id)), named = ms => ms.filter(m => here.has(m.id)), far = ms => ms.length - named(ms).length;
-  // a connector named by its ends, as who() names one; one another view held as its own, counted
-  const cname = c => jsonText(nm(c.from) + '–' + nm(c.to));
+  // a message or connector of the model or of this view is named; the ones other views held as their own are counted (audit 34, audit 88)
+  const here = new Set([...I.messages, ...I.connectors, ...CM_ARR(model.edges), ...ownE].filter(CM_OBJ).map(m => m.id)), named = ms => ms.filter(m => here.has(m.id)), far = ms => ms.length - named(ms).length;
   const part = (verb, xs, ms, cs) => { const its = xs.length === 1 ? 'its' : 'their';
     const m = !ms.length ? '' : `${cmPlural(ms.length, 'message')}${named(ms).length ? ': ' + named(ms).map(q).join(', ') : ''}${named(ms).length && far(ms) ? `, and ${far(ms)} in other views` : ''}`;
     const c = !cs.length ? '' : `${cmPlural(cs.length, 'connector')}${named(cs).length ? ' (' + named(cs).map(cname).join(', ') + (far(cs) ? `, and ${far(cs)} in other views` : '') + ')' : ''}`;
@@ -573,7 +584,7 @@ function commOwner(model, view, id, parent) {
   if (!x) return null;
   if ((x.parent ?? null) === (parent ?? null)) return [];
   if (parent == null) return null;
-  return { error: `${node ? cmHeadText(node) || node.id : edge.id} has no owner in a communication diagram` };
+  return { error: `communication-kinds: ${node ? cmHeadText(node) || node.id : edge.id} has no owner in a communication diagram` };
 }
 
 /* ---- the type ---- */
