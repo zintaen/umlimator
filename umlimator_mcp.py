@@ -1293,12 +1293,12 @@ def given_story(m, s):
 # view out and rides geo.edges between cards or boxes (geo.byId and geo.families), so the view is laid out here as the
 # page does, and two stops in turn ride only a line drawn between them, either way, a stop and itself only its own
 # self-line (audit 52, audit 85)
-RIDES = ("const [m, vs, cards] = a, out = Object.create(null); for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
+RIDES = ("const [m, vs, cards] = a, out = new Map(); for (const v of vs) { const geo = u.layout(m, v), by = geo.byId || {}, near = new Set(), "
          "fam = new Set((geo.families || []).map(f => f && f.id).filter(Boolean)); "
          "const key = (x, y) => JSON.stringify([x, y]); for (const e of geo.edges || []) { near.add(key(e.from, e.to)); near.add(key(e.to, e.from)); } "
-         "const miss = cards.find(c => !Object.hasOwn(by, c) && !fam.has(c)); out[v] = miss != null ? { miss } : null; "
-         "for (let k = 0; !out[v] && k + 1 < cards.length; k++) { const x = cards[k], y = cards[k + 1]; "
-         "if (!near.has(key(x, y))) out[v] = { gap: [x, y] }; } if (!out[v]) break; } return out;")
+         "const miss = cards.find(c => !Object.hasOwn(by, c) && !fam.has(c)); let bad = miss != null ? { miss } : null; "
+         "for (let k = 0; !bad && k + 1 < cards.length; k++) { const x = cards[k], y = cards[k + 1]; "
+         "if (!near.has(key(x, y))) bad = { gap: [x, y] }; } out.set(v, bad); if (!bad) break; } return Object.fromEntries(out);")
 
 
 def unridden(v, g, alone):
