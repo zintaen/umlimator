@@ -204,6 +204,22 @@ test("a container's badges are tabs on its top border, right of its title, and t
   assert.deepEqual(f.tabs.map(t => [t.text, t.fill]), [['TA-6', 'var(--um-slate)'], ['Owner: data', 'var(--um-violet)']], 'tones as on a card; the text as given, which the sheet upper-cases (#43)');
 });
 
+test("audit 89: a container's badge tabs sit left of its change badge (NEW, REMOVED, CHANGED, PLANNED), clear of it and of its title", () => {
+  const words = { added: 'NEW', New: 'NEW', removed: 'REMOVED', CHANGED: 'CHANGED', modified: 'CHANGED', planned: 'PLANNED' };
+  for (const badges of [['PCI'], ['PCI', 'SOX', 'PII', 'GDPR'], ['OWNER: PLATFORM-INFRA'], [{ text: 'Owner: data', tone: 'violet' }, '認証']])
+    for (const [change, word] of Object.entries(words)) for (const label of ['Payments', 'A much longer payments platform box title']) {
+      const g = layout({ nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ id: 'e', from: 'a', to: 'b' }],
+        views: [{ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'G1', label, nodeIds: ['b'], badges, change }] }] }, 'v');
+      const f = g.families[0], cw = word.length * 6 + 12, chX = f.x + f.w - cw - 8, info = JSON.stringify({ badges, change, label, f: [f.x, f.w], tabs: f.tabs, chX });
+      assert.equal(f.tabs.length, badges.length, info);
+      assert.ok(f.tabs.every(t => t.x + t.w + 4 <= chX), 'every tab ends 4 px or more left of the change badge: ' + info);
+      assert.ok(f.tabs[0].x >= f.x + 12 + label.length * 6.6, 'and right of the title: ' + info);
+    }
+  // a box with no change keeps its tabs where they were: 12 px in from its right
+  const plain = layout({ nodes: [{ id: 'b', label: 'B' }], views: [{ id: 'v', nodeIds: ['b'], containers: [{ id: 'G1', label: 'Payments', nodeIds: ['b'], badges: ['PCI'] }] }] }, 'v').families[0];
+  assert.equal(plain.tabs[0].x + plain.tabs[0].w, plain.x + plain.w - 12);
+});
+
 test('a line to a container takes the sides that face across the wider gap, and ends in line with its other end where the border allows (#39)', () => {
   const model = (e1, edge = {}) => ({ nodes: ['audit', 'shell', 'm', 'm2', 'e1', 'e2'].map(id => ({ id, label: id === 'audit' ? 'Audit' : id })),
     edges: [{ id: 'audit-database', from: 'audit', to: 'database', ...edge }],

@@ -8,6 +8,8 @@ import { TYPED, idTable } from '../core/registry.js';
 import { BARY_SWEEPS, CROSS_CAP, FAN_IN, FAN_TRIES, LABEL_PASSES, OUTSIDE_TRIES, ROW_SWEEPS } from './tune.js';
 
 const CHG = Object.assign(Object.create(null), { added: ['green', 'NEW'], new: ['green', 'NEW'], modified: ['amber', 'CHANGED'], changed: ['amber', 'CHANGED'], removed: ['rose', 'REMOVED'], planned: ['cyan', 'PLANNED'] }); // no prototype: a change named constructor is none
+// how wide a card's or a box's change badge is (NEW, CHANGED, ...), 0 for none: markShape draws it 8 px in from the top right
+const chgW = n => { const c = n && typeof n.change === 'string' && CHG[n.change.toLowerCase()]; return c ? c[1].length * 6 + 12 : 0; };
 // a line's fromSide or toSide, as its side's letter; no prototype: a side named toString is none, as validate() says (audit 28: it was a function)
 const EDGE_SIDE = Object.assign(Object.create(null), { left: 'L', right: 'R', top: 'T', bottom: 'B' });
 const NW = 168, CG0 = 84, RG0 = 44;
@@ -638,8 +640,10 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
       if (!map) { const k = TB ? 'h' : 'w', hp = dg.typed ? headPorts(f) : 0, was = Math.max(b[k], fitW(f) + 16, hp && headW(f) + 36 + hp); if (dg.typed && was > b[k]) byTitle.add(f.id); else byTitle.delete(f.id); b[k] = Math.max(b[k], fitW(f) + 16 + (outs ? 36 + 16 * outs : 0)); if (b[k] > was) used = true; if (hp && was > b[k]) byPorts.set(f.id, was - b[k]); else byPorts.delete(f.id); b[k] = Math.max(b[k], was); }
       else { // the box fits its title and its badges, which are tabs on its top border, at the right
         const tabs = [...badgesOf(b).map((x, i) => ({ text: x.text, fill: toneOf(x), badge: i, w: tabW(x.text) })), ...(b.unfolds ? [{ text: '⤡', fold: true, w: 28 }] : [])], all = tabs.reduce((a, t) => a + t.w + 4, -4); // an unfolded card's box: its ⤡ folds it (#71)
-        b.w = Math.max(b.w, boxTitleW(String(b.label || b.id)) + 32 + (tabs.length ? all + 8 : 0));
-        let tx = b.x + b.w - 12 - all; b.tabs = tabs.map(t => { const o = { ...t, x: tx }; tx += t.w + 4; return o; });
+        // and its change badge, at the top right too: the tabs go left of it, 8 px clear (audit 89: NEW covered a box's badge)
+        const cw = chgW(b), cr = cw && cw + 4;
+        b.w = Math.max(b.w, boxTitleW(String(b.label || b.id)) + 32 + (tabs.length ? all + 8 : 0) + cr);
+        let tx = b.x + b.w - 12 - cr - all; b.tabs = tabs.map(t => { const o = { ...t, x: tx }; tx += t.w + 4; return o; });
       }
       const res = dg.typed ? TYPED.frame(b, TB) : b;
       if (!map) {
@@ -2088,4 +2092,4 @@ function padRun(P, families) {
     return ((c > lo + .5 && c < lo + d - .5) || (c < hi - .5 && c > hi - d + .5)) && Math.min(s1, o1) - Math.max(s0, o0) > 12; }); });
 }
 
-export { CARD_MAX, CHG, NW, padRun, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, FAR, FAR_78, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };
+export { CARD_MAX, CHG, chgW, NW, padRun, OWN_ROUTE, LABEL_TRIES, LABEL_CAP, PLAIN, SPAN, TURNS, MAIN_SIDE, FAR, FAR_78, labelW, pillW, stepW, stepOrder, hit, mainFlow, untangle, pullSources, rowsFor, layoutGraph, settlePins, pinCells, unpile };

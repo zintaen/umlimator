@@ -3,7 +3,7 @@ import { typedEditor } from './edit.js';
 import { hintHTML, hinter, pieces } from './pieces.js';
 import { STYLES } from './styles.js';
 import { esc, hostMeasure, linesW, measured, sansW } from '../core/text.js';
-import { cardLook, drawnPts, num, sidePorts, tabAfter, tabLine } from '../draw/shapes.js';
+import { boxTabAt, cardLook, drawnPts, num, sidePorts, tabAfter, tabLine } from '../draw/shapes.js';
 import { hit } from '../layout/layered.js';
 import { edgeRefIds } from '../map/api.js';
 import { badgesOf, boxTitleW, mapTabs, tabW, toneOf } from '../map/cards.js';
@@ -975,17 +975,17 @@ export function render(container, model, options = {}) {
     const fams = new Map([...s.querySelectorAll('.family[data-family]')].map(x => [x.dataset.family, x]));
     let under = '', over = '';
     const look = lookIn(g);
-    const markBox = (n, el, L) => { const m = markOf2(l => own(l.nodes, n.id)); if (!m || !el) return;
+    const markBox = (n, el, L, box) => { const m = markOf2(l => own(l.nodes, n.id)); if (!m || !el) return;
       if (m.level < 1) el.setAttribute('opacity', m.level);
       const sh = (m.tone || m.pulse) && L; // a shape's ring: its outline, 5 px out (0.15.0)
       if (m.tone || m.pulse) under += `<g${op(m)}>${sh ? `<path d="${sh.S.out(sh, 5)}"` : `<rect x="${num(n.x - 5)}" y="${num(n.y - 5)}" width="${num(n.w + 10)}" height="${num(n.h + 10)}" rx="14"`} class="um-ring${m.pulse ? ' um-pulse' : ''}" stroke="${tone(m.tone)}"/></g>`;
       const b = m.badge == null ? null : badgesOf({ badges: [m.badge] })[0]; if (!b) return; // a tab after the card's own
       const ty = tabLine(n, L), w = measured(null, () => tabW(b.text)); // on the card's tab line, clear of a head and a folder's tab (.tab-tx uses --um-mono, not --um-sans)
-      const x = L ? tabAfter(n, L, w) : Math.max(tabAfter(n, null, w), ...(n.tabs || []).filter(t => t.x < n.x + n.w / 2).map(t => t.x + t.w + 4));
+      const x = box ? boxTabAt(n, w) : tabAfter(n, L, w); // a box's own tabs and change badge are at its right (audit 89)
       over += `<g class="um-tab"${op(m)}><rect x="${x}" y="${ty - 8}" width="${w}" height="15" rx="4" fill="${toneOf(b)}"/><text x="${x + w / 2}" y="${ty + 3}" text-anchor="middle" class="tab-tx">${esc(b.text)}</text></g>`;
       el.setAttribute('aria-description', b.text); };
     g.nodes.forEach(n => markBox(n, cards.get(n.id), look(n)));
-    (g.families || []).forEach(f => { if (f && !Object.hasOwn(g.byId, f.id)) markBox(f, fams.get(f.id), null); });
+    (g.families || []).forEach(f => { if (f && !Object.hasOwn(g.byId, f.id)) markBox(f, fams.get(f.id), null, true); });
     const famBoxes = [...s.querySelectorAll('.family-title')].flatMap(t => {
       if (typeof t.getBBox !== 'function') return [];
       try { const b = t.getBBox(); return b && b.width > 0 && b.height > 0 ? [{ x: b.x - 4, y: b.y - 2, w: b.width + 8, h: b.height + 4 }] : []; } catch { return []; }
