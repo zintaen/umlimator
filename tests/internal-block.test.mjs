@@ -52,8 +52,8 @@ test('the definition: sysml.internal-block with its palette, two lines, §8.5\'s
   assert.deepEqual(T.props['sysml.Connector'].map(f => [f.path, f.kind]), [[['itemFlow', 'item'], 'text'], [['itemFlow', 'direction'], 'enum'], [undefined, 'list']]);
   assert.deepEqual(T.refs, { 'sysml.Connector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } });
   assert.equal(T.layout.rank, false);
-  for (const k of ['layout', 'draw', 'validate', 'describe', 'word', 'rows', 'text']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'remove', 'rename']);
+  for (const k of ['layout', 'draw', 'owners', 'validate', 'describe', 'word', 'rows', 'text']) assert.equal(typeof T[k], 'function', k);
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'owner', 'remove', 'rename']);
   assert.deepEqual(Object.keys(T.rules), ['subject-block', 'connector-part', 'connector-scope', 'connector-drawn', 'part-type', 'present-values', 'item-flow', 'port-compatible']);
   assert.deepEqual(['sysml.Block', 'sysml.InterfaceBlock', 'uml.Comment'].map(t => T.member.holds({ type: t })), [true, false, false]);
 });
@@ -702,4 +702,124 @@ test('audit 83 [18]: IBD describe(), layout(), validate(), and tablesOf() scale 
   const [tq, tf, tRatio, tOut] = interleavedMed(() => mkIbd(300), () => mkIbd(1200), runTables, 3);
   assert.equal(tOut[1].rows.length, 1199);
   assert.ok(tRatio <= 8, `IBD tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
+});
+
+test('audit 90 [12]: sysml.internal-block edits.owner, owners, and add(box) refuse reparenting into the subject frame or boxed members', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = structuredClone(RICH);
+  node(m, 'ebike').members.push({ id: 'ebike.val', type: 'sysml.ValueProperty', label: 'mass', props: { valueType: 'Mass' } });
+  m.nodes.push(
+    { id: 'prof', type: 'uml.Profile', label: 'P' },
+    { id: 'st', type: 'uml.Stereotype', label: 'hw', parent: 'prof' },
+    { id: 'other', type: 'sysml.Block', label: 'Other' },
+    { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+    { id: 'cmt', type: 'uml.Comment', label: 'note' },
+    { id: 'cmtBad', type: 'uml.Comment', label: 'bad', parent: 'ebike' },
+  );
+  const v = m.views[0];
+  v.nodeIds.push('other', 'pkg', 'cmt', 'cmtBad');
+  v.nodes = [{ id: 'viewCmt', type: 'uml.Comment', label: 'viewNote' }];
+  v.nodeIds.push('viewCmt');
+
+  // owners() returns null for unparented nodes/edges, [] for parented nodes (to allow none), profiles for stereotypes
+  assert.equal(typeof T.owners, 'function');
+  assert.equal(T.owners(m, node(m, 'cmt'), v), null);
+  assert.deepEqual(T.owners(m, node(m, 'cmtBad'), v), []);
+  assert.deepEqual(T.owners(m, node(m, 'st'), v), [{ id: 'prof', label: 'P' }]);
+  assert.equal(T.owners(m, m.edges[0], v), null);
+
+  // edits.owner refuses subject frame, boxed members/ports, other top-level nodes, unknown ids, member/line reparents
+  for (const [vidArg, name] of [[v, 'viewObj'], [VID, 'viewId'], [undefined, 'noView']]) {
+    for (const box of ['ebike', 'ebike.battery', 'ebike.dock', 'ebike.val', 'ebike.plug', 'ebike.battery->battery.charge', 'other', 'pkg']) {
+      assert.match(T.edits.owner(m, vidArg, 'cmt', box)?.error || '', /cannot be owned by/, `${name}: cmt -> ${box}`);
+    }
+    assert.match(T.edits.owner(m, vidArg, 'other', 'ebike')?.error || '', /cannot be owned by/, `${name}: other -> ebike`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike', 'other')?.error || '', /cannot be owned by/, `${name}: ebike -> other`);
+    assert.match(T.edits.owner(m, vidArg, 'pkg', 'ebike')?.error || '', /cannot be owned by/, `${name}: pkg -> ebike`);
+    assert.match(T.edits.owner(m, vidArg, 'cmt', 'noSuch')?.error || '', /^No owner /, `${name}: noSuch`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike.battery', 'ebike')?.error || '', /move/, `${name}: member`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike.battery->battery.charge', 'ebike')?.error || '', /move/, `${name}: port`);
+    assert.match(T.edits.owner(m, vidArg, m.edges[0].id, 'ebike')?.error || '', /line/, `${name}: edge`);
+    assert.match(T.edits.owner(m, vidArg, 'st', 'ebike')?.error || '', /profile/, `${name}: st -> ebike`);
+    assert.match(T.edits.owner(m, vidArg, 'st', null)?.error || '', /profile/, `${name}: st -> null`);
+    assert.equal(T.edits.owner(m, vidArg, 'st', 'prof'), null, `${name}: st -> prof`);
+    assert.equal(T.edits.owner(m, vidArg, 'cmtBad', null), null, `${name}: clear malformed parent`);
+  }
+  assert.match(T.edits.owner(m, v, 'viewCmt', 'ebike')?.error || '', /cannot be owned by/);
+  assert.match(T.edits.owner(m, v, 'viewCmt', 'ebike.battery')?.error || '', /cannot be owned by/);
+
+  // edits.add with at.box allows subject, refuses member boxes for properties, allows port on subject/part
+  const E = l => T.elements.find(e => e.label === l);
+  assert.ok(Array.isArray(T.edits.add(m, v, E('Part'), 'spare : Battery', { box: 'ebike' })));
+  assert.match(T.edits.add(m, v, E('Part'), 'spare : Battery', { box: 'ebike.battery' })?.error || '', /^Parts belong in CargoBike/);
+  assert.match(T.edits.add(m, v, E('Reference'), 'r2 : Dock', { box: 'ebike.battery' })?.error || '', /^References belong in CargoBike/);
+  assert.match(T.edits.add(m, v, E('Value'), 'v2 : Mass', { box: 'ebike.battery' })?.error || '', /^Values belong in CargoBike/);
+  assert.equal(T.edits.add(m, v, E('Port'), 'p2', { sel: ['ebike.battery'], box: 'ebike.battery' }).commands[0].owner, 'battery');
+
+  // typedEditor: Properties panel Owner field & canvas drop guard
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = makeEl('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: makeEl };
+  try {
+    const propsHtmlFor = selId => {
+      const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+      typedEditor({
+        root: host, stage: st, can: () => true, model: () => m, view: () => VID,
+        sel: () => ({ type: 'node', id: selId, view: VID }), picked: () => [{ type: 'node', id: selId, view: VID }],
+        geo: () => layout(m, VID), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+        emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+      }).mount();
+      return host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+    };
+    assert.doesNotMatch(propsHtmlFor('cmt'), /data-owner/);
+    assert.match(propsHtmlFor('cmtBad'), /<select data-f="owner" data-owner>.*<option value="">none<\/option>.*<option value="ebike" selected>CargoBike<\/option>/);
+    assert.match(propsHtmlFor('st'), /<select data-f="owner" data-owner>.*<option value="prof" selected>P<\/option>/);
+
+    const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+    const emitted = [], statuses = [];
+    const ed = typedEditor({
+      root: host, stage: st, can: () => true, model: () => m, view: () => VID,
+      sel: () => null, picked: () => [], geo: () => layout(m, VID),
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit: c => emitted.push(...c), status: s => statuses.push(s), say() {}, drawn: () => true, touch() {},
+    });
+    assert.equal(ed.drop({ id: 'cmt', col: 0, row: 0, y: 0, h: 40 }, { col: 1, row: 1, x: 50, y: 50 }, 'ebike', null), false);
+    assert.deepEqual(emitted, []);
+    assert.match(statuses.at(-1) || '', /cannot be owned by/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // umlimator_edit.mjs integration: refuses illegal add_card/move_to_box, allows valid Part/Port add_card and clearing malformed parent
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  for (const box of ['ebike', 'ebike.battery', 'ebike.val', 'other']) {
+    assert.match(edit([{ tool: 'add_card', view: VID, type: 'uml.Comment', label: 'noteBox', box }]).error || '', /cannot be owned by/, `add Comment -> ${box}`);
+    assert.match(edit([{ tool: 'move_to_box', view: VID, id: 'cmt', box }]).error || '', /cannot be owned by/, `move cmt -> ${box}`);
+  }
+  assert.match(edit([{ tool: 'add_card', view: VID, type: 'Part', label: 'spare : Battery', box: 'ebike.battery' }]).error || '', /Parts belong in CargoBike/);
+  assert.match(edit([{ tool: 'add_card', view: VID, type: 'Reference', label: 'r2 : Dock', box: 'ebike.battery' }]).error || '', /References belong in CargoBike/);
+  assert.match(edit([{ tool: 'add_card', view: VID, type: 'Value', label: 'v2 : Mass', box: 'ebike.battery' }]).error || '', /Values belong in CargoBike/);
+  assert.match(edit([{ tool: 'move_to_box', view: VID, id: 'pkg', box: 'ebike' }]).error || '', /cannot be owned by/);
+  const cleared = edit([{ tool: 'move_to_box', view: VID, id: 'cmtBad', box: null }]);
+  assert.equal(cleared.error, undefined, cleared.error);
+  assert.equal(node(cleared.model, 'cmtBad').parent, undefined);
+  const okPart = edit([{ tool: 'add_card', view: VID, type: 'Part', label: 'spare : Battery', box: 'ebike' }]);
+  assert.equal(okPart.error, undefined, okPart.error);
+  assert.equal(mem(okPart.model, 'ebike.spare')?.type, 'sysml.PartProperty');
+  assert.deepEqual(errors(okPart.model), []);
+  const okPort = edit([{ tool: 'add_card', view: VID, type: 'Port', label: 'aux', box: 'ebike.battery' }]);
+  assert.equal(okPort.error, undefined, okPort.error);
+  assert.equal(mem(okPort.model, 'battery.aux')?.type, 'sysml.Port');
+  assert.deepEqual(errors(okPort.model), []);
 });
