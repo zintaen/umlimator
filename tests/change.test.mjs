@@ -2285,3 +2285,144 @@ test('audit 88 [9]: diff() marks added and edited uml.timing timeline.changes wh
   assert.ok(!dDel.model.views.find(v => v.id === 'dock-latch').timeline.changes.some(c => c.id === 'w-waiting'));
   assert.deepEqual(validateAll(dDel.model), []);
 });
+
+test('audit 90 [0]: kept map container change mark edits mark change: changed, draw CHANGED, and tell storyFromDiff without marking label/tone edits', async () => {
+  const all = await fromSrc();
+  const { storyFromDiff: storySrc } = await import('../src/map/stories.js');
+  const { storyFromDiff: storyCore } = await import('../lib/umlimator.js');
+  const { storyFromDiff: storyAll } = await import('../lib/umlimator-all.js');
+  const base = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'bx', label: 'Box', nodeIds: ['a'] }] }],
+  };
+  const withChange = ch => {
+    const m = structuredClone(base);
+    if (ch === undefined) delete m.views[0].containers[0].change;
+    else m.views[0].containers[0].change = ch;
+    return m;
+  };
+  const edited = [
+    ['add added', base, withChange('added')],
+    ['add planned', base, withChange('planned')],
+    ['remove new', withChange('new'), base],
+    ['remove planned', withChange('planned'), base],
+    ['modify new->added', withChange('new'), withChange('added')],
+  ];
+  for (const [label, m0, m1] of edited) {
+    for (const [tag, diffFn, layFn, stFn] of [
+      ['src', all.diff, all.layout, storySrc],
+      ['core', diff, layout, storyCore],
+      ['all', diffAll, (m, v) => all.layout(m, v), storyAll],
+    ]) {
+      const d = diffFn(m0, m1);
+      assert.deepEqual(d.views, ['v'], `${tag} ${label} views`);
+      assert.deepEqual(d.summary, ['changes the box Box (change) in the view v'], `${tag} ${label} summary`);
+      assert.equal(d.model.views[0].containers[0].change, 'changed', `${tag} ${label} container.change`);
+      if (tag !== 'all') {
+        const g = layFn(d.model, 'v');
+        assert.equal(g.families.find(f => f.id === 'bx').change, 'changed', `${tag} ${label} family.change`);
+        const svg = svgOf(g);
+        assert.match(svg, /data-family="bx"[^>]*data-change="changed"|data-change="changed"[^>]*data-family="bx"/, `${tag} ${label} data-change`);
+        assert.match(svg, />CHANGED</, `${tag} ${label} CHANGED badge`);
+      }
+      for (const on of ['after', 'diff']) {
+        const s = stFn(m0, m1, 'v', { on });
+        assert.deepEqual(s.steps.map(x => ({ select: x.select, caption: x.caption })), [{ select: 'bx', caption: '1. Changed: Box.' }], `${tag} ${label} story ${on}`);
+        assert.deepEqual(validateAll({ ...(on === 'diff' ? d.model : m1), stories: [s] }), [], `${tag} ${label} story ${on} valid`);
+      }
+    }
+  }
+  // Combining tone + change edit reports tone in story caption too
+  const toneAndCh = withChange('added');
+  toneAndCh.views[0].containers[0].tone = 'green';
+  assert.deepEqual(storyAll(base, toneAndCh, 'v').steps.map(x => x.caption), ['1. Changed: Box (tone).']);
+  // Part (1) verifier guard: label/tone edits still leave kept container unmarked; unchanged stale author mark is stripped; unchanged planned stays
+  const renamed = structuredClone(base); renamed.views[0].containers[0].label = 'Box 2';
+  const toned = structuredClone(base); toned.views[0].containers[0].tone = 'green';
+  assert.equal(all.diff(base, renamed).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(base, toned).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(withChange('new'), withChange('new')).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(withChange('planned'), withChange('planned')).model.views[0].containers[0].change, 'planned');
+});
+
+test('audit 90 [10]: cross-view ER inline view.edges changes mark IDEF1X dependent entities changed across diff() and storyFromDiff()', async () => {
+  const all = await fromSrc();
+  const { storyFromDiff: storySrc } = await import('../src/map/stories.js');
+  const { storyFromDiff: storyAll, layout: layoutAll } = await import('../lib/umlimator-all.js');
+  const col = (id, l, p) => ({ id, type: 'er.Column', label: l, props: p });
+  const rel = (id, from, to, identifying, label) => ({
+    id, type: 'er.Relationship', from, to, ...(label ? { label } : {}),
+    props: { identifying, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } },
+  });
+  const mk = (v2Edges, v3Edges = []) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'o1', type: 'er.Entity', label: 'o1', members: [col('o1.id', 'id', { dataType: 'int', primaryKey: true })] },
+      { id: 'o2', type: 'er.Entity', label: 'o2', members: [col('o2.id', 'id', { dataType: 'int', primaryKey: true })] },
+      {
+        id: 'ln', type: 'er.Entity', label: 'ln',
+        members: [
+          col('ln.o1', 'o1_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'o1.id' }),
+          col('ln.o2', 'o2_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'o2.id' }),
+        ],
+      },
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'er', notation: 'idef1x', nodeIds: ['ln'], edges: [] },
+      { id: 'v2', diagram: 'er', notation: 'crowsfoot', nodeIds: ['o1', 'ln'], edges: v2Edges },
+      ...(v3Edges ? [{ id: 'v3', diagram: 'er', notation: 'crowsfoot', nodeIds: ['o2', 'ln'], edges: v3Edges }] : []),
+    ],
+  });
+
+  const mId = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', false)]);
+  const mNonId = mk([rel('r2', 'o1', 'ln', false)], [rel('r3', 'o2', 'ln', false)]);
+  const mNoR2 = mk([], [rel('r3', 'o2', 'ln', false)]);
+  const mBothId = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', true)]);
+  const mRelabel = mk([rel('r2', 'o1', 'ln', true, 'owns')], [rel('r3', 'o2', 'ln', false)]);
+  const mNoV2 = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', false)]);
+  mNoV2.views = mNoV2.views.filter(v => v.id !== 'v2');
+
+  for (const [label, b, a, wantDep] of [
+    ['identifying true->false', mId, mNonId, undefined],
+    ['identifying false->true', mNonId, mId, true],
+    ['add identifying inline edge', mNoR2, mId, true],
+    ['delete identifying inline edge', mId, mNoR2, undefined],
+    ['remove view holding inline edge', mId, mNoV2, undefined],
+    ['add view holding inline edge', mNoV2, mId, true],
+  ]) {
+    const dSrc = all.diff(b, a);
+    assert.ok(dSrc.views.includes('v1'), `src ${label} views: ${dSrc.views}`);
+    const gSrc = all.layout(dSrc.model, 'v1');
+    assert.equal(gSrc.byId.ln.dep, wantDep, `src ${label} dep`);
+    assert.equal(gSrc.byId.ln.change, 'changed', `src ${label} change`);
+    const svg = svgOf(gSrc);
+    assert.match(svg, /data-id="ln"[^>]*data-change="changed"|data-change="changed"[^>]*data-id="ln"/, `src ${label} data-change`);
+    assert.match(svg, />CHANGED</, `src ${label} CHANGED badge`);
+    for (const on of ['after', 'diff']) {
+      const sSrc = storySrc(b, a, 'v1', { on });
+      assert.deepEqual(sSrc.steps.map(x => ({ select: x.select, caption: x.caption })), [{ select: 'ln', caption: '1. Changed: ln.' }], `src ${label} story ${on}`);
+    }
+    const dAll = diffAll(b, a);
+    assert.ok(dAll.views.includes('v1'), `all ${label} views`);
+    assert.equal(layoutAll(dAll.model, 'v1').byId.ln.change, 'changed', `all ${label} change`);
+    assert.deepEqual(storyAll(b, a, 'v1').steps.map(x => x.caption), ['1. Changed: ln.'], `all ${label} story`);
+  }
+
+  // Multiple inline ER views and non-picture edits: flipping r3 when r2 already keeps ln dependent (or relabeling r2) leaves v1 unmarked & unlisted
+  for (const [label, a] of [['r3 flips while r2 stays identifying', mBothId], ['r2 relabeled only', mRelabel]]) {
+    const d = all.diff(mId, a);
+    assert.ok(!d.views.includes('v1'), `${label}: v1 not in views`);
+    assert.equal(all.layout(d.model, 'v1').byId.ln.change, undefined, `${label}: no change mark`);
+    assert.throws(() => storySrc(mId, a, 'v1'), /shows no change/, label);
+  }
+
+  // Prototype-keyed inline edge/view ids behave identically
+  const p0 = mk([rel('__proto__', 'o1', 'ln', true)], [rel('constructor', 'o2', 'ln', false)]);
+  p0.views[1].id = 'toString';
+  const p1 = structuredClone(p0); p1.views[1].edges[0].props.identifying = false;
+  const dp = all.diff(p0, p1);
+  assert.ok(dp.views.includes('v1'));
+  assert.equal(all.layout(dp.model, 'v1').byId.ln.change, 'changed');
+  assert.deepEqual(storySrc(p0, p1, 'v1').steps.map(x => x.caption), ['1. Changed: ln.']);
+});

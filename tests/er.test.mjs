@@ -732,3 +732,67 @@ test('audit 85 #17: parseColumn, erMember, and erRef accept multiline quoted col
   const rt = erMember(m2, v, 'child', 'child.fk', printed);
   assert.ok(Array.isArray(rt), `round-trip failed for printed=${JSON.stringify(printed)}: ${JSON.stringify(rt)}`);
 });
+
+test('audit 90 [10]: cross-view ER inline relationships track per-edge readsIn across separate ER views for IDEF1X diff marks and storyFromDiff', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const { storyFromDiff } = await import('../src/map/stories.js');
+  const { diff: diffAll, layout: layoutAll, storyFromDiff: storyAll } = await import('../lib/umlimator-all.js');
+  const col = (id, label, props) => ({ id, type: 'er.Column', label, props });
+  const a = { id: 'a', type: 'er.Entity', label: 'a', members: [col('a.id', 'id', { dataType: 'int', primaryKey: true })] };
+  const c = { id: 'c', type: 'er.Entity', label: 'c', members: [col('c.id', 'id', { dataType: 'int', primaryKey: true })] };
+  const b = {
+    id: 'b',
+    type: 'er.Entity',
+    label: 'b',
+    members: [
+      col('b.id', 'id', { dataType: 'int', primaryKey: true }),
+      col('b.a_id', 'a_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'a.id' }),
+      col('b.c_id', 'c_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'c.id' }),
+    ],
+  };
+  const before = {
+    schemaVersion: 2,
+    nodes: [a, b, c],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'er', notation: 'idef1x', nodeIds: ['a', 'b'], edges: [] },
+      { id: 'v2', diagram: 'er', notation: 'crowsfoot', nodeIds: ['a', 'b'], edges: [R('r2', 'a', 'b', '1', '0..*', { identifying: true })] },
+      { id: 'v3', diagram: 'er', notation: 'crowsfoot', nodeIds: ['c', 'b'], edges: [R('r3', 'c', 'b', '1', '0..*', { identifying: false })] },
+    ],
+  };
+  assert.deepEqual(validate(before), []);
+
+  // Layout records per-edge readsIn across multiple inline ER views
+  const g0 = layout(before, 'v1');
+  assert.equal(g0.byId.b.dep, true);
+  assert.deepEqual(g0.byId.b.reads, ['r2', 'r3']);
+  assert.deepEqual(g0.byId.b.readsIn, { r2: 'v2', r3: 'v3' });
+
+  // Flipping r2.identifying true -> false marks b changed on v1 in diff() and storyFromDiff()
+  const after = structuredClone(before);
+  after.views[1].edges[0].props.identifying = false;
+  assert.deepEqual(validate(after), []);
+  for (const [tag, dFn, lFn, sFn] of [
+    ['src', diff, layout, storyFromDiff],
+    ['all', diffAll, layoutAll, storyAll],
+  ]) {
+    const d = dFn(before, after);
+    assert.deepEqual(d.views, ['v1', 'v2'], `${tag} views`);
+    const g = lFn(d.model, 'v1');
+    assert.equal(g.byId.b.dep, undefined, `${tag} dep cleared`);
+    assert.equal(g.byId.b.change, 'changed', `${tag} b marked changed`);
+    if (tag === 'src') {
+      const s = svgOf(g);
+      assert.match(s, /data-id="b"[^>]*data-change="changed"|data-change="changed"[^>]*data-id="b"/);
+      assert.match(s, />CHANGED</);
+    }
+    assert.deepEqual(sFn(before, after, 'v1').steps.map(st => st.caption), ['1. Changed: b.'], `${tag} story`);
+  }
+
+  // Flipping r3 while r2 remains identifying keeps v1 unmarked
+  const keepDep = structuredClone(before);
+  keepDep.views[2].edges[0].props.identifying = true;
+  const dKeep = diff(before, keepDep);
+  assert.deepEqual(dKeep.views, ['v3']);
+  assert.equal(layout(dKeep.model, 'v1').byId.b.change, undefined);
+});

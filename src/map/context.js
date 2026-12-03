@@ -1204,7 +1204,8 @@ function mapContext(model, opts = {}) {
     // there (audit 49: a message of that view's own relabelled, added or hidden marked nothing)
     const ownIn = O(), boxIn = (id, w) => { if (w === vid || !V[w]) return boxCh(id); if (N[id]) return chOf(nodeIn(id, w));
       const o = ownIn[w] ||= ownCh(ownLists(V[w])); return id in o ? o[id] : memberOf(id) || ev[id] || null; };
-    const readsCh = x => Array.isArray(x.reads) && x.reads.some(r => typeof r === 'string' && diffCh(boxIn(r, typeof x.readsIn === 'string' ? x.readsIn : vid))) ? 'changed' : null;
+    const readsView = (x, r) => typeof x.readsIn === 'string' ? x.readsIn : x.readsIn && typeof x.readsIn === 'object' && !Array.isArray(x.readsIn) && Object.hasOwn(x.readsIn, r) && typeof x.readsIn[r] === 'string' ? x.readsIn[r] : vid;
+    const readsCh = x => Array.isArray(x.reads) && x.reads.some(r => typeof r === 'string' && diffCh(boxIn(r, readsView(x, r)))) ? 'changed' : null;
     (g.nodes || []).forEach(n => { if (!n || typeof n.id !== 'string') return;
       if (N[n.id]) { const c = chOf(nodeIn(n.id, vid)) || hint(n.id, readsCh(n)); if (c) n.change = c; else delete n.change; } else put(n, boxCh(n.id) || hint(n.id, onCh(n.id) || readsCh(n))); });
     // a box a type draws for an element (a package, a node, a boundary, a group, a composite state and its regions), as a shape
