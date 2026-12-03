@@ -85,6 +85,25 @@ try {
       !r.outBtns.length && !r.edCtlOverlap && !r.edMiniOverlap && !r.hitBad.length && !lgEd && !lgCtl && !lgOut && wideMustShow,
       { mapW: r.mapW, lgOn, lR, edR, cR, lgEd, lgCtl, lgOut, wideMustShow });
   }
+  // audit 89 [22]: examples/edit.html handles `edit` events when drilling into typed views of umlimator-atlas.json
+  g.style.width = '1300px'; g.style.height = '900px'; await settle();
+  er.querySelector('.node[data-id="module"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); await settle(); await settle();
+  const layersV = ew.map.view, nTypedBefore = ed.querySelectorAll('#log li').length;
+  ew.map.select({ type: 'node', id: 'pk-core', view: layersV }); await tick();
+  const lf = er.querySelector('.um-editor input[data-f="label"]');
+  lf.value = 'core_typed_edit'; lf.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+  const nTypedAfter = ed.querySelectorAll('#log li').length, coreTxt = er.querySelector('.node[data-id="pk-core"] text')?.textContent;
+  ew.dispatchEvent(new ew.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true })); await settle();
+  const coreAfterUndo = er.querySelector('.node[data-id="pk-core"] text')?.textContent;
+  ed.getElementById('apply').checked = false;
+  ew.map.select({ type: 'node', id: 'pk-core', view: layersV }); await tick();
+  const lf2 = er.querySelector('.um-editor input[data-f="label"]');
+  lf2.value = 'core_refused'; lf2.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+  const refusedTxt = ed.querySelector('#log li')?.textContent || '', coreAfterRefuse = er.querySelector('.node[data-id="pk-core"] text')?.textContent;
+  check('audit 89 [22]: examples/edit.html applies, undoes, and refuses typed-view edit events',
+    layersV === 'layers' && nTypedAfter > nTypedBefore && coreTxt === 'core_typed_edit'
+    && coreAfterUndo === 'core' && /^refused /.test(refusedTxt) && coreAfterRefuse === 'core',
+    { layersV, nTypedBefore, nTypedAfter, coreTxt, coreAfterUndo, refusedTxt, coreAfterRefuse });
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

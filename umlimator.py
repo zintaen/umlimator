@@ -1759,7 +1759,9 @@ def pick(page, spec):
     else it is split at its commas. A name that matches no view ends the command before Chrome starts, saying which views
     there are, each quoted, so a comma in an id reads as the id's."""
     ids = views_of(page)
-    want = [spec] if spec in ids else [w for w in (spec or "").split(",") if w]
+    if spec is None:
+        return ids
+    want = [spec] if spec in ids else spec.split(",")
     # a name that is a view's id is that view, though it end in * (audit 31: "api*" took api-v2 as well), as the page reads it
     hit = lambda w, i: i == w or w.endswith("*") and w not in ids and i.startswith(w[:-1])
     if bad := [w for w in want if not any(hit(w, i) for i in ids)]:
@@ -2193,13 +2195,13 @@ def cmd_export(a):
     is_v2 = int_sv and sv == 2
     raw_views = [v.get("id") for v in m.get("views") or [] if isinstance(v, dict) and v.get("diagram") == "bpmn"]
     views = raw_views if is_v2 else []
-    view = a.view or (views[0] if views else None)
+    view = a.view if a.view is not None else (views[0] if views else None)
     if view not in views:
         why = "" if is_v2 or not raw_views else (
             " (it has no schemaVersion 2: every view is a map)" if sv is None
             else f" (schemaVersion {sv!r} draws every view as a map; schemaVersion 2 required)"
         )
-        sys.exit((f"export: {a.model} has no bpmn view {view}" if view else f"export: {a.model} has no bpmn view to export") + why)
+        sys.exit((f"export: {a.model} has no bpmn view {view or repr(view)}" if view is not None else f"export: {a.model} has no bpmn view to export") + why)
     r = bpmn("writeBpmnXml", a, m, view, None)
     for x in r["report"]:
         print(f"{a.model}:{x['line']}: {x['message']}" if x["line"] else f"{a.model}: {x['message']}", file=sys.stderr)

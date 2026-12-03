@@ -3497,5 +3497,21 @@ if part("audit 88 fix88b-cli"):
            and r_v3.returncode == 1 and not o_v3.exists() and "newer than this release reads (2)" in r_v3.stderr
            and "schemaVersion 2" in direct_err,
            (r_v2.returncode, r_v2.stderr, r_v2f.returncode, r_v2f.stderr, bad_vers, r_v3.returncode, r_v3.stderr, direct_err))
+
+        # audit 89 [21]: explicit empty --view "" and --views "" / "v1," exit non-zero and write nothing
+        e_empty_out = t / "bp-empty.bpmn"
+        r_e_empty = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "export", str(v2_file), "--view", "", "--out", str(e_empty_out), "--moddle", str(t)],
+                                   capture_output=True, text=True)
+        bp_html = t / "bp.html"
+        subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "render", str(v2_file), "--out", str(bp_html), "--no-check"], check=True, capture_output=True)
+        p_empty = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "stills", str(bp_html), "--views", "", "--out", str(t / "stills-empty")],
+                                 capture_output=True, text=True)
+        p_trail = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "stills", str(bp_html), "--views", "order-to-shipment,", "--out", str(t / "stills-trail")],
+                                 capture_output=True, text=True)
+        ok("audit 89 [21] · export --view '' and pick --views '' / 'id,' fail cleanly without writing files",
+           r_e_empty.returncode == 1 and not e_empty_out.exists() and "has no bpmn view ''" in r_e_empty.stderr
+           and p_empty.returncode == 1 and not (t / "stills-empty").exists() and "--views: no view ''" in p_empty.stderr
+           and p_trail.returncode == 1 and not (t / "stills-trail").exists() and "--views: no view ''" in p_trail.stderr,
+           (r_e_empty.returncode, r_e_empty.stderr, p_empty.returncode, p_empty.stderr, p_trail.returncode, p_trail.stderr))
 part.done()
 sys.exit(1 if failed else 0)
