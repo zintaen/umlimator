@@ -103,7 +103,8 @@ TYPED.edit = (I, c) => {
   // F2's field passes an empty text on only where the rename hook says it reads one (rename.empty: the timing ruler's unit, audit 18)
   I.empty = ref => { const h = hook('rename'), id = refId(ref); return !!(h && typeof h.empty === 'function' && can('rename') && id != null && h.empty(model(), view(), id)); };
   // V: the views a selected node may open, by its palette entry's opens; the one chosen is its opensView (notes/stage-4.md S18)
-  function opens(id) { const x = arrOf(model().nodes).find(n => isRec(n) && n.id === id), t = x && c.nodeTypes().find(e => e.type === x.type && typeof e.opens === 'string');
+  // a view's own node too (view.nodes: an interaction use, a call behavior action kept in the view), as the model's (audit 89 [9])
+  function opens(id) { const x = [...arrOf(model().nodes), ...arrOf((view() || {}).nodes)].find(n => isRec(n) && n.id === id), t = x && c.nodeTypes().find(e => e.type === x.type && typeof e.opens === 'string');
     if (!t) return false;
     const vs = arrOf(model().views).filter(v => isRec(v) && v.diagram === t.opens);
     choose(vs.map(v => String(labelOr(v.title, v.id))), i => emit([{ op: 'set', id, path: 'opensView', value: vs[i].id }]), 'Opens view', id); return true; }
