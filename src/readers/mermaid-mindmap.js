@@ -296,12 +296,13 @@ function mmrWrite(model, viewId) {
     shown.set(id, n);
   }
   // each one hangs from its nearest shown ancestor, as the view draws it (mmIndex.up); each hidden one walked once
-  const A = new Map(), parentOf = id => { const p = byId.get(id).parent; return p != null && byId.has(p) && byId.get(p).type === 'mindmap.Topic' ? p : null; };
+  const A = new Map(), CYC = Symbol(), parentOf = id => { const p = byId.get(id).parent; return p != null && byId.has(p) && byId.get(p).type === 'mindmap.Topic' ? p : null; };
   const up = id => { const path = [id], seen = new Set(path); let p = parentOf(id);
     while (p != null && !shown.has(p) && !A.has(p) && !seen.has(p)) { path.push(p); seen.add(p); p = parentOf(p); }
-    const r = p == null || seen.has(p) ? null : shown.has(p) ? p : A.get(p); path.slice(1).forEach(x => A.set(x, r)); return r; };
+    const r = p == null ? null : seen.has(p) ? CYC : shown.has(p) ? p : A.get(p); path.slice(1).forEach(x => A.set(x, r)); return r; };
   for (const n of shown.values()) {
     const u = up(n.id);
+    if (u === CYC) continue;
     if (u != null) { if (!kids.has(u)) kids.set(u, []); kids.get(u).push(n); } else roots.push(n);
   }
   for (const r of roots.slice(1)) lose(r.id, 'a further root, which Mermaid refuses: it and what it holds');

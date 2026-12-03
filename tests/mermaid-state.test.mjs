@@ -999,3 +999,17 @@ test('audit 87 [18]: writeMermaidState handles stealth activity props and second
     assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
   }
 });
+
+test('audit 88 [21]: readMermaidState preserves trailing whitespace before newline in multiline state descriptions', () => {
+  const input = [
+    'stateDiagram-v2',
+    '  state "line 1  ',
+    '    line 2" as S1',
+    '  state "tab\t',
+    '    next" as S2',
+  ].join('\n');
+  const back = read(input);
+  assert.deepEqual(back.report, []);
+  assert.equal(back.model.nodes.find(n => n.id === 'S1').label, 'line 1  \n    line 2');
+  assert.equal(back.model.nodes.find(n => n.id === 'S2').label, 'tab\t\n    next');
+});

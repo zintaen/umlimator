@@ -1449,3 +1449,111 @@ test('audit 87 [20]: writeBpmnXml reports invalid non-null Participant parents a
   };
   assert.deepEqual((await write(mValid, 'v', null, BpmnModdle())).report, []);
 });
+
+test('audit 88 [23]: writeBpmnXml scales linearly across large pools, nested lanes, subprocesses, and colliding ids (timed)', async () => {
+  const stubModdle = {
+    create(type) { return { $type: type, $attrs: {}, $descriptor: { properties: [] } }; },
+    async toXML() { return { xml: '<definitions/>' }; },
+  };
+  const cases = [
+    ['flat sibling lanes', n => ({
+      schemaVersion: 2,
+      root: 'v1',
+      nodes: [{ id: 'p1', type: 'bpmn.Participant', label: 'P1', members: Array.from({ length: n }, (_, i) => ({ id: `l${i}`, type: 'bpmn.Lane', label: `l${i}` })) }],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'bpmn', nodeIds: ['p1'] }],
+    })],
+    ['nested lanes', n => ({
+      schemaVersion: 2,
+      root: 'v1',
+      nodes: [{ id: 'p1', type: 'bpmn.Participant', label: 'P1', members: Array.from({ length: n }, (_, i) => ({ id: `l${i}`, type: 'bpmn.Lane', label: `l${i}`, ...(i ? { parent: `l${i - 1}` } : {}) })) }],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'bpmn', nodeIds: ['p1'] }],
+    })],
+    ['pools + 1 lane each', n => {
+      const nodes = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, type: 'bpmn.Participant', label: `P${i}`, members: [{ id: `l${i}`, type: 'bpmn.Lane', label: `l${i}` }] }));
+      return { schemaVersion: 2, root: 'v1', nodes, edges: [], views: [{ id: 'v1', diagram: 'bpmn', nodeIds: nodes.map(x => x.id) }] };
+    }],
+    ['flat subprocesses', n => {
+      const nodes = Array.from({ length: n }, (_, i) => ({ id: `sp${i}`, type: 'bpmn.SubProcess', label: `sp${i}` }));
+      return { schemaVersion: 2, root: 'v1', nodes, edges: [], views: [{ id: 'v1', diagram: 'bpmn', nodeIds: nodes.map(x => x.id) }] };
+    }],
+    ['deep task holder chain', n => {
+      const nodes = [
+        { id: 'P', type: 'bpmn.Participant', label: 'P' },
+        ...Array.from({ length: n }, (_, i) => ({ id: `t${i}`, type: 'bpmn.Task', label: `t${i}`, parent: i ? `t${i - 1}` : 'P', props: { taskType: 'none' } })),
+      ];
+      return { schemaVersion: 2, root: 'v1', nodes, edges: [], views: [{ id: 'v1', diagram: 'bpmn', nodeIds: nodes.map(x => x.id) }] };
+    }],
+    ['colliding group value ids', n => {
+      const nodes = Array.from({ length: n }, (_, i) => ({ id: i ? 'T-2' : 'T', type: 'bpmn.Group', label: `G${i}` }));
+      return { schemaVersion: 2, root: 'v1', nodes, edges: [], views: [{ id: 'v1', diagram: 'bpmn', nodeIds: [] }] };
+    }],
+  ];
+
+  const measure = async m => {
+    await write(m, 'v1', null, stubModdle);
+    let best = Infinity;
+    for (let k = 0; k < 3; k++) {
+      const t0 = performance.now();
+      const res = await write(m, 'v1', null, stubModdle);
+      best = Math.min(best, performance.now() - t0);
+      assert.ok(res.xml.length > 0);
+    }
+    return best;
+  };
+
+  for (const [label, mk] of cases) {
+    const quarter = await measure(mk(1500));
+    const full = await measure(mk(6000));
+    assert.ok(full < 12 * Math.max(quarter, 2), `${label}: four times size took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)}ms vs ${full.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 88 [23]: writeBpmnXml preserves lane cycle topology, SubProcess expansion, and multi-view edges with moddle', needs, async () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v1',
+    nodes: [
+      { id: 'P', type: 'bpmn.Participant', label: 'Pool', members: [
+        { id: 'L3', type: 'bpmn.Lane', label: 'L3', parent: 'L1' },
+        { id: 'L1', type: 'bpmn.Lane', label: 'L1', parent: 'L2' },
+        { id: 'L2', type: 'bpmn.Lane', label: 'L2', parent: 'L1' },
+        { id: 'L0', type: 'bpmn.Lane', label: 'L0' },
+      ] },
+      { id: 'spExp', type: 'bpmn.SubProcess', label: 'Expanded', parent: 'P' },
+      { id: 'spCol', type: 'bpmn.SubProcess', label: 'Collapsed', parent: 'P', opensView: 'v2' },
+      { id: 'tInExp', type: 'bpmn.Task', label: 'InExp', parent: 'spExp', props: { taskType: 'none' } },
+      { id: 'tInCol', type: 'bpmn.Task', label: 'InCol', parent: 'spCol', props: { taskType: 'none' } },
+      { id: 'tOuter1', type: 'bpmn.Task', label: 'O1', parent: 'L3', props: { taskType: 'none' } },
+      { id: 'tOuter2', type: 'bpmn.Task', label: 'O2', parent: 'L0', props: { taskType: 'none' } },
+    ],
+    edges: [
+      { id: 'fOuter', type: 'bpmn.SequenceFlow', from: 'tOuter1', to: 'tOuter2' },
+      { id: 'fSub', type: 'bpmn.SequenceFlow', from: 'tInExp', to: 'tInExp' },
+      { id: 'fCol', type: 'bpmn.SequenceFlow', from: 'tInCol', to: 'tInCol' },
+    ],
+    views: [
+      { id: 'v1', diagram: 'bpmn', parent: null, nodeIds: ['P', 'spExp', 'spCol', 'tInExp', 'tOuter1', 'tOuter2'] },
+      { id: 'v2', diagram: 'bpmn', parent: 'v1', subject: 'spCol', nodeIds: ['tInCol'] },
+    ],
+  };
+  const [w, back] = await roundTrip(m);
+  assert.deepEqual(w.report.map(r => `${r.line}: ${r.message}`), [
+    'L1: parent L2, which leads round to this lane (written at the top of its pool): not written',
+    'L2: parent L1, which leads round to this lane (written at the top of its pool): not written',
+  ]);
+  const members = back.model.nodes.find(n => n.id === 'P').members;
+  assert.deepEqual(members, [
+    { id: 'L1', type: 'bpmn.Lane', label: 'L1' },
+    { id: 'L3', type: 'bpmn.Lane', label: 'L3', parent: 'L1' },
+    { id: 'L2', type: 'bpmn.Lane', label: 'L2' },
+    { id: 'L0', type: 'bpmn.Lane', label: 'L0' },
+  ]);
+  const { rootElement: defs } = await BpmnModdle().fromXML(w.xml);
+  const v1Shapes = defs.diagrams[0].plane.planeElement;
+  assert.equal(v1Shapes.find(x => x.bpmnElement.id === 'spExp').isExpanded, true);
+  assert.equal(v1Shapes.find(x => x.bpmnElement.id === 'spCol').isExpanded, false);
+  assert.deepEqual(v1Shapes.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fOuter', 'fSub']);
+  assert.deepEqual(defs.diagrams[1].plane.planeElement.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fCol']);
+});

@@ -231,7 +231,7 @@ function readMermaidRequirement(text) {
     }
     // a "string" left open (a name, or a field's quoted value) goes on over the lines to its closing quote, as Mermaid's
     // qString (audit 49)
-    if (block ? /^[^:]*:\s*"/.test(t) && mermaidOpen(t) : mermaidOpen(t)) { const o = over(i, t); if (o) ({ s: t, i } = o); }
+    if (block ? /^[^:]*:\s*"/.test(t) && mermaidOpen(t) : mermaidOpen(t)) { const o = over(i, lines[i].trimStart()); if (o) ({ s: t, i } = o); }
     if (block) { leftover(h, []); field(t, no); } else statement(t, no, h);
   }
   if (!started) { say(1, 'skipped', 'not a Mermaid requirementDiagram: nothing read'); return empty(); }
