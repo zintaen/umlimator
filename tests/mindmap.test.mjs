@@ -929,3 +929,39 @@ test('audit 86 [14]: mmRemove skips view.subject hide when !fromModel and preser
   assert.deepEqual(memRes.commands, []);
   assert.match(memRes.say, /^Kept Holder, which holds the view's subject:/);
 });
+
+test('audit 89 [16]: mmKeyMove and mmDrop refuse reparenting that would close a pre-existing model parent cycle', () => {
+  const m = {
+    schemaVersion: 2,
+    root: 'v1',
+    nodes: [
+      { id: 'a', type: T, label: 'A', parent: 'c' },
+      { id: 'b', type: T, label: 'B', parent: 'a' },
+      { id: 'c', type: T, label: 'C', parent: 'b' },
+      { id: 'd', type: T, label: 'D', parent: 'a' },
+      { id: 'e', type: T, label: 'E', parent: 'a' },
+    ],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'mindmap', nodeIds: ['a', 'b', 'c', 'd', 'e'] }],
+  };
+  const view = m.views[0];
+  const g = layout(m, 'v1');
+  const kRes = mmMoveTo(m, view, 'c', { by: [-1, 0], geo: g });
+  assert.equal(kRes.error, 'A topic cannot go under one of its own subtopics');
+
+  const a = g.byId.a;
+  const hitRes = mmMoveTo(m, view, 'c', { pt: [a.x + a.w * 0.75, a.y + a.h / 2], geo: g });
+  assert.equal(hitRes.error, 'A topic cannot go under one of its own subtopics');
+
+  const b = g.byId.b;
+  assert.deepEqual(mmMoveTo(m, view, 'c', { pt: [b.x + b.w / 2, b.y + b.h / 2], geo: g }), []);
+
+  // Drop c between two first-level siblings under a (between-drop guard)
+  const d = g.byId.d, e = g.byId.e;
+  const midX = (Math.min(d.x, e.x) + Math.max(d.x + d.w, e.x + e.w)) / 2;
+  const midY = (d.y + d.h + e.y) / 2;
+  const btwRes = mmMoveTo(m, view, 'c', { pt: [midX, midY], geo: g });
+  assert.equal(btwRes.error, 'A topic cannot go under one of its own subtopics');
+
+  assert.equal(MM_TYPE.edits.owner(m, view, 'c', 'a').error, 'A topic cannot go under one of its own subtopics');
+});

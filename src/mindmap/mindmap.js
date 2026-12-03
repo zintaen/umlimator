@@ -218,6 +218,7 @@ const mmUnside = (X, V, id) => (MM_OBJ(X.P[id]) && X.P[id].side !== undefined ? 
 // with it) are pinned, as the demote does: a deeper T moved changes the bands' heights all the same (audit 43)
 const mmLeave = (X, V, g, T, but = T.id) => [...mmPins(X, V, g, but), ...mmUnside(X, V, T.id)];
 const mmInside = (X, id, of) => { for (let p = of; p != null; p = X.up(p)) if (p === id) return true; return false; }; // of is id or under it
+const mmRealInside = (X, id, of) => mmInside(X, id, of) || mmUnder(X, id, of); // model parent cycle too (audit 89 [16])
 const mmGeo = (model, V, at) => (MM_OBJ(at && at.geo) && at.geo.mm ? at.geo : mmRun(model, V)); // the canvas's, as measured in the host's font
 
 /* add(model, view, entry, label, at): a child of the topic selected (the root when none), after its parent's last shown
@@ -254,10 +255,12 @@ function mmKeyMove(X, V, g, T, [dx, dy]) {
   const inward = (T.side === 'right') === (dx < 0);
   if (T.depth === 1 && inward) return [...mmPins(X, V, g, id), mmSide(V, id, T.side === 'right' ? 'left' : 'right')]; // across the root
   if (inward) { const P = T.parent, G = X.up(P), was = g.byId[P], ps = X.kids.get(G), nx = ps[ps.indexOf(P) + 1]; // promote: under its grandparent, after its old parent
+    if (mmRealInside(X, id, G)) return mmErr('A topic cannot go under one of its own subtopics');
     // and before the parent's next sibling, which a nodeIds not in pre-order lists before the parent's last subtopic (audit 11)
     const mv = nx != null ? mmBefore(X, V, id, Math.min(X.pos.get(nx), mmEnd(X, P, id) + 1)) : mmAfter(X, V, id, mmEnd(X, P, id));
     return [...mmPins(X, V, g, null), ...(was.depth === 1 ? [mmSide(V, id, was.side)] : []), { op: 'reparent', id, parent: G }, ...mv]; } // every promote pins (audit 43)
   const S = sibs[i - 1]; if (S == null) return mmErr(`No topic above ${name} to move it into`); // demote: into the sibling before it, last
+  if (mmRealInside(X, id, S)) return mmErr('A topic cannot go under one of its own subtopics');
   return [...mmLeave(X, V, g, T), { op: 'reparent', id, parent: S }, ...mmAfter(X, V, id, mmEnd(X, S, id))];
 }
 function mmDrop(X, V, g, T, [x, y]) {
@@ -265,10 +268,10 @@ function mmDrop(X, V, g, T, [x, y]) {
   // a root dropped: its first-level topics go deeper, so their sides go and none is pinned (audit 26)
   const deep = T.depth === 0 ? g.nodes.filter(n => n.depth === 1 && n.parent === id).map(n => n.id) : [], but = new Set([id, ...deep]), off = deep.flatMap(k => mmUnside(X, V, k));
   if (hit) {
-    if (mmInside(X, id, hit.id)) return mmErr('A topic cannot go under one of its own subtopics');
     if (hit.root && T.depth === 1 && hit.id === T.parent) { const s = x < hit.x + hit.w / 2 ? 'left' : 'right'; // the root's other half: the other side
       return s === T.side ? [] : [...mmPins(X, V, g, id), mmSide(V, id, s)]; }
     if (hit.id === T.parent) return [];
+    if (mmRealInside(X, id, hit.id)) return mmErr('A topic cannot go under one of its own subtopics');
     const top = hit.root ? [...mmPins(X, V, g, but), mmSide(V, id, x < hit.x + hit.w / 2 ? 'left' : 'right')] : mmLeave(X, V, g, T, but);
     return [...top, ...off, { op: 'reparent', id, parent: hit.id }, ...mmAfter(X, V, id, mmEnd(X, hit.id, id))];
   }
@@ -277,7 +280,7 @@ function mmDrop(X, V, g, T, [x, y]) {
     for (const list of kids) for (let k = 1; k < list.length; k++) { const a = list[k - 1], b = list[k];
       if (y < a.y + a.h || y > b.y || x < Math.min(a.x, b.x) || x > Math.max(a.x + a.w, b.x + b.w)) continue;
       if (a.id === id || b.id === id) return [];
-      if (mmInside(X, id, P.id)) return mmErr('A topic cannot go under one of its own subtopics');
+      if (mmInside(X, id, P.id) || (P.id !== T.parent && mmUnder(X, id, P.id))) return mmErr('A topic cannot go under one of its own subtopics');
       const top = P.root ? [...mmPins(X, V, g, but), mmSide(V, id, a.side)] : mmLeave(X, V, g, T, but);
       return [...top, ...off, ...(P.id !== T.parent ? [{ op: 'reparent', id, parent: P.id }] : []), ...mmBefore(X, V, id, X.pos.get(b.id))]; } }
   return mmErr('Drop a topic on another to move it under it, or between two topics to put it there');

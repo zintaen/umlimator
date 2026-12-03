@@ -419,9 +419,11 @@ function bzGeo({ model, view, pos: pins, memo }) {
     // a message flow between activities leaves and enters on the sides toward the other pool (§7.3)
     else if (e.type === BZ_MSG && P.lanes.length && I.poolOf(l.f.at) !== I.poolOf(l.t.at)) { const dn = toward(l.f, l.t); if (!l.f.port) o.fromSide = dn ? 'top' : 'bottom'; if (!l.t.port) o.toSide = dn ? 'bottom' : 'top'; }
     return o; });
+  const childGrown = new Set(P.boxes.filter(c => c.parent != null && grown.has(c.id)).map(c => c.parent));
   const boxes = P.boxes.map(b => {
-    const G = grown.get(b.id);
-    if (!G) return b;
+    const G = grown.get(b.id), cg = childGrown.has(b.id);
+    if (!G && !cg) return b;
+    if (!G) return { ...b, pad: 36, titlePx: 12 };
     const ring = { L: G.has('L') ? BZ.ring : 0, R: G.has('R') ? BZ.ring : 0, T: G.has('T') ? BZ.ring : 0, B: G.has('B') ? BZ.ring : 0 };
     const need = s => onSide(b.id, s).reduce((a, id) => a + (lined.has(id) ? 40 : 64), 0);
     const tw = linesW(b.title || b.label || b.id, 12), tClr = tw ? tw + 36 : 20;
@@ -429,7 +431,7 @@ function bzGeo({ model, view, pos: pins, memo }) {
     const hNeed = need('L') || need('R') ? 40 + (b.head || 0) + Math.max(need('L'), need('R')) + 16 : 0;
     const minW = wNeed ? Math.ceil(ring.L + ring.R + wNeed) : 0;
     const minH = hNeed ? Math.ceil(ring.T + ring.B + hNeed) : 0;
-    return { ...b, pad: 28, titlePx: 12, ring, ...(minW ? { minW } : {}), ...(minH ? { minH } : {}) };
+    return { ...b, pad: cg ? 60 : 28, titlePx: 12, ring, ...(minW ? { minW } : {}), ...(minH ? { minH } : {}) };
   });
   const dg = { nodes, edges, ...(boxes.length ? { containers: boxes } : {}), direction: down ? 'down' : 'right', gap: BZ.gap, rgap: BZ.rgap, repair: false, reroute: false };
   let g = layoutTyped(dg, memo), E = edges; // E: the lines g was laid out with
@@ -930,13 +932,18 @@ function bzKey(model, view, ids, key) {
 }
 // the Owner field: a flow node's lanes, pools and sub-processes; data's pools. A lane's owner is not offered: a member moves by Delete;
 // nor is a boundary event's, which lies where its activity does
-function bzOwners(model, x) {
+function bzOwners(model, x, view) {
   if (!BZ_OBJ(x) || x.from != null || !(BZ_FLOW.includes(x.type) || BZ_DATA.includes(x.type)) || x.type === BZ_BE) return null; // a boundary event moves with its activity: no field (audit 19)
-  const I = bzIndex(model), full = id => [...I.chain(id).reverse(), id].map(p => bzLabel(I.el(p))).join('::'), data = BZ_DATA.includes(x.type);
+  const I = bzIndex(model, view), full = id => [...I.chain(id).reverse(), id].map(p => bzLabel(I.el(p))).join('::'), data = BZ_DATA.includes(x.type);
   // not offered (audit 18), as the drop refuses them: with sequence flows (its own or its boundary events'), an owner at another
   // process level (another pool, in or out of a sub-process); a flow node, a pool with lanes (in-lane). bzOwner guards the rest
   const mine = [x.id, ...[...I.N.values()].filter(n => n.type === BZ_BE && bzProps(n).attachedTo === x.id).map(n => n.id)];
-  const seq = !data && [...I.E.values()].some(e => e.type === BZ_SEQ && (mine.includes(e.from) || mine.includes(e.to)));
+  const seq = !data && ([...I.E.values()].some(e => e.type === BZ_SEQ && (mine.includes(e.from) || mine.includes(e.to)))
+    || (!BZ_OBJ(view) && (model.views || []).some(v => {
+      if (!BZ_OBJ(v) || v.diagram !== 'bpmn') return false;
+      const vm = [...mine, ...(v.nodes || []).filter(n => BZ_OBJ(n) && n.type === BZ_BE && bzProps(n).attachedTo === x.id).map(n => n.id)];
+      return (v.edges || []).some(e => BZ_OBJ(e) && e.type === BZ_SEQ && (vm.includes(e.from) || vm.includes(e.to)));
+    })));
   const levelAt = o => ([BZ_SUB, BZ_POOL].includes(I.ty(o)) ? o : I.level(o)), lvl = I.level(x.id);
   const ok = o => (!seq || levelAt(o) === lvl) && (data || I.ty(o) !== BZ_POOL || !I.lanesOf(o).length);
   const lanes = data ? [] : [...I.L.keys()].filter(ok).map(id => ({ id, label: full(id) }));
