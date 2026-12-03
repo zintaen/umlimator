@@ -1499,3 +1499,58 @@ test('audit 87 [28]: MapView.tour accepts drawn container boxes and marks .famil
   badStep.views[0].stepIds = ['a', 'grp', 'c'];
   assert.ok(validate(badStep).some(p => p.level === 'error' && p.path === 'views[0].stepIds[1]' && /"grp" is not one of the view's cards/.test(p.message)));
 });
+
+test('audit 89 [11]: unreadable() probes the typed families\' props keys behind a stealth Proxy, so validate() and describe() of ER, DFD, C4 and information flow keep the rest', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { validate: validateFull, describe: describeAll } = await import('../lib/umlimator-all.js');
+  const stealth = (hidden, valFn) => new Proxy({}, {
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+    get: (t, k, r) => (typeof k === 'string' && hidden.includes(k) ? valFn(k) : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('stealth-s')],
+    ['throwing', k => { throw new Error(`stealth-boom ${k}`); }],
+  ];
+  const build = vf => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'e1', type: 'er.Entity', label: 'A', members: [{ id: 'e1.c', type: 'er.Column', label: 'id', props: stealth(['dataType', 'primaryKey', 'foreignKey', 'references', 'nullable', 'unique'], vf) }] },
+      { id: 'e2', type: 'er.Entity', label: 'B' },
+      { id: 'd1', type: 'dfd.Process', label: 'P', props: stealth(['number'], vf) },
+      { id: 'c1', type: 'c4.Container', label: 'C', props: stealth(['technology', 'external'], vf) },
+      { id: 'p1', type: 'c4.Person', label: 'U' },
+      { id: 'a1', type: 'uml.Component', label: 'A1' },
+      { id: 'a2', type: 'uml.Component', label: 'A2' },
+    ],
+    edges: [
+      { id: 'r_er', type: 'er.Relationship', from: 'e1', to: 'e2', props: stealth(['identifying'], vf) },
+      { id: 'f1', type: 'uml.InformationFlow', from: 'a1', to: 'a2', props: stealth(['conveyed'], vf) },
+      { id: 'r1', type: 'c4.Relationship', from: 'p1', to: 'c1', label: 'uses', props: stealth(['technology'], vf) },
+    ],
+    views: [
+      { id: 've', diagram: 'er', title: 'ER', nodeIds: ['e1', 'e2'] },
+      { id: 'vd', diagram: 'dfd', title: 'DFD', nodeIds: ['d1'] },
+      { id: 'vc', diagram: 'c4.container', title: 'C4', nodeIds: ['c1', 'p1'] },
+      { id: 'vi', diagram: 'uml.information-flow', title: 'IF', nodeIds: ['a1', 'a2'] },
+    ],
+  });
+  for (const [vn, vf] of vals) {
+    const m = build(vf);
+    assert.deepEqual(unreadable(m).paths.sort(), [
+      'edges[0].props.identifying', 'edges[1].props.conveyed', 'edges[2].props.technology',
+      'nodes[0].members[0].props.dataType', 'nodes[0].members[0].props.foreignKey', 'nodes[0].members[0].props.nullable',
+      'nodes[0].members[0].props.primaryKey', 'nodes[0].members[0].props.references', 'nodes[0].members[0].props.unique',
+      'nodes[2].props.number', 'nodes[3].props.external', 'nodes[3].props.technology',
+    ], vn);
+    const ps = validateFull(m);
+    assert.ok(!ps.some(p => p.path === ''), `${vn}: no catch-all problem: ${JSON.stringify(ps)}`);
+    assert.ok(ps.some(p => p.path === 'nodes[3].props.technology'), `${vn}: the field is named`);
+    for (const v of ['ve', 'vd', 'vc', 'vi']) {
+      let d; assert.doesNotThrow(() => { d = describeAll(m, v); }, `${vn} describe ${v}`);
+      assert.equal(typeof d, 'string', `${vn} ${v}`);
+    }
+    assert.match(describeAll(m, 've'), /\bB\b/, `${vn}: the sibling entity is kept`);
+  }
+});
