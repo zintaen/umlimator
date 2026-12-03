@@ -84,7 +84,7 @@ type Command =
 | `move` | Moves an element to `index` among its owner's members, to a new `owner`, or within a view's list. A model element's member never goes under a node one view alone holds: that `move` throws, as `reparent` does. |
 | `hide` | Takes an element out of one view, and everything the view says of it. Refused for the view's `subject` (or an element that holds it as a member), for an element that lives only in that view (its own node or line: use `delete`), and for a member (shown with its owner). |
 | `delete` | Deletes an element, its members, what it owns, the lines to them and every reference to them. A model element owned by something one view alone holds (a view's own node) is kept: it moves to its nearest owner left, else to none. |
-| `reparent` | Gives an element a new owner (`parent`), or none with `null`. A node one view alone holds owns only that view's own elements: `reparent`, or `add` with `parent`, of a model element (or another view's) under it throws, and `validate()` warns of a model saved with one. |
+| `reparent` | Gives an element a new owner (`parent`), or none with `null`. A node one view alone holds owns only that view's own elements: `reparent`, or `add` with `parent`, of a model element (or another view's) under it throws, and `validate()` warns of a model saved with one. A card that `add`, `reparent`, `move` or `set` makes a drawn box has its story steps' and tour's node and badge `Ref`s on that view made its box's, and its chip `Ref`s dropped. |
 | `addView` | Adds a view at `index`, else last. Refused when its id is taken. No command deletes a view. |
 
 ```js

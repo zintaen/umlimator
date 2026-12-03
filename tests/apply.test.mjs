@@ -876,3 +876,98 @@ test('audit 88 [0]: references(), delete, and hide clean up container and badge 
   assert.doesNotThrow(() => referencesAll(mHostile, '__proto__'));
   assert.doesNotThrow(() => applyAll(mHostile, { op: 'delete', id: '__proto__' }));
 });
+
+test('audit 89 [0]: add, reparent, move and set that make a card a drawn box turn its node and badge StoryRefs into its box\'s and drop its chip Refs', async () => {
+  const { apply: applyAll, validate: validateAll } = await import('../lib/umlimator-all.js');
+  const errs = m => validateAll(m).filter(p => p.level === 'error');
+  const cardRefs = id => [{ type: 'badge', node: id, index: 0 }, { type: 'chip', node: id, index: 0 }, id];
+  const boxRefs = id => [{ type: 'badge', container: id, index: 0 }, id];
+  // 1. uml.package: P, a leaf card, becomes a box by add (model and in 'view') and by reparent; v2, where P stays a card, keeps its Refs
+  const pkg = {
+    schemaVersion: 2, title: 't',
+    nodes: [
+      { id: 'P', type: 'uml.Package', label: 'Pkg', badges: ['v1'], verbs: [{ label: 'call' }] },
+      { id: 'C1', type: 'uml.Class', label: 'C1' },
+      { id: 'C2', type: 'uml.Class', label: 'C2' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'P', to: 'C2' }],
+    views: [
+      { id: 'v1', diagram: 'uml.package', title: 'Main', nodeIds: ['P', 'C1', 'C2'] },
+      { id: 'v2', diagram: 'uml.package', title: 'Other', nodeIds: ['P', 'C2'] },
+    ],
+    stories: [{
+      id: 's1', title: 'Walk',
+      steps: [
+        { view: 'v1', select: { type: 'node', id: 'P', view: 'v1' }, highlight: cardRefs('P') },
+        { view: 'v1', select: { type: 'badge', node: 'P', index: 0 } },
+        { view: 'v1', select: { type: 'chip', node: 'P', index: 0 }, highlight: [{ type: 'node', id: 'C2' }] },
+        { view: 'v2', select: { type: 'node', id: 'P' }, highlight: cardRefs('P') },
+      ],
+      chapters: [{ id: 'ch', title: 'Ch', at: 0, steps: [{ view: 'v1', highlight: [{ type: 'node', id: 'P' }] }] }],
+    }],
+  };
+  assert.deepEqual(errs(pkg), []);
+  for (const cmd of [
+    { op: 'add', view: 'v1', element: { id: 'Cn', type: 'uml.Class', label: 'New', parent: 'P' } },
+    { op: 'add', in: 'view', view: 'v1', element: { id: 'Cn', type: 'uml.Class', label: 'New', parent: 'P' } },
+    { op: 'reparent', id: 'C1', parent: 'P' },
+    [{ op: 'add', element: { id: 'Cn', type: 'uml.Class', label: 'New', parent: 'P' } }, { op: 'set', view: 'v1', path: 'nodeIds', value: ['P', 'C1', 'C2', 'Cn'] }],
+  ]) {
+    const out = applyAll(pkg, cmd), at = JSON.stringify(cmd);
+    assert.deepEqual(errs(out), [], at);
+    assert.deepEqual(out.stories[0].steps, [
+      { view: 'v1', select: { type: 'container', id: 'P', view: 'v1' }, highlight: boxRefs('P') },
+      { view: 'v1', select: { type: 'badge', container: 'P', index: 0 } },
+      { view: 'v1', highlight: [{ type: 'node', id: 'C2' }] },
+      { view: 'v2', select: { type: 'node', id: 'P' }, highlight: cardRefs('P') },
+    ], at);
+    assert.deepEqual(out.stories[0].chapters[0].steps[0], { view: 'v1', highlight: [{ type: 'container', id: 'P' }] }, at);
+  }
+  // 2. reparent from one package to another: the one it leaves empties (its box Refs go), the one it joins turns into a box
+  const two = {
+    schemaVersion: 2, title: 't',
+    nodes: [{ id: 'P0', type: 'uml.Package', label: 'P0' }, { id: 'P1', type: 'uml.Package', label: 'P1', badges: ['b'] },
+      { id: 'C1', type: 'uml.Class', label: 'C1', parent: 'P0' }],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'uml.package', title: 'V', nodeIds: ['P0', 'P1', 'C1'] }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v1', select: { type: 'node', id: 'P1' }, highlight: [{ type: 'container', id: 'P0' }, ...cardRefs('P1')] }] }],
+  };
+  assert.deepEqual(errs(two), []);
+  const moved = applyAll(two, { op: 'reparent', id: 'C1', parent: 'P1' });
+  assert.deepEqual(errs(moved), []);
+  assert.deepEqual(moved.stories[0].steps[0], { view: 'v1', select: { type: 'container', id: 'P1' }, highlight: boxRefs('P1') });
+  // 3. uml.deployment: a device a node Ref selects becomes a box
+  const dep = {
+    schemaVersion: 2, title: 't',
+    nodes: [{ id: 'D', type: 'uml.Device', label: 'Server' }, { id: 'A1', type: 'uml.Artifact', label: 'app.jar' }],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'uml.deployment', title: 'Dep', nodeIds: ['D', 'A1'], tour: [{ type: 'node', id: 'D' }, 'A1'] }],
+    stories: [{ id: 's1', title: 'S', steps: [{ view: 'v1', select: { type: 'node', id: 'D' } }] }],
+  };
+  assert.deepEqual(errs(dep), []);
+  const dOut = applyAll(dep, { op: 'reparent', id: 'A1', parent: 'D' });
+  assert.deepEqual(errs(dOut), []);
+  assert.deepEqual(dOut.stories[0].steps[0], { view: 'v1', select: { type: 'container', id: 'D' } });
+  assert.deepEqual(dOut.views[0].tour, [{ type: 'container', id: 'D' }, 'A1']);
+  // 4. uml.composite-structure: a collaboration with no roles gains one by add with owner, or by move to a new owner
+  const cs = {
+    schemaVersion: 2, title: 't',
+    nodes: [
+      { id: 'sys', label: 'Sys', type: 'uml.Class', members: [{ id: 'p1', label: 'p1', type: 'uml.Property' }] },
+      { id: 'collab', label: 'Collab', type: 'uml.Collaboration', members: [{ id: 'r1', label: 'r1', type: 'uml.Property' }] },
+      { id: 'collab2', label: 'Collab2', type: 'uml.Collaboration', badges: ['x'], verbs: [{ label: 'go' }] },
+    ],
+    edges: [],
+    views: [{ id: 'v1', title: 'V1', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys', 'collab', 'collab2'] }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v1', select: { type: 'node', id: 'collab2' }, highlight: cardRefs('collab2') }] }],
+  };
+  assert.deepEqual(errs(cs), []);
+  for (const cmd of [{ op: 'add', owner: 'collab2', element: { id: 'r2', label: 'r2', type: 'uml.Property' } }, { op: 'move', id: 'r1', owner: 'collab2', index: 0 }]) {
+    const out = applyAll(cs, cmd);
+    assert.deepEqual(errs(out), [], cmd.op);
+    assert.deepEqual(out.stories[0].steps[0], { view: 'v1', select: { type: 'container', id: 'collab2' }, highlight: boxRefs('collab2') }, cmd.op);
+  }
+  // 5. a command that makes no box leaves every Ref as it was
+  const same = applyAll(pkg, { op: 'add', view: 'v1', element: { id: 'Cn', type: 'uml.Class', label: 'New' } });
+  assert.deepEqual(same.stories, pkg.stories);
+});
