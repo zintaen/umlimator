@@ -1069,3 +1069,112 @@ test('audit 88 [17]: add_card on BPMN events and gateways preserves label, id sl
   assert.equal(gwNode?.type, 'bpmn.ExclusiveGateway');
   assert.equal(gwNode?.label, undefined);
 });
+
+test('audit 89 [4]: composite structure move_to_box and add_card(box) keep a bound collaboration use in the subject and nothing else in the subject or a collaboration', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const cs = (bound = true) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'S', type: 'uml.Class', label: 'Shop', members: [{ id: 'S.a', type: 'uml.Property', label: 'a', props: { valueType: 'A' } }] },
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'C', type: 'uml.Collaboration', label: 'Observer', members: [{ id: 'C.r', type: 'uml.Property', label: 'subject' }] },
+      { id: 'u1', type: 'uml.CollaborationUse', label: 'watch', parent: 'S', props: { collaboration: 'Observer' } },
+      { id: 'k1', type: 'uml.Comment', label: 'a note' },
+      { id: 'cls1', type: 'uml.Class', label: 'Other' },
+    ],
+    edges: bound ? [{ id: 'b1', type: 'uml.RoleBinding', from: 'S.a', to: 'u1', label: 'subject' }] : [],
+    views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'S', nodeIds: ['S', 'u1', 'C', 'k1', 'cls1'] }],
+  });
+  const errors = m => validate(m).filter(p => p.level === 'error').map(p => p.rule);
+  assert.deepEqual(errors(cs()), []);
+  // a bound collaboration use stays in the subject: out of it, or into a collaboration, is refused
+  for (const box of [null, 'C', 'cls1']) {
+    const r = runEdit(cs(), [{ tool: 'move_to_box', view: 'v', id: 'u1', box }]);
+    assert.match(r.error || '', /binding-ends/, `u1 -> ${box}`);
+  }
+  // unbound: out of the subject is the default; into a collaboration or another class still refused
+  const out = runEdit(cs(false), [{ tool: 'move_to_box', view: 'v', id: 'u1', box: null }]);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.commands, [{ op: 'reparent', id: 'u1', parent: null }]);
+  assert.match(runEdit(cs(false), [{ tool: 'move_to_box', view: 'v', id: 'u1', box: 'C' }]).error || '', /binding-ends/);
+  // and back into the subject
+  const back = runEdit(out.model, [{ tool: 'move_to_box', view: 'v', id: 'u1', box: 'S' }]);
+  assert.equal(back.error, undefined, back.error);
+  assert.deepEqual(errors(back.model), []);
+  // a comment, a class or a collaboration is drawn in neither the subject nor a collaboration: refused
+  for (const [id, box] of [['k1', 'S'], ['k1', 'C'], ['cls1', 'S'], ['cls1', 'C'], ['C', 'S']]) {
+    const r = runEdit(cs(), [{ tool: 'move_to_box', view: 'v', id, box }]);
+    assert.match(r.error || '', /cannot be owned by/, `${id} -> ${box}`);
+  }
+  for (const [type, box] of [['Comment', 'S'], ['Collaboration', 'C'], ['Collaboration use', 'C']]) {
+    const r = runEdit(cs(), [{ tool: 'add_card', view: 'v', type, label: type === 'Collaboration use' ? 'w2 : Observer' : 'X', box }]);
+    assert.ok(r.error, `add_card ${type} into ${box}: ${JSON.stringify(r.commands)}`);
+  }
+  // what the subject draws still goes in: a collaboration use added into the subject
+  const use = runEdit(cs(), [{ tool: 'add_card', view: 'v', type: 'Collaboration use', label: 'w2 : Observer', box: 'S' }]);
+  assert.equal(use.error, undefined, use.error);
+  assert.equal(use.model.nodes.find(n => n.id === 'w2')?.parent, 'S');
+});
+
+test('audit 89 [19]: rename, remove and set_field without view use the typed view that draws the element before a map or mindmap that lists it', () => {
+  const overview = ids => ({ id: 'overview', title: 'Overview', nodeIds: ids });
+  // a BPMN lane: the pool listed first by a map overview; remove keeps what the lane held (bzRemove), not a cascade delete
+  const bp = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pool', type: 'bpmn.Participant', label: 'Shop', members: [{ id: 'sales', type: 'bpmn.Lane', label: 'Sales' }, { id: 'ship', type: 'bpmn.Lane', label: 'Shipping' }] },
+      { id: 'start', type: 'bpmn.StartEvent', label: 'Order', parent: 'sales' },
+      { id: 'task', type: 'bpmn.Task', label: 'Pack', parent: 'ship' },
+    ],
+    edges: [{ id: 'f1', type: 'bpmn.SequenceFlow', from: 'start', to: 'task' }],
+    views: [overview(['pool']), { id: 'mm', diagram: 'mindmap', nodeIds: ['pool'] }, { id: 'proc', diagram: 'bpmn', nodeIds: ['pool', 'start', 'task'] }],
+  };
+  const lane = runEdit(bp, [{ tool: 'remove', ids: ['sales'], from_model: true }]);
+  assert.equal(lane.error, undefined, lane.error);
+  assert.deepEqual(lane.model.nodes.map(n => n.id), ['pool', 'start', 'task']);
+  assert.deepEqual(lane.commands, runEdit(bp, [{ tool: 'remove', view: 'proc', ids: ['sales'], from_model: true }]).commands);
+  // a requirement listed by a map overview first: rqRemove keeps its children
+  const rq = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'top', type: 'sysml.Requirement', label: 'Shop', props: { reqId: 'R1', text: 'sells' } },
+      { id: 'ordering', type: 'sysml.Requirement', label: 'Ordering', parent: 'top', props: { reqId: 'R2', text: 'orders' } },
+      { id: 'search', type: 'sysml.Requirement', label: 'Search', parent: 'ordering', props: { reqId: 'R3', text: 'finds' } },
+    ],
+    edges: [],
+    views: [overview(['ordering']), { id: 'reqs', diagram: 'sysml.requirement', nodeIds: ['top', 'ordering', 'search'] }],
+  };
+  const req = runEdit(rq, [{ tool: 'remove', ids: ['ordering'], from_model: true }]);
+  assert.equal(req.error, undefined, req.error);
+  assert.deepEqual(req.model.nodes.map(n => n.id), ['top', 'search']);
+  assert.equal(req.model.nodes.find(n => n.id === 'search').parent, 'top');
+  // a link's rename by the object type's rules: a stereotype written as a name is refused as nothing to change
+  const ob = {
+    schemaVersion: 2,
+    nodes: [{ id: 'o1', type: 'uml.InstanceSpecification', label: 'alice' }, { id: 'o2', type: 'uml.InstanceSpecification', label: 'bob' }],
+    edges: [{ id: 'lnk', type: 'uml.Link', from: 'o1', to: 'o2', label: '', props: { association: 'orders', stereotypes: ['rel'] } }],
+    views: [overview(['o1', 'o2']), { id: 'obj', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+  };
+  assert.equal(runEdit(ob, [{ tool: 'rename', id: 'lnk', label: '\u00abrel\u00bb' }]).error, 'rename: nothing to change');
+  // a port of a component: the component view, not a package view listed first that does not draw ports
+  const cp = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Component', label: 'Auth', members: [{ id: 'c1.p', type: 'uml.Port', label: 'p' }] }],
+    edges: [],
+    views: [overview(['c1']), { id: 'pk', diagram: 'uml.package', nodeIds: ['c1'] }, { id: 'cmp', diagram: 'uml.component', nodeIds: ['c1'] }],
+  };
+  const port = runEdit(cp, [{ tool: 'rename', id: 'c1.p', label: 'q : Api' }]);
+  assert.deepEqual(port.commands, runEdit(cp, [{ tool: 'rename', view: 'cmp', id: 'c1.p', label: 'q : Api' }]).commands);
+  assert.notEqual(port.model.nodes[0].members[0].label, 'q : Api');
+  // set_field by the class type's field hook: an interface is refused as an association class
+  const cl = {
+    schemaVersion: 2,
+    nodes: [{ id: 'iface', type: 'uml.Interface', label: 'I' }, { id: 'k', type: 'uml.Class', label: 'K' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'iface', to: 'k' }],
+    views: [overview(['iface', 'k']), { id: 'cls', diagram: 'uml.class', nodeIds: ['iface', 'k'] }],
+  };
+  assert.match(runEdit(cl, [{ tool: 'set_field', id: 'iface', path: 'props.associationClass', value: 'e1' }]).error || '', /association-class/);
+  // a map-only element still edits on the map view
+  const plain = { nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] };
+  assert.equal(runEdit(plain, [{ tool: 'rename', id: 'a', label: 'B' }]).model.nodes[0].label, 'B');
+});

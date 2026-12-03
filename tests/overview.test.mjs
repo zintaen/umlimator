@@ -25,6 +25,7 @@ import { layoutTimeAxis } from '../src/layout/timeaxis.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
 import { sqInput } from '../src/uml/sequence.js';
 import { ovProblems, ovAdd, ovRename } from '../src/uml/overview.js';
+import '../src/uml/activity.js'; // a call behavior action's V (audit 89 [9])
 
 const EX = JSON.parse(readFileSync(new URL('../examples/buy-book-overview.json', import.meta.url), 'utf8'));
 const VIEW = m => m.views[0], errors = m => validate(m).filter(p => p.level === 'error');
@@ -622,4 +623,47 @@ test('audit 88 [10]: ovProblems catches missing Comment/Package parents directly
     ],
   };
   assert.deepEqual(ovProblems(badOwner, badOwner.views[0]).filter(p => p.level === 'error').map(p => [p.rule, p.ids[0]]), [['overview-kinds', 'cmt']]);
+});
+
+test('audit 89 [9]: V opens the Opens view picker on a view-owned (view.nodes) interaction use, interaction or call behavior action', async () => {
+  // a stand-in for the canvas's DOM: each picker opened, with its labels and buttons
+  const open = [];
+  const element = () => { const on = {}, el = { style: {}, dataset: {}, className: '', items: [], labels: [], setAttribute() {}, removeAttribute() {},
+    remove() { const i = open.indexOf(el); if (i >= 0) open.splice(i, 1); }, addEventListener(type, fn) { on[type] = fn; },
+    querySelectorAll: s => (s === 'button' ? el.items : []), querySelector: () => null,
+    set innerHTML(h) { el.labels = [...String(h).matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(x => x[1]);
+      el.items = el.labels.map((_, i) => { const b = { dataset: { i: String(i) }, focus() {}, click() { on.click && on.click({ stopPropagation() {}, target: { closest: () => b } }); } }; return b; }); } };
+    return el; };
+  const was = globalThis.document; globalThis.document = { createElement: element };
+  const stage = { appendChild: x => { open.push(x); return x; }, querySelector: s => (s === '.um-pick' ? open.at(-1) || null : null), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }), contains: () => false, addEventListener() {}, removeEventListener() {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
+  const press = async (diagram, type, owned) => {
+    const target = diagram === 'uml.activity' ? 'uml.activity' : 'uml.sequence', el = { id: 'u1', type, label: 'Item 1' };
+    const m = { schemaVersion: 2, nodes: owned ? [] : [el], edges: [], views: [
+      { id: 'ov', diagram, title: 'Main', ...(owned ? { nodes: [el] } : {}), nodeIds: ['u1'] },
+      { id: 'sub1', diagram: target, title: 'Sub One', nodeIds: [] }, { id: 'sub2', diagram: target, title: 'Sub Two', nodeIds: [] }] };
+    const g = layout(m, 'ov'), emitted = []; open.length = 0;
+    const I = typedEditor({ root: { activeElement: null, addEventListener() {}, removeEventListener() {} }, stage, can: () => true, say() {}, status() {}, touch() {},
+      emit: cs => emitted.push(...cs), view: () => 'ov', model: () => m, geo: () => g, svg: () => null,
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [800, 600], toWorld: (x, y) => [x, y] }),
+      sel: () => ({ type: 'node', id: 'u1' }), picked: () => [{ type: 'node', id: 'u1' }], selectId() {}, drawn: id => Object.hasOwn(g.byId, id),
+      nearest: () => null, nameOf: id => id, editor() {}, rename() {}, focus() {} });
+    const handled = I.key({ key: 'V', altKey: false, ctrlKey: false, metaKey: false });
+    await new Promise(r => setTimeout(r, 0));
+    const labels = open.at(-1)?.labels ?? [], i = labels.indexOf('Sub Two');
+    if (i >= 0) open.at(-1).items[i].click();
+    return { handled, labels, emitted };
+  };
+  try {
+    for (const [diagram, type, labels] of [['uml.interaction-overview', 'uml.InteractionUse', ['Sub One', 'Sub Two']], ['uml.interaction-overview', 'uml.Interaction', ['Sub One', 'Sub Two']],
+      ['uml.activity', 'uml.CallBehaviorAction', ['Main', 'Sub One', 'Sub Two']]]) {
+      for (const owned of [false, true]) {
+        const r = await press(diagram, type, owned), what = `${type} in ${owned ? 'view.nodes' : 'model.nodes'}`;
+        assert.equal(r.handled, true, what);
+        assert.deepEqual(r.labels, labels, what);
+        assert.deepEqual(r.emitted, [{ op: 'set', id: 'u1', path: 'opensView', value: 'sub2' }], what);
+      }
+    }
+  } finally { globalThis.document = was; }
 });

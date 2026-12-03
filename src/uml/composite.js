@@ -664,6 +664,25 @@ function csViewMemo(make) {
 }
 const csWordPic = csModelMemo(m => csPic(m, {})), csPdfPic = csViewMemo((m, v) => csPic(m, v));
 
+/* owner: the Owner field, move_to_box and a drop into a box (src/typed/edit.js asks TYPED.owns first). The subject's box draws its
+   parts and its collaboration uses, an open collaboration's its roles: a collaboration use goes in the subject or in nothing,
+   and leaves the subject only with no role binding to it (binding-ends); nothing else goes in the subject or a collaboration,
+   which would not draw it there (audit 89 [4]). A member (a part, a port, a role) and any other owner: the default */
+function csOwner(model, view, id, parent) {
+  const V = CS_OBJ(view) ? view : CS_ARR(model && model.views).find(v => CS_OBJ(v) && v.id === view) || {};
+  const P = csPic(model, V), x = P.at.get(id), sid = V.subject, p = parent != null ? P.at.get(parent) : null;
+  if (!x || (x.parent ?? null) === (parent ?? null)) return null;
+  const q = n => JSON.stringify(csName(n));
+  if (x.type === 'uml.CollaborationUse') {
+    if (parent != null && parent !== sid) return { error: `binding-ends: ${q(x)} is a collaboration use: it goes in the subject${P.at.get(sid) ? `, ${q(P.at.get(sid))},` : ''} or in nothing` };
+    const bound = [...CS_ARR(model && model.edges), ...CS_ARR(V.edges)].find(e => CS_OBJ(e) && e.type === 'uml.RoleBinding' && e.to === id);
+    if (x.parent != null && bound) return { error: `binding-ends: ${q(x)} stays in ${P.at.get(x.parent) ? q(P.at.get(x.parent)) : 'its subject'} while a role binding, ${bound.id}, runs to it from a part of that subject` };
+    return null;
+  }
+  if (p && (parent === sid || p.type === 'uml.Collaboration')) return { error: `${q(x)} cannot be owned by ${q(p)}: ${parent === sid ? 'the subject draws its parts and collaboration uses' : 'a collaboration draws its roles'} inside it, nothing else` };
+  return null;
+}
+
 const CS_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const CS_TYPE = registerDiagramType('uml.composite-structure', {
   title: 'composite structure diagram',
@@ -701,7 +720,7 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
     return [...(CS_HAS(CS_PROPS(u).collaboration) ? [String(CS_PROPS(u).collaboration)] : []),
       // its bindings as the view draws and describe() says them (P.lines: a view's own line too, audit 26)
       ...(P.bindingsByTo.get(id) || []).map(({ e }) => `${labelOr(e.label, '?')} ← ${csName(P.el(e.from) || { id: e.from })}`)]; },
-  edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField },
+  edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField, owner: csOwner },
 });
 
-export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csParse, csRow, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };
+export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csOwner, csParse, csRow, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };

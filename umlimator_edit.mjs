@@ -82,7 +82,20 @@ function viewsShowing(m, id) {
   const at = elements(m), top = x => { let e = at.get(x); while (e && e.owner) e = at.get(e.owner.id); return e ? e.x.id : x; };
   const line = at.get(id) && at.get(id).kind === 'edge' ? at.get(id).x : null;
   const onEnd = (v, x) => arr(v.nodeIds).includes(x) || (!typedView(m, v) && viewHasBox(v, x));
-  const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (line && onEnd(v, top(line.from)) && onEnd(v, top(line.to)) && !Array.isArray(v.edges))))];
+  const shown = [...vs.filter(lists), ...vs.filter(v => !lists(v) && (arr(v.nodeIds).includes(top(id)) || (v.subject != null && v.subject === top(id))
+    || (line && onEnd(v, top(line.from)) && onEnd(v, top(line.to)) && !Array.isArray(v.edges))))];
+  /* a typed view whose type has the element's kind (or, for a member, draws its owner's members) comes first, before a map
+     view or a typed view of another kind that only lists it (a mindmap, a package view): the type's own rules then rename,
+     remove and set it, as the view that draws it would (audit 89 [19]); its own kind before its owner's members, and of
+     those, one drawing the inside of the member's owner (its subject) first */
+  const e = at.get(id), rank = v => {
+    if (!e || !typedView(m, v)) return 4;
+    const T = u.diagramOf(v) || {}, kinds = new Set([...arr(T.elements), ...arr(T.lines)].map(t => isObj(t) && t.type).concat(Object.keys(isObj(T.props) ? T.props : {}), arr(T.drawsOnly)));
+    const kind = typeof e.x.type === 'string' && kinds.has(e.x.type);
+    const holds = !kind && e.kind === 'member' && !!safe(() => isObj(T.member) && typeof T.member.holds === 'function' && T.member.holds(e.owner), false);
+    return !kind && !holds ? 4 : (kind ? 0 : 2) + (e.owner && v.subject != null && v.subject === top(id) ? 0 : 1);
+  };
+  shown.sort((a, b) => rank(a) - rank(b)); // stable: in the order above within a rank
   if (shown.length || at.has(id) || typeof id !== 'string' || !id.includes('->')) return shown;
   return vs.filter(v => typedView(m, v) && drawnGeo(safe(() => u.layout(m, v.id), null), id, true));
 }
