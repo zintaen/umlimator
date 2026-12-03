@@ -730,3 +730,149 @@ test('references(), delete and hide walk stories[].chapters[].steps[] including 
   assert.deepEqual(validateAll(th), []);
   assert.deepEqual(th.stories[0].chapters[0].steps[0], { view: 'v1', highlight: [{ type: 'node', id: 'a' }] });
 });
+
+test('audit 88 [0]: references(), delete, and hide clean up container and badge StoryRefs and emptied containers across map and typed views', async () => {
+  const { apply: applyAll, references: referencesAll, validate: validateAll } = await import('../lib/umlimator-all.js');
+  const errs = (m, v = validateAll) => v(m).filter(p => p.level === 'error');
+
+  // 1. Typed uml.package: direct delete/hide of package clears container & badge refs across steps, chapters, and view tours
+  const mPkg = {
+    schemaVersion: 2, title: 't',
+    nodes: [
+      { id: 'pkg', label: 'P', what: 'w', type: 'uml.Package' },
+      { id: 'c1', label: 'C1', what: 'w', type: 'uml.Class', parent: 'pkg' },
+      { id: 'c2', label: 'C2', what: 'w', type: 'uml.Class' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', title: 'V1', diagram: 'uml.package', nodeIds: ['pkg', 'c1', 'c2'], tour: [{ type: 'container', id: 'pkg' }, { type: 'badge', container: 'pkg' }, 'c2'] },
+      { id: 'v2', title: 'V2', diagram: 'uml.package', nodeIds: ['pkg', 'c1', 'c2'], tour: [{ type: 'container', id: 'pkg' }] },
+    ],
+    stories: [{
+      id: 's1', title: 'S1',
+      steps: [
+        { view: 'v1', highlight: [{ type: 'container', id: 'pkg' }, { type: 'badge', container: 'pkg' }, 'c2'], tour: ['pkg', 'c2'], select: { type: 'badge', container: 'pkg' }, camera: { card: { type: 'container', id: 'pkg' } } },
+        { view: 'v2', highlight: [{ type: 'container', id: 'pkg' }, { type: 'badge', container: 'pkg' }] },
+      ],
+      chapters: [{
+        id: 'ch1', title: 'Ch1',
+        steps: [
+          { view: 'v1', highlight: [{ type: 'badge', container: 'pkg' }, 'pkg'], select: { type: 'container', id: 'pkg' }, camera: { card: { type: 'badge', container: 'pkg' } } },
+        ],
+      }],
+    }],
+  };
+  assert.deepEqual(errs(mPkg), []);
+  const pkgRefs = referencesAll(mPkg, 'pkg');
+  assert.equal(pkgRefs.some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'steps', 0, 'highlight', 0])), true);
+  assert.equal(pkgRefs.some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'steps', 0, 'select'])), true);
+  assert.equal(pkgRefs.some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'steps', 0, 'camera'])), true);
+  assert.equal(pkgRefs.some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'chapters', 0, 'steps', 0, 'highlight', 0])), true);
+  assert.equal(pkgRefs.some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'chapters', 0, 'steps', 0, 'camera'])), true);
+
+  const afterDelPkg = applyAll(mPkg, { op: 'delete', id: 'pkg' });
+  assert.deepEqual(errs(afterDelPkg), []);
+  assert.deepEqual(afterDelPkg.views[0].tour, ['c2']);
+  assert.deepEqual(afterDelPkg.stories[0].steps[0], { view: 'v1', highlight: ['c2'], tour: ['c2'] });
+
+  // Emptying pkg by hiding c1 in v1 ONLY: pkg stops being a container box in v1, so container/badge refs clear in v1,
+  // while bare card ref 'pkg' in chapter stays valid and v2 remains untouched!
+  const afterHideC1V1 = applyAll(mPkg, { op: 'hide', id: 'c1', view: 'v1' });
+  assert.deepEqual(errs(afterHideC1V1), []);
+  assert.deepEqual(afterHideC1V1.views[0].tour, ['c2']);
+  assert.deepEqual(afterHideC1V1.views[1].tour, [{ type: 'container', id: 'pkg' }]);
+  assert.deepEqual(afterHideC1V1.stories[0].steps[0], { view: 'v1', highlight: ['c2'], tour: ['pkg', 'c2'] });
+  assert.deepEqual(afterHideC1V1.stories[0].steps[1], { view: 'v2', highlight: [{ type: 'container', id: 'pkg' }, { type: 'badge', container: 'pkg' }] });
+  assert.deepEqual(afterHideC1V1.stories[0].chapters[0].steps[0], { view: 'v1', highlight: ['pkg'] });
+
+  // Emptying pkg by reparenting c1 out of pkg also cleans container/badge refs across steps & chapters
+  const afterReparent = applyAll(mPkg, { op: 'reparent', id: 'c1', parent: null });
+  assert.deepEqual(errs(afterReparent), []);
+  assert.deepEqual(afterReparent.stories[0].steps[0], { view: 'v1', highlight: ['c2'], tour: ['pkg', 'c2'] });
+  assert.deepEqual(afterReparent.stories[0].chapters[0].steps[0], { view: 'v1', highlight: ['pkg'] });
+
+  // 2. Map view nested containers: hiding/deleting the sole held card empties inner AND outer boxes
+  const mMap = {
+    schemaVersion: 2, title: 't',
+    nodes: [{ id: 'a', label: 'A', what: 'w' }, { id: 'b', label: 'B', what: 'w' }],
+    edges: [],
+    views: [{
+      id: 'v1', title: 'V1', nodeIds: ['a', 'b'],
+      containers: [
+        { id: 'outer', label: 'Outer' },
+        { id: 'inner', label: 'Inner', parent: 'outer', nodeIds: ['a'] },
+      ],
+      tour: ['outer', 'inner', 'b'],
+    }],
+    stories: [{
+      id: 's1', title: 'S1',
+      steps: [{ view: 'v1', highlight: [{ type: 'container', id: 'outer' }, { type: 'badge', container: 'inner' }, 'b'], camera: { card: { type: 'container', id: 'inner' } } }],
+      chapters: [{ id: 'c1', title: 'C', steps: [{ view: 'v1', select: { type: 'container', id: 'outer' } }] }],
+    }],
+  };
+  assert.deepEqual(errs(mMap, validate), []);
+  assert.equal(references(mMap, 'inner').some(r => r.path[0] === 'stories'), true);
+  for (const cmd of [{ op: 'delete', id: 'a' }, { op: 'hide', id: 'a', view: 'v1' }]) {
+    const out = apply(mMap, cmd);
+    assert.deepEqual(errs(out, validate), []);
+    assert.deepEqual(out.views[0].tour, ['b']);
+    assert.deepEqual(out.stories[0].steps[0], { view: 'v1', highlight: ['b'] });
+    assert.deepEqual(out.stories[0].chapters[0].steps[0], { view: 'v1' });
+  }
+
+  // 3. uml.state-machine uml.Region (member of comp): deleting r1 collapses 2 regions down to 1 (removing r1 and r2 boxes), and hiding s1 stays valid
+  const mState = {
+    schemaVersion: 2, title: 't',
+    nodes: [
+      { id: 'comp', label: 'Comp', what: 'w', type: 'uml.State', members: [
+        { id: 'r1', label: 'R1', type: 'uml.Region' },
+        { id: 'r2', label: 'R2', type: 'uml.Region' },
+      ] },
+      { id: 's1', label: 'S1', what: 'w', type: 'uml.State', parent: 'r1' },
+      { id: 's2', label: 'S2', what: 'w', type: 'uml.State', parent: 'r2' },
+    ],
+    edges: [],
+    views: [{ id: 'v1', title: 'V1', diagram: 'uml.state-machine', nodeIds: ['comp', 's1', 's2'] }],
+    stories: [{ id: 'st', title: 'St', steps: [{ view: 'v1', highlight: [{ type: 'container', id: 'r1' }, { type: 'badge', container: 'r2' }, 's2'] }] }],
+  };
+  assert.deepEqual(errs(mState), []);
+  assert.equal(referencesAll(mState, 'r1').some(r => JSON.stringify(r.path) === JSON.stringify(['stories', 0, 'steps', 0, 'highlight', 0])), true);
+  const afterDelR1 = applyAll(mState, { op: 'delete', id: 'r1' });
+  assert.deepEqual(errs(afterDelR1), []);
+  assert.deepEqual(afterDelR1.stories[0].steps[0], { view: 'v1', highlight: ['s2'] });
+  const afterHideS1 = applyAll(mState, { op: 'hide', id: 's1', view: 'v1' });
+  assert.deepEqual(errs(afterHideS1), []);
+
+  // 4. uml.composite-structure boxIds cleanup (no T.boxes hook on CS_TYPE)
+  const mCs = {
+    schemaVersion: 2, title: 't',
+    nodes: [
+      { id: 'sys', label: 'Sys', what: 'w', type: 'uml.Class', members: [{ id: 'p1', label: 'p1', type: 'uml.Property' }] },
+      { id: 'collab', label: 'Collab', what: 'w', type: 'uml.Collaboration', members: [{ id: 'r1', label: 'r1', type: 'uml.Property' }] },
+    ],
+    edges: [],
+    views: [{ id: 'v1', title: 'V1', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys', 'collab'] }],
+    stories: [{ id: 'st', title: 'St', steps: [{ view: 'v1', highlight: [{ type: 'container', id: 'collab' }, { type: 'badge', container: 'sys' }] }] }],
+  };
+  assert.deepEqual(errs(mCs), []);
+  const afterHideCollab = applyAll(mCs, { op: 'hide', id: 'collab', view: 'v1' });
+  assert.deepEqual(errs(afterHideCollab), []);
+  assert.deepEqual(afterHideCollab.stories[0].steps[0], { view: 'v1', highlight: [{ type: 'badge', container: 'sys' }] });
+  const afterDelP1 = applyAll(mCs, { op: 'delete', id: 'p1' });
+  assert.deepEqual(errs(afterDelP1), []);
+  assert.deepEqual(afterDelP1.stories[0].steps[0], { view: 'v1', highlight: [{ type: 'container', id: 'collab' }] });
+  const afterDelRole = applyAll(mCs, { op: 'delete', id: 'r1' });
+  assert.deepEqual(errs(afterDelRole), []);
+  assert.deepEqual(afterDelRole.stories[0].steps[0], { view: 'v1', highlight: [{ type: 'badge', container: 'sys' }] });
+
+  // 5. Hostile id/ref shapes (prototype names and throwing toString) do not throw
+  const mHostile = {
+    schemaVersion: 2, title: 't',
+    nodes: [{ id: '__proto__', label: 'P', what: 'w', type: 'uml.Package' }, { id: 'c1', label: 'C', what: 'w', type: 'uml.Class', parent: '__proto__' }],
+    edges: [],
+    views: [{ id: 'v1', title: 'V', diagram: 'uml.package', nodeIds: ['__proto__', 'c1'] }],
+    stories: [{ id: 's', title: 'S', steps: [{ view: 'v1', highlight: [{ type: 'container', id: '__proto__' }, { type: 'badge', container: { toString() { throw new Error('boom'); } } }] }] }],
+  };
+  assert.doesNotThrow(() => referencesAll(mHostile, '__proto__'));
+  assert.doesNotThrow(() => applyAll(mHostile, { op: 'delete', id: '__proto__' }));
+});

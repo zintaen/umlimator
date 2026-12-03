@@ -163,10 +163,11 @@ function wrap2(s, px, max, chars) { const w = breakWords(s, px, chars ? max : In
 // to hold the widest name) loses 1e-14 to floating point, and the name the box was made for must not be cut (audit 33)
 const fits = (s, px, max) => textW(s, px) <= max + 1e-6;
 function clauseFit(s, px, max) { s = String(s ?? ''); if (fits(s, px, max)) return s; for (const sep of ['; ', ', ', ' (']) { const q = s.split(sep); let o = q[0]; if (textW(o, px) > max) continue; for (const x of q.slice(1)) { if (textW(o + sep + x, px) > max) break; o += sep + x; } return o; } return fit(s, px, max, true); }
-function fit(s, px, max, words) { s = String(s ?? ''); if (fits(s, px, max)) return s; // words: cut between words where it can (a card's texts)
-  let k; if (measureText) k = s.length <= 3 ? s.length : lastOk(4, s.length, j => textW(s.slice(0, j) + '…', px) <= max); // 3: none fits
-  else k = Math.max(Math.floor(max / (px * 0.6)) - 1, 3);
-  if (/[\uD800-\uDBFF]/.test(s[k - 1])) k--; // never half an emoji: a lone surrogate draws as a broken glyph
+function fit(s, px, max, words) { s = String(s ?? ''); if (!s || fits(s, px, max)) return s; // words: cut between words where it can (a card's texts)
+  if (s.length === 1 || (s.length === 2 && /[\uD800-\uDBFF]/.test(s[0]) && /[\uDC00-\uDFFF]/.test(s[1]))) return s; // 1 code point: appending '…' would only widen it
+  let k; if (measureText) k = Math.max(1, lastOk(1, s.length - 1, j => fits(s.slice(0, j) + '…', px, max)));
+  else k = Math.max(Math.floor(max / (px * 0.6)) - 1, 1);
+  if (/[\uD800-\uDBFF]/.test(s[k - 1]) && /[\uDC00-\uDFFF]/.test(s[k])) k = k > 1 ? k - 1 : 2; // never half an emoji: a lone surrogate draws as a broken glyph
   const w = words ? s.slice(0, k + 1).replace(/\S*$/, '').replace(/[\s,;:]+$/, '') : '';
   return (w || s.slice(0, k)) + '…'; }
 

@@ -103,7 +103,7 @@ function withOwnNodes(def) {
   else if (R_OBJ(L) && typeof L.run === 'function') out.layout = { ...L, run: ownWrap('run', L.run, f => (model, view, o) => f(M(model, view), view, o)) };
   // flowRole(line, model, view), zoneOf(node, model, view), rankFlip(line, model, view): the view's own nodes too (layout-flow.md section 3)
   ['flowRole', 'zoneOf', 'rankFlip'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap(k, def[k], f => (x, model, view) => f(x, R_OBJ(view) && R_OBJ(model) ? M(model, view) : model, view)); });
-  ['boxes', 'rows', 'text', 'touches', 'drawn', 'drawnKeys', 'storyOn'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap('view', def[k], f => (model, view, ...rest) => f(M(model, view), view, ...rest)); });
+  ['boxes', 'boxIds', 'rows', 'text', 'touches', 'drawn', 'drawnKeys', 'storyOn'].forEach(k => { if (typeof def[k] === 'function') out[k] = ownWrap('view', def[k], f => (model, view, ...rest) => f(M(model, view), view, ...rest)); });
   // with no view (the PDF's word, the Owner field asked by a host): every view's own nodes
   if (typeof def.word === 'function') out.word = ownWrap('word', def.word, f => (model, id, view) => f(view ? M(model, view) : all(model).model, id));
   // the Owner field: a view's own owners too, for what one view alone holds; never for a model element (ownGuard's rule)

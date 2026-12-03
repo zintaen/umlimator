@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { diagramOf } from '../src/core/registry.js';
+import { measured } from '../src/core/text.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
@@ -639,4 +640,24 @@ test('audit 85 [16]: validate() arrangeProblems scales near-linearly (<= 8x for 
       ['edges[1]', 'a main-flow line from "C" to "B" closes a loop (the line back ranks nothing): a main flow is one path, never a cycle, so it ends before this line'],
     ]
   );
+});
+
+test('audit 88 [3]: flow.Connector truncates overflowing short CJK and wide labels inside its circle under host measure()', () => {
+  const measure = (t, px) => [...String(t)].reduce((w, ch) => w + (/[\u3000-\u9FFF\uFF00-\uFFEF]/.test(ch) ? px : /W|M/.test(ch) ? px * 0.96 : ch === '…' ? px * 0.85 : px * 0.55), 0);
+  for (const label of ['日本語', '手続き', 'ＷＷＷ', 'WWWW', 'MMMM']) {
+    const m = one([N('c', 'Connector', label)], []);
+    const svg = mapContext(m, { measure }).buildView('v').markup;
+    const text = svg.match(/<text[^>]*>([^<]*)<\/text>/)?.[1];
+    assert.ok(text && text.endsWith('…'), `${label} truncated: ${text}`);
+    assert.ok(measure(text, 12) <= 34, `${label} -> ${text} (${measure(text, 12)}) exceeds connector text budget 34px`);
+    const direct = measured(measure, () => SHAPE.connector.draw({ id: 'c', label, x: 0, y: 0, w: 40, h: 40 }));
+    const dText = direct.match(/<text[^>]*>([^<]*)<\/text>/)?.[1];
+    assert.equal(dText, text, `${label} SHAPE.connector.draw matches`);
+  }
+  for (const single of ['W', '日']) {
+    const m = one([N('c', 'Connector', single)], []);
+    const svg = mapContext(m, { measure }).buildView('v').markup;
+    const text = svg.match(/<text[^>]*>([^<]*)<\/text>/)?.[1];
+    assert.equal(text, single, `${single} stays untruncated`);
+  }
 });

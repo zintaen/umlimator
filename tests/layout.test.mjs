@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { layout, check, history, validate } from '../lib/umlimator.js';
 import { leaveIssues, routeAudit } from '../src/layout/audit.js';
 import { mapContext } from '../src/map/context.js';
-import { fit } from '../src/core/text.js';
+import { fit, measured } from '../src/core/text.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 // the bench's geometry hash (bench/bench.py, #bench=1): FNV-1a over node boxes, route points and label spots
@@ -667,7 +667,7 @@ test('audit 26: a card whose what or name runs to 16,000 characters is drawn mea
   const lines = (label, what) => mapContext({ nodes: [{ id: 'a', label, kind: 'service', what }], views: [{ id: 'v', nodeIds: ['a'] }] }, { measure }).buildView('v').markup.match(/<tspan[^>]*>[^<]*<\/tspan>/g);
   assert.deepEqual(lines('Order and invoice service for shops', 'Reads the orders and writes the invoices for every shop'), ['<tspan x="54">Reads the orders and writes</tspan>', '<tspan x="54" dy="12">the invoices for every shop</tspan>']);
   assert.deepEqual(lines('Order and invoice service for every shop in the whole land of shops'), ['<tspan x="54">Order and invoice service for every</tspan>', '<tspan x="54" dy="15">shop in the whole land of shops</tspan>']);
-  assert.equal(fit('alpha beta gamma delta', 10, 80, true), 'alpha beta…'); assert.equal(fit('ab', 10, 5), 'ab…');
+  assert.equal(fit('alpha beta gamma delta', 10, 80, true), 'alpha beta…'); assert.equal(fit('ab', 10, 5), 'a…');
 });
 test('audit 26: a card whose what or name runs to 40,000 characters is drawn in well under a second, in a measurer that reads every character (timed)', () => {
   const measure = (s, px) => { let w = 0; for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) === 32 ? .28 * px : .55 * px; return w; }; // as a canvas does: each character read
@@ -993,4 +993,57 @@ test('audit 87: mapContext(), layout(), and check() sanitize Proxy and throwing 
   assert.throws(() => mapContext(tooNewWithBadLabel), /schemaVersion 3 is newer than this release reads \(2\)/);
   assert.throws(() => layout(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
   assert.throws(() => layoutAll(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
+});
+
+test('audit 88 [3]: fit() truncates overflowing 2-3 char labels below 3 characters while preserving single code points and surrogate pairs', () => {
+  const wideM = (t, px) => [...String(t)].reduce((w, ch) => w + (/[\u3000-\u9FFF\uFF00-\uFFEF]/.test(ch) ? px : /W|M/.test(ch) ? px * 0.95 : px * 0.55), 0);
+
+  measured(wideM, () => {
+    for (const [s, px, max, expected] of [
+      ['日本語', 13, 20, '日…'],
+      ['手続き', 13, 20, '手…'],
+      ['ＷＷＷ', 13, 20, 'Ｗ…'],
+      ['WWWW', 12, 30, 'WW…'],
+      ['MMMM', 12, 30, 'MM…'],
+      ['ab', 13, 12, 'a…'],
+      ['abc', 13, 20, 'a…'],
+      ['abW', 13, 22, 'ab…'],
+      ['abcdef', 12, 20, 'ab…'],
+      ['abcdef', 12, 18, 'a…'],
+      // Single code points never enlarge to 'W…' or collapse to '…'
+      ['W', 13, 8, 'W'],
+      ['日', 13, 8, '日'],
+      ['😀', 13, 8, '😀'],
+      // Extreme narrow / zero max still floors safely at 1 char + ellipsis
+      ['abc', 13, 0, 'a…'],
+      ['abc', 13, -5, 'a…'],
+      ['W', 13, 0, 'W'],
+    ]) {
+      const got = fit(s, px, max);
+      assert.equal(got, expected, `fit(${JSON.stringify(s)}, ${px}, ${max})`);
+      if (got !== s) assert.ok(wideM(got, px) <= max || got.length <= 2 || max <= 0, `${got} width <= ${max}`);
+    }
+
+    // Surrogate pairs never get split leaving an unpaired high/low surrogate before '…'
+    for (const [s, px, max] of [
+      ['😀abc', 13, 14],
+      ['😀a', 13, 16],
+      ['a😀b', 13, 22],
+      ['a😀', 13, 16],
+    ]) {
+      const got = fit(s, px, max);
+      const body = got.endsWith('…') ? got.slice(0, -1) : got;
+      assert.ok(body.length >= 1, `${s} keeps at least 1 char: ${got}`);
+      assert.equal(/[\uD800-\uDFFF]/.test(body.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), false, `no unpaired surrogate in ${JSON.stringify(got)}`);
+    }
+
+    // Word-cut mode also truncates below 3 chars cleanly
+    assert.equal(fit('a beta', 13, 18, true), 'a…');
+    assert.equal(fit('longword second', 13, 12, true), 'l…');
+  });
+
+  // Fallback path (when measureText is null)
+  assert.equal(fit('abcdef', 10, 15), 'a…');
+  assert.equal(fit('ab', 10, 5), 'a…');
+  assert.equal(fit('W', 10, 5), 'W');
 });
