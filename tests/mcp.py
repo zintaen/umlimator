@@ -359,15 +359,37 @@ m = {"nodes": [{"id": x} for x in "abcd"], "edges": [{"from": "c", "to": "d"}], 
      {"id": "inner", "nodeIds": ["c", "d"], "containers": [{"id": "box", "nodeIds": ["c", "d"]}]}]}
 at = [mcp.view_for(m, mcp.refs(m, [r]), None) for r in ("c->d#0", {"type": "container", "id": "box"}, {"type": "chip", "node": "c", "value": "x"})]
 ok("audit 11 · view_for: a line with no id, a box and a chip each land on the view that shows them", at == ["inner"] * 3, at)
-# view_for (audit 12): a line that ends on a port or on a box, and a port's Ref, land on the view that draws them
+# view_for (audit 12): a line to a box and a nested port's Ref land on map 'inner', while member-end lines route only to typed views drawing them (audit 88 [24])
 m = {"nodes": [{"id": "a"}, {"id": "c", "members": [{"id": "c.p", "members": [{"id": "c.p.q"}]}, {"id": "c.part"}]},
                {"id": "d", "members": [{"id": "d.p"}]}, {"id": "t", "members": [{"id": "t.r"}]}],
      "edges": [{"id": "e1", "from": "c.p", "to": "d"}, {"id": "e2", "from": "box", "to": "d"},
                {"id": "e3", "from": "t.r", "to": "d.p", "props": {"ends": {"from": {"part": "c.part"}}}}],
      "views": [{"id": "ctx", "nodeIds": ["a", "d"]}, {"id": "inner", "nodeIds": ["c", "d"], "containers": [{"id": "box", "nodeIds": ["c"]}]}]}
+m_typed12 = {
+    "schemaVersion": 2,
+    "nodes": [
+        {"id": "a", "type": "uml.Component", "label": "A"},
+        {"id": "c", "type": "uml.Component", "label": "C",
+         "members": [{"id": "c.p", "type": "uml.Port", "label": "P"},
+                     {"id": "c.part", "type": "uml.Property", "label": "part", "props": {"valueType": "t"}},
+                     {"id": "c.dpart", "type": "uml.Property", "label": "dpart", "props": {"valueType": "d"}}]},
+        {"id": "d", "type": "uml.Class", "label": "D", "members": [{"id": "d.p", "type": "uml.Port", "label": "P"}]},
+        {"id": "t", "type": "uml.Class", "label": "T", "members": [{"id": "t.r", "type": "uml.Port", "label": "R"}]},
+    ],
+    "edges": [
+        {"id": "e1", "type": "uml.Dependency", "from": "c.p", "to": "d"},
+        {"id": "e3", "type": "uml.Connector", "from": "t.r", "to": "d.p", "props": {"ends": {"from": {"part": "c.part"}, "to": {"part": "c.dpart"}}}},
+    ],
+    "views": [
+        {"id": "ctx", "diagram": "map", "nodeIds": ["a", "d"]},
+        {"id": "comp", "diagram": "uml.component", "nodeIds": ["c", "d"]},
+        {"id": "cs", "diagram": "uml.composite-structure", "subject": "c", "nodeIds": ["c", "d", "t"]},
+    ],
+}
 at = [mcp.view_for(m, mcp.refs(m, [r]), "ctx") for r in ("e1", "e2", "e3", {"type": "node", "id": "c.p.q"})]
-ok("audit 12 · view_for: a line to a port, to a box, to a port on a part's type, and a nested port's Ref land on the view that draws them",
-   at == ["inner"] * 4, at)
+at_typed = [mcp.view_for(m_typed12, mcp.refs(m_typed12, [r]), "ctx") for r in ("e1", "e3")]
+ok("audit 12 · view_for: a box line and nested port Ref land on map 'inner', while member-end lines route only to typed views drawing them (not map views)",
+   at == [None, "inner", None, "inner"] and at_typed == ["comp", "cs"], (at, at_typed))
 
 
 # ---- the edit tools: each the page's own gesture, written as one undo step, in process here
@@ -2115,7 +2137,7 @@ try:
         ok("audit 87 [26] · map_edges_by_view() excludes member-resolved self-loops on map views while preserving cross-card edges and typed self-loops",
            val26 == [] and drawn_vmap26 == []
            and me_loop26 == {"v_map": set()} and vf_loop26 is None
-           and me_valid26["v_other"] == set() and me_valid26["v_map"] == {"e_pc2"}
+           and me_valid26["v_other"] == set() and me_valid26["v_map"] == set()
            and all(x is None for x in vf_valid26)
            and all(isinstance(msg, str) and "no view shows all these cards and lines" in msg and wv == "v_other" for msg, wv in hl_fail26)
            and me_tloop["v_m"] == set() and "t_self" in me_tloop["v_sm"] and vf_tloop == "v_sm",
@@ -2266,6 +2288,188 @@ try:
            and next(n for n in after_bz_st["nodes"] if n["id"] == st88["added"][0]).get("label") is None
            and res_cls_bad["isError"] and "a card needs a label" in res_cls_bad["content"][0]["text"],
            (req88, res_cls_bad, gw88, be88, st88, use88))
+
+        # audit 88 [24]: map_edges_by_view() and view_for() never lift member or props.ends.*.part endpoints on map views
+        m_pc88 = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "c1", "type": "uml.Component", "label": "C1", "members": [
+                    {"id": "c1.p1", "type": "uml.Port", "label": "P1"},
+                    {"id": "c1.part", "type": "uml.Property", "label": "part"},
+                ]},
+                {"id": "c2", "type": "uml.Component", "label": "C2"},
+            ],
+            "edges": [
+                {"id": "e_pc2", "type": "uml.Dependency", "from": "c1.p1", "to": "c2"},
+                {"id": "e_part", "type": "uml.Dependency", "from": "c2", "to": "c1.p1", "props": {"ends": {"to": {"part": "c1.part"}}}},
+            ],
+            "views": [{"id": "v_map", "title": "Map", "diagram": "map", "nodeIds": ["c1", "c2"]}],
+            "root": "v_map",
+        }
+        p_pc88 = d85p / "m_pc88.json"; p_pc88.write_text(json.dumps(m_pc88), encoding="utf-8")
+        mcp.MODEL = p_pc88; mcp.want.update(view="v_map", highlight=None, tour=None, story=None)
+        me_pc_map_only = mcp.map_edges_by_view(m_pc88)
+        vf_pc_map_only = [mcp.view_for(m_pc88, mcp.refs(m_pc88, [eid]), "v_map") for eid in ("e_pc2", "e_part")]
+        hl_pc_errs = []
+        for eid in ("e_pc2", "e_part"):
+            try:
+                mcp.call("highlight", {"refs": [eid]}); hl_pc_errs.append(None)
+            except mcp.Fail as e:
+                hl_pc_errs.append(str(e))
+        m_pc88_with_comp = {**m_pc88, "views": [*m_pc88["views"], {"id": "v_comp", "diagram": "uml.component", "nodeIds": ["c1", "c2"]}]}
+        me_pc_with_comp = mcp.map_edges_by_view(m_pc88_with_comp)
+        vf_pc_with_comp = mcp.view_for(m_pc88_with_comp, mcp.refs(m_pc88_with_comp, ["e_pc2"]), "v_map")
+        ok("audit 88 [24] · map_edges_by_view() and view_for() never lift member or part endpoints on map views even without/with sibling typed views",
+           me_pc_map_only == {"v_map": set()} and vf_pc_map_only == [None, None]
+           and all(isinstance(e, str) and "no view shows all these cards and lines" in e for e in hl_pc_errs)
+           and me_pc_with_comp["v_map"] == set() and vf_pc_with_comp == "v_comp",
+           (me_pc_map_only, vf_pc_map_only, hl_pc_errs, me_pc_with_comp, vf_pc_with_comp))
+
+        # audit 88 [25]: refs(), view_for(), and highlight() reject malformed/cross-kind Ref dicts and resolve typed/per-view containers cleanly
+        m_box88 = {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "e1", "from": "a", "to": "b"}],
+            "views": [{"id": "v1", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box1", "nodeIds": ["a"]}]}],
+            "root": "v1",
+        }
+        p_box88 = d85p / "m_box88.json"; p_box88.write_text(json.dumps(m_box88), encoding="utf-8")
+        bad_refs88 = [
+            {},
+            ["a"],
+            {"type": "container", "container": "box1"},
+            {"type": "container"},
+            {"type": "node"},
+            {"type": "node", "node": "a"},
+            {"type": "edge"},
+            {"type": "edge", "ids": []},
+            {"type": "edge", "id": "e1"},
+            {"type": "chip"},
+            {"type": "chip", "container": "box1"},
+            {"type": "badge"},
+            {"type": "badge", "node": "a", "container": "box1"},
+            {"type": "node", "id": "e1"},
+            {"type": "node", "id": "box1"},
+            {"type": "edge", "ids": ["a"]},
+            {"type": "edge", "ids": ["box1"]},
+            {"type": "container", "id": "a"},
+        ]
+        bad_ref_res88 = []
+        mcp.MODEL = p_box88
+        for br in bad_refs88:
+            got_r = []
+            for label88, fn88 in (
+                ("refs", lambda x=br: mcp.refs(m_box88, [x])),
+                ("view_for", lambda x=br: mcp.view_for(m_box88, [x], "v1")),
+                ("highlight", lambda x=br: (mcp.want.update(view="v1", highlight=None, tour=None, story=None), mcp.call("highlight", {"refs": [x]}))),
+            ):
+                try:
+                    fn88(); got_r.append((label88, None))
+                except mcp.Fail as e:
+                    got_r.append((label88, str(e)))
+            bad_ref_res88.append((br, got_r))
+
+        cls88 = json.loads((ROOT / "tests" / "fixtures" / "uml-class.json").read_text(encoding="utf-8"))
+        r_sales_bare = mcp.refs(cls88, ["sales"])
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "uml-class.json"
+        mcp.want.update(view="sales", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["sales"]})
+        hl_sales_omitted = dict(mcp.want.get("highlight") or {})
+        mcp.want.update(view="sales", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["sales"], "view": "sales"})
+        hl_sales_explicit = dict(mcp.want.get("highlight") or {})
+        try:
+            mcp.call("highlight", {"refs": [{"type": "node", "id": "sales"}], "view": "sales"}); sales_node_err = None
+        except mcp.Fail as e:
+            sales_node_err = str(e)
+
+        c4_88 = json.loads((ROOT / "tests" / "fixtures" / "bookshop-c4.json").read_text(encoding="utf-8"))
+        r_c4_ctx = mcp.refs(c4_88, ["c4-bookshop"], view_id="c4-context")
+        r_c4_cnt = mcp.refs(c4_88, ["c4-bookshop"], view_id="c4-containers")
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "bookshop-c4.json"
+        mcp.want.update(view="c4-containers", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["c4-bookshop"]})
+        hl_c4_cur_cnt = dict(mcp.want.get("highlight") or {})
+        mcp.want.update(view="c4-context", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["c4-bookshop", "c4-api"]})
+        hl_c4_co_cnt = dict(mcp.want.get("highlight") or {})
+        mcp.want.update(view="c4-context", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": ["c4-bookshop"], "view": "c4-context"})
+        hl_c4_exp_ctx = dict(mcp.want.get("highlight") or {})
+
+        # Live Chrome check on uml-class.json highlighting bare 'sales' lights interior class cards without dimming them
+        chrome_cls_err = None
+        srv88 = subprocess.Popen([sys.executable, str(ROOT / "umlimator.py"), "mcp", str(ROOT / "tests" / "fixtures" / "uml-class.json"), "--port", "0"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        stop88 = threading.Timer(120, srv88.kill); stop88.daemon = True; stop88.start()
+        chrome88 = Chrome()
+        try:
+            def rpc88(mid, method, params=None):
+                srv88.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}) + "\n")
+                srv88.stdin.flush()
+                return json.loads(srv88.stdout.readline())
+            u88 = re.search(r"http://127\.0\.0\.1:\d+/\?k=\w+", rpc88(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "tests/mcp.py", "version": "0"}})["result"]["instructions"]).group(0)
+            _, sid88 = chrome88.open(u88)
+            until(lambda: chrome88.eval(sid88, LOOK))
+            until(lambda: (lambda r: None if "No page is connected" in "".join(c["text"] for c in r.get("result", {}).get("content", [])) else r)(
+                rpc88(2, "tools/call", {"name": "highlight", "arguments": {"refs": ["sales"], "view": "sales"}})))
+            dom88 = until(lambda: chrome88.eval(sid88, """(() => {
+              const sr = document.querySelector('#m-canvas .umlimator')?.shadowRoot;
+              const cust = sr?.querySelector('.node[data-id="customer"]');
+              const fam = sr?.querySelector('.family[data-family="sales"]');
+              return sr?.querySelector('.stage')?.classList.contains('um-lit') ? {
+                custOp: cust?.getAttribute('opacity'),
+                famOp: fam?.getAttribute('opacity')
+              } : null;
+            })()"""))
+        finally:
+            stop88.cancel(); chrome88.quit(); srv88.stdin.close(); srv88.wait(timeout=30)
+
+        ok("audit 88 [25] · refs(), view_for(), and highlight() reject malformed/cross-kind Ref dicts and resolve typed & per-view box strings cleanly",
+           all(all(isinstance(err, str) for _, err in r) for _, r in bad_ref_res88)
+           and r_sales_bare == [{"type": "container", "id": "sales"}]
+           and hl_sales_omitted == {"refs": [{"type": "container", "id": "sales"}], "view": "sales"}
+           and hl_sales_explicit == {"refs": [{"type": "container", "id": "sales"}], "view": "sales"}
+           and isinstance(sales_node_err, str) and "is a box" in sales_node_err
+           and r_c4_ctx == [{"type": "node", "id": "c4-bookshop"}]
+           and r_c4_cnt == [{"type": "container", "id": "c4-bookshop"}]
+           and hl_c4_cur_cnt == {"refs": [{"type": "container", "id": "c4-bookshop"}], "view": "c4-containers"}
+           and hl_c4_co_cnt == {"refs": [{"type": "container", "id": "c4-bookshop"}, {"type": "node", "id": "c4-api"}], "view": "c4-containers"}
+           and hl_c4_exp_ctx == {"refs": [{"type": "node", "id": "c4-bookshop"}], "view": "c4-context"}
+           and dom88 == {"custOp": None, "famOp": None},
+           (bad_ref_res88[:3], r_sales_bare, hl_sales_omitted, sales_node_err, hl_c4_cur_cnt, hl_c4_co_cnt, dom88))
+
+        # audit 88 [26]: describe_view() exposes container box IDs (regions, subject frames, map boxes), BPMN lane IDs, and communication message-row IDs
+        d_sm88 = call_on(ROOT / "tests" / "fixtures" / "order-states.json", "describe_view", {"view": "order-life"})
+        d_bz88 = call_on(ROOT / "tests" / "fixtures" / "bpmn-gallery.json", "describe_view", {"view": "order-to-shipment"})
+        d_bz_exp88 = call_on(ROOT / "tests" / "fixtures" / "bpmn-gallery.json", "describe_view", {"view": "order-to-shipment-expanded"})
+        d_bdd88 = call_on(ROOT / "tests" / "fixtures" / "sysml-block-definition.json", "describe_view", {"view": "ebike-blocks"})
+        d_map88 = call_on(ROOT / "tests" / "fixtures" / "atlas-overview.json", "describe_view", {"view": "machines"})
+        comm88 = json.loads((ROOT / "tests" / "fixtures" / "uml-communication.json").read_text(encoding="utf-8"))
+        d_comm88 = call_on(comm88, "describe_view", {"view": comm88["views"][0]["id"]})
+        m_bdd_syn = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "b1", "type": "sysml.Block", "label": "B1"}],
+            "edges": [],
+            "views": [{"id": "bdd", "diagram": "sysml.block-definition", "title": "Blocks", "nodeIds": ["b1"]}],
+        }
+        d_syn88 = call_on(m_bdd_syn, "describe_view", {"view": "bdd"})
+        # Round-trip discovered IDs from describe_view -> highlight() / add_card(box=...) / rename()
+        msg88_id = re.search(r"\nElement ids: ([^ (]+)", d_comm88).group(1)
+        call_on(comm88, "highlight", {"refs": [msg88_id], "view": comm88["views"][0]["id"]})
+        hl_comm88 = dict(mcp.want.get("highlight") or {})
+        ren_comm88 = mcp.result("tools/call", {"name": "rename", "arguments": {"view": comm88["views"][0]["id"], "id": msg88_id, "label": "pay(order)"}})
+        res_sm_box88, after_sm_box88 = mcp_add(sm_m88, "sm88_regbox.json", view="order-life", type="State", label="AuditCheck", box="fulfilling.parcel")
+        ok("audit 88 [26] · describe_view() exposes container boxes (regions, packages, subject frames, expanded SubProcess, map boxes), BPMN lanes, and communication message-row IDs without synthetic frames",
+           all(tok in d_sm88 for tok in ("\nBox ids: ", "fulfilling (", "fulfilling.parcel (", "fulfilling.payment ("))
+           and all(tok in d_bz88 for tok in ("\nElement ids: ", "bp-sales (lane ", "bp-warehouse (lane ", "bp-dispatch (lane ", "bp-picking (lane "))
+           and "\nBox ids: " in d_bz_exp88 and "pick-pack (" in d_bz_exp88
+           and "\nBox ids: " in d_bdd88 and "delivery-fleet (" in d_bdd88
+           and "\nBox ids: " in d_map88 and "handle (" in d_map88
+           and "\nElement ids: " in d_comm88 and hl_comm88 == {"refs": [{"type": "node", "id": msg88_id}], "view": comm88["views"][0]["id"]}
+           and not ren_comm88["isError"]
+           and not res_sm_box88["isError"] and next(n for n in after_sm_box88["nodes"] if n.get("label") == "AuditCheck").get("parent") == "fulfilling.parcel"
+           and "bdd->frame" not in d_syn88 and "\nBox ids: " not in d_syn88,
+           (d_sm88[-250:], d_bz88[-250:], d_bz_exp88[-250:], d_bdd88[-250:], d_map88[-200:], d_comm88[-250:], ren_comm88, res_sm_box88, d_syn88))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])
