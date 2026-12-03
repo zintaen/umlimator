@@ -387,8 +387,10 @@ function actProblems(model, view) {
       if (objs.length) say('object-flow', path, [id, ...objs], `control flow ${id} ends on ${objs.map(q).join(' and ')}: a flow to or from an object node is an object flow`); } }
   I.N.forEach((x, id) => { if (!seen(id) || x.parent == null || !I.N.has(x.parent)) return;
     const p = I.N.get(x.parent);
-    if (x.type === 'uml.Comment') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}: a comment is in no lane and has no owner`, 'error');
-    else if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
+    if (x.type === 'uml.Comment') {
+      const okExt = (!view || !I.shown.has(x.parent)) && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.type);
+      if (!okExt) say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}: a comment is in no lane and has no owner`, 'error');
+    } else if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
   I.N.forEach((x, id) => { if (x.type !== 'uml.CallBehaviorAction' || !seen(id)) return;
     const v = I.viewById(x.opensView);
     if (!v || v.diagram !== 'uml.activity') say('calls-view', I.path.get(id), [id], `${q(id)} ${x.opensView == null ? 'opens no view' : `opens ${jsonText(x.opensView)}, which is ${v ? 'not an activity view' : 'no view of the model'}`}`); });

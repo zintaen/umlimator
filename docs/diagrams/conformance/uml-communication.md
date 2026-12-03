@@ -24,8 +24,8 @@ Each connector's messages are one stack, a node of the layered layout, with the 
 lifeline may be pinned.
 
 Rules, each `validate()` problem naming its `rule` and its elements: `message-link` (error: a connector of the view joins
-the message's two lifelines; a self-message needs a self connector), and the shared `reply-call`, `reply-once`,
-`create-once`, `delete-once` and `sort` (`src/uml/interaction.js`).
+the message's two lifelines; a self-message needs a self connector), `communication-kinds` (error: a communication diagram has
+no owner boxes), and the shared `reply-call`, `reply-once`, `create-once`, `delete-once` and `sort` (`src/uml/interaction.js`).
 
 Deleting a connector (Shift + Delete) takes the messages it carries, from every communication view with no other
 connector for them, in the same transaction; a message another view still carries on its own connector stays in the model, hidden from the views left with none (the type's remove hook), so no single delete leaves a `message-link` error
