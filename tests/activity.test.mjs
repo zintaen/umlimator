@@ -7,12 +7,16 @@
 // src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { svgOf } from '../src/draw/svg.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE, drawnPts } from '../src/draw/shapes.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import '../src/uml/overview.js'; // the interaction overview, for audit 69's generated views
 import { layout, check } from '../src/map/api.js';
@@ -1080,5 +1084,74 @@ test('audit 88 [10]: actProblems allows shared uml.Comment owned by off-view ext
     };
     const probs = actProblems(bad, bad.views[0]).filter(p => p.ids.includes('cmt'));
     assert.deepEqual(probs.map(p => [p.level, p.rule]), [['error', 'partition-owner']], `off-view ${ownerType}`);
+  }
+});
+
+test('audit 90 [7]: actRemove and canvas fallback emit reparent and hide before delete and skip cascaded edges', () => {
+  const runEditCliAct = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+    input: JSON.stringify({ model, steps }), encoding: 'utf8',
+  }));
+  const mkAct = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: 'vp' },
+      { id: 'n3', type: 'uml.Action', label: 'A3' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.ControlFlow', from: 'vn2', to: 'n3' },
+      { id: 'e2', type: 'uml.ControlFlow', from: 'a1', to: 'n3' },
+    ],
+    views: [{
+      id: 'va1', diagram: 'uml.activity', nodeIds: ['vp', 'a1', 'n3', 'vn2'],
+      nodes: [
+        { id: 'vp', type: 'uml.ActivityPartition', label: 'VP' },
+        { id: 'vn2', type: 'uml.Action', label: 'Own', parent: 'vp' },
+      ],
+      edges: ['e1', 'e2'],
+    }],
+  });
+
+  // 1. Direct actRemove across all selection orderings with view-own partition vp
+  for (const ids of [['vp', 'vn2', 'e1'], ['vn2', 'vp', 'e1'], ['e1', 'vp', 'vn2'], ['vp', 'vn2', 'e1', 'e2']]) {
+    const act = mkAct();
+    const cmds = actRemove(act, act.views[0], ids, false);
+    assert.ok(Array.isArray(cmds) && cmds.length, `cmds for ${ids.join(',')}`);
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    const lastRep = cmds.findLastIndex(c => c.op === 'reparent');
+    if (firstDel !== -1) {
+      if (lastHide !== -1) assert.ok(lastHide < firstDel, `hide before delete: ${JSON.stringify(cmds)}`);
+      if (lastRep !== -1) assert.ok(lastRep < firstDel, `reparent before delete: ${JSON.stringify(cmds)}`);
+    }
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 'e1'), `cascaded e1 skipped: ${JSON.stringify(cmds)}`);
+    if (ids.includes('e2')) assert.ok(cmds.some(c => c.op === 'hide' && c.id === 'e2'));
+    const next = apply(act, cmds);
+    assert.deepEqual(errors(next), []);
+  }
+
+  // 2. Model partition with view-own node & cascaded edge falls through actRemove -> canvas base.remove()
+  for (const ids of [['vn2', 'e1'], ['vn2', 'e1', 'e2']]) {
+    const act = mkAct();
+    assert.equal(actRemove(act, act.views[0], ids, false), null);
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'va1', model: () => act, picked: () => [], sel: () => null,
+      geo: () => layout(act, 'va1'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(false, ids);
+    assert.ok(Array.isArray(emitted) && emitted.length);
+    const firstDel = emitted.findIndex(c => c.op === 'delete');
+    const lastHide = emitted.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, JSON.stringify(emitted));
+    assert.ok(!emitted.some(c => c.op === 'hide' && c.id === 'e1'));
+    assert.deepEqual(errors(apply(act, emitted)), []);
+  }
+
+  // 3. CLI remove with partition and without partition
+  for (const ids of [['vp', 'vn2', 'e1'], ['vn2', 'e1']]) {
+    const cli = runEditCliAct(mkAct(), [{ tool: 'remove', view: 'va1', ids, from_model: false }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(errors(cli.model), []);
   }
 });

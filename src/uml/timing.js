@@ -474,22 +474,46 @@ function tmRename(model, view, id, text) {
    the ruler is not deleted on its own */
 function tmRemove(model, view, ids, fromModel) {
   const V = tmView(model, view); if (!V) return null;
-  const X = tmIndex(model, V), out = [], gone = { lane: [], hid: [], off: new Set() };
+  const X = tmIndex(model, V), hides = [], deletes = [], gone = { lane: [], hid: [], off: new Set() };
   const idSet = new Set(TM_ARR(ids)), vNodes = new Set(TM_ARR(V.nodes).filter(TM_OBJ).map(n => n.id)), vEdges = new Set(TM_ARR(V.edges)), msgSet = new Set(X.msgs);
+  const delSet = new Set(), hideMsgs = [];
   for (const id of idSet) {
     if (id === TM_RULER || String(id).includes('->')) return tmErr('a state\'s row and the ruler go with their lifeline or view: rename a state with F2, or edit the lifeline\'s states');
-    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id); if (!del) gone.hid.push(id);
-      out.push(del ? { op: 'delete', id } : { op: 'hide', id, view: V.id }); continue; }
+    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id);
+      if (del) { deletes.push({ op: 'delete', id }); delSet.add(id); } else { gone.hid.push(id); hides.push({ op: 'hide', id, view: V.id }); }
+      continue; }
     // a model message the view lists by id leaves this view only, as Delete takes any element of the model out of a view; it stays in
     // the model and every other view that lists it. Shift + Delete deletes it; one the view holds lives there, so goes (audit 31)
-    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { out.push({ op: 'hide', id, view: V.id }); gone.off.add(id); continue; }
-    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { out.push({ op: 'delete', id }); continue; }
+    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hideMsgs.push(id); continue; }
+    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
     return null;
   }
+  const expandDel = () => {
+    for (let more = true; more;) {
+      more = false;
+      for (const c of X.changes) if (!delSet.has(c.id) && delSet.has(c.lifeline)) { delSet.add(c.id); more = true; }
+      for (const k of X.cons) if (!delSet.has(k.id) && (delSet.has(k.from) || delSet.has(k.to))) { delSet.add(k.id); more = true; }
+      for (const m of X.msgs) if (!delSet.has(m.id) && (delSet.has(m.from) || delSet.has(m.to) || delSet.has(tmProps(m).replyTo))) { delSet.add(m.id); more = true; }
+    }
+  };
+  expandDel();
+  for (const id of hideMsgs) if (!delSet.has(id)) { hides.push({ op: 'hide', id, view: V.id }); gone.off.add(id); }
   // a call taken off the view takes its replies with it, as its delete does (one the view lists by id leaves it, one it holds goes)
-  const offCalls = new Set(gone.off); X.msgs.forEach(m => { if (idSet.has(m.id) || !offCalls.has(tmProps(m).replyTo)) return;
-    if (vEdges.has(m.id)) { out.push({ op: 'hide', id: m.id, view: V.id }); gone.off.add(m.id); } else out.push({ op: 'delete', id: m.id }); });
-  const r = tmGuard(model, V, out); if (!Array.isArray(r) || !r.length) return r;
+  if (!fromModel) {
+    const offCalls = new Set(gone.off);
+    for (let more = true; more;) {
+      more = false;
+      for (const m of X.msgs) {
+        if (idSet.has(m.id) || delSet.has(m.id) || !offCalls.has(tmProps(m).replyTo)) continue;
+        if (vEdges.has(m.id)) {
+          if (!gone.off.has(m.id)) { hides.push({ op: 'hide', id: m.id, view: V.id }); gone.off.add(m.id); offCalls.add(m.id); more = true; }
+        } else {
+          deletes.push({ op: 'delete', id: m.id }); delSet.add(m.id); expandDel(); more = true;
+        }
+      }
+    }
+  }
+  const r = tmGuard(model, V, [...hides.filter(c => !delSet.has(c.id)), ...deletes]); if (!Array.isArray(r) || !r.length) return r;
   // what goes, read off the model after: the core's cascade takes a call's reply and a change's constraints too
   const next = apply(model, r), Y = tmIndex(next, tmView(next, V.id)), left = new Set([...Y.changes, ...Y.msgs, ...Y.cons].map(x => x.id));
   // each part said of its own lanes: a change by its lifeline, a message by its ends (a deleted lane's first); the rest with the hidden lanes, as before (audit 25)

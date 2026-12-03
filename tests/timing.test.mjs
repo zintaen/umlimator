@@ -1044,3 +1044,104 @@ test('audit 87 [10]: TM_TYPE.edits.owner refuses nesting on timing items, keeps 
     assert.equal(fixed.error, undefined, fixed.error);
   }
 });
+
+test('audit 90 [6]: tmRemove emits hides before deletes and skips cascaded model messages on Delete', () => {
+  const mkModel = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'l2', type: 'uml.Lifeline', label: 'Service', props: { states: ['Idle', 'Busy'] } },
+      { id: 'l3', type: 'uml.Lifeline', label: 'Store', props: { states: ['Idle'] } },
+    ],
+    edges: [
+      { id: 'msg1', type: 'uml.Message', from: 'l2', to: 'vl1', label: 'ping()', props: { sort: 'call', sentAt: 10, receivedAt: 20 } },
+      { id: 'msgRep', type: 'uml.Message', from: 'vl1', to: 'l2', label: 'pong', props: { sort: 'reply', replyTo: 'msg1', sentAt: 30, receivedAt: 40 } },
+      { id: 'msgKeep', type: 'uml.Message', from: 'l2', to: 'l3', label: 'log()', props: { sort: 'async', sentAt: 50, receivedAt: 60 } },
+      { id: 'm2', type: 'uml.Message', from: 'l3', to: 'l2', label: 'ok', props: { sort: 'reply', replyTo: 'm1', sentAt: 70, receivedAt: 80 } },
+    ],
+    views: [{
+      id: 'tv', diagram: 'uml.timing', nodeIds: ['l2', 'l3', 'vl1'],
+      nodes: [{ id: 'vl1', type: 'uml.Lifeline', label: 'Client', props: { states: ['Idle'] } }],
+      edges: [
+        'msg1', 'msgRep', 'msgKeep',
+        { id: 'm1', type: 'uml.Message', from: 'l2', to: 'l3', label: 'doWork()', props: { sort: 'call', sentAt: 65, receivedAt: 68 } },
+        'm2',
+      ],
+      timeline: {
+        unit: 'ms',
+        changes: [
+          { id: 'c-l2', lifeline: 'l2', at: 0, state: 'Idle' },
+          { id: 'c-l3', lifeline: 'l3', at: 0, state: 'Idle' },
+          { id: 'c-vl1', lifeline: 'vl1', at: 0, state: 'Idle' },
+        ],
+        constraints: [],
+      },
+    }],
+  });
+
+  // 1. View-own lifeline before/after model message to it + unrelated model message
+  for (const ids of [['vl1', 'msg1'], ['msg1', 'vl1'], ['vl1', 'msg1', 'msgKeep']]) {
+    const m = mkModel();
+    const res = TM_TYPE.edits.remove(m, m.views[0], ids, false);
+    assert.equal(res.error, undefined, `TM remove ${ids.join(',')}`);
+    const cmds = cmdsOf(res);
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 'msg1'), `cascaded msg1 omitted for ${ids.join(',')}`);
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, `hide before delete: ${JSON.stringify(cmds)}`);
+    const next = apply(m, cmds);
+    assert.deepEqual(errors(next), []);
+    if (ids.includes('msgKeep')) assert.ok(cmds.some(c => c.op === 'hide' && c.id === 'msgKeep'));
+  }
+
+  // 2. Inline call + model reply m2 (plus transitive replyTo chain m1 -> m2 -> m3) + unrelated hide
+  {
+    const m = mkModel();
+    const res = TM_TYPE.edits.remove(m, m.views[0], ['m1', 'm2', 'msgKeep'], false);
+    const cmds = cmdsOf(res);
+    assert.equal(res.error, undefined);
+    assert.deepEqual(cmds, [{ op: 'hide', id: 'msgKeep', view: 'tv' }, { op: 'delete', id: 'm1' }]);
+    assert.deepEqual(errors(apply(m, cmds)), []);
+
+    const mTrans = mkModel();
+    mTrans.edges.push({ id: 'm3', type: 'uml.Message', from: 'l2', to: 'l3', label: 'ack', props: { sort: 'reply', replyTo: 'm2', sentAt: 85, receivedAt: 95 } });
+    mTrans.views[0].edges.push('m3');
+    const rTrans = tmRemove(mTrans, mTrans.views[0], ['m1', 'm2', 'm3', 'msgKeep'], false);
+    const cTrans = cmdsOf(rTrans);
+    assert.deepEqual(cTrans, [{ op: 'hide', id: 'msgKeep', view: 'tv' }, { op: 'delete', id: 'm1' }]);
+    assert.deepEqual(errors(apply(mTrans, cTrans)), []);
+  }
+
+  // 3. Hiding model call mc1 taking view-own reply mr2 which cascades model reply mr3, mixed with unrelated view-own delete
+  {
+    const mMix = mkModel();
+    mMix.edges.push(
+      { id: 'mc1', type: 'uml.Message', from: 'l2', to: 'l3', label: 'ask()', props: { sort: 'call', sentAt: 100, receivedAt: 110 } },
+      { id: 'mr3', type: 'uml.Message', from: 'l2', to: 'l3', label: 'fin', props: { sort: 'reply', replyTo: 'mr2', sentAt: 130, receivedAt: 140 } },
+    );
+    mMix.views[0].edges.push('mc1', { id: 'mr2', type: 'uml.Message', from: 'l3', to: 'l2', label: 'mid', props: { sort: 'reply', replyTo: 'mc1', sentAt: 115, receivedAt: 125 } }, 'mr3');
+    const res = TM_TYPE.edits.remove(mMix, mMix.views[0], ['vl1', 'mc1', 'mr3'], false);
+    const cmds = cmdsOf(res);
+    assert.equal(res.error, undefined);
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    assert.ok(lastHide !== -1 && lastHide < firstDel, JSON.stringify(cmds));
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 'mr3'));
+    assert.deepEqual(errors(apply(mMix, cmds)), []);
+  }
+
+  // 4. typedEditor and CLI remove
+  const mEd = mkModel();
+  let edCmds = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { edCmds = c; }, view: () => 'tv', model: () => mEd, picked: () => [], sel: () => null,
+    geo: () => layout(mEd, 'tv'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['vl1', 'msg1', 'msgKeep']);
+  assert.ok(Array.isArray(edCmds) && edCmds.length);
+  assert.deepEqual(errors(apply(mEd, edCmds)), []);
+
+  const cli = runEditCliTiming(mEd, [{ tool: 'remove', view: 'tv', ids: ['vl1', 'msg1'], from_model: false }]);
+  assert.equal(cli.error, undefined, cli.error);
+  assert.deepEqual(errors(cli.model), []);
+});
