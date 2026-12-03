@@ -335,7 +335,7 @@ function readMermaidClass(text) {
     }
     // a "string" left open before any label's : (a class's or namespace's ["label"], a note, a cardinality, a link) goes on
     // over the lines to its closing quote, as Mermaid's string token; a member's text never does (audit 49)
-    if (stack.at(-1)?.kind !== 'class' && mermaidOpen(s, k => s[k] === ':', true)) { const o = over(i, s); if (o) ({ s, i } = o); }
+    if (stack.at(-1)?.kind !== 'class' && mermaidOpen(s, k => s[k] === ':', true)) { const o = over(i, lines[i].trimStart()); if (o) ({ s, i } = o); }
     // Mermaid closes a block at any }, as a member is [^{}\n]*: a line that ends in one, with no { to open, is its
     // statement, then that } read again on its own on the same line (audit 15)
     if (s.length > 1 && s.endsWith('}') && !s.includes('{')) { lines[i--] = '}'; s = s.slice(0, -1).trim(); }
@@ -675,7 +675,7 @@ function mcWrite(model, viewId) {
   // depth, is not written. The tree is parents first, so read backwards a namespace's contents come before it
   const full = new Set();
   for (let k = tree.length - 1; k >= 0; k--) if (!isPkg(tree[k]) || full.has(tree[k].id)) full.add(tree[k].parent);
-  for (const n of tree) if (isPkg(n)) { if (full.has(n.id)) extra(n, ['id', 'type', 'label', 'parent']); else skip(n); }
+  for (const n of tree) if (isPkg(n)) { if (full.has(n.id)) { if (!has(n.label)) lose(n.id, 'no label, read as its name'); extra(n, ['id', 'type', 'label', 'parent']); } else skip(n); }
   for (const [at, n] of splits) if (full.has(n.id)) notWritten[at] += `, though Mermaid draws ${flat(n.parent)}, as it splits ${flat(n.id)} at its dots`;
   const written = new Set(tree.filter(n => !isPkg(n)).map(n => n.id));
   const used = new Set(tree.filter(n => !isPkg(n) || full.has(n.id)).map(n => n.id)), next = new Map();
@@ -723,7 +723,7 @@ function mcWrite(model, viewId) {
       const bp = back ? back.props ?? {} : {}, same = (a, b) => (has(a) ? txt(a).trim() : '') === (has(b) ? txt(b).trim() : '');
       const drift = back && x.type !== 'uml.EnumerationLiteral' && (!!bp.isStatic !== !!p.isStatic || (x.type === 'uml.Property' ? back.abstractField || !same(bp.valueType, p.valueType) || !same(bp.default, p.default)
         : !!bp.isAbstract !== !!p.isAbstract || !same(bp.returnType, p.returnType) || JSON.stringify(arr(bp.parameters).map(a => [a.name ?? '', a.valueType ?? ''])) !== JSON.stringify(arr(p.parameters).filter(isObj).map(a => [txt(a.name ?? '').trim(), has(a.valueType) ? txt(a.valueType).trim() : '']))));
-      if (!back || drift || back.type !== x.type || back.label !== lab || badId(x.id) || nl(text) || /^(<<|%%)/.test(text.trim()) || /[{}]/.test(text)) { skip(x); continue; }
+      if (!lab || !back || drift || back.type !== x.type || back.label !== lab || badId(x.id) || nl(text) || /^(<<|%%)/.test(text.trim()) || /[{}]/.test(text)) { skip(x); continue; }
       // its stereotypes as <<x>> in front, which the reader takes off as them (audit 17); one it would not read back as itself is said
       const st = arr(p.stereotypes).filter(s => { const ok = !badStr(s) && !s.includes('>>') && !s.endsWith('>') && !s.startsWith('<') && !text.trim().endsWith('>>');
         if (!ok) lose(x.id, `stereotype ${flat(s)}`); return ok; });

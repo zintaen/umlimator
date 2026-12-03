@@ -928,3 +928,166 @@ test('audit 87 [18]: writeMermaidSequence handles stealth represents props and s
     assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
   }
 });
+
+test('audit 88 [20]: cyclic/missing fragment parents, duplicate operand ids, and invalid delete sorts are reported accurately', () => {
+  const L = id => ({ id, type: 'uml.Lifeline', label: id });
+
+  // (a1) Mutual fragment parent cycle with occurrences cuts a parent and names the cycle
+  const mutual = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'f1.1', props: { sort: 'call' } }],
+      fragments: [
+        { id: 'f1', type: 'uml.CombinedFragment', parent: 'f2.1', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: '1' }] },
+        { id: 'f2', type: 'uml.CombinedFragment', parent: 'f1.1', props: { operator: 'opt' }, members: [{ id: 'f2.1', type: 'uml.InteractionOperand', label: '2' }] },
+      ],
+    }],
+  };
+  const mutualTxt = write(mutual);
+  assert.match(mutualTxt, /%% not written: f2: parent f1\.1, which is in a cycle of parents/, mutualTxt);
+  assert.deepEqual(read(mutualTxt).report, [], mutualTxt);
+
+  // (a2) Multi-operand self-cycle (f1.parent = f1.2) cuts the cycle rather than blaming occurrence run order
+  const selfMulti = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'f1.1', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'two', parent: 'f1.2', props: { sort: 'async' } },
+      ],
+      fragments: [{
+        id: 'f1',
+        type: 'uml.CombinedFragment',
+        parent: 'f1.2',
+        props: { operator: 'alt' },
+        members: [
+          { id: 'f1.1', type: 'uml.InteractionOperand', label: 'yes' },
+          { id: 'f1.2', type: 'uml.InteractionOperand', label: 'no' },
+        ],
+      }],
+    }],
+  };
+  const selfTxt = write(selfMulti);
+  assert.match(selfTxt, /%% not written: f1: parent f1\.2, which is in a cycle of parents/, selfTxt);
+  assert.doesNotMatch(selfTxt, /not one run/, selfTxt);
+  const selfBack = read(selfTxt);
+  assert.deepEqual(selfBack.report, [], selfTxt);
+  assert.deepEqual(selfBack.model.views[0].edges.map(e => [e.id, e.parent]), [['m1', 'f1.1'], ['m2', 'f1.2']]);
+
+  // (a3) Missing/non-operand non-null parent on message or placed fragment warns clearly
+  const missingParent = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'ghost', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 're', parent: 'f1.1', props: { sort: 'async' } },
+      ],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: 'deadOp', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'x' }] }],
+    }],
+  };
+  const missTxt = write(missingParent);
+  assert.match(missTxt, /%% not written: m1: parent ghost, which is not an operand in this view/, missTxt);
+  assert.match(missTxt, /%% not written: f1: parent deadOp, which is not an operand in this view/, missTxt);
+  assert.deepEqual(read(missTxt).report, [], missTxt);
+
+  // (b) Duplicate InteractionOperand id across fragments keeps first owner, warns, and omits duplicate hint
+  const dupOp = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'op1', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'yo', parent: 'op2', props: { sort: 'async' } },
+      ],
+      fragments: [
+        { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'g1' }] },
+        {
+          id: 'f2',
+          type: 'uml.CombinedFragment',
+          props: { operator: 'alt' },
+          members: [
+            { id: 'op1', type: 'uml.InteractionOperand', label: 'g2' },
+            { id: 'op2', type: 'uml.InteractionOperand', label: 'g3' },
+            { id: 'op2', type: 'uml.InteractionOperand', label: 'g4' },
+          ],
+        },
+      ],
+    }],
+  };
+  const dupTxt = write(dupOp);
+  assert.match(dupTxt, /%% not written: op1: duplicate operand id, written as /, dupTxt);
+  assert.match(dupTxt, /%% not written: op2: duplicate operand id, written as /, dupTxt);
+  assert.equal((dupTxt.match(/%% operand-id: op1\b/g) || []).length, 1, dupTxt);
+  assert.equal((dupTxt.match(/%% id: op2\b/g) || []).length, 1, dupTxt);
+  const dupBack = read(dupTxt);
+  assert.deepEqual(dupBack.report, [], dupTxt);
+  assert.equal(dupBack.model.views[0].edges.find(e => e.id === 'm1').parent, 'op1');
+  assert.equal(dupBack.model.views[0].edges.find(e => e.id === 'm2').parent, 'op2');
+  assert.equal(dupBack.model.views[0].fragments[0].id, 'f1');
+
+  // (c1) Delete before later message and self-delete fall back to async without destroy; apart alt-branch delete stays valid
+  const delModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B'), L('C')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B', 'C'],
+      edges: [
+        { id: 'mSelf', type: 'uml.Message', from: 'A', to: 'A', label: 'self', props: { sort: 'delete' } },
+        { id: 'mDelEarly', type: 'uml.Message', from: 'A', to: 'B', label: 'bye', props: { sort: 'delete' } },
+        { id: 'mAfter', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'call' } },
+        { id: 'mDelApart', type: 'uml.Message', from: 'A', to: 'C', label: 'drop', parent: 'alt1.1', props: { sort: 'delete' } },
+        { id: 'mCallApart', type: 'uml.Message', from: 'A', to: 'C', label: 'keep', parent: 'alt1.2', props: { sort: 'call' } },
+      ],
+      fragments: [{
+        id: 'alt1',
+        type: 'uml.CombinedFragment',
+        props: { operator: 'alt' },
+        members: [
+          { id: 'alt1.1', type: 'uml.InteractionOperand', label: 'fail' },
+          { id: 'alt1.2', type: 'uml.InteractionOperand', label: 'ok' },
+        ],
+      }],
+    }],
+  };
+  const delTxt = write(delModel);
+  assert.doesNotMatch(delTxt, /destroy A/, delTxt);
+  assert.doesNotMatch(delTxt, /destroy B/, delTxt);
+  assert.match(delTxt, /destroy C\n\s*%% id: mDelApart/, delTxt);
+  assert.match(delTxt, /%% not written: mSelf: sort delete: a lifeline does not delete itself, written as an async/, delTxt);
+  assert.match(delTxt, /%% not written: mDelEarly: sort delete: a later message reaches B, written as an async/, delTxt);
+  assert.doesNotMatch(delTxt, /%% not written: mDelApart/, delTxt);
+  const delBack = read(delTxt);
+  assert.deepEqual(delBack.report, [], delTxt);
+  assert.deepEqual(
+    delBack.model.views[0].edges.map(e => [e.id, e.props.sort]),
+    [['mSelf', 'async'], ['mDelEarly', 'async'], ['mAfter', 'call'], ['mDelApart', 'delete'], ['mCallApart', 'call']],
+  );
+  assert.deepEqual(validate(delBack.model), []);
+});

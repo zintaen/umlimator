@@ -1362,3 +1362,83 @@ test('audit 87 [18]: writeMermaidClass handles getter-returned objects, stealth 
   assert.doesNotMatch(outMulti, /^class Injected/m);
   assert.match(outMulti, /%% not written: Bad: its parent p\\nclass Injected/);
 });
+
+test('audit 88 [18, 19, 21]: empty class members, empty package labels, and multiline quoted trailing whitespace', () => {
+  // 1) [18] Empty-named Property/Operation members are skipped with %% not written rather than emitting unparseable lines
+  const emptyMembersModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{
+      id: 'A',
+      type: 'uml.Class',
+      label: 'A',
+      members: [
+        { id: 'A.pType', type: 'uml.Property', label: '', props: { valueType: 'int' } },
+        { id: 'A.pSpace', type: 'uml.Property', label: '   ', props: { valueType: 'int' } },
+        { id: 'A.pBlank', type: 'uml.Property', label: '' },
+        { id: 'A.opVoid', type: 'uml.Operation', label: '', props: { returnType: 'void' } },
+        { id: 'A.opVis', type: 'uml.Operation', label: '', props: { visibility: 'public', parameters: [{ name: 'p', valueType: 'int' }], returnType: 'bool' } },
+        { id: 'A.zero', type: 'uml.Property', label: 0, props: { valueType: 'int' } },
+        { id: 'A.ok', type: 'uml.Property', label: 'ok', props: { valueType: 'string' } },
+      ],
+    }, {
+      id: 'E',
+      type: 'uml.Enumeration',
+      label: 'E',
+      members: [
+        { id: 'E.empty', type: 'uml.EnumerationLiteral', label: '' },
+        { id: 'E.lit', type: 'uml.EnumerationLiteral', label: 'ONE' },
+      ],
+    }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', direction: 'down', nodeIds: ['A', 'E'] }],
+  };
+  const emptyMemTxt = write(emptyMembersModel);
+  for (const id of ['A.pType', 'A.pSpace', 'A.pBlank', 'A.opVoid', 'A.opVis', 'E.empty']) {
+    assert.match(emptyMemTxt, new RegExp(`%% not written: ${id.replace('.', '\\.')} \\(uml\\.`), emptyMemTxt);
+  }
+  assert.doesNotMatch(emptyMemTxt, /^\s*: int/m, emptyMemTxt);
+  assert.doesNotMatch(emptyMemTxt, /^\s*\(\) void/m, emptyMemTxt);
+  assert.doesNotMatch(emptyMemTxt, /%% not written: A\.zero/, emptyMemTxt);
+  const emptyMemBack = read(emptyMemTxt);
+  assert.deepEqual(emptyMemBack.report, [], emptyMemTxt);
+  assert.deepEqual(emptyMemBack.model.nodes.find(n => n.id === 'A').members.map(m => m.id), ['A.zero', 'A.ok']);
+  assert.deepEqual(emptyMemBack.model.nodes.find(n => n.id === 'E').members.map(m => m.id), ['E.lit']);
+
+  // 2) [19] Written uml.Package with empty/missing label reports "no label, read as its name" (braced and dotted)
+  const emptyPkgModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'pBraced', type: 'uml.Package', label: '' },
+      { id: 'pMissing', type: 'uml.Package' },
+      { id: 'pDotted', type: 'uml.Package', label: '' },
+      { id: 'pDotted.sub', type: 'uml.Package', label: 'Sub', parent: 'pDotted' },
+      { id: 'pEmptySkipped', type: 'uml.Package', label: '' },
+      { id: 'C1', type: 'uml.Class', label: 'C1', parent: 'pBraced' },
+      { id: 'C2', type: 'uml.Class', label: 'C2', parent: 'pMissing' },
+      { id: 'C3', type: 'uml.Class', label: 'C3', parent: 'pDotted.sub' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', direction: 'down', nodeIds: ['pBraced', 'pMissing', 'pDotted', 'pDotted.sub', 'pEmptySkipped', 'C1', 'C2', 'C3'] }],
+  };
+  const emptyPkgTxt = write(emptyPkgModel);
+  const pkgLines = emptyPkgTxt.split('\n').filter(l => l.includes('not written')).map(l => l.trim());
+  assert.ok(pkgLines.includes('%% not written: pBraced: no label, read as its name'), emptyPkgTxt);
+  assert.ok(pkgLines.includes('%% not written: pMissing: no label, read as its name'), emptyPkgTxt);
+  assert.equal(pkgLines.filter(l => l === '%% not written: pDotted: no label, read as its name').length, 1, emptyPkgTxt);
+  assert.doesNotMatch(emptyPkgTxt, /%% not written: pEmptySkipped: no label/, emptyPkgTxt);
+  assert.match(emptyPkgTxt, /%% not written: pEmptySkipped \(uml\.Package\)/, emptyPkgTxt);
+
+  // 3) Sibling [21]: readMermaidClass preserves trailing spaces/tabs before newline in multiline quoted labels/notes
+  const multiClass = read([
+    'classDiagram',
+    '  class A["head  ',
+    '    tail"]',
+    '  note for A "line 1\t',
+    '    line 2"',
+  ].join('\n'));
+  assert.deepEqual(multiClass.report, []);
+  assert.equal(multiClass.model.nodes.find(n => n.id === 'A').label, 'head  \n    tail');
+  assert.equal(multiClass.model.nodes.find(n => n.type === 'uml.Comment').label, 'line 1\t\n    line 2');
+});

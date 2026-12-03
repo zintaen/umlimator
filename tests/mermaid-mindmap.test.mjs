@@ -572,3 +572,38 @@ test('audit 86 [13]: repeated unclosed Markdown topics before a mismatched close
   const quarter = measure(1500), full = measure(6000);
   assert.ok(full < 10 * Math.max(quarter, 2), `four times lines took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)} ms vs ${full.toFixed(1)} ms)`);
 });
+
+test('audit 88 [22]: writeMermaidMindmap reports self-parented and hidden-cycle topics as cyclic instead of writing them as roots', () => {
+  const loneSelf = write({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'self', type: 'mindmap.Topic', label: 'Self', parent: 'self' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['self'] }],
+  });
+  assert.doesNotMatch(loneSelf, /^\s*self\[Self\]/m, loneSelf);
+  assert.match(loneSelf, /%% not written: self: in a cycle of parents, so no root holds it/, loneSelf);
+
+  const mixed = write({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'r', type: 'mindmap.Topic', label: 'Root', parent: null },
+      { id: 'self', type: 'mindmap.Topic', label: 'Self', parent: 'self' },
+      { id: 'c1', type: 'mindmap.Topic', label: 'C1', parent: 'c2' },
+      { id: 'c2', type: 'mindmap.Topic', label: 'C2', parent: 'c1' },
+      { id: 'shownH', type: 'mindmap.Topic', label: 'ShownH', parent: 'hid1' },
+      { id: 'hid1', type: 'mindmap.Topic', label: 'Hid1', parent: 'shownH' },
+      { id: 'shownH2', type: 'mindmap.Topic', label: 'ShownH2', parent: 'hidA' },
+      { id: 'hidA', type: 'mindmap.Topic', label: 'HidA', parent: 'hidB' },
+      { id: 'hidB', type: 'mindmap.Topic', label: 'HidB', parent: 'hidA' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 'self', 'c1', 'c2', 'shownH', 'shownH2'] }],
+  });
+  assert.match(mixed, /^ {2}r\[Root\]\n/m, mixed);
+  for (const id of ['self', 'c1', 'c2', 'shownH', 'shownH2']) {
+    assert.match(mixed, new RegExp(`%% not written: ${id}: in a cycle of parents, so no root holds it`), mixed);
+    assert.doesNotMatch(mixed, new RegExp(`%% not written: ${id}: a further root`), mixed);
+  }
+});

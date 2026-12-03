@@ -454,7 +454,7 @@ function msWrite(model, viewId) {
     if (ok) { occ.push(x); extra(x, ['id', 'type', 'from', 'to', 'label', 'parent'], x.type === 'uml.Message' ? ['sort', 'replyTo'] : ['covers', 'refersTo']); } else skip(x);
   }
   const SORTS = ['call', 'async', 'reply', 'create', 'delete'];
-  const frags = [], opOf = new Map(), opsOf = new Map(), seenFrags = new Set(), seenFragIds = new Set();
+  const frags = [], opOf = new Map(), ownOps = new Set(), opsOf = new Map(), seenFrags = new Set(), seenFragIds = new Set();
   for (const f of arr(view.fragments)) {
     if (!isObj(f) || seenFrags.has(f)) continue;
     seenFrags.add(f);
@@ -463,7 +463,7 @@ function msWrite(model, viewId) {
     const ops = arr(f.members).filter(isObj), op = f.props?.operator;
     if (!MS_OPS.includes(op) || !ops.length || (ops.length > 1 && op !== 'alt' && op !== 'par') || badId(f.id) || ops.some(o => badId(o.id))) { skip(f); ops.forEach(skip); continue; }
     if (has(f.label)) lose(f.id, `label ${typeof f.label === 'string' ? f.label : jsonText(f.label)}`); // as validate() quotes it (audit 32)
-    frags.push(f); opsOf.set(f, ops); ops.forEach((o, i) => opOf.set(o.id, { f, i }));
+    frags.push(f); opsOf.set(f, ops); ops.forEach((o, i) => { if (!opOf.has(o.id)) { opOf.set(o.id, { f, i }); ownOps.add(o); } });
     extra(f, ['id', 'type', 'label', 'members', 'parent'], ['operator']); ops.forEach(o => extra(o, ['id', 'type', 'label']));
   }
   // fragments with an occurrence in them, and the empty ones by the operand they end (null: the top)
@@ -508,19 +508,21 @@ function msWrite(model, viewId) {
   for (const n of lifes) if (!isCreated.has(n.id)) out.push(...heads.get(n.id).map(l => '  ' + l));
 
   // the occurrences in time order, opening and closing fragments around them; an empty fragment ends its operand
-  const stack = [], on = new Map(), done = new Set(), broken = new Set(), count = new Map(), parentOf = new Map(); // on: fragment -> its place in the stack
+  const stack = [], on = new Map(), done = new Set(), broken = new Set(), cycled = new Set(), badParent = new Set(), count = new Map(), parentOf = new Map(); // on: fragment -> its place in the stack
   const put = (depth, ...xs) => out.push(...xs.map(x => '  '.repeat(Math.min(depth, MS_DEEP) + 1) + x)); // capped: text linear in the model
   const top = () => (stack.length ? opsOf.get(stack.at(-1).f)[stack.at(-1).i].id : undefined); // the operand being written
   const empty = (x, what) => { if (x.label === '') lose(x.id, `an empty ${what}, read as none`); };
   const guard = o => (has(o.label) ? ' ' + enc(o.label) : '');
+  const opHint = (o, base) => { if (ownOps.has(o)) return idOf(o.id, base); const d = msFree(used, next, msId(base)); used.add(d); lose(o.id, `duplicate operand id, written as ${d}`); return null; };
   const begin = f => {
-    const op = f.props.operator, n = (count.get(op) || 0) + 1, o = opsOf.get(f)[0], fh = idOf(f.id, `${op}-${n}`), oh = idOf(o.id, `${f.id}.1`);
+    const op = f.props.operator, n = (count.get(op) || 0) + 1, o = opsOf.get(f)[0], fh = idOf(f.id, `${op}-${n}`), oh = opHint(o, `${f.id}.1`);
     count.set(op, n); empty(o, 'guard');
+    if (has(f.parent) && !opOf.has(f.parent) && !badParent.has(f)) { badParent.add(f); lose(f.id, `parent ${flat(f.parent)}, which is not an operand in this view`); }
     put(stack.length, ...(fh ? [`%% id: ${fh}`] : []), ...(oh ? [`%% operand-id: ${oh}`] : []), op + guard(o));
     parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0, k: 0 }); done.add(f);
   };
   const step = t => {
-    const f = t.f, o = opsOf.get(f)[++t.i], h = idOf(o.id, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
+    const f = t.f, o = opsOf.get(f)[++t.i], h = opHint(o, `${f.id}.${t.i + 1}`), alt = f.props.operator === 'alt';
     t.k = 0;
     if (alt && !has(o.label)) lose(o.id, 'no guard, read as else'); else empty(o, 'guard');
     put(stack.length - 1, ...(h ? [`%% id: ${h}`] : []), alt ? (o.label === 'else' ? 'else' : 'else' + guard(o)) : 'and' + guard(o));
@@ -538,13 +540,18 @@ function msWrite(model, viewId) {
   // ponytail: an occurrence walks up from its operand to the first fragment open on the stack, so a model written in order
   // costs its size; one whose fragments are not one run (named below) can cost its depth per occurrence
   for (const x of occ) {
-    const path = [], seen = new Set(); // the operands to open, innermost first
+    const path = [], seenF = new Set(); // the operands to open, innermost first
+    if (has(x.parent) && !opOf.has(x.parent) && !badParent.has(x)) { badParent.add(x); lose(x.id, `parent ${flat(x.parent)}, which is not an operand in this view`); }
     let p = x.parent, keep = 0, later = false;
-    while (opOf.has(p) && !seen.has(p)) {
-      seen.add(p);
+    while (opOf.has(p)) {
       const o = opOf.get(p), s = on.get(o.f);
       if (s !== undefined) { keep = s; if (o.i === stack[s].i) keep++; else { later = o.i > stack[s].i; path.push(o); } break; }
-      path.push(o); p = o.f.parent;
+      if (seenF.has(o.f)) {
+        const cyc = path.at(-1).f;
+        if (!done.has(cyc) && !cycled.has(cyc)) { cycled.add(cyc); lose(cyc.id, `parent ${flat(cyc.parent)}, which is in a cycle of parents`); }
+        break;
+      }
+      seenF.add(o.f); path.push(o); p = o.f.parent;
     }
     drain(keep + (later ? 1 : 0));
     if (later) { const o = path.pop(); drain(stack.length, o.i); }
@@ -571,7 +578,6 @@ function msWrite(model, viewId) {
     }
     const s = sortOf.get(x);
     if (s === 'create') put(d, ...heads.get(x.to).map((l, k, a) => (k === a.length - 1 ? 'create ' + l : l)));
-    if (s === 'delete') put(d, `destroy ${names.get(x.to)}`);
     empty(x, 'label');
     msgAt.set(x, { line: out.length, pad: '  '.repeat(Math.min(d, MS_DEEP) + 1), h: idOf(x.id, `${x.from}-${x.to}`), parent: top() });
     out.push(null);
@@ -580,8 +586,22 @@ function msWrite(model, viewId) {
   for (const f of kids.get(null) || []) if (!done.has(f)) { begin(f); drain(0); }
   for (const f of frags) if (!done.has(f)) { skip(f); opsOf.get(f).forEach(skip); } // inside a fragment that is not one run
 
-  // the replies' calls as the reader will find them, from where the messages are written
+  // the replies' calls and valid deletes as the reader will find them, from where the messages are written
   const msgs = [...msgAt.keys()], placed = frags.filter(f => done.has(f)).map(f => ({ ...f, members: opsOf.get(f), parent: parentOf.get(f) }));
+  if (msgs.some(x => sortOf.get(x) === 'delete')) {
+    const byMsgId = new Map(msgs.map(x => [x.id, x]));
+    const draft = { id: view.id || MS_VIEW, diagram: 'uml.sequence', nodeIds: written.map(n => n.id), fragments: placed,
+      edges: msgs.map(x => ({ id: x.id, type: 'uml.Message', from: x.from, to: x.to, ...(msgAt.get(x).parent ? { parent: msgAt.get(x).parent } : {}), props: { sort: sortOf.get(x) } })) };
+    for (const pr of interactionProblems({ schemaVersion: 2, nodes: written, edges: [], views: [draft] }, draft)) {
+      if (pr.rule !== 'delete-once') continue;
+      const x = byMsgId.get(pr.ids[0]);
+      if (!x || sortOf.get(x) !== 'delete') continue;
+      const e = byMsgId.get(pr.ids[2]);
+      sortOf.set(x, 'async');
+      lose(x.id, x.from === x.to ? 'sort delete: a lifeline does not delete itself, written as an async'
+        : `sort delete: ${e && e.from === x.to ? `${flat(x.to)} sends a later message` : `a later message reaches ${flat(x.to)}`}, written as an async`);
+    }
+  }
   const [found, forced] = msMatch(msgs.map(x => ({ x, id: x.id, from: x.from, to: x.to, sort: sortOf.get(x), parent: msgAt.get(x).parent,
     want: sortOf.get(x) === 'reply' && has(x.props?.replyTo) ? x.props.replyTo : undefined })), placed);
   const callOf = new Map([...found].map(([r, c]) => [r.x, c.x])), lastReply = new Map(), lost = [];
@@ -592,7 +612,7 @@ function msWrite(model, viewId) {
     if (s === 'reply' && (callOf.get(x)?.id ?? undefined) !== (x.props?.replyTo ?? undefined)) {
       lost.push(`${flat(x.id)}: ${flat(has(x.props?.replyTo) ? `replyTo ${flat(x.props.replyTo)}, which is not an earlier call the reply goes back along` : 'no replyTo, though the reader finds a call')}`);
     }
-    out[line] = [...(h ? [`%% id: ${h}`] : []), ...(forced.has(x) ? [`%% reply-to: ${callOf.get(x).id}`] : []),
+    out[line] = [...(s === 'delete' ? [`destroy ${names.get(x.to)}`] : []), ...(h ? [`%% id: ${h}`] : []), ...(forced.has(x) ? [`%% reply-to: ${callOf.get(x).id}`] : []),
       `${names.get(x.from)}${arrows[s]}${plus}${minus}${names.get(x.to)}:${has(x.label) ? ' ' + enc(x.label) : ''}`].map(l => pad + l).join('\n');
   }
   notWritten.splice(replySlot, 0, ...lost);

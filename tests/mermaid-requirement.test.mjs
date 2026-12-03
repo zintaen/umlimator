@@ -642,3 +642,31 @@ test('audit 86 [15]: writeMermaidRequirement survives Proxy models, prototype ge
   const caught = write({ schemaVersion: 2, nodes: [{ id: 'R1', type: 'sysml.Requirement', label: 'R1', props: unprobedProps }], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['R1'] }] });
   assert.match(caught, /^%% not written: the model \(verify boom\)/);
 });
+
+test('audit 88 [21]: readMermaidRequirement preserves trailing spaces and tabs before newline in multiline quoted values', () => {
+  const model = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'r1', type: 'sysml.Requirement', label: 'r1', props: { reqId: 'a \n  b', text: 'first\t\n  second', risk: 'low', verifyMethod: 'test' } },
+      { id: 'r2', type: 'sysml.Requirement', label: 'r2', props: { reqId: ' \n ', text: ' \t\n ', risk: 'low', verifyMethod: 'test' } },
+      { id: 'e1', type: 'sysml.Block', label: 'e1', ext: { mermaid: { type: 't  \n  2', docref: 'd\t \n  2' } } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'e1'] }],
+  };
+  const txt = write(model);
+  assert.doesNotMatch(txt, /%% not written:/, txt);
+  const back = read(txt);
+  assert.deepEqual(back.report.filter(r => !ONCE.test(r.message)), [], txt);
+  assert.equal(back.model.nodes.find(n => n.id === 'r1').props.reqId, 'a \n  b');
+  assert.equal(back.model.nodes.find(n => n.id === 'r1').props.text, 'first\t\n  second');
+  assert.equal(back.model.nodes.find(n => n.id === 'r2').props.reqId, ' \n ');
+  assert.equal(back.model.nodes.find(n => n.id === 'r2').props.text, ' \t\n ');
+  assert.deepEqual(back.model.nodes.find(n => n.id === 'e1').ext.mermaid, { type: 't  \n  2', docref: 'd\t \n  2' });
+
+  // Unclosed multiline quote falls back to single-line trimmed read as before (audit 49)
+  const unclosed = read('requirementDiagram\n  requirement R1 {\n    text: "open  \n    risk: high\n  }\n');
+  assert.deepEqual(unclosed.report, []);
+  assert.deepEqual(unclosed.model.nodes[0].props, { text: '"open', risk: 'high' });
+});

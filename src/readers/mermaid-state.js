@@ -203,7 +203,7 @@ function readMermaidState(text) {
     }
     // state "description" as name: a description left open goes on over the lines to its closing quote, as Mermaid's
     // string token; a state's : text and a note's never do (audit 49)
-    if (/^state\s+"/i.test(s) && mermaidOpen(s)) { const o = over(i, s); if (o) ({ s, i } = o); }
+    if (/^state\s+"/i.test(s) && mermaidOpen(s)) { const raw = lines[i].trimStart(), o = over(i, raw.startsWith('%%') ? s : raw); if (o) ({ s, i } = o); }
     const word = mtWord(s), rest = s.slice(word.length).trim(), arrow = s.indexOf('-->'), colon = textColon(s);
     if (s.startsWith('}')) {
       const o = stack.pop();
