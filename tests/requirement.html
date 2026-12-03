@@ -189,6 +189,24 @@ try {
   gives('Shift + Delete on a trace: delete it', [{ op: 'delete', id: 'range-traces-availability' }], m => !m.edges.some(e => e.id === 'range-traces-availability'), BASE);
   h.select({ type: 'edge', ids: ['assist->cut-off'], view: V }); key('Delete');
   gives('audit 2: Delete on a containment line: the requirement re-homed to its owner\'s owner (edits.remove, §6.2)', [{ op: 'reparent', id: 'cut-off', parent: 'spec' }], m => m.nodes.find(n => n.id === 'cut-off').parent === 'spec', BASE);
+  // audit 88 [15]: cut containment edge alongside deleting ancestor requirements via Shift+Delete
+  h.select({ type: 'edge', ids: ['assist->cut-off'], view: V });
+  const shiftClick = s => { const g = pick(s), at = centre(s); ptr(g, 'pointerdown', at); ptr(g, 'pointerup', at); g.dispatchEvent(new MouseEvent('click', { clientX: at[0], clientY: at[1], shiftKey: true, bubbles: true, composed: true })); };
+  shiftClick('.node[data-id="assist"] .c-name'); shiftClick('.node[data-id="spec"] .c-name'); key('Delete', { shiftKey: true });
+  const mCutAnc = apply(BASE, last().commands);
+  check('audit 88 [15]: Shift + Delete with cut containment edge and deleted ancestors keeps unselected child',
+    !!mCutAnc.nodes.find(n => n.id === 'cut-off') && mCutAnc.nodes.find(n => n.id === 'cut-off').parent == null
+    && !mCutAnc.nodes.some(n => n.id === 'assist' || n.id === 'spec') && errors(mCutAnc).length === 0, last());
+  h.destroy();
+  // audit 88 [14]: Delete on a view-owned requirement holding a child requirement keeps and reparents the child
+  const OWN_BASE = { schemaVersion: 2, title: 'Own', nodes: [{ id: 'gp', type: 'sysml.Requirement', label: 'GP', props: { reqId: 'G-1', text: 'GP' } }], edges: [],
+    views: [{ id: V, diagram: 'sysml.requirement', nodeIds: ['gp', 'own_p', 'own_c'],
+      nodes: [{ id: 'own_p', type: 'sysml.Requirement', label: 'OwnParent', parent: 'gp', props: { reqId: 'O-1', text: 'Parent' } },
+        { id: 'own_c', type: 'sysml.Requirement', label: 'OwnChild', parent: 'own_p', props: { reqId: 'O-2', text: 'Child' } }] }] };
+  h = mount(OWN_BASE, { editable: true });
+  click('.node[data-id="own_p"] .c-name'); key('Delete');
+  gives('audit 88 [14]: Delete on view-owned requirement keeps and reparents child', [{ op: 'reparent', id: 'own_c', parent: 'gp' }, { op: 'delete', id: 'own_p' }],
+    m => m.views[0].nodes.length === 1 && m.views[0].nodes[0].id === 'own_c' && m.views[0].nodes[0].parent === 'gp', OWN_BASE);
   h.destroy();
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
