@@ -274,6 +274,39 @@ with tempfile.TemporaryDirectory() as tmp:
         ok("diff --story · typed C4 boundary box rename emits diff-c4-containers story (audit 87 [14])",
            "diff-c4-containers" in (r_c4.get("stories") or []) and "renamed from Bookshop" in page_c4, (r_c4, len(page_c4)))
 
+        # audit 88 [1]: diff --story on map container box rename and container-attached edge
+        at_b = ROOT / "tests" / "fixtures" / "atlas-overview.json"
+        at_after = json.loads(at_b.read_text(encoding="utf-8"))
+        next(v for v in at_after["views"] if v["id"] == "machines")["containers"][0]["label"] = "Handle v2"
+        (t / "at-after.json").write_text(json.dumps(at_after), encoding="utf-8")
+        r_at = cli("diff", str(at_b), str(t / "at-after.json"), "--out", str(t / "diff-at-story.html"), "--story") or {}
+        page_at = (t / "diff-at-story.html").read_text(encoding="utf-8") if (t / "diff-at-story.html").is_file() else ""
+        ok("diff --story · map container box rename emits diff-machines story (audit 88 [1])",
+           "diff-machines" in (r_at.get("stories") or []) and "Handle v2" in page_at, (r_at, len(page_at)))
+
+        # audit 88 [9]: diff --story on uml.timing changes/unit and uml.sequence unwrapped fragment
+        tm_after = json.loads((ROOT / "tests" / "fixtures" / "integration.json").read_text(encoding="utf-8"))
+        dl_after = next(v for v in tm_after["views"] if v["id"] == "dock-latch")
+        dl_after["timeline"]["changes"][0]["state"] = "Charging"
+        dl_after["timeline"]["unit"] = "s"
+        (t / "tm-after.json").write_text(json.dumps(tm_after), encoding="utf-8")
+        r_tm = cli("diff", str(t / "before.json"), str(t / "tm-after.json"), "--out", str(t / "diff-tm-story.html"), "--story") or {}
+        page_tm = (t / "diff-tm-story.html").read_text(encoding="utf-8") if (t / "diff-tm-story.html").is_file() else ""
+        ok("diff --story · uml.timing StateInvariant and unit edits emit diff-dock-latch story (audit 88 [9])",
+           "diff-dock-latch" in (r_tm.get("stories") or []) and "Charging @ 0" in page_tm and "Time unit" in page_tm, (r_tm, len(page_tm)))
+
+        sq_b = ROOT / "tests" / "fixtures" / "mcp-sequence.json"
+        sq_after = json.loads(sq_b.read_text(encoding="utf-8"))
+        sq_after["views"][0]["fragments"] = [f for f in sq_after["views"][0]["fragments"] if f["id"] != "f-empty"]
+        for e in sq_after["views"][0]["edges"]:
+            if e.get("parent") == "f-empty-op":
+                del e["parent"]
+        (t / "sq-after.json").write_text(json.dumps(sq_after), encoding="utf-8")
+        r_sq = cli("diff", str(sq_b), str(t / "sq-after.json"), "--out", str(t / "diff-sq-story.html"), "--story") or {}
+        page_sq = (t / "diff-sq-story.html").read_text(encoding="utf-8") if (t / "diff-sq-story.html").is_file() else ""
+        ok("diff --story · uml.sequence unwrapped fragment emits break fragment step (audit 88 [9])",
+           "diff-checkout" in (r_sq.get("stories") or []) and "Removed: break fragment" in page_sq, (r_sq, len(page_sq)))
+
         (t / "seen.json").write_text(json.dumps({"data": [{"parent": "ops-console", "child": "trips-db", "callCount": 1500}, {"parent": "rider-app", "child": "trips", "callCount": 9}]}))
         (t / "match.json").write_text(json.dumps({"trips-db": "tripsdb"}))
         r = cli("drift", str(t / "before.json"), str(t / "seen.json"), "--match", str(t / "match.json"), "--out", str(t / "drift.html")) or {}

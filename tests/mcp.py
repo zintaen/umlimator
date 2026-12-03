@@ -2162,6 +2162,65 @@ try:
            want_box28 == "box-s" and len(errs28) == 2 and all(isinstance(x, str) for x in errs28)
            and "NOPE" in errs28[0] and "box1" in errs28[1] and want_comp28 == "part-s",
            (want_box28, errs28, want_comp28))
+
+        # audit 88 [1]: story_from_diff & story_from_flow on map container boxes + play_story
+        at_base = ROOT / "tests" / "fixtures" / "atlas-overview.json"
+        at_mod = json.loads(at_base.read_text(encoding="utf-8"))
+        next(v for v in at_mod["views"] if v["id"] == "machines")["containers"][0]["label"] = "Handle v2"
+        p_atm = d85p / "at_after.json"
+        p_atm.write_text(json.dumps(at_mod), encoding="utf-8")
+        mcp.MODEL = p_atm
+        sd88_1 = mcp.call("story_from_diff", {"other_model_path": str(at_base), "view": "machines"})
+        sf88_raw = mcp.call("story_from_flow", {"view": "machines"})
+        at_sub = json.loads(json.dumps(at_mod))
+        mv = next(v for v in at_sub["views"] if v["id"] == "machines")
+        mv["edges"] = [e for e in mv["edges"] if e["id"] in ("c1", "c2", "c6")]
+        p_ats = d85p / "at_sub.json"
+        p_ats.write_text(json.dumps(at_sub), encoding="utf-8")
+        mcp.MODEL = p_ats
+        sf88_1 = mcp.call("story_from_flow", {"view": "machines"})
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": sf88_1})
+        mcp.MODEL = p_atm
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": sd88_1})
+        mcp.call("play_story", {"story": sf88_raw})
+        ok("audit 88 [1] · story_from_diff & story_from_flow cover map container boxes and play_story accepts them",
+           sd88_1["steps"][0]["select"] == "handle" and "Handle v2" in sd88_1["steps"][0]["caption"]
+           and any(st.get("select") == "handle" for st in sf88_1["steps"]),
+           (sd88_1, sf88_1, sf88_raw))
+
+        # audit 88 [9]: story_from_diff on uml.timing changes/unit/deleted-lifeline and uml.sequence unwrapped fragment
+        tm_base = ROOT / "tests" / "fixtures" / "integration.json"
+        tm_mod = json.loads(tm_base.read_text(encoding="utf-8"))
+        dl_m = next(v for v in tm_mod["views"] if v["id"] == "dock-latch")
+        dl_m["timeline"]["changes"][0]["state"] = "Charging"
+        dl_m["timeline"]["unit"] = "s"
+        p_tmm = d85p / "tm_after.json"
+        p_tmm.write_text(json.dumps(tm_mod), encoding="utf-8")
+        mcp.MODEL = p_tmm
+        sd88_tm = mcp.call("story_from_diff", {"other_model_path": str(tm_base), "view": "dock-latch"})
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": sd88_tm})
+
+        sq_base = ROOT / "tests" / "fixtures" / "mcp-sequence.json"
+        sq_mod = json.loads(sq_base.read_text(encoding="utf-8"))
+        sq_mod["views"][0]["fragments"] = [f for f in sq_mod["views"][0]["fragments"] if f["id"] != "f-empty"]
+        for e in sq_mod["views"][0]["edges"]:
+            if e.get("parent") == "f-empty-op":
+                del e["parent"]
+        p_sqm = d85p / "sq_after.json"
+        p_sqm.write_text(json.dumps(sq_mod), encoding="utf-8")
+        mcp.MODEL = p_sqm
+        sd88_sq = mcp.call("story_from_diff", {"other_model_path": str(sq_base), "view": "checkout"})
+        mcp.want.update(view=None, highlight=None, tour=None, story=None)
+        mcp.call("play_story", {"story": sd88_sq})
+        ok("audit 88 [9] · story_from_diff emits uml.timing changes/unit and uml.sequence unwrapped fragment and play_story accepts them",
+           any(st.get("select") == "w-idle" and "Charging @ 0" in st.get("caption", "") for st in sd88_tm["steps"])
+           and any(st.get("select") == "->ruler" for st in sd88_tm["steps"])
+           and any("Removed: break fragment" in st.get("caption", "") for st in sd88_sq["steps"])
+           and any(st.get("select") == "m3" for st in sd88_sq["steps"]),
+           (sd88_tm, sd88_sq))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])
