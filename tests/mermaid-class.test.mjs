@@ -1262,6 +1262,10 @@ test('audit 86 [15]: writeMermaidClass survives Proxy models, prototype getters,
   const unprobedProxy = new Proxy({ id: 'A', type: 'uml.Class', label: 'A', props: {} }, {
     get(t, k) { if (k === 'associationClass') throw new Error('assoc boom'); return t[k]; },
   });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'uml.Class', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
 
   assert.equal(typeof write(proxyBomb), 'string');
   assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }), 'string');
@@ -1271,8 +1275,10 @@ test('audit 86 [15]: writeMermaidClass survives Proxy models, prototype getters,
     const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'uml.Class', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK'] }] });
     assert.match(out, /class OK/);
   }
-  const caught = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A', props: unprobedProxy }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
-  assert.match(caught, /^%% not written: the model \(assoc boom\)/);
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A', props: unprobedProxy }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
+  assert.match(scrubbed, /class A/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
 
 test('audit 87 [18]: writeMermaidClass handles getter-returned objects, stealth props, and second-read scalar values without discarding valid siblings', () => {

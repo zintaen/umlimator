@@ -630,6 +630,10 @@ test('audit 86 [15]: writeMermaidRequirement survives Proxy models, prototype ge
   const unprobedProps = new Proxy({}, {
     get(t, k) { if (k === 'verifyMethod') throw new Error('verify boom'); return t[k]; },
   });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'R1', type: 'sysml.Requirement', label: 'R1', props: { reqId: 'R1', text: 't' } }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
 
   assert.equal(typeof write(proxyBomb), 'string');
   assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: [] }] }), 'string');
@@ -639,8 +643,10 @@ test('audit 86 [15]: writeMermaidRequirement survives Proxy models, prototype ge
     const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'sysml.Requirement', label: 'OK', props: { reqId: 'R1', text: 't' } }, hostile], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['OK'] }] });
     assert.match(out, /requirement OK/);
   }
-  const caught = write({ schemaVersion: 2, nodes: [{ id: 'R1', type: 'sysml.Requirement', label: 'R1', props: unprobedProps }], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['R1'] }] });
-  assert.match(caught, /^%% not written: the model \(verify boom\)/);
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'R1', type: 'sysml.Requirement', label: 'R1', props: unprobedProps }], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['R1'] }] });
+  assert.match(scrubbed, /requirement R1/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['R1'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
 
 test('audit 88 [21]: readMermaidRequirement preserves trailing spaces and tabs before newline in multiline quoted values', () => {
