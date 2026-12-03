@@ -1554,3 +1554,182 @@ test('audit 89 [11]: unreadable() probes the typed families\' props keys behind 
     assert.match(describeAll(m, 've'), /\bB\b/, `${vn}: the sibling entity is kept`);
   }
 });
+
+test('audit 90 [17, 18]: unreadable() probes itemFlow.item, ext.mermaid/bpmn keys, and sibling item/root keys behind stealth Proxies', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { validate: validateFull, describe: describeAll, rules: rulesAll } = await import('../lib/umlimator-all.js');
+  const { writeMermaidMindmap } = await import('../src/readers/mermaid-mindmap.js');
+  const { writeMermaidEr } = await import('../src/readers/mermaid-er.js');
+  const { writeMermaidRequirement } = await import('../src/readers/mermaid-requirement.js');
+  const { writeMermaidState } = await import('../src/readers/mermaid-state.js');
+
+  const stealth = (base, hidden, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k, r) => (typeof k === 'string' && hidden.includes(k) ? valFn(k) : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['throwing', k => { throw new Error(`stealth-boom-${k}`); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', k => Symbol(`stealth-${k}`)],
+  ];
+
+  for (const [vn, vf] of vals) {
+    // 1. SysML internal-block itemFlow.item
+    const mIbd = {
+      schemaVersion: 2,
+      nodes: [{
+        id: 'b1', type: 'sysml.Block', label: 'EBike',
+        members: [
+          { id: 'p1', type: 'sysml.Port', label: 'p1' },
+          { id: 'p2', type: 'sysml.Port', label: 'p2' },
+        ],
+      }],
+      edges: [{ id: 'c1', type: 'sysml.Connector', from: 'p1', to: 'p2', props: { itemFlow: stealth({}, ['item'], vf) } }],
+      views: [{ id: 'v', diagram: 'sysml.internal-block', subject: 'b1', nodeIds: ['b1'] }],
+    };
+    assert.deepEqual(unreadable(mIbd).paths, ['edges[0].props.itemFlow.item'], `${vn} ibd paths`);
+    const ibdProbs = validateFull(mIbd);
+    assert.ok(!ibdProbs.some(p => p.path === ''), `${vn} ibd no catch-all: ${JSON.stringify(ibdProbs)}`);
+    assert.ok(ibdProbs.some(p => p.path === 'edges[0].props.itemFlow.item'), `${vn} ibd field path`);
+    let ibdDesc;
+    assert.doesNotThrow(() => { ibdDesc = describeAll(mIbd, 'v'); }, `${vn} ibd describe`);
+    assert.match(ibdDesc, /EBike/, `${vn} ibd describe keeps subject`);
+
+    // 2. Mermaid ext / ext.mermaid.{markdown,classes,comment,docref}
+    const mMm = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'Root', type: 'mindmap.Topic', label: 'Root', ext: stealth({}, ['mermaid'], vf) },
+        { id: 'Sibling', type: 'mindmap.Topic', label: 'Sibling', parent: 'Root', ext: { mermaid: stealth({}, ['markdown', 'classes'], vf) } },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['Root', 'Sibling'] }],
+    };
+    assert.deepEqual(unreadable(mMm).paths.sort(), [
+      'nodes[0].ext.mermaid',
+      'nodes[1].ext.mermaid.classes',
+      'nodes[1].ext.mermaid.markdown',
+    ], `${vn} mindmap paths`);
+    const mmOut = writeMermaidMindmap(mMm, 'v');
+    assert.match(mmOut, /\bRoot\b/, `${vn} mindmap Root`);
+    assert.match(mmOut, /\bSibling\b/, `${vn} mindmap Sibling`);
+    assert.doesNotMatch(mmOut, /%% not written: the model/, `${vn} mindmap no abort`);
+
+    const mEr = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'E1', type: 'er.Entity', label: 'E1', members: [{ id: 'E1.id', type: 'er.Column', label: 'id', ext: { mermaid: stealth({}, ['comment'], vf) } }] },
+        { id: 'E2', type: 'er.Entity', label: 'E2' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'er', nodeIds: ['E1', 'E2'] }],
+    };
+    assert.deepEqual(unreadable(mEr).paths, ['nodes[0].members[0].ext.mermaid.comment'], `${vn} er paths`);
+    const erOut = writeMermaidEr(mEr, 'v');
+    assert.match(erOut, /\bE2\b/, `${vn} er keeps E2`);
+    assert.doesNotMatch(erOut, /%% not written: the model/, `${vn} er no abort`);
+
+    const mReq = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'B1', type: 'sysml.Block', label: 'B1', ext: { mermaid: stealth({}, ['docref'], vf) } },
+        { id: 'R1', type: 'sysml.Requirement', label: 'R1', props: { reqId: '1', text: 't' } },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['B1', 'R1'] }],
+    };
+    assert.deepEqual(unreadable(mReq).paths, ['nodes[0].ext.mermaid.docref'], `${vn} req paths`);
+    const reqOut = writeMermaidRequirement(mReq, 'v');
+    assert.match(reqOut, /requirement R1/, `${vn} req keeps R1`);
+    assert.doesNotMatch(reqOut, /%% not written: the model/, `${vn} req no abort`);
+
+    const mSt = {
+      schemaVersion: 2,
+      nodes: [{ id: 'S1', type: 'uml.State', label: 'S1' }, { id: 'S2', type: 'uml.State', label: 'S2' }],
+      edges: [{ id: 't1', type: 'uml.Transition', from: 'S1', to: 'S2', ext: stealth({}, ['mermaid'], vf) }],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['S1', 'S2'] }],
+    };
+    assert.deepEqual(unreadable(mSt).paths, ['edges[0].ext.mermaid'], `${vn} state paths`);
+    const stOut = writeMermaidState(mSt, 'v');
+    assert.match(stOut, /\bS1\b/, `${vn} state keeps S1`);
+    assert.doesNotMatch(stOut, /%% not written: the model/, `${vn} state no abort`);
+
+    // 3. BPMN ext.bpmn on sequence flow and root ext
+    const mBpmn = {
+      schemaVersion: 2,
+      ext: stealth({}, ['bpmn'], vf),
+      nodes: [
+        { id: 's', type: 'bpmn.StartEvent' },
+        { id: 'g', type: 'bpmn.ExclusiveGateway', props: { default: 'f2' } },
+        { id: 'e1', type: 'bpmn.EndEvent' },
+        { id: 'e2', type: 'bpmn.EndEvent' },
+        { id: 'bad', type: 'bpmn.Bogus' },
+      ],
+      edges: [
+        { id: 'f1', type: 'bpmn.SequenceFlow', from: 's', to: 'g' },
+        { id: 'f2', type: 'bpmn.SequenceFlow', from: 'g', to: 'e1', ext: stealth({}, ['bpmn'], vf) },
+        { id: 'f3', type: 'bpmn.SequenceFlow', from: 'g', to: 'e2' },
+      ],
+      views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['s', 'g', 'e1', 'e2', 'bad'] }],
+    };
+    assert.deepEqual(unreadable(mBpmn).paths.sort(), ['edges[1].ext.bpmn', 'ext.bpmn'], `${vn} bpmn paths`);
+    const bpmnProbs = validateFull(mBpmn);
+    assert.ok(!bpmnProbs.some(p => p.path === ''), `${vn} bpmn no catch-all: ${JSON.stringify(bpmnProbs)}`);
+    assert.ok(bpmnProbs.some(p => p.path === 'edges[1].ext.bpmn'), `${vn} bpmn isolates edge ext.bpmn`);
+    assert.ok(bpmnProbs.some(p => p.path === 'nodes[1]' && p.rule === 'gateway-flows'), `${vn} bpmn preserves gateway-flows`);
+    assert.ok(bpmnProbs.some(p => p.path === 'nodes[4].type'), `${vn} bpmn preserves invalid node type warning`);
+
+    // 4. Sibling item & root keys (present.as, present.ports, timeline.changes.state, rule.views, camera.card, edge.fromSide, meta.root, sourcesBase)
+    const mSiblings = stealth({
+      schemaVersion: 2,
+      meta: stealth({}, ['root'], vf),
+      nodes: [
+        { id: 'a', label: 'A', kind: 'web' },
+        { id: 'b', label: 'B', kind: 'db' },
+        { id: 'l1', type: 'uml.Lifeline', label: 'L1' },
+      ],
+      edges: [stealth({ id: 'e1', from: 'a', to: 'b' }, ['fromSide'], vf)],
+      views: [
+        { id: 'v', nodeIds: ['a', 'b'], present: { p1: stealth({}, ['ports'], () => ({ pt: stealth({}, ['side'], vf) })), ...(vn !== 'toString1' ? { p2: stealth({}, ['ports'], vf) } : {}) } },
+        {
+          id: 'vt', diagram: 'uml.timing', nodeIds: ['l1'],
+          present: { l1: stealth({}, ['as'], vf) },
+          timeline: { changes: [stealth({ id: 'c1', lifeline: 'l1', at: 0 }, ['state'], vf)] },
+        },
+      ],
+      rules: [
+        { id: 'r_ok', from: { kind: 'web' }, to: { kind: 'db' } },
+        stealth({ id: 'r_bad', from: { kind: 'web' }, to: { kind: 'db' } }, ['views'], vf),
+      ],
+      stories: [{ id: 's1', steps: [{ view: 'v', camera: stealth({}, ['card'], vf) }] }],
+    }, ['sourcesBase'], vf);
+    assert.deepEqual(unreadable(mSiblings).paths.sort(), [
+      'edges[0].fromSide',
+      'meta.root',
+      'rules[1].views',
+      'sourcesBase',
+      'stories[0].steps[0].camera.card',
+      'views[0].present.p1.ports.pt.side',
+      ...(vn !== 'toString1' ? ['views[0].present.p2.ports'] : []),
+      'views[1].present.l1.as',
+      'views[1].timeline.changes[0].state',
+    ], `${vn} sibling paths`);
+    const sibProbs = validateFull(mSiblings);
+    assert.ok(!sibProbs.some(p => p.path === ''), `${vn} siblings no catch-all: ${JSON.stringify(sibProbs)}`);
+    assert.doesNotThrow(() => describeAll(mSiblings, 'vt'), `${vn} timing describe`);
+    assert.ok(rulesAll(mSiblings).some(r => r.rule === 'r_ok'), `${vn} rules keeps r_ok`);
+  }
+
+  // Object.create(null) hidden behind stealth Proxy in itemFlow.item must be copied/dropped so SYS_AS_UML never throws TypeError
+  const mNullProto = {
+    schemaVersion: 2,
+    nodes: [{ id: 'b1', type: 'sysml.Block', label: 'B1', members: [{ id: 'p1', type: 'sysml.Port', label: 'p1' }, { id: 'p2', type: 'sysml.Port', label: 'p2' }] }],
+    edges: [{ id: 'c1', type: 'sysml.Connector', from: 'p1', to: 'p2', props: { itemFlow: stealth({}, ['item'], () => Object.create(null)) } }],
+    views: [{ id: 'v', diagram: 'sysml.internal-block', subject: 'b1', nodeIds: ['b1'] }],
+  };
+  const uNull = unreadable(mNullProto);
+  assert.notEqual(uNull.model, mNullProto);
+  assert.doesNotThrow(() => describeAll(mNullProto, 'v'));
+  assert.ok(!validateFull(mNullProto).some(p => p.path === ''));
+});

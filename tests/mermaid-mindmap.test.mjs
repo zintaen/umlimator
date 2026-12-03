@@ -456,6 +456,10 @@ test('audit 86 [15]: writeMermaidMindmap survives Proxy models, prototype getter
   const unprobedExt = new Proxy({}, {
     get(t, k) { if (k === 'mermaid') throw new Error('mermaid ext boom'); return t[k]; },
   });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'OK', type: 'mindmap.Topic', label: 'OK' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
 
   assert.equal(typeof write(proxyBomb), 'string');
   assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: [] }] }), 'string');
@@ -465,8 +469,11 @@ test('audit 86 [15]: writeMermaidMindmap survives Proxy models, prototype getter
     const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
     assert.match(out, /OK/);
   }
-  const caught = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK', ext: unprobedExt }], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
-  assert.match(caught, /^%% not written: the model \(mermaid ext boom\)/);
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK', ext: unprobedExt }], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
+  assert.match(scrubbed, /OK/);
+  assert.doesNotMatch(scrubbed, /%% not written: the model/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
 
 test('audit 86 [13]: unclosed or mismatched Markdown topic does not disable subsequent multiline Markdown topics', () => {
@@ -626,4 +633,42 @@ test('audit 89 [17]: writeMermaidMindmap escapes %% after Unicode whitespace in 
   assert.deepEqual(back.report, [{ line: 4, status: 'approximated', message: 'a Markdown string is kept, drawn as plain text' }], out);
   const byId = Object.fromEntries(back.model.nodes.map(n => [n.id, n.label]));
   for (const id of ids) assert.equal(byId[id], labels[id], id);
+});
+
+test('audit 90 [17, 18]: writeMermaidMindmap isolates stealth Proxy ext.mermaid, markdown, and classes without discarding valid sibling topics', () => {
+  const stealth = (hidden, valFn) => new Proxy({}, {
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+    get: (t, k, r) => (typeof k === 'string' && hidden.includes(k) ? valFn(k) : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['throwing', k => { throw new Error(`boom-${k}`); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', k => Symbol(`sym-${k}`)],
+    ['nullProto', () => Object.create(null)],
+  ];
+  for (const [vn, vf] of vals) {
+    for (const [where, mkExt] of [
+      ['ext.mermaid', () => stealth(['mermaid'], vf)],
+      ['ext.mermaid.markdown', () => ({ mermaid: stealth(['markdown'], vf) })],
+      ['ext.mermaid.classes', () => ({ mermaid: stealth(['classes'], vf) })],
+    ]) {
+      for (const onRoot of [true, false]) {
+        const m = {
+          schemaVersion: 2,
+          nodes: [
+            { id: 'Root', type: 'mindmap.Topic', label: 'Root', ...(onRoot ? { ext: mkExt() } : {}) },
+            { id: 'Sibling', type: 'mindmap.Topic', label: 'Sibling', parent: 'Root' },
+            ...(onRoot ? [] : [{ id: 'Child', type: 'mindmap.Topic', label: 'Child', parent: 'Root', ext: mkExt() }]),
+          ],
+          edges: [],
+          views: [{ id: 'v', diagram: 'mindmap', nodeIds: onRoot ? ['Root', 'Sibling'] : ['Root', 'Sibling', 'Child'] }],
+        };
+        const out = write(m, 'v');
+        assert.match(out, /\bRoot\b/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+        assert.match(out, /\bSibling\b/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+        assert.doesNotMatch(out, /%% not written: the model/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+      }
+    }
+  }
 });
