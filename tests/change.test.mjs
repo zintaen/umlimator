@@ -2257,3 +2257,31 @@ test('audit 87: diff() survives Symbol and throwing conversion values via non-en
     }
   }
 });
+
+test('audit 88 [9]: diff() marks added and edited uml.timing timeline.changes while keeping deleted changes on staying lifelines omitted', async () => {
+  const all = await fromSrc();
+  const base = JSON.parse(readFileSync(modelUrl('integration')));
+  const edited = structuredClone(base);
+  const tl = edited.views.find(v => v.id === 'dock-latch').timeline;
+  tl.changes[0].state = 'Waiting for the dock';
+  tl.changes.push({ id: 'w-extra', type: 'uml.StateInvariant', lifeline: 'lifeline-worker', at: 50, state: 'Recording the release' });
+
+  const d = all.diff(base, edited);
+  const dTl = d.model.views.find(v => v.id === 'dock-latch').timeline;
+  assert.equal(dTl.changes[0].change, 'changed');
+  assert.equal(dTl.changes.at(-1).change, 'added');
+
+  const g = all.layout(d.model, 'dock-latch');
+  assert.equal(g.byId['w-idle'].change, 'changed');
+  assert.equal(g.byId['w-extra'].change, 'added');
+  const svg = svgOf(g);
+  assert.match(svg, /data-id="w-idle"[^>]*data-change="changed"|data-change="changed"[^>]*data-id="w-idle"/);
+  assert.match(svg, /data-id="w-extra"[^>]*data-change="new"|data-change="new"[^>]*data-id="w-extra"/);
+  assert.deepEqual(validateAll(d.model), []);
+
+  // Deleting a StateInvariant on a staying lifeline still does NOT restore it into diff().model
+  const delStay = applyAll(base, [{ op: 'delete', id: 'w-waiting' }]);
+  const dDel = all.diff(base, delStay);
+  assert.ok(!dDel.model.views.find(v => v.id === 'dock-latch').timeline.changes.some(c => c.id === 'w-waiting'));
+  assert.deepEqual(validateAll(dDel.model), []);
+});

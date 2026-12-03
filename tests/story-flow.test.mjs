@@ -437,3 +437,77 @@ test('audit 87 [13]: storyFromFlow walks C4 implied relationships and matches dr
     assert.deepEqual(sa.steps.filter(x => x.tour).map(x => x.tour), drawnMain);
   }
 });
+
+test('audit 88 [1]: storyFromFlow walks drawn map container boxes and container-attached branches (core and all)', async () => {
+  const core = await import('../lib/umlimator.js');
+  const mFlow = {
+    version: 1, title: 'flow',
+    families: [{ id: 'f', label: 'F', order: 0 }],
+    nodes: [
+      { id: 'a', label: 'A', family: 'f' },
+      { id: 'b', label: 'B', family: 'f' },
+      { id: 'x', label: 'X', family: 'f' },
+      { id: 'd', label: 'D', family: 'f' },
+      { id: 'side', label: 'Side', family: 'f' },
+    ],
+    views: [{
+      id: 'v', label: 'V', arrange: 'flow',
+      nodeIds: ['a', 'b', 'x', 'd', 'side'],
+      containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['x'] }],
+      edges: [
+        { id: 'e1', from: 'a', to: 'b' },
+        { id: 'e2', from: 'b', to: 'box1' },
+        { id: 'e3', from: 'box1', to: 'd' },
+        { id: 'eb', from: 'box1', to: 'side', label: 'branches' },
+      ],
+    }],
+  };
+
+  for (const [tag, M] of [['all', U], ['core', core]]) {
+    const s = M.storyFromFlow(mFlow, 'v');
+    assert.deepEqual(s.steps.map(st => st.select), ['a', 'b', 'box1', 'd'], `${tag}: main flow steps`);
+    assert.deepEqual(s.steps[2].highlight, ['box1', 'e2'], `${tag}: box1 highlight`);
+    assert.deepEqual(s.steps[2].tour, ['b', 'box1'], `${tag}: tour into box1`);
+    assert.deepEqual(s.steps[3].tour, ['box1', 'd'], `${tag}: tour out of box1`);
+    assert.equal(s.steps[2].caption, '3. Box 1: B leads to Box 1.', `${tag}: box1 caption`);
+    assert.equal(s.chapters.length, 1, `${tag}: branch leaving box1`);
+    assert.equal(s.chapters[0].at, 2);
+    assert.deepEqual(s.chapters[0].steps[0].tour, ['box1', 'side']);
+    assert.deepEqual(storyProblems(mFlow, s), [], `${tag}: validate clean`);
+
+    // Minimal a -> box1 flow and box-to-box loop
+    const min = {
+      version: 1,
+      nodes: [{ id: 'a', label: 'A' }, { id: 'x', label: 'X' }],
+      views: [{ id: 'v', nodeIds: ['a', 'x'], containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['x'] }], edges: [{ id: 'e1', from: 'a', to: 'box1' }] }],
+    };
+    const sMin = M.storyFromFlow(min, 'v');
+    assert.deepEqual(sMin.steps.map(st => st.select), ['a', 'box1'], `${tag}: minimal box flow`);
+    assert.deepEqual(storyProblems(min, sMin), []);
+
+    const loopBoxes = {
+      version: 1,
+      nodes: [{ id: 'x1', label: 'X1' }, { id: 'x2', label: 'X2' }],
+      views: [{
+        id: 'v', nodeIds: ['x1', 'x2'],
+        containers: [{ id: 'b1', label: 'B1', nodeIds: ['x1'] }, { id: 'b2', label: 'B2', nodeIds: ['x2'] }],
+        edges: [{ id: 'e1', from: 'b1', to: 'b2' }, { id: 'e2', from: 'b2', to: 'b1' }],
+      }],
+    };
+    const sLoop = M.storyFromFlow(loopBoxes, 'v');
+    assert.deepEqual(sLoop.steps.map(st => st.select), ['b1', 'b2'], `${tag}: box loop broken cleanly`);
+    assert.deepEqual(storyProblems(loopBoxes, sLoop), []);
+
+    // Fixture map view with containers and container-attached edges: atlas-overview.json machines
+    const atlas = read('./fixtures/atlas-overview.json');
+    const sAtlasRaw = M.storyFromFlow(atlas, 'machines');
+    assert.deepEqual(storyProblems(atlas, sAtlasRaw), [], `${tag}: atlas machines validate clean`);
+    const atlasBox = structuredClone(atlas);
+    const vMach = atlasBox.views.find(x => x.id === 'machines');
+    vMach.edges = vMach.edges.filter(e => ['c1', 'c2', 'c6'].includes(e.id));
+    const sAtlas = M.storyFromFlow(atlasBox, 'machines');
+    const allIds = [...sAtlas.steps, ...sAtlas.chapters.flatMap(c => c.steps)].flatMap(st => [st.select, ...(st.highlight || [])]);
+    assert.ok(allIds.includes('handle') && allIds.includes('c1') && allIds.includes('c6'), `${tag}: atlas machines includes handle and container edges`);
+    assert.deepEqual(storyProblems(atlasBox, sAtlas), [], `${tag}: atlas machines box subgraph validate clean`);
+  }
+});
