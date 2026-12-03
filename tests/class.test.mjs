@@ -1128,3 +1128,102 @@ test('audit 87: treeHolds answers strict ancestry in O(1) across deep trees and 
   assert.equal(holdsCyc('self', 'underSelf'), true);
   assert.equal(holdsCyc('self', 'self'), false);
 });
+
+test('audit 88 [4, 7]: classRename/classNameField guard member-names; classOwner refuses non-package owners and classOwners handles untyped nodes', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { classOwner, classOwners } = await import('../src/uml/class.js');
+  await import('../src/uml/profile.js');
+  await import('../src/uml/object.js');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'cls', type: 'uml.Class', label: 'Order', members: [
+        { id: 'cls.a', type: 'uml.Property', label: 'total' },
+        { id: 'cls.b', type: 'uml.Property', label: 'tax' },
+        { id: 'cls.op1', type: 'uml.Operation', label: 'pay', props: { parameters: [{ name: 'n', valueType: 'Int' }] } },
+        { id: 'cls.op2', type: 'uml.Operation', label: 'refund', props: { parameters: [{ name: 'n', valueType: 'Int' }] } },
+        { id: 'cls.op3', type: 'uml.Operation', label: 'refundStr', props: { parameters: [{ name: 's', valueType: 'String' }] } },
+      ] },
+      { id: 'iface', type: 'uml.Interface', label: 'Payable' },
+      { id: 'en', type: 'uml.Enumeration', label: 'State', members: [
+        { id: 'en.l1', type: 'uml.EnumerationLiteral', label: 'OPEN' },
+        { id: 'en.l2', type: 'uml.EnumerationLiteral', label: 'CLOSED' },
+      ] },
+      { id: 'dt', type: 'uml.DataType', label: 'Money' },
+      { id: 'prim', type: 'uml.PrimitiveType', label: 'Decimal' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+      { id: 'inst', type: 'uml.InstanceSpecification', label: 'inst1' },
+      { id: 'raw', label: 'Plain' },
+      { id: 'st', type: 'uml.Stereotype', label: 'entity', parent: 'prof', members: [
+        { id: 'st.t1', type: 'uml.Property', label: 'table' },
+        { id: 'st.t2', type: 'uml.Property', label: 'schema' },
+      ] },
+      { id: 'meta', type: 'uml.MetaclassReference', label: 'Class', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'prof', 'cls', 'iface', 'en', 'dt', 'prim', 'cmt', 'inst', 'raw', 'st', 'meta'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['pkg', 'prof', 'cls', 'iface', 'cmt', 'raw'] },
+      { id: 'vf', diagram: 'uml.profile', nodeIds: ['pkg', 'prof', 'cls', 'en', 'st', 'meta', 'cmt', 'raw'] },
+      { id: 'vo', diagram: 'uml.object', nodeIds: ['pkg', 'prof', 'cls', 'cmt', 'inst', 'raw'] },
+    ],
+  };
+
+  // Sibling [4]: member-names enforced on rename & field across class, package, profile views
+  for (const v of [m.views[0], m.views[1], m.views[2]]) {
+    const T = diagramOf(v);
+    assert.match(T.edits.rename(m, v, 'cls.b', 'total').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.field(m, v, 'cls.b', 'label', 'total').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.rename(m, v, 'cls.op2', 'pay').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.field(m, v, 'cls.op2', 'label', 'pay').error, /^member-names:/, v.diagram);
+    assert.equal(T.edits.rename(m, v, 'cls.op3', 'pay'), null, `${v.diagram}: overload allowed`);
+    assert.equal(T.edits.field(m, v, 'cls.op3', 'label', 'pay'), null);
+    assert.match(T.edits.rename(m, v, 'en.l2', 'OPEN').error, /^member-names:/, v.diagram);
+  }
+  assert.match(diagramOf(m.views[2]).edits.rename(m, m.views[2], 'st.t2', 'table').error, /^member-names:/);
+  assert.match(edit(m, { tool: 'set_field', view: 'vc', id: 'cls.b', path: 'label', value: 'total' }).error, /^set_field: member-names:/);
+
+  // Finding [7]: classOwner refuses non-package/profile owners across OWNED, Comment, untyped
+  const children = ['cls', 'iface', 'en', 'dt', 'prim', 'pkg', 'prof', 'cmt', 'inst', 'raw'];
+  const badOwners = ['cls', 'iface', 'en', 'dt', 'cmt', 'inst', 'raw', 'st', 'meta'];
+  for (const v of m.views) {
+    const T = diagramOf(v);
+    for (const id of children) {
+      for (const bad of badOwners) {
+        if (id === bad) continue;
+        assert.match(T.edits.owner(m, v, id, bad).error, /^owner-kinds: .*: not a package$/, `${v.diagram}: ${id} -> ${bad}`);
+        assert.match(classOwner(m, v, id, bad).error, /^owner-kinds: .*: not a package$/, `direct ${v.diagram}: ${id} -> ${bad}`);
+      }
+      assert.match(T.edits.owner(m, v, id, 'missing').error, /^No owner /, `${v.diagram}: ${id} -> missing`);
+      if (id !== 'pkg') assert.equal(T.edits.owner(m, v, id, 'pkg'), null, `${v.diagram}: ${id} -> pkg`);
+      if (id !== 'prof') assert.equal(T.edits.owner(m, v, id, 'prof'), null, `${v.diagram}: ${id} -> prof`);
+      assert.equal(T.edits.owner(m, v, id, null), null, `${v.diagram}: ${id} -> null`);
+    }
+    // End-to-end CLI move_to_box refuses non-package owners too
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'cls', box: 'iface' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'cmt', box: 'cls' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'raw', box: 'cls' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+  }
+
+  // Repairing malformed nested node with null remains allowed, while stereotypes/metaclasses still require a profile directly
+  const badModel = structuredClone(m);
+  badModel.nodes.find(n => n.id === 'cls').parent = 'iface';
+  badModel.nodes.find(n => n.id === 'cmt').parent = 'cls';
+  assert.equal(classOwner(badModel, m.views[0], 'cls', null), null);
+  assert.equal(classOwner(badModel, m.views[0], 'cmt', null), null);
+  assert.match(classOwner(m, m.views[0], 'st', 'pkg').error, /profile/);
+  assert.match(classOwner(m, m.views[0], 'st', null).error, /profile/);
+  assert.match(classOwner(m, m.views[0], 'meta', 'cls').error, /profile/);
+
+  // classOwners resolves untyped nodes via view's drawnKind when called directly with view
+  const rawNode = m.nodes.find(n => n.id === 'raw');
+  assert.deepEqual(classOwners(m, rawNode, m.views[0]).map(o => o.id), ['pkg', 'prof']);
+  assert.deepEqual(classOwners(m, rawNode, m.views[3]).map(o => o.id), ['pkg', 'prof']);
+});

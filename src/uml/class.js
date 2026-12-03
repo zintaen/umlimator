@@ -1,5 +1,5 @@
 import { jsonText, labelOr, elName, labelProblem, propTextProblems, usedIds } from '../core/model.js';
-import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
+import { aKind, aWord, diagramOf, drawnKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { brLines, esc, fit, textW, widest, wrapLines } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import '../typed/draw.js'; // SHAPE.classifier, which the note's outline and ports take
@@ -644,6 +644,11 @@ function classField(model, view, id, path, value) {
   // the model's associations, and the view's own (an object in its edges), which it draws (audit 65)
   const t = String(value).trim();
   if (!t) return [{ op: 'set', id, path: 'props.associationClass', value: undefined }];
+  const r = classIndex(UML_OBJ(model) ? model : {}).get(id);
+  if (!r || r.kind !== 'node' || (r.x.type || 'uml.Class') !== 'uml.Class') {
+    const what = !r ? 'not a node' : r.kind === 'node' ? aWord(typeWord(r.x.type).toLowerCase()) : r.x.type ? aWord(typeWord(r.x.type).toLowerCase()) : aWord(r.kind);
+    return { error: `association-class: ${r ? JSON.stringify(nameOfEl(r.x)) : JSON.stringify(String(id))} is ${what}: only a class is an association class` };
+  }
   const es = [...UML_ARR(model && model.edges), ...UML_ARR(UML_OBJ(view) && view.edges)].filter(e => UML_OBJ(e) && e.type === 'uml.Association');
   const e = es.find(x => x.id === t) || (es.filter(x => String(x.label ?? '') === t).length === 1 ? es.find(x => String(x.label ?? '') === t) : null);
   if (!e) return { error: `association-class: no association has the id or the one name ${JSON.stringify(t)}` };
@@ -867,10 +872,33 @@ function classAdd(model, view, entry, label, at) {
   const msg = siblingClashes(classAt(model), view, null, entry.type, nm, false, true)(box ?? null);
   return msg ? { error: msg } : null;
 }
-function classRename(model, view, id, text) { return classClash(model, view, id, text) ?? lineRename(lineLabel)(model, view, id, text); }
-function classNameField(model, view, id, path, value) { return (Array.isArray(path) ? path.join('.') : String(path)) === 'label' ? classClash(model, view, id, value) : null; }
-function classOwner(model, view, id, parent) { const d = defOwner(model, view, id, parent); if (d) return d; const c = clashes(model, view, id)(parent); return c ? { error: c } : null; }
-function classOwners(model, x, view) { const os = ownerChoices(model, x); if (!Array.isArray(os)) return os; const c = clashes(model, view, x.id); return os.filter(o => !c(o.id)); }
+function classMemberClash(model, view, id, label) {
+  const nm = label == null ? '' : String(label).trim();
+  if (!nm) return null;
+  const r = classIndex(UML_OBJ(model) ? model : {}).get(id);
+  if (!r || r.kind !== 'member' || !r.owner) return null;
+  const shown = classShown(view), ot = !r.owner.type && shown.has(r.owner.id) ? 'uml.Class' : r.owner.type;
+  return CLASSIFIERS.includes(ot) || ot === 'uml.InstanceSpecification' ? memberClash(r.owner, r.x, { ...r.x, label: nm }) : null;
+}
+function classRename(model, view, id, text) { return classClash(model, view, id, text) ?? classMemberClash(model, view, id, text) ?? lineRename(lineLabel)(model, view, id, text); }
+function classNameField(model, view, id, path, value) { return (Array.isArray(path) ? path.join('.') : String(path)) === 'label' ? classClash(model, view, id, value) ?? classMemberClash(model, view, id, value) : null; }
+function classOwner(model, view, id, parent) {
+  const d = defOwner(model, view, id, parent); if (d) return d;
+  if (parent != null) {
+    const at = classAt(model), x = at.get(id), p = at.get(parent);
+    if (x && !p) return { error: `No owner ${jsonText(parent)}` };
+    if (x && p && !OWN_BOXES.includes(p.type)) {
+      return { error: `owner-kinds: ${JSON.stringify(nameOfEl(x))} cannot be owned by ${JSON.stringify(nameOfEl(p))}, ${aKind(diagramOf(view), p)}: not a package` };
+    }
+  }
+  const c = clashes(model, view, id)(parent); return c ? { error: c } : null;
+}
+function classOwners(model, x, view) {
+  const k = UML_OBJ(x) && view ? drawnKind(diagramOf(view), x) : x && x.type;
+  const os = ownerChoices(model, k && k !== x.type ? { ...x, type: k } : x);
+  if (!Array.isArray(os)) return os;
+  const c = clashes(model, view, x.id); return os.filter(o => !c(o.id));
+}
 
 /** Return a cycle-safe O(1) strict-ancestry predicate holds(a, b) over a node Map. */
 function treeHolds(at) {
@@ -906,4 +934,4 @@ function treeHolds(at) {
   };
 }
 
-export { umlModelMemo, umlPicBox, umlViewMemo, treeHolds, classOwner, classOwners, clashes, classAdd, classClash, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };
+export { umlModelMemo, umlPicBox, umlViewMemo, treeHolds, classOwner, classOwners, clashes, classIndex, classMemberClash, classAdd, classClash, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };

@@ -4,7 +4,7 @@ import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
 import { commentConnect, commentLinkProblems, lineItem, lineRename, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
-import { lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
+import { defOwner, lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
 import { SN_SAY, STRUCT_RULES, snKindName, snKindWord, structProblems } from './structure.js'; // SHAPE.artifact and SHAPE.component too
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
@@ -251,10 +251,22 @@ function dpBlocks(model, id) {
 // owner: the Owner field's choice, and a drop into a box (src/typed/edit.js), refused where a line would join a node and what
 // it holds, in connect's words; else the default reparent (audit 76, as cloud's line-inside, audit 19)
 function dpOwner(model, view, id, parent) {
+  const d = defOwner(model, view, id, parent); if (d) return d;
   const I = dpIndex(model), x = I.at.get(id), p = parent != null ? I.at.get(parent) : null;
-  if (x && DP_TARGETS.includes(x.type) && p && !DP_TARGETS.includes(p.type)) {
-    const w = y => aWord(dpWord(y).toLowerCase());
-    return { error: `nest-kinds: ${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+  if (parent != null && x) {
+    if (!p) return { error: `No owner ${jsonText(parent)}` };
+    if (!((x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') && p.type === 'uml.Profile')) {
+      const w = y => aWord(dpWord(y).toLowerCase());
+      if (DP_TARGETS.includes(x.type) && !DP_TARGETS.includes(p.type)) {
+        return { error: `nest-kinds: ${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+      }
+      if (DP_ARTIFACTS.includes(x.type) && !DP_TARGETS.includes(p.type)) {
+        return { error: `${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+      }
+      if (!DP_TARGETS.includes(x.type) && !DP_ARTIFACTS.includes(x.type)) {
+        return { error: `${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: only nodes, devices, execution environments, artifacts and deployment specifications have owners here` };
+      }
+    }
   }
   const e = dpBlocks(model, id)(parent);
   return e ? { error: `A ${(DP_LINE_WORD[e.type] || 'line').toLowerCase()} cannot join a node and what it holds` } : null;

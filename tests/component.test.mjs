@@ -1229,3 +1229,69 @@ test('audit 87 [6]: cpPlace() scales near-linearly on deeply nested component hi
   assert.equal(uPos.note[0], uPos.s2[0]);
   assert.ok(uPos.note[1] > uPos.s2[1]);
 });
+
+test('audit 88 [5]: cpOwner enforces component and package owner kinds matching cpOwners, and cpRename checks classifier member-names', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { cpOwner } = await import('../src/uml/component.js');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Shop' },
+      { id: 'comp1', type: 'uml.Component', label: 'API', members: [{ id: 'comp1.p1', type: 'uml.Port', label: 'in' }, { id: 'comp1.p2', type: 'uml.Port', label: 'out' }] },
+      { id: 'comp2', type: 'uml.Component', label: 'Worker' },
+      { id: 'raw', label: 'RawComp' },
+      { id: 'iface', type: 'uml.Interface', label: 'Orders', members: [{ id: 'iface.m1', type: 'uml.Operation', label: 'list' }, { id: 'iface.m2', type: 'uml.Operation', label: 'get' }] },
+      { id: 'art', type: 'uml.Artifact', label: 'api.jar' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+      { id: 'cls', type: 'uml.Class', label: 'Helper', members: [{ id: 'cls.a', type: 'uml.Property', label: 'x' }, { id: 'cls.b', type: 'uml.Property', label: 'y' }] },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'st', type: 'uml.Stereotype', label: 'service', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'uml.component', nodeIds: ['pkg', 'comp1', 'comp2', 'raw', 'iface', 'art', 'cmt', 'cls', 'prof', 'st'] },
+    ],
+  };
+  const v = m.views[0];
+
+  // Components and untyped nodes: component-owner error for anything other than Component or Package
+  for (const id of ['comp1', 'raw']) {
+    for (const bad of ['iface', 'art', 'cmt', 'cls', 'prof']) {
+      const r = cpOwner(m, v, id, bad);
+      assert.ok(r && /^component-owner: .*: a component's owner is a component or a package$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      assert.match(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, /^move_to_box: component-owner:/);
+    }
+    assert.equal(cpOwner(m, v, id, 'comp2'), null, `${id} -> comp2`);
+    assert.equal(cpOwner(m, v, id, 'pkg'), null, `${id} -> pkg`);
+    assert.equal(cpOwner(m, v, id, null), null, `${id} -> null`);
+  }
+
+  // Interfaces, artifacts, packages, comments, classes: Package owner only (never Component or non-package)
+  for (const id of ['iface', 'art', 'pkg', 'cmt', 'cls']) {
+    for (const bad of ['comp1', 'raw', 'iface', 'art', 'cmt', 'cls', 'prof']) {
+      if (id === bad) continue;
+      const r = cpOwner(m, v, id, bad);
+      assert.ok(r && /its owner is a package$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      assert.match(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, /its owner is a package$/);
+    }
+    if (id !== 'pkg') assert.equal(cpOwner(m, v, id, 'pkg'), null, `${id} -> pkg`);
+    assert.equal(cpOwner(m, v, id, null), null, `${id} -> null`);
+  }
+
+  // Ports, missing parents, and direct stereotype/profile checks
+  assert.ok(cpOwner(m, v, 'comp1.p1', 'comp2').error);
+  assert.match(cpOwner(m, v, 'comp1', 'missing').error, /^No owner /);
+  assert.equal(cpOwner(m, v, 'st', 'prof'), null);
+  assert.match(cpOwner(m, v, 'st', 'comp1').error, /profile/);
+  assert.match(cpOwner(m, v, 'st', null).error, /profile/);
+
+  // Sibling [4]: cpRename refuses classifier member-names clashes while keeping component ports unrestricted
+  assert.match(T.edits.rename(m, v, 'iface.m2', 'list').error, /^member-names:/);
+  assert.match(T.edits.rename(m, v, 'cls.b', 'x').error, /^member-names:/);
+  assert.deepEqual(T.edits.rename(m, v, 'comp1.p2', 'in'), [{ op: 'set', id: 'comp1.p2', path: 'label', value: 'in' }]);
+});

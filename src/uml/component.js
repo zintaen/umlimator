@@ -3,8 +3,8 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
-import { lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
+import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classMemberClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
+import { defOwner, lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
 
@@ -467,7 +467,7 @@ function cpMember(model, view, owner, id, text) {
 // rename: F2 on a port reads `name` or `name : Type`, a name alone keeping its type (F2 opens on the name; audit 16); a line, its label
 const cpLineRename = lineRename((e, model, view) => cpLabel({ e, kind: cpKind(cpIndex(model), view, e) }));
 function cpRename(model, view, id, text) {
-  const I = cpIndex(model), q = I.P.get(id); if (!q) return classClash(model, view, id, text) ?? cpLineRename(model, view, id, text);
+  const I = cpIndex(model), q = I.P.get(id); if (!q) return classClash(model, view, id, text) ?? classMemberClash(model, view, id, text) ?? cpLineRename(model, view, id, text);
   const r = cpPortText(text); if (r.error) return r;
   const no = memberClash(cpClashOwner(I.N.get(q.owner)), q.x, { type: 'uml.Port', label: r.label, props: q.x.props }); if (no) return no; // a class's port: as the composite view (audit 43)
   return [['label', q.x.label, r.label], ['props.valueType', cpProps(q.x).valueType, String(text).includes(':') ? r.valueType : cpProps(q.x).valueType]]
@@ -535,6 +535,22 @@ function cpBlocks(model, id) {
 // null), refused where a connector would break, in its rule's words (audit 76), or where the owner holds a classifier or package
 // of its name, as the class view refuses it (clashes, audit 78); else the default reparent
 function cpOwner(model, view, id, parent) {
+  const d = defOwner(model, view, id, parent); if (d) return d;
+  if (parent != null) {
+    const I = cpIndex(model), x = I.N.get(id), p = I.N.get(parent);
+    if (!x) return I.P.has(id) ? { error: 'A port cannot be moved to another box' } : null;
+    if (!p) return { error: `No owner ${jsonText(parent)}` };
+    if (!((x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') && p.type === 'uml.Profile')) {
+      const kx = cpKindOf(x), kp = cpKindOf(p);
+      if (kx === 'uml.Component') {
+        if (!['uml.Component', 'uml.Package'].includes(kp)) {
+          return { error: `component-owner: ${JSON.stringify(cpName(x))} cannot be owned by ${JSON.stringify(cpName(p))}, ${aKind(CP_TYPE, p)}: a component's owner is a component or a package` };
+        }
+      } else if (p.type !== 'uml.Package') {
+        return { error: `${JSON.stringify(cpName(x))} cannot be owned by ${JSON.stringify(cpName(p))}, ${aKind(CP_TYPE, p)}: its owner is a package` };
+      }
+    }
+  }
   const e = cpBlocks(model, id)(parent);
   if (!e) { const c = clashes(model, view, id)(parent); return c ? { error: c } : null; }
   return { error: cpProps(e).kind === 'delegation' ? 'A delegation joins a component\'s port with a component or port inside it' : 'An assembly joins two components or their ports, neither inside the other' };
