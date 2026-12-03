@@ -678,6 +678,7 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
   unnamed: ['uml.CommentLink'], // its label is neither drawn nor said (csLineText): the panel offers no Name field (audit 22)
   refs: { 'uml.Connector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } }, // a deleted part takes its connectors (S14)
   layout: Object.assign(csGeo, { rank: false }), // csGeo ranks the parts itself: the host passes only the pins
+  boxIds: (model, view) => [...csPic(model, view).boxed],
   member: CS_MEMBER,
   validate: csProblems,
   rules: CS_RULES,
