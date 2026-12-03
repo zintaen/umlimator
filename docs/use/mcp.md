@@ -17,7 +17,7 @@ Any MCP client that starts a stdio server works the same way. The server needs N
 | Tool | What it does |
 |---|---|
 | `list_views()` | the views (id, title, parent, number of cards) and the stories |
-| `describe_view(view)` | the view in sentences (`describe()`), then each card's id |
+| `describe_view(view)` | the view in sentences (`describe()`), then each card's, drawn box's, member/port/parameter's and element's id |
 | `paths(view, from, to)` | every card and line on a path from one card to another (`paths()`; on a sequence view, in time order), as Refs for `highlight` |
 | `reach(view, card, backward?, depth?)` | what a card leads to, or what leads to it, with the distance of each (`reach()`) |
 | `broken_rules()`, `validate()` | each break of the model's `rules` (`rules()`), and its own problems (`validate()`) |
@@ -25,8 +25,8 @@ Any MCP client that starts a stdio server works the same way. The server needs N
 | `story_from_diff(other_model_path, view, id?, title?, audience?)` | a story of what changed on the view from another model file to this one (`storyFromDiff()`), returned and not saved: a step per card and line added, changed or removed, along the view's main flow; `play_story(story=...)` plays it on the page of the model as it is now |
 | `story_from_flow(view, id?, title?, chapters?, audience?)` | a story told from the view's main flow (`storyFromFlow()`), returned and not saved: a step per card on the main flow, each with its select, highlight, tour and caption, and each branch as a chapter with the step it leaves from; `audience: "business"` leaves the stores out of the captions; `play_story(story=...)` plays it as it is, and to keep it, add it to the model's `stories` with `set_field` or `apply` |
 | `show_view(view)` | shows a view on the page |
-| `highlight(refs, view?)` | lights cards and lines (their ids, or the Refs `paths` and `reach` give) and dims the rest |
-| `tour(cards, view?)` | a dot rides the lines through these cards, so each card must share a line with the next on the view and be drawn there as a card, not as a box that holds cards; with no view, it rides the view shown now if it shows the cards and draws those lines, else the first view that does |
+| `highlight(refs, view?)` | lights cards, boxes and lines (their ids, or the Refs `paths` and `reach` give) and dims the rest |
+| `tour(cards, view?)` | a dot rides the lines through these cards or boxes, so each stop must share a line with the next on the view and be drawn there as a card or box; with no view, it rides the view shown now if it shows the stops and draws those lines, else the first view that does |
 | `play_story(id or story)`, `clear()` | plays one of the model's stories by its id, or a story given as it is (such as `story_from_flow`'s), which is played and never written; a given story's steps are checked as `validate()` checks the model's, and one that names a view, card or line the model lacks is refused; its chapters are offered in the page's caption bar; `clear()` takes the assistant's highlight, tour and story off |
 | `page_state()` | what each open page shows (its map's `state`: view, selection, layers, story, camera), and whether the model renders |
 
@@ -36,8 +36,8 @@ An assistant changes the model with the same gestures you make on the page. Each
 
 | Tool | The page's gesture |
 |---|---|
-| `add_card(view, label, type?, kind?, box?, id?)` | the palette, or N, then a name typed. `type` is the element type (`uml.Class`) or its name in the palette (`User task`); a map card takes `kind` instead |
-| `connect(view, from, to, type?, label?, kind?, id?, choose?)` | L on a card, then the other card and the kind of line. `type` is needed when the view draws more than one kind (`Dependency`, `Reply`); on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property is `<part>-><port>` (or the member id when unique on the view) |
+| `add_card(view, label?, type?, kind?, box?, id?)` | the palette, or N, then a name typed (`label` optional for unnamed glyphs, regions, container instances, and sequence-view uses named from their view). `type` is the element type (`uml.Class`) or its name in the palette (`User task`); a map card takes `kind` instead |
+| `connect(view, from, to, type?, label?, kind?, id?, choose?)` | L on a card, then the other card and the kind of line (on a map view, either end may be a card or a box). `type` is needed when the view draws more than one kind (`Dependency`, `Reply`); on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property is `<part>-><port>` (or the member id when unique on the view) |
 | `rename(id, label, view?)` | F2, or a box's name on a map view |
 | `move_to_box(view, id, box)` | the Owner field: a package, a pool, a lane, a subject. `box: null` takes it out of every box |
 | `remove(ids, view?, from_model?)` | Delete takes elements out of a view; with `from_model`, Shift + Delete takes them and their lines out of the model |

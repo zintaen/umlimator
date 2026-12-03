@@ -18,7 +18,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
-import { csGeo, csParse, csRow } from '../src/uml/composite.js';
+import { csGeo, csOwner, csOwners, csParse, csRow } from '../src/uml/composite.js';
 import '../src/uml/component.js'; // the spreadPorts tests lay out component views too
 import '../src/uml/object.js';
 import '../src/uml/deployment.js';
@@ -58,7 +58,7 @@ test('the definition: uml.composite-structure with its palette, three lines, §1
   assert.deepEqual(T.refs, { 'uml.Connector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } });
   assert.equal(T.layout.rank, false, 'the type ranks its parts: the host passes the pins alone');
   for (const k of ['layout', 'validate', 'describe', 'word', 'rows']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'remove', 'rename']);
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'owner', 'remove', 'rename']);
   assert.deepEqual(['uml.Class', 'uml.Component', 'uml.Collaboration', 'uml.Interface'].map(t => T.member.holds({ type: t })), [true, true, true, false]);
   assert.deepEqual(Object.keys(T.rules), ['subject-shown', 'part-type', 'part-multiplicity', 'connector-part', 'connector-scope', 'connector-drawn', 'binding-ends', 'binding-role', 'collaboration-named', 'comment-link', 'present-values', 'own-boxes', 'port-owner', 'manifest-ends']);
 });
@@ -1208,4 +1208,91 @@ test('audit 84 #7: csProblems() flags reversed and unrelated-end uml.RoleBinding
   // Undrawn role binding between elements hidden from this view is not spuriously flagged
   const hidden = validate(mk([{ id: 'rb_hid', type: 'uml.RoleBinding', from: 'p_other', to: 'b', label: 'buyer' }], { nodeIds: ['c1', 'cu1'] }));
   assert.deepEqual(hidden, []);
+});
+
+test('Finding [1]: CS_TYPE.owners, cross-view RoleBinding guards, full csOwner checks, and csAdd at.box guards', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'st', type: 'uml.Stereotype', label: 'svc', parent: 'prof' },
+      { id: 's', type: 'uml.Class', label: 'Checkout', members: [P('p1', 'pay', { props: { valueType: 'Pay' } })] },
+      { id: 'pay', type: 'uml.Class', label: 'Pay' },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+      { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [P('r1', 'buyer')] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'sale', parent: 's', props: { collaboration: 'Sale' } },
+      { id: 'cuFree', type: 'uml.CollaborationUse', label: 'free', props: { collaboration: 'Sale' } },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'cu', 'cuFree', 'cmt', 'col'] },
+      { id: 'v2', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'cu', 'col'], edges: [{ id: 'rb2', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'buyer' }] },
+    ],
+  };
+  const v1 = m.views[0];
+  assert.equal(typeof T.owners, 'function');
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'cu'), v1), [{ id: 's', label: 'Checkout' }]);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'cuFree'), v1), [{ id: 's', label: 'Checkout' }]);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'st'), v1), [{ id: 'prof', label: 'P' }]);
+  assert.equal(T.owners(m, m.nodes.find(n => n.id === 'cmt'), v1), null);
+  assert.deepEqual(T.owners(m, { ...m.nodes.find(n => n.id === 'cmt'), parent: 'other' }, v1), []);
+
+  // typedEditor renders Owner <select data-owner> for a CollaborationUse
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = makeEl('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: makeEl };
+  try {
+    const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+    typedEditor({
+      root: host, stage: st, can: () => true, model: () => m, view: () => 'v1',
+      sel: () => ({ type: 'node', id: 'cu', view: 'v1' }), picked: () => [{ type: 'node', id: 'cu', view: 'v1' }],
+      geo: () => layout(m, 'v1'), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+    }).mount();
+    const html = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+    assert.match(html, /<select data-f="owner" data-owner>.*<option value="s" selected>Checkout<\/option>.*<\/select>/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // csOwner: cross-view RoleBinding in v2.edges refuses removing cu from s in v1, allows if gone
+  assert.match(csOwner(m, v1, 'cu', null)?.error || '', /binding-ends/);
+  assert.match(T.edits.owner(m, v1, 'cu', null)?.error || '', /binding-ends/);
+  const goneEdgeM = structuredClone(m);
+  goneEdgeM.views[1].edges[0].change = 'removed';
+  assert.equal(csOwner(goneEdgeM, goneEdgeM.views[0], 'cu', null), null);
+
+  // csOwner: invalid parents and members/ports refused cleanly
+  for (const [id, parent] of [['cmt', 'other'], ['col', 'cmt'], ['s', 'other'], ['pay', 'cmt'], ['cuFree', 'other']]) {
+    assert.match(T.edits.owner(m, v1, id, parent)?.error || '', /(cannot be owned by|binding-ends)/, `${id} -> ${parent}`);
+  }
+  assert.match(T.edits.owner(m, v1, 'cmt', 'noSuch')?.error || '', /^No owner /);
+  assert.match(T.edits.owner(m, v1, 'p1', 'col')?.error || '', /move/);
+  assert.match(T.edits.owner(m, v1, 'p1->x', 'col')?.error || '', /move/);
+  assert.equal(T.edits.owner({ ...m, nodes: m.nodes.map(n => (n.id === 'cmt' ? { ...n, parent: 'other' } : n)) }, v1, 'cmt', null), null);
+
+  // csAdd & add_card refuse wrong at.box for Part and CollaborationUse while accepting P.sid
+  assert.match(T.edits.add(m, v1, { type: 'uml.Property', label: 'Part' }, 'p2 : Pay', { box: 'col' })?.error || '', /Parts belong in Checkout/);
+  assert.match(T.edits.add(m, v1, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'u2 : Sale', { box: 'col' })?.error || '', /goes in Checkout/);
+  assert.ok(Array.isArray(T.edits.add(m, v1, { type: 'uml.Property', label: 'Part' }, 'p2 : Pay', { box: 's' })));
+
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 'cu', box: null }]).error || '', /binding-ends/);
+  assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 'cmt', box: 'other' }]).error || '', /cannot be owned by/);
+  assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 'col', box: 'cmt' }]).error || '', /cannot be owned by/);
+  assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 's', box: 'other' }]).error || '', /cannot be owned by/);
+  assert.match(edit([{ tool: 'add_card', view: 'v1', type: 'Part', label: 'p2 : Pay', box: 'col' }]).error || '', /Parts belong in Checkout/);
 });

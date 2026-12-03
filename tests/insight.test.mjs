@@ -8,7 +8,7 @@ import { validate as validateAll } from '../lib/umlimator-all.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 const fx = read('./fixtures/integration.json');
-const brief = refs => refs.map(r => (r.type === 'node' ? r.id : r.ids.join('+')) + (r.distance != null ? '@' + r.distance : ''));
+const brief = refs => refs.map(r => (r.type === 'node' || r.type === 'container' ? r.id : r.ids.join('+')) + (r.distance != null ? '@' + r.distance : ''));
 
 test('critical() finds the path with the highest total, by latency or cost, from a card, between two, or anywhere', () => {
   const slow = critical(fx, 'trips', { from: 'rider-app' });
@@ -88,7 +88,7 @@ test('validate() checks lenses, owners and budgets; owner works in rules too', (
 
 test('audit 4: on a typed view reach() and paths() follow the lines as drawn, a line from a member (a port) from the card it is drawn on', async () => {
   const A = await import('../lib/umlimator-all.js'), ex = f => JSON.parse(readFileSync(new URL(`../examples/${f}.json`, import.meta.url)));
-  const m = ex('bookshop-components'), ids = r => r.flatMap(x => x.type === 'node' ? [x.id] : x.ids);
+  const m = ex('bookshop-components'), ids = r => r.flatMap(x => x.type === 'node' || x.type === 'container' ? [x.id] : x.ids);
   assert.ok(ids(A.reach(m, 'components', 'shop-api', { depth: 1 })).includes('i-orders'));
   assert.ok(ids(A.paths(m, 'components', 'shop-api', 'i-orders')).includes('api-provides-orders'));
   assert.ok(ids(A.reach(m, 'components', 'i-orders', { backward: true, depth: 1 })).includes('shop-api'));
@@ -358,9 +358,61 @@ test('audit 84 #2: whatIf(), reach(), and paths() scale near-linearly on large g
     edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bBox', from: 'b', to: 'box' }, { id: 'boxC', from: 'box', to: 'c' }, { id: 'dc', from: 'd', to: 'c' }],
     views: [{ id: 'v', nodeIds: ['a', 'b', 'c', 'd'], containers: [{ id: 'box', label: 'Box', nodeIds: ['d'] }] }],
   };
-  assert.deepEqual(brief(whatIf(bx, 'v', { remove: ['c', 'c'] }).unreachable), ['c@0', 'd@1', 'b@2', 'a@3', 'boxC@1', 'dc@1', 'bBox@2', 'ab@3']);
+  // Audit 89 [1]: drawn container box endpoints emit { type: 'container', ... } Refs
+  assert.deepEqual(brief(whatIf(bx, 'v', { remove: ['c', 'c'] }).unreachable), ['c@0', 'd@1', 'box@1', 'b@2', 'a@3', 'boxC@1', 'dc@1', 'bBox@2', 'ab@3']);
   assert.deepEqual(whatIf(bx, 'v', { remove: 'd' }), { unreachable: [{ type: 'node', id: 'd', view: 'v', distance: 0 }] });
   assert.deepEqual(whatIf(bx, 'v', { remove: [] }), { unreachable: [] });
   assert.deepEqual(whatIf(bx, 'nope', { remove: [] }), { unreachable: [] });
   assert.throws(() => whatIf(bx, 'nope', { remove: ['ghost'] }), /no view/);
+});
+
+test('audit 89 [1]: reach, paths, critical, and whatIf include drawn containers as container Refs and validate in stories', async () => {
+  const { reach, paths, whatIf: whatIfAll, validate: valAll } = await import('../lib/umlimator-all.js');
+  const mapModel = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [{ id: 'e1', from: 'a', to: 'g1', latency: 40 }, { id: 'e2', from: 'g1', to: 'c', latency: 60 }],
+    views: [{ id: 'v1', title: 'Map', nodeIds: ['a', 'b', 'c'], containers: [{ id: 'g1', label: 'Group', nodeIds: ['b'] }] }],
+  };
+  assert.deepEqual(paths(mapModel, 'v1', 'a', 'g1'), [
+    { type: 'node', id: 'a', view: 'v1' },
+    { type: 'container', id: 'g1', view: 'v1' },
+    { type: 'edge', ids: ['e1'], view: 'v1' },
+  ]);
+  assert.deepEqual(reach(mapModel, 'v1', 'a').slice(0, 3), [
+    { type: 'node', id: 'a', view: 'v1', distance: 0 },
+    { type: 'container', id: 'g1', view: 'v1', distance: 1 },
+    { type: 'node', id: 'c', view: 'v1', distance: 2 },
+  ]);
+  assert.equal(critical(mapModel, 'v1', { from: 'a' }).total, 100);
+  assert.equal(whatIf(mapModel, 'v1', { remove: ['g1'] }).unreachable[0].type, 'container');
+
+  const typed = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'P', type: 'uml.Package', label: 'Pkg' },
+      { id: 'C1', type: 'uml.Class', label: 'C1', parent: 'P' },
+      { id: 'D', type: 'uml.Class', label: 'D' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'D', to: 'P', latency: 20 }],
+    views: [{ id: 'v1', title: 'Cls', diagram: 'uml.class', nodeIds: ['P', 'C1', 'D'] }],
+  };
+  const tp = paths(typed, 'v1', 'D', 'P');
+  assert.deepEqual(tp, [{ type: 'node', id: 'D', view: 'v1' }, { type: 'container', id: 'P', view: 'v1' }, { type: 'edge', ids: ['e1'], view: 'v1' }]);
+  assert.deepEqual(valAll({ ...typed, stories: [{ id: 's', title: 'S', steps: [{ view: 'v1', caption: 'Pkg step', select: 'P', highlight: tp }] }] }), []);
+
+  const c4 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c4-bookshop', type: 'c4.SoftwareSystem', label: 'Bookshop' },
+      { id: 'c4-api', type: 'c4.Container', label: 'API', parent: 'c4-bookshop' },
+    ],
+    edges: [],
+    views: [
+      { id: 'c4-context', title: 'Context', diagram: 'c4.context', nodeIds: ['c4-bookshop'] },
+      { id: 'c4-containers', title: 'Containers', diagram: 'c4.container', nodeIds: ['c4-bookshop', 'c4-api'] },
+    ],
+  };
+  assert.deepEqual(reach(c4, 'c4-containers', 'c4-bookshop'), [{ type: 'container', id: 'c4-bookshop', view: 'c4-containers', distance: 0 }]);
+  assert.deepEqual(reach(c4, 'c4-context', 'c4-bookshop')[0], { type: 'node', id: 'c4-bookshop', view: 'c4-context', distance: 0 });
+  assert.deepEqual(whatIfAll(c4, 'c4-containers', { remove: ['c4-bookshop'] }), { unreachable: [{ type: 'container', id: 'c4-bookshop', view: 'c4-containers', distance: 0 }] });
 });

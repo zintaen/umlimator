@@ -376,10 +376,28 @@ function cmFinish(g, I, stacks, nums, view) {
 
 /* ---- validators: message-link, and the rules both interaction types share (src/uml/interaction.js). Each problem:
    { level, rule, path, message, ids } ---- */
-const CM_RULES = { 'message-link': 'a connector of the view joins a message\'s two lifelines; a self-message needs a self connector', ...INTERACTION_RULES };
+const CM_EXT_CMT = ['uml.Package', 'uml.Profile', 'sysml.Requirement'];
+const CM_EXT_PKG = ['uml.Package', 'uml.Profile'];
+const CM_RULES = {
+  'message-link': 'a connector of the view joins a message\'s two lifelines; a self-message needs a self connector',
+  'communication-kinds': 'a communication diagram has no owner boxes',
+  ...INTERACTION_RULES,
+};
 function commProblems(model, view) {
   if (!CM_OBJ(view)) return [];
   const I = commIndex(model, view), w = interactionWalk(model, view), out = [];
+  const vi = CM_ARR(model && model.views).indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'views[0]', nodePath = new Map(), edgePath = new Map();
+  CM_ARR(model && model.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`); });
+  CM_ARR(view.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
+  CM_ARR(model && model.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `edges[${i}]`); });
+  CM_ARR(view.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `${at}.edges[${i}]`); });
+  I.ids.forEach(id => { const n = I.N.get(id); if (!n || n.parent == null) return;
+    const p = I.N.get(n.parent), okExt = p && !I.shown.has(n.parent) && ((n.type === 'uml.Comment' && CM_EXT_CMT.includes(p.type)) || (n.type === 'uml.Package' && CM_EXT_PKG.includes(p.type)));
+    if (!okExt) out.push({ level: 'error', rule: 'communication-kinds', path: (nodePath.get(id) || at) + '.parent', ids: [id, n.parent],
+      message: `communication-kinds: ${cmHeadText(n) || id} has parent ${jsonText(n.parent)}: a communication diagram has no owner boxes` }); });
+  [...I.connectors, ...I.messages].forEach(e => { if (e.parent != null)
+    out.push({ level: 'error', rule: 'communication-kinds', path: (edgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent],
+      message: `communication-kinds: ${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` }); });
   w.occ.forEach(o => { if (!o.message || I.carrierOf(o.from, o.to) && I.shown.has(o.from) && I.shown.has(o.to)) return;
     const gone = [o.from, o.to].filter(id => !I.shown.has(id)), nm = `${o.id}${CM_HAS(o.el.label) ? ` ("${o.el.label}")` : ''}`;
     out.push({ level: 'error', rule: 'message-link', path: o.path, ids: [o.id, o.from, o.to], message: `message-link: ${nm} runs from ${o.from} to ${o.to}, `
@@ -504,27 +522,107 @@ function commAdd(model, view, entry, label, at) {
    does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
 function commRemove(model, view, ids, fromModel) {
   if (!CM_OBJ(view)) return null;
-  const I = cmIx(model, view), out = [], seen = new Set(), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
+  const I = cmIx(model, view), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
   const views = fromModel ? CM_ARR(model && model.views).filter(v => CM_OBJ(v) && v.diagram === 'uml.communication') : [view];
   // a line or lifeline in the view's own lists lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
-  const own = new Map([...CM_ARR(view.nodes), ...CM_ARR(view.edges)].filter(x => CM_OBJ(x) && typeof x.id === 'string').map(x => [x.id, x])), el = id => I.E.get(id) || own.get(id);
-  const hid = new Set(), carried = (w, m) => { const L = cmIx(model, { ...w, edges: CM_ARR(w.edges).filter(x => !seen.has(idOf(x))) }); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
-  const go = id => { if (seen.has(id)) return; seen.add(id);
-    out.push(fromModel || own.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id });
-    if (el(id) && el(id).type === 'uml.Connector') views.forEach(v => { const on = cmIx(model, v).on.get(id); if (!on) return;
-      const left = cmIx(model, { ...v, edges: CM_ARR(v.edges).filter(x => !seen.has(idOf(x))) });
-      on.forEach(m => { if (!(v === view && !fromModel || !left.carrierOf(m.from, m.to))) return;
-        // Shift + Delete: a message another communication view lists and still carries on its own connector stays in the model,
-        // taken out of this view only (audit 28)
-        if (fromModel && views.some(w => w !== v && carried(w, m))) { const k = v.id + '\u0000' + m.id; if (!hid.has(k)) { hid.add(k); out.push({ op: 'hide', id: m.id, view: v.id }); } }
-        else go(m.id); }); });
-    if (!fromModel) I.messages.filter(m => cmPropsOf(m).replyTo === id).forEach(m => go(m.id)); };
-  CM_ARR(ids).forEach(id => { if (I.shown.has(id) || I.E.has(id) || own.has(id)) go(id); });
+  const own = new Map([...CM_ARR(view.nodes), ...CM_ARR(view.edges)].filter(x => CM_OBJ(x) && typeof x.id === 'string').map(x => [x.id, x]));
+  const start = [...new Set(CM_ARR(ids).filter(id => I.shown.has(id) || I.E.has(id) || own.has(id)))];
+  const allEdges = [], edgeById = new Map();
+  const addE = e => { if (CM_OBJ(e) && typeof e.id === 'string') { allEdges.push(e); if (!edgeById.has(e.id)) edgeById.set(e.id, e); } };
+  own.forEach(x => { if (x.from != null || x.to != null) addE(x); });
+  CM_ARR(model && model.edges).forEach(addE);
+  (fromModel ? CM_ARR(model && model.views) : [view]).forEach(v => { if (v !== view) CM_ARR(v && v.edges).forEach(addE); });
+  const delCmd = new Set(start.filter(id => fromModel || own.has(id))), gone = new Set(delCmd);
+  const expandGone = () => {
+    for (let more = true; more;) {
+      more = false;
+      for (const e of allEdges) {
+        if (gone.has(e.id)) continue;
+        if (gone.has(e.from) || gone.has(e.to) || (e.type === 'uml.Message' && gone.has(cmPropsOf(e).replyTo))) {
+          gone.add(e.id); more = true;
+        }
+      }
+    }
+  };
+  const ixOf = (v, filterGone) => (!filterGone ? cmIx(model, v) : cmIx(model, {
+    ...v,
+    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id)),
+    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || !gone.has(n.id)) } : {}),
+    edges: CM_ARR(v.edges).filter(x => !gone.has(idOf(x))),
+  }));
+  const carried = (w, m) => { const L = ixOf(w, true); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
+  const ownIn = (v, id) => CM_ARR(v.nodes).some(x => CM_OBJ(x) && x.id === id) || CM_ARR(v.edges).some(x => CM_OBJ(x) && x.id === id);
+  const hides = [], hid = new Set();
+  if (fromModel) {
+    for (let more = true; more;) {
+      more = false;
+      expandGone();
+      const addedDel = [];
+      for (const cid of [...gone]) {
+        const ce = edgeById.get(cid);
+        if (!ce || ce.type !== 'uml.Connector') continue;
+        for (const v of views) {
+          const on = ixOf(v, false).on.get(cid); if (!on) continue;
+          const left = ixOf(v, true);
+          for (const m of on) {
+            if (gone.has(m.id) || delCmd.has(m.id) || left.carrierOf(m.from, m.to)) continue;
+            if (ownIn(v, m.id) || !views.some(w => w !== v && carried(w, m))) {
+              delCmd.add(m.id); addedDel.push(m.id); more = true;
+            }
+          }
+        }
+      }
+      for (const id of addedDel) gone.add(id);
+    }
+    for (const cid of gone) {
+      const ce = edgeById.get(cid);
+      if (!ce || ce.type !== 'uml.Connector') continue;
+      for (const v of views) {
+        const on = ixOf(v, false).on.get(cid); if (!on) continue;
+        const left = ixOf(v, true);
+        for (const m of on) {
+          if (gone.has(m.id) || left.carrierOf(m.from, m.to)) continue;
+          // Shift + Delete: a message another communication view lists and still carries on its own connector stays in the model,
+          // taken out of this view only (audit 28)
+          const k = v.id + '\u0000' + m.id;
+          if (!hid.has(k)) { hid.add(k); hides.push({ op: 'hide', id: m.id, view: v.id }); }
+        }
+      }
+    }
+  } else {
+    expandGone();
+    const hideSet = new Set(start.filter(id => !own.has(id) && !gone.has(id)));
+    for (let more = true; more;) {
+      more = false;
+      const addedDel = [];
+      for (const id of [...delCmd, ...hideSet]) {
+        const ce = edgeById.get(id);
+        if (!ce || ce.type !== 'uml.Connector') continue;
+        for (const m of I.on.get(id) || []) {
+          if (gone.has(m.id)) continue;
+          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+        }
+      }
+      for (const id of [...hideSet]) {
+        for (const m of I.messages) {
+          if (cmPropsOf(m).replyTo !== id || gone.has(m.id)) continue;
+          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+        }
+      }
+      if (addedDel.length) { addedDel.forEach(d => gone.add(d)); expandGone(); }
+    }
+    for (const id of hideSet) if (!gone.has(id)) hides.push({ op: 'hide', id, view: view.id });
+  }
+  const out = [...hides, ...[...delCmd].map(id => ({ op: 'delete', id }))];
   return cmSaid(model, view, ids, fromModel, I, fromModel ? cmGuard(model, view, out, true) : out);
 }
 // the messages a connector or a lifeline took (its own, or by apply()'s cascade), said on the hint line: { commands, say }
 function cmSaid(model, view, ids, fromModel, I, r) {
-  const what = CM_ARR(ids).filter(id => I.shown.has(id) || I.E.has(id) && I.E.get(id).type === 'uml.Connector');
+  const ownE = CM_ARR(view && view.edges).filter(CM_OBJ), ownMap = new Map(ownE.filter(e => typeof e.id === 'string').map(e => [e.id, e]));
+  const edgeOf = id => ownMap.get(id) || I.E.get(id);
+  const what = CM_ARR(ids).filter(id => I.shown.has(id) || (edgeOf(id) && edgeOf(id).type === 'uml.Connector'));
   if (!Array.isArray(r) || !what.length) return r;
   let next; try { next = apply(model, r); } catch { return r; }
   // Shift + Delete: what the core's cascade took from every view, a sequence view's own messages and a timing view's changes and
@@ -537,14 +635,14 @@ function cmSaid(model, view, ids, fromModel, I, r) {
   const tookC = (fromModel ? G.connector : I.connectors.filter(c => !leftC.has(c.id))).filter(c => !CM_ARR(ids).includes(c.id));
   if (!took.length && !tookC.length && !also) return r;
   const q = x => JSON.stringify(cmNameOf(x)), nm = id => cmNameOf(I.N.get(id) || { id });
-  const who = xs => xs.map(id => (I.shown.has(id) ? 'lifeline ' + q(I.N.get(id)) : `connector ${jsonText(nm(I.E.get(id).from) + '–' + nm(I.E.get(id).to))}`)).join(', ');
+  // a connector named by its ends, as who() names one; one another view held as its own, counted
+  const cname = c => jsonText(nm(c.from) + '–' + nm(c.to));
+  const who = xs => xs.map(id => (I.shown.has(id) ? 'lifeline ' + q(I.N.get(id)) : `connector ${cname(edgeOf(id))}`)).join(', ');
   // said as done: what the view holds as its own is deleted by Delete too, not hidden (audit 25, as timing's audit 24); a message by what became of it
   const nv = CM_ARR(next.views).find(v => CM_OBJ(v) && v.id === view.id) || {}, still = new Set([...CM_ARR(next.edges), ...CM_ARR(nv.edges)].filter(CM_OBJ).map(e => e.id));
   const deleted = id => r.some(c => CM_OBJ(c) && c.op === 'delete' && c.id === id);
-  // a message of the model or of this view is named; the ones other views held as their own (a sequence view's) are counted (audit 34)
-  const here = new Set([...I.messages, ...CM_ARR(model.edges)].filter(CM_OBJ).map(m => m.id)), named = ms => ms.filter(m => here.has(m.id)), far = ms => ms.length - named(ms).length;
-  // a connector named by its ends, as who() names one; one another view held as its own, counted
-  const cname = c => jsonText(nm(c.from) + '–' + nm(c.to));
+  // a message or connector of the model or of this view is named; the ones other views held as their own are counted (audit 34, audit 88)
+  const here = new Set([...I.messages, ...I.connectors, ...CM_ARR(model.edges), ...ownE].filter(CM_OBJ).map(m => m.id)), named = ms => ms.filter(m => here.has(m.id)), far = ms => ms.length - named(ms).length;
   const part = (verb, xs, ms, cs) => { const its = xs.length === 1 ? 'its' : 'their';
     const m = !ms.length ? '' : `${cmPlural(ms.length, 'message')}${named(ms).length ? ': ' + named(ms).map(q).join(', ') : ''}${named(ms).length && far(ms) ? `, and ${far(ms)} in other views` : ''}`;
     const c = !cs.length ? '' : `${cmPlural(cs.length, 'connector')}${named(cs).length ? ' (' + named(cs).map(cname).join(', ') + (far(cs) ? `, and ${far(cs)} in other views` : '') + ')' : ''}`;
@@ -553,6 +651,18 @@ function cmSaid(model, view, ids, fromModel, I, r) {
   const gone = took.filter(m => !still.has(m.id)), kept = took.filter(m => still.has(m.id)), goneC = tookC.filter(c => !still.has(c.id)), keptC = tookC.filter(c => still.has(c.id));
   const said = [...part('Deleted', what.filter(deleted), gone, goneC), ...part('hid', what.filter(id => !deleted(id)), kept, keptC)].join('; ') + (also ? `, and ${also}` : '');
   return { commands: r, say: said.charAt(0).toUpperCase() + said.slice(1) };
+}
+
+/* owner(model, view, id, parent): communication diagrams have no container owners; allow null to clear malformed parents */
+function commOwner(model, view, id, parent) {
+  const V = CM_OBJ(view) ? view : CM_ARR(model && model.views).find(v => CM_OBJ(v) && v.id === view);
+  const find = (xs, ys) => [...CM_ARR(xs), ...CM_ARR(ys)].find(x => CM_OBJ(x) && x.id === id);
+  const node = find(V && V.nodes, model && model.nodes), edge = !node ? find(V && V.edges, model && model.edges) : null;
+  const x = node || edge;
+  if (!x) return null;
+  if ((x.parent ?? null) === (parent ?? null)) return [];
+  if (parent == null) return null;
+  return { error: `communication-kinds: ${node ? cmHeadText(node) || node.id : edge.id} has no owner in a communication diagram` };
 }
 
 /* ---- the type ---- */
@@ -585,7 +695,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   describe: commDescribe,
   // the PDF's Lines row of a message: «stereotypes», then its label, as the picture writes it after its number (audit 20)
   text: (model, view, id) => { const e = cmEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? cmMsgSay(e) || null : null; },
-  edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename },
+  edits: { connect: commConnect, moveTo: commMoveTo, add: commAdd, remove: commRemove, rename: commRename, owner: commOwner },
 });
 
 export { COMM_TYPE, commGeo, commProblems, commDescribe, commConnect, commMoveTo, commAdd, commRemove, commRename, cmRank };

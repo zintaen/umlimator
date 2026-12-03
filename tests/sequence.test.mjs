@@ -14,7 +14,7 @@ import { describe as describeView } from '../src/map/insight.js';
 import { mapContext } from '../src/map/context.js';
 import { tablesOf } from '../src/page/print.js';
 import { tagSize, guardSize } from '../src/uml/frame.js';
-import { SEQ_TYPE, SQ_RULES, sqProblems, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove } from '../src/uml/sequence.js';
+import { SEQ_TYPE, SQ_RULES, sqProblems, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove, sqOwner } from '../src/uml/sequence.js';
 import { check } from '../docs/diagrams/examples/check.mjs';
 
 const SEQ = JSON.parse(readFileSync(new URL('../examples/checkout-sequence.json', import.meta.url)));
@@ -39,7 +39,7 @@ test('the definition: palette, lines with their sorts, items, wraps, refs, a lay
   assert.deepEqual([T.items, T.wraps], [['uml.InteractionUse'], ['alt', 'opt', 'loop', 'par', 'break']]);
   assert.deepEqual(T.refs, { 'uml.Message': { 'props.replyTo': 'cascade' }, 'uml.InteractionUse': { 'props.covers': 'drop' } });
   assert.deepEqual([typeof T.layout.run, T.layout.pins, T.layout.key], ['function', false, undefined]);
-  assert.deepEqual(Object.keys(T.edits), ['connect', 'moveTo', 'wrap', 'add', 'remove', 'rename']);
+  assert.deepEqual(Object.keys(T.edits), ['connect', 'moveTo', 'wrap', 'add', 'remove', 'rename', 'owner']);
   assert.deepEqual(Object.keys(T.rules), ['parent-operand', 'contiguous', 'message-ends', 'reply-call', 'reply-once', 'create-once', 'delete-once', 'sort', 'covers', 'operator', 'empty', 'view']);
   assert.ok(T.member.holds({ type: 'uml.CombinedFragment' }) && !T.member.holds({ type: 'uml.Lifeline' }));
   assert.deepEqual(T.member.edit({ id: 'f1-paid' }, ' paid '), { commands: [{ op: 'set', id: 'f1-paid', path: 'label', value: 'paid' }] });
@@ -1013,4 +1013,115 @@ test('audit 85 [13]: sqProblems empty warning reports real fragment.members inde
     }],
   };
   assert.equal(validate(mid).find(p => p.rule === 'empty').path, 'views[0].fragments[0].members[2]');
+});
+
+test('audit 86 [6]: sqRemove skips removed, lifeline-cascaded, and reply-cascaded occurrences when removing multi-operand operands and handles nested or fragment+operand selections', () => {
+  // Operand + message inside that operand (selected in either order)
+  const base = seq(
+    [M('m1', 'A', 'B', 'async', { parent: 'o1' }), M('m2', 'A', 'B', 'async', { parent: 'o1' }), M('m3', 'B', 'C', 'async', { parent: 'o2' })],
+    [ALT('f1', 'o1', 'o2')],
+  );
+  for (const sel of [['m1', 'o1'], ['o1', 'm1']]) {
+    const res = sqRemove(base, V(base), sel, false);
+    const out = apply(base, cmdsOf(res));
+    assert.deepEqual(ids(V(out).edges), ['m3', 'm2']);
+    assert.equal(at(out, 'm2').parent, undefined);
+    assert.deepEqual(errors(out), []);
+  }
+
+  // Operand + lifeline whose message lives inside the removed operand + view-own lifeline vs model edge hide order
+  const withRef = seq(
+    [M('m1', 'A', 'B', 'async', { parent: 'o1' }), M('m2', 'A', 'C', 'async', { parent: 'o1' }),
+      { id: 'u1', type: 'uml.InteractionUse', label: 'Ref', parent: 'o1', props: { covers: ['A', 'B'] } },
+      M('m3', 'A', 'C', 'async', { parent: 'o2' })],
+    [ALT('f1', 'o1', 'o2')],
+  );
+  const resLife = sqRemove(withRef, V(withRef), ['o1', 'B'], false);
+  const outLife = apply(withRef, cmdsOf(resLife));
+  assert.deepEqual(ids(V(outLife).edges), ['m3', 'm2', 'u1']);
+  assert.deepEqual(at(outLife, 'u1').props.covers, ['A']);
+  assert.equal(at(outLife, 'm2').parent, undefined);
+  assert.deepEqual(errors(outLife), []);
+
+  // Operand + call whose reply is inside that operand (including transitive reply)
+  const callReply = seq(
+    [M('c1', 'A', 'B', 'call', { parent: 'o1' }), M('keep', 'A', 'C', 'async', { parent: 'o1' }),
+      M('r1', 'B', 'A', 'reply', { parent: 'o1', props: { replyTo: 'c1' } }), M('m2', 'B', 'C', 'async', { parent: 'o2' })],
+    [ALT('f1', 'o1', 'o2')],
+  );
+  const resReply = sqRemove(callReply, V(callReply), ['o1', 'c1'], false);
+  const outReply = apply(callReply, cmdsOf(resReply));
+  assert.deepEqual(ids(V(outReply).edges), ['m2', 'keep']);
+  assert.deepEqual(errors(outReply), []);
+
+  // Nested multi-operand fragments: inner and outer operands removed together in outer-first order
+  const nested = seq(
+    [M('n1', 'A', 'B', 'async', { parent: 'io1' }), M('n2', 'A', 'B', 'async', { parent: 'io2' }), M('out', 'B', 'C', 'async', { parent: 'oo2' })],
+    [ALT('fOut', 'oo1', 'oo2'), FR('fIn', 'alt', 'oo1', 'io1', 'io2')],
+  );
+  const outNested = apply(nested, cmdsOf(sqRemove(nested, V(nested), ['oo1', 'io1'], false)));
+  assert.deepEqual(ids(V(outNested).edges), ['out', 'n2', 'n1']);
+  assert.equal(at(outNested, 'n1').parent, undefined);
+  assert.equal(V(outNested).fragments.find(f => f.id === 'fIn').parent, undefined);
+  assert.deepEqual(errors(outNested), []);
+
+  // Fragment + operand selected together collapses cleanly to fragment unwrap
+  const outFragAndOp = apply(base, cmdsOf(sqRemove(base, V(base), ['f1', 'o1'], false)));
+  assert.deepEqual(V(outFragAndOp).fragments, []);
+  assert.deepEqual(ids(V(outFragAndOp).edges), ['m1', 'm2', 'm3']);
+
+  // View-own lifeline delete + model message hide runs hide before delete so apply() never misses the edge
+  const mixed = {
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [{ id: 'me', type: 'uml.Message', from: 'A', to: 'B', label: 'model', props: { sort: 'async' } }],
+    views: [{
+      id: 'v', diagram: 'uml.sequence',
+      nodeIds: ['A', 'B', 'Cown'],
+      nodes: [{ id: 'Cown', type: 'uml.Lifeline', label: 'Cown' }],
+      edges: ['me', { id: 'mc', type: 'uml.Message', from: 'Cown', to: 'B', label: 'own', props: { sort: 'async' } }],
+      fragments: [],
+    }],
+  };
+  const outMixed = apply(mixed, cmdsOf(sqRemove(mixed, V(mixed), ['Cown', 'me'], false)));
+  assert.deepEqual(V(outMixed).edges, []);
+  assert.equal(outMixed.edges.length, 1);
+  assert.deepEqual(errors(outMixed), []);
+});
+
+test('audit 86 [9]: SEQ_TYPE.edits.owner and sqProblems forbid lifelines under operands, reject operand/invalid reparents, and move occurrences/fragments across operands', () => {
+  const m = seq(
+    [M('m1', 'A', 'B', 'async', { parent: 'o1' }), M('m2', 'B', 'C', 'async', { parent: 'o2' }), M('m3', 'A', 'C', 'async')],
+    [ALT('f1', 'o1', 'o2')],
+  );
+  // Lifeline under operand or another node refused by owner hook & sqOwner
+  assert.match(SEQ_TYPE.edits.owner(m, V(m), 'A', 'o1').error, /parent-operand/);
+  assert.match(sqOwner(m, V(m), 'C', 'f1').error, /parent-operand/);
+  assert.match(SEQ_TYPE.edits.owner(m, V(m), 'o1', 'o2').error, /operand/);
+  assert.match(SEQ_TYPE.edits.owner(m, V(m), 'm3', 'A').error, /parent-operand/);
+  assert.deepEqual(sqOwner(m, V(m), 'm1', 'o1'), []);
+
+  // Malformed lifeline with parent triggers parent-operand error and can be cleared to null
+  const badLife = apply(m, [{ op: 'reparent', id: 'A', parent: 'o1' }]);
+  assert.ok(errors(badLife).some(p => p.rule === 'parent-operand' && p.ids.includes('A')));
+  assert.equal(sqOwner(badLife, V(badLife), 'A', null), null);
+  const fixedLife = apply(badLife, [{ op: 'reparent', id: 'A', parent: null }]);
+  assert.deepEqual(errors(fixedLife), []);
+
+  // Valid reparent of occurrence into earlier operand and back to top level keeps contiguous run clean
+  const intoOp1 = sqOwner(m, V(m), 'm3', 'o1');
+  assert.ok(Array.isArray(intoOp1) && intoOp1.length >= 2);
+  const mMovedIn = run(m, intoOp1);
+  assert.deepEqual([ids(V(mMovedIn).edges), at(mMovedIn, 'm3').parent], [['m1', 'm3', 'm2'], 'o1']);
+  const outToTop = sqOwner(mMovedIn, V(mMovedIn), 'm3', null);
+  const mMovedOut = run(mMovedIn, outToTop);
+  assert.deepEqual([ids(V(mMovedOut).edges), at(mMovedOut, 'm3').parent], [['m1', 'm2', 'm3'], undefined]);
+
+  // Moving into an empty second operand from earlier sibling jumps after earlier sibling's occurrences
+  const oneEmpty = seq(
+    [M('m1', 'A', 'B', 'async', { parent: 'o1' }), M('m2', 'A', 'B', 'async', { parent: 'o1' })],
+    [ALT('f1', 'o1', 'o2')],
+  );
+  const toO2 = run(oneEmpty, sqOwner(oneEmpty, V(oneEmpty), 'm1', 'o2'));
+  assert.deepEqual([ids(V(toO2).edges), at(toO2, 'm1').parent], [['m2', 'm1'], 'o2']);
 });

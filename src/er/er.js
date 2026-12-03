@@ -227,17 +227,29 @@ function erSections(n) {
 }
 // IDEF1X's dependent entity: the child of an identifying relationship (its key holds the parent's), one of the model's or one
 // written inline in an ER view (audit 14)
-const erRels = model => typedLines(model, v => v.diagram === 'er').map(([e]) => e).filter(e => ER_OBJ(e) && e.type === 'er.Relationship');
+const erRelViews = model => {
+  const es = ER_ARR(model && model.edges), seen = new Set(es), out = [];
+  const push = (e, vid) => { if (ER_OBJ(e) && e.type === 'er.Relationship') out.push([e, vid]); };
+  es.forEach(e => push(e, null));
+  ER_ARR(model && model.views).forEach(v => {
+    if (ER_OBJ(v) && v.diagram === 'er') ER_ARR(v.edges).forEach(e => {
+      if (ER_OBJ(e) && !seen.has(e)) { seen.add(e); push(e, typeof v.id === 'string' ? v.id : null); }
+    });
+  });
+  return out;
+};
+const erRels = model => erRelViews(model).map(([e]) => e);
 // a relationship diff() brings back removed (a ghost, read in any letter case as a change mark is) makes no entity dependent: the
 // page draws the model after (audit 47)
 const erGone = e => typeof e.change === 'string' && e.change.toLowerCase() === 'removed';
 function erGeo({ model, view, pos, memo }) {
   const { I, ids } = erShown(model, view), idef = view.notation === 'idef1x', lines = erLines(view, I, ids), P = id => erPick(pos, id) || [0, 0], byTo = new Map();
-  if (idef) for (const e of erRels(model)) {
+  if (idef) for (const [e, vid] of erRelViews(model)) {
     let b = byTo.get(e.to); if (!b) byTo.set(e.to, b = { dep: false, list: [] });
     if (erIdentifying(e) && !erGone(e)) b.dep = true;
-    if (typeof e.id === 'string') b.list.push(e);
+    if (typeof e.id === 'string') b.list.push([e, vid]);
   }
+  const modelIds = idef ? new Set(I.R.map(e => e.id)) : null;
   const nodes = ids.map(id => { const n = I.at.get(id), pr = ER_OBJ(erPick(view.present, id)) ? view.present[id] : {};
     const to = idef ? byTo.get(id) : null, dep = !!(to && to.dep);
     const d = n.type === 'uml.Comment' ? { shape: 'note' } : !erTable(n) ? { shape: 'classifier', compartments: [] } : { shape: 'entity', sections: erSections(n), collapsed: ER_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ...(dep ? { dep: true } : {}) };
@@ -245,8 +257,11 @@ function erGeo({ model, view, pos, memo }) {
     // one removed is drawn back, and the entity it made dependent draws independent): diff() marks it only when it draws otherwise.
     // One diff() brought back removed is read only when it was identifying and the entity is dependent no more (audit 51: an
     // undrawn non-identifying one removed marked the child changed, though it draws as before)
-    const rd = to ? to.list.filter(e => !erGone(e) || erIdentifying(e) && !dep).map(e => e.id) : [];
-    const x = { id, label: erName(n), type: n.type || 'er.Entity', kind: 'file', ...d, ...(rd.length ? { reads: rd } : {}), aria: erFull(n, I), col: P(id)[0], row: P(id)[1] };
+    const rdList = to ? to.list.filter(([e]) => !erGone(e) || erIdentifying(e) && !dep) : [], rd = rdList.map(([e]) => e.id);
+    const rdIn = Object.create(null);
+    rdList.forEach(([e, vid]) => { if (vid != null && !modelIds.has(e.id) && !(e.id in rdIn)) rdIn[e.id] = vid; });
+    const readsIn = Object.keys(rdIn).length ? Object.fromEntries(Object.entries(rdIn)) : null;
+    const x = { id, label: erName(n), type: n.type || 'er.Entity', kind: 'file', ...d, ...(rd.length ? { reads: rd, ...(readsIn ? { readsIn } : {}) } : {}), aria: erFull(n, I), col: P(id)[0], row: P(id)[1] };
     return { ...x, ...SHAPE[x.shape].size(x) }; });
   const edges = lines.map(e => ({ id: e.id, _id: e.id, type: e.type, from: e.from, to: e.to, label: ER_HAS(e.label) ? String(e.label) : undefined, end: erLook(e, idef), aria: erLineName(e, I), cut: 280,
     ...(ER_OBJ(e.style) || typeof e.style === 'string' ? { style: e.style } : {}) }));

@@ -257,7 +257,7 @@ function styResolve(I, r, say) {
       const ok = v == null || styTagFits(I, d.def, I.at.get(d.st.parent), v);
       if (ok !== true) say(stySay('tag-value', 'warning', tp, [x.id, d.def.id], `«${k}» ${n} = ${jsonText(v)} on ${styQ(x)} is not ${ok}`)); }); });
   out.forEach(e => { const inner = STY_OBJ(T) && Object.hasOwn(T, e.key) && STY_OBJ(T[e.key]) ? T[e.key] : {};
-    e.tags = [...styDefs(I, e.stereotype)].map(([name, { def }]) => ({ name, def, value: Object.hasOwn(inner, name) ? inner[name] : undefined }));
+    e.tags = [...styDefs(I, e.stereotype)].map(([name, { st, def }]) => ({ name, def, defProf: st.parent, value: Object.hasOwn(inner, name) ? inner[name] : undefined }));
     e.tags.forEach(({ name, def, value }) => { const dp = STY_OBJ(def.props) ? def.props : {};
       if ((value == null || value === '') && dp.default == null && (multBounds(dp.multiplicity ?? '1') || { lower: 1 }).lower >= 1) say(stySay('tag-required', 'warning', tp, [x.id, def.id], `«${e.key}» ${name} on ${styQ(x)} has no value and no default`)); }); });
   return out;
@@ -300,7 +300,7 @@ function appliedOf(model, id) {
 function tagFields(model, x) {
   if (!STY_OBJ(x) || typeof x.id !== 'string') return [];
   const I = styOf(model);
-  return appliedOf(model, x.id).flatMap(e => e.tags.map(({ name, def }) => { const t = STY_OBJ(def.props) ? def.props.valueType : null, p = I.at.get(e.stereotype.parent);
+  return appliedOf(model, x.id).flatMap(e => e.tags.map(({ name, def, defProf }) => { const t = STY_OBJ(def.props) ? def.props.valueType : null, p = I.at.get(defProf ?? e.stereotype.parent);
     const lits = t === 'Boolean' ? ['true', 'false'] : I.enums.get(p && p.id)?.get(t);
     return { key: `p:${e.key}:${name}`, path: ['tags', e.key, name], label: `«${styName(e.stereotype)}» ${name}`, ...(lits ? { kind: 'enum', options: lits } : { kind: 'text' }) }; }));
 }

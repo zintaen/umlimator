@@ -798,3 +798,267 @@ test('audit 85 [25]: readMermaidState handles standalone CR and mixed CR/CRLF/LF
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidState survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'uml.State', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('uml.state-machine')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'uml.State', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK'] }] });
+    assert.match(out, /\bOK\b/);
+  }
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
+});
+
+test('audit 86 [18]: writeMermaidState flattens states nested over 64 deep and parent cycles identically regardless of node order', () => {
+  const mkChain = (orderFn, viewIdsFn = orderFn) => {
+    const nodes = Array.from({ length: 70 }, (_, i) => ({
+      id: 's' + i,
+      type: 'uml.State',
+      label: 's' + i,
+      ...(i ? { parent: 's' + (i - 1) } : {}),
+    }));
+    const ordered = orderFn(nodes);
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes: ordered,
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: viewIdsFn(nodes).map(n => n.id) }],
+    };
+  };
+  const warns = txt => txt.split('\n').filter(l => l.includes('%% not written:')).map(l => l.trim()).sort();
+
+  const fwd = mkChain(xs => [...xs]);
+  const rev = mkChain(xs => [...xs].reverse());
+  const revViewOnly = mkChain(xs => [...xs], xs => [...xs].reverse());
+  const mixed = mkChain(xs => [
+    ...xs.slice(0, 65),
+    xs[66], xs[65], xs[67], xs[69], xs[68],
+  ]);
+
+  const baseTxt = write(fwd), baseBack = read(baseTxt);
+  assert.deepEqual(validate(fwd).filter(p => p.level === 'error'), []);
+  assert.deepEqual(baseBack.report, []);
+  assert.equal(warns(baseTxt).length, 5);
+  for (let i = 65; i <= 69; i++) {
+    assert.equal(baseBack.model.nodes.find(n => n.id === 's' + i).parent, undefined, `s${i} flattened to top`);
+  }
+  assert.equal(baseBack.model.nodes.find(n => n.id === 's64').parent, 's63');
+
+  for (const m of [rev, revViewOnly, mixed]) {
+    assert.deepEqual(validate(m).filter(p => p.level === 'error'), []);
+    const txt = write(m), back = read(txt);
+    assert.deepEqual(warns(txt), warns(baseTxt));
+    assert.deepEqual(back.report, []);
+    assert.deepEqual(canon(back.model), canon(baseBack.model));
+  }
+
+  // Deep initial pseudostate inside s65 (with top-level start already present)
+  const mkDeepStart = revOrder => {
+    const nodes = [
+      { id: 'start', type: 'uml.Pseudostate', props: { kind: 'initial' } },
+      ...Array.from({ length: 67 }, (_, i) => ({
+        id: 's' + i, type: 'uml.State', label: 's' + i, ...(i ? { parent: 's' + (i - 1) } : {}),
+      })),
+      { id: 's65.start', type: 'uml.Pseudostate', parent: 's65', props: { kind: 'initial' } },
+    ];
+    if (revOrder) nodes.reverse();
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes,
+      edges: [
+        { id: 't0', type: 'uml.Transition', from: 'start', to: 's0' },
+        { id: 't1', type: 'uml.Transition', from: 's65.start', to: 's66' },
+      ],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id) }],
+    };
+  };
+  const dsFwdTxt = write(mkDeepStart(false)), dsRevTxt = write(mkDeepStart(true));
+  assert.deepEqual(warns(dsRevTxt), warns(dsFwdTxt));
+  assert.match(dsFwdTxt, /%% not written: s65\.start: parent s65:/);
+  assert.match(dsRevTxt, /%% not written: s65\.start: parent s65:/);
+  assert.deepEqual(canon(read(dsRevTxt).model), canon(read(dsFwdTxt).model));
+
+  // Deep regions inside s64 and s65
+  const mkDeepRegions = revOrder => {
+    const nodes = Array.from({ length: 67 }, (_, i) => ({
+      id: 's' + i,
+      type: 'uml.State',
+      label: 's' + i,
+      ...(i === 64 || i === 65 ? { members: [{ id: `s${i}.r1`, type: 'uml.Region' }] } : {}),
+      ...(i === 65 ? { parent: 's64.r1' } : i === 66 ? { parent: 's65.r1' } : i ? { parent: 's' + (i - 1) } : {}),
+    }));
+    if (revOrder) nodes.reverse();
+    return {
+      schemaVersion: 2,
+      root: 'v',
+      nodes,
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: nodes.map(n => n.id) }],
+    };
+  };
+  const drFwdTxt = write(mkDeepRegions(false)), drRevTxt = write(mkDeepRegions(true));
+  assert.deepEqual(warns(drRevTxt), warns(drFwdTxt));
+  assert.equal(warns(drFwdTxt).length, 2);
+  assert.deepEqual(canon(read(drRevTxt).model), canon(read(drFwdTxt).model));
+
+  // Parent cycle with descendants (a <-> b, e -> a, d -> e)
+  const mkCycle = order => {
+    const byName = {
+      a: { id: 'a', type: 'uml.State', label: 'a', parent: 'b' },
+      b: { id: 'b', type: 'uml.State', label: 'b', parent: 'a' },
+      e: { id: 'e', type: 'uml.State', label: 'e', parent: 'a' },
+      d: { id: 'd', type: 'uml.State', label: 'd', parent: 'e' },
+    };
+    const nodes = order.map(k => byName[k]);
+    return {
+      schemaVersion: 2, root: 'v', nodes, edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: [...order] }],
+    };
+  };
+  const cycBaseTxt = write(mkCycle(['a', 'b', 'e', 'd'])), cycBaseBack = read(cycBaseTxt);
+  assert.equal(warns(cycBaseTxt).length, 4);
+  assert.deepEqual(cycBaseBack.report, []);
+  for (const id of ['a', 'b', 'e', 'd']) assert.equal(cycBaseBack.model.nodes.find(n => n.id === id).parent, undefined);
+  for (const ord of [['d', 'e', 'b', 'a'], ['e', 'b', 'd', 'a']]) {
+    const txt = write(mkCycle(ord)), back = read(txt);
+    assert.deepEqual(warns(txt), warns(cycBaseTxt));
+    assert.deepEqual(back.report, []);
+    assert.deepEqual(canon(back.model), canon(cycBaseBack.model));
+  }
+});
+
+test('audit 87 [18]: writeMermaidState handles stealth activity props and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('t-sym')],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('t-proxy'); } })],
+  ]) {
+    for (const act of ['entry', 'exit', 'do']) {
+      const mStealth = {
+        schemaVersion: 2,
+        nodes: [
+          { id: 'OK', type: 'uml.State', label: 'OK' },
+          { id: 'Bad', type: 'uml.State', label: 'Bad', props: stealth({}, act, vf) },
+        ],
+        edges: [],
+        views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK', 'Bad'] }],
+      };
+      const out = write(mStealth);
+      assert.match(out, /\bOK\b/, `${vn} ${act}`);
+      assert.doesNotMatch(out, /%% not written: the model/, `${vn} ${act}:\n${out}`);
+    }
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.State', label: 'OK' },
+        secondRead({ id: 'Bad', type: 'uml.State', label: 'Bad', parent: 'missing', members: [secondRead({ id: 'Bad.r1', type: 'uml.Region' }, 'id', vf)] }, 'parent', vf),
+        secondRead({ id: 'BadLab', type: 'uml.State', label: 'BadLab' }, 'label', vf),
+        secondRead({ id: 'C1', type: 'uml.Comment', label: 'note line', ext: { mermaid: { description: true } } }, 'label', vf),
+      ],
+      edges: [{ id: 'cl1', type: 'uml.CommentLink', from: 'C1', to: 'OK' }],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['OK', 'Bad', 'BadLab', 'C1'] }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /\bOK\b/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+});
+
+test('audit 88 [21]: readMermaidState preserves trailing whitespace before newline in multiline state descriptions', () => {
+  const input = [
+    'stateDiagram-v2',
+    '  state "line 1  ',
+    '    line 2" as S1',
+    '  state "tab\t',
+    '    next" as S2',
+  ].join('\n');
+  const back = read(input);
+  assert.deepEqual(back.report, []);
+  assert.equal(back.model.nodes.find(n => n.id === 'S1').label, 'line 1  \n    line 2');
+  assert.equal(back.model.nodes.find(n => n.id === 'S2').label, 'tab\t\n    next');
+});
+
+test('audit 89 [18]: writeMermaidState writes no [object Object]: a state, region, note or pseudostate label that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'S1', type: 'uml.State', label: o, members: [{ id: 'r1', type: 'uml.Region', label: o }, { id: 'r2', type: 'uml.Region', label: 'two' }] },
+    { id: 'S3', type: 'uml.State', label: 'S3', parent: 'r1' },
+    { id: 'S4', type: 'uml.State', label: 'S4', parent: 'r2' },
+    { id: 'S2', type: 'uml.State', label: ['a'] },
+    { id: 'S5', type: 'uml.State', label: 5 },
+    { id: 'F1', type: 'uml.FinalState', label: o },
+    { id: 'J1', type: 'uml.Pseudostate', label: o, props: { kind: 'junction' } },
+    { id: 'H1', type: 'uml.Pseudostate', label: o, props: { kind: 'shallowHistory' } },
+    { id: 'K', type: 'uml.Comment', label: o }],
+    edges: [{ id: 'l1', type: 'uml.CommentLink', from: 'K', to: 'S2' }, { id: 't1', type: 'uml.Transition', from: 'S2', to: 'F1' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['S1', 'S3', 'S4', 'S2', 'S5', 'F1', 'J1', 'H1', 'K'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|"a"\]? as/, out);
+  for (const line of ['S1: label {"a":1}, which is not text, read as its name', 'r1: label {"a":1}, which is not text',
+    'S2: label ["a"], which is not text, read as its name', 'K: label {"a":1}, which is not text', 'F1: label {"a":1}, which is not text, read as none',
+    'J1: label {"a":1}, which is not text, read as none', 'H1: label {"a":1}, which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.match(out, /^ {4}%% region: r1$/m, out);
+  assert.match(out, /^ {2}state "5" as S5$/m, out);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});
+
+test('audit 90 [20]: writeMermaidState quotes non-text objects with jsonText across activity, region, and parent %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'S1', type: 'uml.State', label: 'S1', members: [{ id: o, type: 'uml.Region', label: 'r' }], props: { entry: o, exit: ['x'], do: 42 } },
+    { id: 'S2', type: 'uml.State', label: 'S2', parent: o, props: { entry: ' padded' } }],
+    edges: [{ id: 't1', type: 'uml.Transition', from: 'S1', to: 'S2' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['S1', 'S2'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'S1: region {"a":1}, whose id the reader cannot carry',
+    'S2: parent {"a":1}, not a state in the view: written at the top',
+    'S1: entry {"a":1}',
+    'S1: exit ["x"]',
+    'S1: do 42',
+    'S2: entry  padded',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.state-machine one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

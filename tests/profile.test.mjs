@@ -883,3 +883,131 @@ test('audit 84 #5: uml.Profile is owned by packages/profiles across owners() and
     assert.deepEqual(validate(good).filter(p => p.rule === 'owner-kinds'), [], okParent);
   }
 });
+
+test('audit 86 [3]: uml.profile add, rename, and Name field refuse duplicate sibling uml.Package names and uml.Profile-vs-uml.Package clashes', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('pkg1', 'Package', 'Pkg'),
+      N('pkg2', 'Package', 'Other'),
+      N('prof1', 'Profile', 'Prof1'),
+      N('innerPkg', 'Package', 'InnerPkg', 'pkg1'),
+      N('inner2', 'Package', 'InnerTwo', 'pkg1'),
+      N('innerProf', 'Profile', 'InnerProf', 'pkg1'),
+      N('otherPkg', 'Package', 'InnerPkg', 'pkg2'),
+      N('stereo1', 'Stereotype', 'tag', 'prof1'),
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['pkg1', 'pkg2', 'prof1', 'innerPkg', 'inner2', 'innerProf', 'otherPkg', 'stereo1'] }],
+  };
+  const v = m.views[0];
+  const cl = diagramOf({ diagram: 'uml.class' });
+
+  // Direct edits.add on uml.profile matches package-names and stereotype-names across root and nested boxes
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Pkg', {}), { error: 'The model has a package named Pkg already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'Prof1', {}), { error: 'The model has a package named Prof1 already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerPkg', { box: 'pkg1' }), { error: 'Pkg has a package named InnerPkg already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerProf', { box: 'pkg1' }), { error: 'Pkg has a package named InnerProf already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'InnerProf', {}), { error: 'The model has a profile named InnerProf already' });
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'InnerPkg', { box: 'pkg1' }), { error: 'Pkg has a package named InnerPkg already' });
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, 'InnerProf', { box: 'pkg2' }), null);
+  assert.equal(T.edits.add(m, v, { type: 'uml.Package' }, '   ', {}), null);
+
+  // Direct edits.rename and edits.field refuse duplicate Package and Package-vs-Profile clashes while allowing same/unique names
+  for (const [id, next, expected] of [
+    ['pkg2', 'Pkg', 'The model has a package named Pkg already'],
+    ['pkg2', 'Prof1', 'The model has a package named Prof1 already'],
+    ['prof1', 'Pkg', 'The model has a package named Pkg already'],
+    ['inner2', 'InnerPkg', 'Pkg has a package named InnerPkg already'],
+    ['inner2', 'InnerProf', 'Pkg has a package named InnerProf already'],
+    ['innerProf', 'InnerPkg', 'Pkg has a package named InnerPkg already'],
+    ['innerProf', 'Prof1', 'The model has a profile named Prof1 already'],
+  ]) {
+    assert.deepEqual(T.edits.rename(m, v, id, next), { error: expected }, `rename ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, 'label', next), { error: expected }, `field string ${id} -> ${next}`);
+    assert.deepEqual(T.edits.field(m, v, id, ['label'], next), { error: expected }, `field path ${id} -> ${next}`);
+    assert.deepEqual(cl.edits.rename(m, v, id, next), { error: expected }, `class parity ${id} -> ${next}`);
+  }
+  assert.equal(T.edits.rename(m, v, 'pkg2', 'Other'), null);
+  assert.equal(T.edits.field(m, v, 'pkg2', 'label', 'FreshPkg'), null);
+  assert.equal(T.edits.field(m, v, 'prof1', 'label', 'FreshProf'), null);
+  assert.equal(T.edits.field(m, v, 'pkg2', 'stereotypes', ['entity']), null);
+
+  // umlimator_edit.mjs integration refuses palette add, F2 rename, and Name field edits with duplicate names
+  const edit = step => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: m, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Pkg' }).error, /The model has a package named Pkg already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'Prof1' }).error, /The model has a package named Prof1 already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'InnerPkg', box: 'pkg1' }).error, /Pkg has a package named InnerPkg already/);
+  assert.match(edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'InnerProf', box: 'pkg1' }).error, /Pkg has a package named InnerProf already/);
+  assert.match(edit({ tool: 'rename', view: 'vp', id: 'pkg2', label: 'Prof1' }).error, /The model has a package named Prof1 already/);
+  assert.match(edit({ tool: 'set_field', view: 'vp', id: 'prof1', path: 'label', value: 'Pkg' }).error, /The model has a package named Pkg already/);
+  const okStep = edit({ tool: 'add_card', view: 'vp', type: 'Package', label: 'FreshNested', box: 'pkg1' });
+  assert.equal(okStep.error, undefined);
+  assert.equal(validate(okStep.model).filter(p => p.rule === 'package-names').length, 0);
+});
+
+test('audit 89 [6]: uml.profile PDF rows and stereotyped member rows omit default in parameter directions via rowMember', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'P', type: 'uml.Profile', label: 'P' },
+      { id: 'S', type: 'uml.Stereotype', label: 'audit', parent: 'P', members: [
+        { id: 'S.op', type: 'uml.Property', label: 'tag', props: { valueType: 'String' } },
+      ] },
+      { id: 'MC', type: 'uml.MetaclassReference', label: 'Operation', parent: 'P' },
+      { id: 'pk', type: 'uml.Package', label: 'App' },
+      { id: 'C', type: 'uml.Class', label: 'Svc', parent: 'pk', members: [
+        { id: 'C.op1', type: 'uml.Operation', label: 'run', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'a', valueType: 'Int' }, { direction: 'out', name: 'b', valueType: 'Str' }], returnType: 'Bool', stereotypes: ['audit'] } },
+        { id: 'C.op2', type: 'uml.Operation', label: 'ping', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'x', valueType: 'Str' }], returnType: 'Void' } },
+      ] },
+      { id: 'E', type: 'uml.Enumeration', label: 'Mode', parent: 'pk', members: [
+        { id: 'E.lit', type: 'uml.EnumerationLiteral', label: 'FAST' },
+        { id: 'E.op', type: 'uml.Operation', label: 'ping', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'x', valueType: 'Str' }], returnType: 'Void' } },
+      ] },
+    ],
+    edges: [
+      { id: 'ext', type: 'uml.Extension', from: 'S', to: 'MC' },
+      { id: 'app', type: 'uml.ProfileApplication', from: 'pk', to: 'P' },
+    ],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['P', 'S', 'MC', 'pk', 'C', 'E'] }],
+  };
+  const rows = T.rows(m, m.views[0], 'C'), eRows = T.rows(m, m.views[0], 'E');
+  assert.ok(rows.includes('+ run(a: Int, out b: Str): Bool: «audit» tag = ?'), JSON.stringify(rows));
+  assert.ok(eRows.includes('+ ping(x: Str): Void'), JSON.stringify(eRows));
+  assert.ok(!rows.concat(eRows).some(r => /\bin (?:a: Int|x: Str)/.test(r)), JSON.stringify([rows, eRows]));
+  assert.equal(layout(m, 'vp').byId.C.compartments.at(-1).members[0].label, '«audit» + run(a: Int, out b: Str): Bool {tag = ?}');
+});
+
+test('Finding [2]: uml.Profile with applied stereotypes includes stereotype and tag rows in prRows, tablesOf, aria, and describe', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('meta', 'Profile', 'Meta'),
+      N('dom', 'Stereotype', 'domain', 'meta', { members: [P('dt', 'team', 'String', { multiplicity: '0..1' })] }),
+      N('mcP', 'MetaclassReference', 'Profile', 'meta'),
+      N('pkg', 'Package', 'Org'),
+      N('subP', 'Profile', 'Web', 'pkg', { props: { stereotypes: ['domain'], tags: { domain: { team: 'core' } } } }),
+      N('subSt', 'Stereotype', 'route', 'subP'),
+    ],
+    edges: [
+      L('e1', 'Extension', 'dom', 'mcP'),
+      L('pa', 'ProfileApplication', 'pkg', 'meta'),
+    ],
+    views: [
+      { id: 'vOpen', diagram: 'uml.profile', nodeIds: ['meta', 'dom', 'mcP', 'pkg', 'subP', 'subSt'] },
+      { id: 'vClosed', diagram: 'uml.profile', nodeIds: ['meta', 'dom', 'mcP', 'pkg', 'subP'] },
+    ],
+  };
+  assert.deepEqual(validate(m), []);
+  assert.deepEqual(T.rows(m, m.views[0], 'subP'), ['«domain» team = core', '«route»']);
+  const gOpen = layout(m, 'vOpen'), gClosed = layout(m, 'vClosed'), ctx = mapContext(m);
+  const webRow = tablesOf(ctx, ctx.V.vOpen, gOpen)[0].rows.find(r => r.includes('<b>Web</b>'));
+  assert.equal(webRow, '<tr><td><b>Web</b></td><td>Profile</td><td><p>«domain» team = core</p><p>«route»</p></td></tr>');
+  assert.deepEqual(gClosed.byId.subP.stereotypes, ['profile', 'domain']);
+  assert.equal(gClosed.byId.subP.aria, 'Profile Web (closed), «domain» team = core, «route»');
+  assert.ok(describe(m, 'vClosed').includes('Profile Web (closed), «domain» team = core, «route».'));
+});

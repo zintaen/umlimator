@@ -832,3 +832,169 @@ test('audit 84 #14: deep C4 DeploymentNode chains scale sub-quadratically across
   assert.equal(c4Index(cyc).holds('db', 'ia'), true);
   assert.equal(c4Index(cyc).holds('ia', 'da'), false);
 });
+
+test('audit 86 [11]: c4.deployment lifts person and robot portTop on a copy so high side line ends land on outlines', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const unid = s => s.replace(/\bg\d+-/g, 'g-');
+  const mkDep = ({ shape, direction, count, compact = false, external = false, distinct = false, implied = false, missingContainer = false }) => {
+    const nodes = [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop system' } },
+      { id: 'c1', type: 'c4.Container', parent: 'sys', label: 'Worker', props: compact ? { shape, ...(external ? { external } : {}) } : { description: 'Runs jobs', technology: 'Go', shape, ...(external ? { external } : {}) } },
+      { id: 'c2', type: 'c4.Container', parent: 'sys', label: 'API', props: compact ? {} : { description: 'Handles requests', technology: 'HTTP' } },
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'Host 1', props: { description: 'Worker host' } },
+      {
+        id: 'i1', type: 'c4.ContainerInstance', parent: 'dn1', label: 'Worker',
+        props: missingContainer ? { container: 'missing-c', shape, ...(external ? { external } : {}) } : { container: 'c1' },
+      },
+    ];
+    const viewNodes = ['dn1', 'i1'];
+    const edges = [];
+    if (implied) {
+      nodes.push({ id: 'dn_imp', type: 'c4.DeploymentNode', label: 'Edge Host', props: { description: 'Edge host' } });
+      nodes.push({ id: 'i_imp', type: 'c4.ContainerInstance', parent: 'dn_imp', label: 'API', props: { container: 'c2' } });
+      nodes.push({ id: 'dn2', type: 'c4.DeploymentNode', label: 'Host 2', props: { description: 'API host' } });
+      nodes.push({ id: 'i2', type: 'c4.ContainerInstance', parent: 'dn2', label: 'API', props: { container: 'c2' } });
+      viewNodes.push('dn_imp', 'dn2', 'i2');
+      edges.push({ id: 'd_imp', type: 'c4.Relationship', from: 'i_imp', to: 'i1', label: 'implied call' });
+      for (let k = 0; k < count - 1; k++) edges.push({ id: `d${k}`, type: 'c4.Relationship', from: 'i2', to: 'i1', label: `msg ${k}` });
+    } else if (distinct) {
+      for (let k = 0; k < count; k++) {
+        const dnid = `dn_c${k}`, iid = `ic${k}`;
+        nodes.push({ id: dnid, type: 'c4.DeploymentNode', label: `Caller Host ${k}`, props: { description: `Host ${k}` } });
+        nodes.push({ id: iid, type: 'c4.ContainerInstance', parent: dnid, label: 'API', props: { container: 'c2' } });
+        viewNodes.push(dnid, iid);
+        edges.push({ id: `d${k}`, type: 'c4.Relationship', from: iid, to: 'i1', label: `call ${k}` });
+      }
+    } else {
+      nodes.push({ id: 'dn2', type: 'c4.DeploymentNode', label: 'Host 2', props: { description: 'API host' } });
+      nodes.push({ id: 'i2', type: 'c4.ContainerInstance', parent: 'dn2', label: 'API', props: { container: 'c2' } });
+      viewNodes.push('dn2', 'i2');
+      for (let k = 0; k < count; k++) edges.push({ id: `d${k}`, type: 'c4.Relationship', from: 'i2', to: 'i1', label: `msg ${k}` });
+    }
+    return {
+      schemaVersion: 2,
+      title: 'Deployment portTop check',
+      nodes,
+      edges,
+      views: [{ id: 'dep', diagram: 'c4.deployment', direction, title: 'Dep', nodeIds: viewNodes }],
+    };
+  };
+
+  const cases = [
+    ['robot right (5 edges)', { shape: 'robot', direction: 'right', count: 5 }, true],
+    ['person down (6 edges, compact, external)', { shape: 'person', direction: 'down', count: 6, compact: true, external: true }, true],
+    ['robot down (6 edges, compact)', { shape: 'robot', direction: 'down', count: 6, compact: true }, true],
+    ['robot right (5 distinct callers)', { shape: 'robot', direction: 'right', count: 5, distinct: true }, true],
+    ['robot right (4 direct + 1 implied)', { shape: 'robot', direction: 'right', count: 5, implied: true }, true],
+    ['robot right (missing container fallback)', { shape: 'robot', direction: 'right', count: 5, missingContainer: true }, false],
+  ];
+
+  for (const [label, opts, expectValid] of cases) {
+    const m = mkDep(opts);
+    if (expectValid) assert.deepEqual(validate(m), [], `${label}: expected valid model`);
+
+    const g = layout(m, 'dep');
+    const i1 = g.byId.i1;
+    assert.ok(Number.isFinite(i1.portTop) && i1.portTop < i1.y + 14, `${label}: expected portTop < y + 14, got ${i1.portTop} vs y=${i1.y}`);
+    for (const e of g.edges) {
+      if (g.byId[e.from]) assert.equal(e.s, g.byId[e.from], `${label}: e.s must match lifted node`);
+      if (g.byId[e.to]) assert.equal(e.t, g.byId[e.to], `${label}: e.t must match lifted node`);
+    }
+
+    const memos = {};
+    const first = mapContext(m, { memos }).buildView('dep');
+    const second = mapContext(m, { memos }).buildView('dep');
+    assert.equal(memos.dep.runs, 1, `${label}: memo runs`);
+    assert.equal(unid(second.markup), unid(first.markup), `${label}: deterministic cached markup`);
+    assert.ok(memos.dep.g.nodes.every(n => n.portTop === undefined), `${label}: layoutTyped memo nodes remain untouched`);
+
+    const off = ends(first.markup)
+      .flatMap(({ from, to, a, b }) => [[from, a], [to, b]].map(([id, p]) => [id, offOutline(g.byId[id], p)]))
+      .filter(([, dist]) => dist > 1);
+    assert.deepEqual(off, [], `${label}: every SVG line end sits on its outline`);
+
+    const lg = lib.layout(m, 'dep');
+    assert.ok(Number.isFinite(lg.byId.i1.portTop) && lg.byId.i1.portTop < lg.byId.i1.y + 14, `${label}: lib portTop lifted`);
+    for (const e of lg.edges) {
+      if (lg.byId[e.from]) assert.equal(e.s, lg.byId[e.from], `${label}: lib e.s must match lifted node`);
+      if (lg.byId[e.to]) assert.equal(e.t, lg.byId[e.to], `${label}: lib e.t must match lifted node`);
+    }
+    const libOff = ends(svgOf(lg))
+      .flatMap(({ from, to, a, b }) => [[from, a], [to, b]].map(([id, p]) => [id, offOutline(lg.byId[id], p)]))
+      .filter(([, dist]) => dist > 1);
+    assert.deepEqual(libOff, [], `${label}: lib SVG line ends sit on outlines`);
+  }
+
+  // Verify shared vLift helper also keeps c4.dynamic lifting robot/person without mutating memo
+  for (const [label, shape, direction, count, compact, expectLift] of [
+    ['dynamic robot right', 'robot', 'right', 5, false, true],
+    ['dynamic person down', 'person', 'down', 6, true, false],
+  ]) {
+    const dynM = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+        { id: 'c1', type: 'c4.Container', parent: 'sys', label: 'Target', props: compact ? { shape } : { description: 'Target', technology: 'Go', shape } },
+        { id: 'c2', type: 'c4.Container', parent: 'sys', label: 'Caller', props: compact ? {} : { description: 'Caller', technology: 'Go' } },
+      ],
+      edges: Array.from({ length: count }, (_, k) => ({ id: `r${k}`, type: 'c4.Relationship', from: 'c2', to: 'c1', label: `step ${k}` })),
+      views: [{ id: 'dyn', diagram: 'c4.dynamic', subject: 'sys', direction, title: 'Dyn', nodeIds: ['c1', 'c2'], edges: Array.from({ length: count }, (_, k) => `r${k}`) }],
+    };
+    const dg = layout(dynM, 'dyn');
+    if (expectLift) assert.ok(Number.isFinite(dg.byId.c1.portTop) && dg.byId.c1.portTop < dg.byId.c1.y + 14, `${label}: portTop lifted`);
+    const memos = {};
+    const { markup } = mapContext(dynM, { memos }).buildView('dyn');
+    assert.ok(memos.dyn.g.nodes.every(n => n.portTop === undefined), `${label}: memo untouched`);
+    const dynOff = ends(markup)
+      .flatMap(({ from, to, a, b }) => [[from, a], [to, b]].map(([id, p]) => [id, offOutline(dg.byId[id], p)]))
+      .filter(([, dist]) => dist > 1);
+    assert.deepEqual(dynOff, [], `${label}: SVG line ends sit on outlines`);
+  }
+});
+
+test('audit 87 [13]: c4.dynamic excludes implied edges while collapsed c4.deployment includes implied relationships in autoPos', () => {
+  assert.equal(DYN.impliedEdges, undefined);
+  assert.equal(DYN.boxEdges, undefined);
+  assert.equal(typeof DEP.impliedEdges, 'function');
+
+  const dynModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+      { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', parent: 's', label: 'Web', props: { description: 'Web', technology: 'JS' } },
+    ],
+    edges: [{ id: 'r1', type: 'c4.Relationship', from: 'p', to: 'c1', label: 'uses' }],
+    views: [{ id: 'dyn', title: 'Dyn', diagram: 'c4.dynamic', direction: 'right', nodeIds: ['p', 's'], edges: [] }],
+  };
+  const dynGeoRes = layout(dynModel, 'dyn');
+  assert.equal(dynGeoRes.byId.p.col, 0);
+  assert.equal(dynGeoRes.byId.s.col, 0);
+  assert.equal(mapContext(dynModel).storyFlow('dyn').main, null);
+
+  const depModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'Edge', props: { technology: 'CDN' } },
+      { id: 'ci1', type: 'c4.ContainerInstance', parent: 'dn1', props: { container: 'c1' } },
+      { id: 'dn2', type: 'c4.DeploymentNode', label: 'App Tier', props: { technology: 'VM' } },
+      { id: 'ci2', type: 'c4.ContainerInstance', parent: 'dn2', props: { container: 'c2' } },
+      { id: 'dn3', type: 'c4.DeploymentNode', label: 'Data Tier', props: { technology: 'RDS' } },
+      { id: 'ci3', type: 'c4.ContainerInstance', parent: 'dn3', props: { container: 'c3' } },
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', parent: 'sys', label: 'Proxy', props: { description: 'Proxy', technology: 'Nginx' } },
+      { id: 'c2', type: 'c4.Container', parent: 'sys', label: 'API', props: { description: 'API', technology: 'Node' } },
+      { id: 'c3', type: 'c4.Container', parent: 'sys', label: 'DB', props: { description: 'DB', technology: 'PG' } },
+    ],
+    edges: [
+      { id: 're1', type: 'c4.Relationship', from: 'ci1', to: 'ci2', label: 'forwards' },
+      { id: 're2', type: 'c4.Relationship', from: 'ci2', to: 'ci3', label: 'queries' },
+    ],
+    views: [{ id: 'dep', title: 'Dep', diagram: 'c4.deployment', direction: 'right', nodeIds: ['dn1', 'dn2', 'dn3'] }],
+  };
+  const depGeoRes = layout(depModel, 'dep');
+  assert.equal(depGeoRes.byId.dn1.col, 0);
+  assert.equal(depGeoRes.byId.dn2.col, 1);
+  assert.equal(depGeoRes.byId.dn3.col, 2);
+  assert.deepEqual(depGeoRes.edges.map(e => e.id).sort(), ['dn1->dn2', 'dn2->dn3']);
+});

@@ -7,12 +7,16 @@
 // src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { svgOf } from '../src/draw/svg.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE, drawnPts } from '../src/draw/shapes.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import '../src/uml/overview.js'; // the interaction overview, for audit 69's generated views
 import { layout, check } from '../src/map/api.js';
@@ -21,7 +25,7 @@ import { validate } from '../src/map/validate.js';
 import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
-import { actProblems, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwners } from '../src/uml/activity.js';
+import { actProblems, actConnect, actMoveTo, actAdd, actRemove, actRename, actOwner, actOwners } from '../src/uml/activity.js';
 
 const EX = JSON.parse(readFileSync(new URL('../examples/fulfil-activity.json', import.meta.url), 'utf8'));
 const T = diagramOf({ diagram: 'uml.activity' }), V = (m, id = 'fulfil') => m.views.find(v => v.id === id);
@@ -64,7 +68,7 @@ test('the definition: uml.activity with row 9\'s palette, its lines, properties,
   assert.deepEqual(T.lines.map(l => l.type), ['uml.ControlFlow', 'uml.ObjectFlow', 'uml.CommentLink']);
   assert.deepEqual(T.props['uml.ControlFlow'].map(f => f.key), ['guard', 'stereotypes']);
   assert.deepEqual(T.props['uml.Action'].map(f => f.key), ['stereotypes']);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'moveTo', 'remove', 'rename']);
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'moveTo', 'owner', 'remove', 'rename']);
   assert.deepEqual(Object.keys(T.rules), [...Object.keys(FLOW_RULES), 'object-flow', 'partition-owner', 'in-lane', 'calls-view', 'comment-link']);
   for (const k of ['layout', 'draw', 'owners', 'validate', 'describe', 'word', 'rows']) assert.equal(typeof T[k], 'function', k);
 });
@@ -983,4 +987,171 @@ test('audit 84 #11: ObjectFlow reachability preserves control-node transitivity,
     ['cl_v', 'views[0].edges[14]'],
   ]);
   assert.equal(probs.filter(p => p.rule === 'calls-view').length, 1);
+});
+
+test('audit 86 [8]: ACT_TYPE.edits.owner, actProblems, and actIndex keep comments out of owners and allow only partitions as owners', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'Lane 1' },
+      { id: 'p2', type: 'uml.ActivityPartition', label: 'Lane 2' },
+      { id: 'a1', type: 'uml.Action', label: 'Do work', parent: 'p1' },
+      { id: 'cb1', type: 'uml.CallBehaviorAction', label: 'Sub', opensView: 'vSub', parent: 'p1' },
+      { id: 's1', type: 'uml.Action', label: 'Inner' },
+      { id: 'c1', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2', 'a1', 'cb1', 'c1'] },
+      { id: 'vSub', diagram: 'uml.activity', nodeIds: ['s1'] },
+    ],
+  };
+  const v = m.views[0];
+
+  // Comments cannot be placed under partitions, actions, or call behaviour boxes
+  assert.match(T.edits.owner(m, v, 'c1', 'p1').error, /partition-owner:.*comment/i);
+  assert.match(actOwner(m, v, 'c1', 'cb1').error, /partition-owner:.*comment/i);
+  assert.match(T.edits.owner(m, v, 'c1', 'a1').error, /partition-owner:.*comment/i);
+  // Actions and partitions cannot be placed under non-partition nodes (e.g. unfolded CallBehaviorAction)
+  assert.match(T.edits.owner(m, v, 'a1', 'cb1').error, /partition-owner:.*not a partition/);
+  assert.match(T.edits.owner(m, v, 'p2', 'a1').error, /partition-owner:.*not a partition/);
+  assert.match(T.edits.owner(m, v, 'a1', 'c1').error, /partition-owner:.*not a partition/);
+  // Valid partition ownership passes (returns null for default reparent; [] if unchanged)
+  assert.equal(T.edits.owner(m, v, 'a1', 'p2'), null);
+  assert.deepEqual(T.edits.owner(m, v, 'a1', 'p1'), []);
+  // Unnested comment keeps actOwners === null and actMoveTo band drop === null
+  assert.equal(actOwners(m, m.nodes.find(n => n.id === 'c1')), null);
+  assert.equal(actMoveTo(m, v, 'c1', { pt: [50, 50], geo: layout(m, 'v') }), null);
+
+  // Hand-written comment with parent is flagged as partition-owner error, ignored by laneOf, and clearable via parent: null
+  const bad = apply(m, [{ op: 'reparent', id: 'c1', parent: 'p1' }]);
+  const prob = validate(bad).find(p => p.rule === 'partition-owner' && p.ids.includes('c1'));
+  assert.ok(prob && prob.level === 'error');
+  assert.equal(T.edits.owner(bad, bad.views[0], 'c1', null), null);
+  assert.deepEqual(actOwners(bad, bad.nodes.find(n => n.id === 'c1')), []);
+  const badGeo = layout(bad, 'v');
+  assert.equal(badGeo.byId.c1.aria, 'Comment: Note');
+  assert.equal(T.rows(bad, bad.views[0], 'c1'), null);
+  assert.match(badGeo.byId.p1.aria, /2 nodes/);
+  const noteRow = tablesOf(mapContext(bad), bad.views[0], badGeo)[0].rows.find(r => r.includes('Note'));
+  assert.ok(noteRow && !noteRow.includes('Lane 1'));
+});
+
+test('audit 88 [10]: actProblems allows shared uml.Comment owned by off-view external containers while flagging invalid owners', () => {
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Shop'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'p1', type: 'uml.ActivityPartition', label: 'Lane 1' },
+        { id: 'a1', type: 'uml.Action', label: 'Do', parent: 'p1' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Shared note', parent: ownerId },
+      ],
+      edges: [{ id: 'cl', type: 'uml.CommentLink', from: 'cmt', to: 'a1' }],
+      views: [{ id: 'v-act', diagram: 'uml.activity', nodeIds: ['p1', 'a1', 'cmt'], edges: ['cl'] }],
+    };
+    assert.deepEqual(actProblems(multi, multi.views[0]).filter(p => p.level === 'error'), [], `direct ${ownerType}`);
+    assert.deepEqual(errors(multi), [], `validate ${ownerType}`);
+    assert.equal(check(multi, 'v-act').length, 0);
+    assert.ok(layout(multi, 'v-act').byId.cmt);
+
+    // Showing the owning container itself on the activity view flags partition-owner
+    const withOwner = structuredClone(multi);
+    withOwner.views[0].nodeIds.push(ownerId);
+    assert.ok(actProblems(withOwner, withOwner.views[0]).some(p => p.level === 'error' && p.rule === 'partition-owner' && p.ids.includes('cmt')), `shown ${ownerType}`);
+  }
+
+  // Off-view partition, action, or comment remains a partition-owner error
+  for (const [ownerId, ownerType] of [
+    ['pOff', 'uml.ActivityPartition'],
+    ['aOff', 'uml.Action'],
+    ['cOff', 'uml.Comment'],
+  ]) {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: 'Off' },
+        { id: 'p1', type: 'uml.ActivityPartition', label: 'Lane 1' },
+        { id: 'a1', type: 'uml.Action', label: 'Do', parent: 'p1' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: ownerId },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'a1', 'cmt'] }],
+    };
+    const probs = actProblems(bad, bad.views[0]).filter(p => p.ids.includes('cmt'));
+    assert.deepEqual(probs.map(p => [p.level, p.rule]), [['error', 'partition-owner']], `off-view ${ownerType}`);
+  }
+});
+
+test('audit 90 [7]: actRemove and canvas fallback emit reparent and hide before delete and skip cascaded edges', () => {
+  const runEditCliAct = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+    input: JSON.stringify({ model, steps }), encoding: 'utf8',
+  }));
+  const mkAct = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: 'vp' },
+      { id: 'n3', type: 'uml.Action', label: 'A3' },
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.ControlFlow', from: 'vn2', to: 'n3' },
+      { id: 'e2', type: 'uml.ControlFlow', from: 'a1', to: 'n3' },
+    ],
+    views: [{
+      id: 'va1', diagram: 'uml.activity', nodeIds: ['vp', 'a1', 'n3', 'vn2'],
+      nodes: [
+        { id: 'vp', type: 'uml.ActivityPartition', label: 'VP' },
+        { id: 'vn2', type: 'uml.Action', label: 'Own', parent: 'vp' },
+      ],
+      edges: ['e1', 'e2'],
+    }],
+  });
+
+  // 1. Direct actRemove across all selection orderings with view-own partition vp
+  for (const ids of [['vp', 'vn2', 'e1'], ['vn2', 'vp', 'e1'], ['e1', 'vp', 'vn2'], ['vp', 'vn2', 'e1', 'e2']]) {
+    const act = mkAct();
+    const cmds = actRemove(act, act.views[0], ids, false);
+    assert.ok(Array.isArray(cmds) && cmds.length, `cmds for ${ids.join(',')}`);
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    const lastRep = cmds.findLastIndex(c => c.op === 'reparent');
+    if (firstDel !== -1) {
+      if (lastHide !== -1) assert.ok(lastHide < firstDel, `hide before delete: ${JSON.stringify(cmds)}`);
+      if (lastRep !== -1) assert.ok(lastRep < firstDel, `reparent before delete: ${JSON.stringify(cmds)}`);
+    }
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 'e1'), `cascaded e1 skipped: ${JSON.stringify(cmds)}`);
+    if (ids.includes('e2')) assert.ok(cmds.some(c => c.op === 'hide' && c.id === 'e2'));
+    const next = apply(act, cmds);
+    assert.deepEqual(errors(next), []);
+  }
+
+  // 2. Model partition with view-own node & cascaded edge falls through actRemove -> canvas base.remove()
+  for (const ids of [['vn2', 'e1'], ['vn2', 'e1', 'e2']]) {
+    const act = mkAct();
+    assert.equal(actRemove(act, act.views[0], ids, false), null);
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'va1', model: () => act, picked: () => [], sel: () => null,
+      geo: () => layout(act, 'va1'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(false, ids);
+    assert.ok(Array.isArray(emitted) && emitted.length);
+    const firstDel = emitted.findIndex(c => c.op === 'delete');
+    const lastHide = emitted.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, JSON.stringify(emitted));
+    assert.ok(!emitted.some(c => c.op === 'hide' && c.id === 'e1'));
+    assert.deepEqual(errors(apply(act, emitted)), []);
+  }
+
+  // 3. CLI remove with partition and without partition
+  for (const ids of [['vp', 'vn2', 'e1'], ['vn2', 'e1']]) {
+    const cli = runEditCliAct(mkAct(), [{ tool: 'remove', view: 'va1', ids, from_model: false }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(errors(cli.model), []);
+  }
 });

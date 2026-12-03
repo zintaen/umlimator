@@ -232,19 +232,21 @@ function tmProblems(model, view) {
   const vnIdx = idxMap(TM_ARR(V.nodes)), mnIdx = idxMap(TM_ARR(model.nodes));
   const cPath = c => `${at}.timeline.changes[${cIdx(c)}]`, kPath = c => `${at}.timeline.constraints[${kIdx(c)}]`;
   const ePath = m => { const i = veIdx(m); return i >= 0 ? `${at}.edges[${i}]` : `edges[${meIdx(m)}]`; }; // a model message the view lists: at its own place
+  const nPath = n => { const i = vnIdx(n); return i >= 0 ? `${at}.nodes[${i}]` : `nodes[${mnIdx(n)}]`; }, text = p => { if (p) out.push(p); };
   // a listed element that is no lifeline (no type, a comment, a class, a typo'd type): not drawn, so said, once each, where the view
   // first lists it, as the mindmap view says one (audit 31: it went without a word)
   const seenIds = new Set();
   TM_ARR(V.nodeIds).forEach((id, i) => { if (typeof id !== 'string') return; const dup = seenIds.has(id); seenIds.add(id);
-    if (dup || !X.N.has(id) || X.N.get(id).type === 'uml.Lifeline') return; const n = X.N.get(id), t = n.type;
-    say('timing-kinds', `${at}.nodeIds[${i}]`, [id], `${jsonText(id)} (${jsonText(elName(n))}) ${t == null || t === '' ? 'has no type, so it is' : `is of type ${jsonText(t)}, which is`} no lifeline: not drawn`, 'warning'); });
+    if (dup || !X.N.has(id)) return; const n = X.N.get(id), t = n.type;
+    if (t !== 'uml.Lifeline') say('timing-kinds', `${at}.nodeIds[${i}]`, [id], `${jsonText(id)} (${jsonText(elName(n))}) ${t == null || t === '' ? 'has no type, so it is' : `is of type ${jsonText(t)}, which is`} no lifeline: not drawn`, 'warning');
+    if (n.parent != null && (t === 'uml.Lifeline' || X.H.has(n.parent))) say('timing-kinds', `${nPath(n)}.parent`, [id, n.parent], `${tmName(n)} has parent ${jsonText(n.parent)}: a timing diagram has no owner boxes`); });
   // a value drawn as text that is not text: a lane's state (a row in the states form), the timeline's unit (the ruler and every
   // time), a change's state, said as a label is, never "[object Object]" in silence or as an unlisted state (audit 45)
-  const nPath = n => { const i = vnIdx(n); return i >= 0 ? `${at}.nodes[${i}]` : `nodes[${mnIdx(n)}]`; }, text = p => { if (p) out.push(p); };
   X.heads.forEach(n => { if (!X.values(n.id)) TM_ARR(tmProps(n).states).forEach((s, k) => text(labelProblem({ [`states[${k}]`]: s }, `${nPath(n)}.props`, `states[${k}]`))); });
   if (TM_HAS(TL.unit)) text(labelProblem(TL, `${at}.timeline`, 'unit'));
   const seen = new Map(), statesSet = new Map(), hasState = (n, st) => { let s = statesSet.get(n); if (!s) statesSet.set(n, s = new Set(tmStates(n))); return s.has(st); };
   X.changes.forEach(c => { const n = X.N.get(c.lifeline);
+    if (c.parent != null) say('timing-kinds', cPath(c) + '.parent', [c.id, c.parent], `change ${c.id} has parent ${jsonText(c.parent)}: a timing diagram has no owner boxes`);
     if (!n || n.type !== 'uml.Lifeline') return say('change-lifeline', cPath(c) + '.lifeline', [c.id], `change ${c.id} names ${jsonText(c.lifeline)}, which is not a lifeline of the model`);
     if (!tmNum(c.at)) return say('change-time', cPath(c) + '.at', [c.id], `change ${c.id}'s time ${jsonText(c.at)} ${tmWhy(c.at)}`);
     if (!X.H.has(c.lifeline)) return; // a hidden lifeline keeps its changes, not drawn and not warned (§7.2)
@@ -254,6 +256,7 @@ function tmProblems(model, view) {
   seen.forEach(([n, ...cs]) => { const ids = cs.map(c => c.id); // one warning an instant, naming all its changes and the one drawn
     if (cs.length > 1) say('change-instant', cPath(cs[1]) + '.at', ids, `${tmName(n)} changes ${cs.length > 2 ? cs.length + ' times' : 'twice'} at ${X.t(cs[0].at)} (${ids.slice(0, -1).join(', ')} and ${ids.at(-1)}): only ${[...ids].sort().pop()} is drawn`, 'warning'); });
   X.msgs.forEach(m => { const p = tmProps(m), off = [m.from, m.to].filter(id => !X.H.has(id));
+    if (m.parent != null) say('timing-kinds', ePath(m) + '.parent', [m.id, m.parent], `message ${m.id} has parent ${jsonText(m.parent)}: a timing diagram has no owner boxes`);
     if (off.length) say('message-ends', ePath(m), [m.id, ...off], `${m.id} runs from ${m.from} to ${m.to}, and ${[...new Set(off)].join(' and ')} ${new Set(off).size > 1 ? 'are not lifelines' : 'is not a lifeline'} of view ${V.id}`);
     if (!tmNum(p.sentAt) || !tmNum(p.receivedAt)) say('change-time', ePath(m) + '.props', [m.id], tmFar(p.sentAt) && tmFar(p.receivedAt) ? `message ${m.id}'s sentAt ${jsonText(p.sentAt)} and receivedAt ${jsonText(p.receivedAt)} are not both within ±1e300: not drawn` : `message ${m.id}'s sentAt and receivedAt are not both numbers`);
     else if (p.receivedAt < p.sentAt) say('message-times', ePath(m) + '.props.receivedAt', [m.id], `${m.id} is received at ${X.t(p.receivedAt)}, before it is sent at ${X.t(p.sentAt)}`);
@@ -263,6 +266,7 @@ function tmProblems(model, view) {
         ? `${m.id} names no call in replyTo: a reply from ${X.name(m.from)} to ${X.name(m.to)} needs a call from ${X.name(m.to)} to ${X.name(m.from)} sent no later`
         : `${m.id} answers ${jsonText(p.replyTo)}, which is not a call of this view from ${X.name(m.to)} to ${X.name(m.from)} sent no later`); } }); // by name, never 'undefined' (audit 12)
   X.cons.forEach(c => { const kind = TM_KIND[c.type], a = X.C.get(c.from), b = X.C.get(c.to);
+    if (c.parent != null) say('timing-kinds', kPath(c) + '.parent', [c.id, c.parent], `constraint ${c.id} has parent ${jsonText(c.parent)}: a timing diagram has no owner boxes`);
     if (!kind || (kind === 'time' ? !a || c.to != null : !a || !b)) return say('constraint-ends', kPath(c), [c.id], kind === 'time' ? `time constraint ${c.id} needs a change of the view in from, and no to` : kind ? `duration constraint ${c.id} needs two changes of the view in from and to` : `${c.id} is a ${jsonText(c.type)}, not a duration or time constraint`);
     if (kind === 'duration' && tmNum(a.at) && tmNum(b.at) && b.at < a.at) say('constraint-order', kPath(c) + '.to', [c.id, c.from, c.to], `${c.id} runs from ${X.t(a.at)} back to ${X.t(b.at)}`, 'warning'); });
   // view: the lanes go in nodeIds order and time runs left to right, so pins and another direction change nothing: said, as a
@@ -470,22 +474,46 @@ function tmRename(model, view, id, text) {
    the ruler is not deleted on its own */
 function tmRemove(model, view, ids, fromModel) {
   const V = tmView(model, view); if (!V) return null;
-  const X = tmIndex(model, V), out = [], gone = { lane: [], hid: [], off: new Set() };
+  const X = tmIndex(model, V), hides = [], deletes = [], gone = { lane: [], hid: [], off: new Set() };
   const idSet = new Set(TM_ARR(ids)), vNodes = new Set(TM_ARR(V.nodes).filter(TM_OBJ).map(n => n.id)), vEdges = new Set(TM_ARR(V.edges)), msgSet = new Set(X.msgs);
+  const delSet = new Set(), hideMsgs = [];
   for (const id of idSet) {
     if (id === TM_RULER || String(id).includes('->')) return tmErr('a state\'s row and the ruler go with their lifeline or view: rename a state with F2, or edit the lifeline\'s states');
-    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id); if (!del) gone.hid.push(id);
-      out.push(del ? { op: 'delete', id } : { op: 'hide', id, view: V.id }); continue; }
+    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id);
+      if (del) { deletes.push({ op: 'delete', id }); delSet.add(id); } else { gone.hid.push(id); hides.push({ op: 'hide', id, view: V.id }); }
+      continue; }
     // a model message the view lists by id leaves this view only, as Delete takes any element of the model out of a view; it stays in
     // the model and every other view that lists it. Shift + Delete deletes it; one the view holds lives there, so goes (audit 31)
-    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { out.push({ op: 'hide', id, view: V.id }); gone.off.add(id); continue; }
-    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { out.push({ op: 'delete', id }); continue; }
+    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hideMsgs.push(id); continue; }
+    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
     return null;
   }
+  const expandDel = () => {
+    for (let more = true; more;) {
+      more = false;
+      for (const c of X.changes) if (!delSet.has(c.id) && delSet.has(c.lifeline)) { delSet.add(c.id); more = true; }
+      for (const k of X.cons) if (!delSet.has(k.id) && (delSet.has(k.from) || delSet.has(k.to))) { delSet.add(k.id); more = true; }
+      for (const m of X.msgs) if (!delSet.has(m.id) && (delSet.has(m.from) || delSet.has(m.to) || delSet.has(tmProps(m).replyTo))) { delSet.add(m.id); more = true; }
+    }
+  };
+  expandDel();
+  for (const id of hideMsgs) if (!delSet.has(id)) { hides.push({ op: 'hide', id, view: V.id }); gone.off.add(id); }
   // a call taken off the view takes its replies with it, as its delete does (one the view lists by id leaves it, one it holds goes)
-  const offCalls = new Set(gone.off); X.msgs.forEach(m => { if (idSet.has(m.id) || !offCalls.has(tmProps(m).replyTo)) return;
-    if (vEdges.has(m.id)) { out.push({ op: 'hide', id: m.id, view: V.id }); gone.off.add(m.id); } else out.push({ op: 'delete', id: m.id }); });
-  const r = tmGuard(model, V, out); if (!Array.isArray(r) || !r.length) return r;
+  if (!fromModel) {
+    const offCalls = new Set(gone.off);
+    for (let more = true; more;) {
+      more = false;
+      for (const m of X.msgs) {
+        if (idSet.has(m.id) || delSet.has(m.id) || !offCalls.has(tmProps(m).replyTo)) continue;
+        if (vEdges.has(m.id)) {
+          if (!gone.off.has(m.id)) { hides.push({ op: 'hide', id: m.id, view: V.id }); gone.off.add(m.id); offCalls.add(m.id); more = true; }
+        } else {
+          deletes.push({ op: 'delete', id: m.id }); delSet.add(m.id); expandDel(); more = true;
+        }
+      }
+    }
+  }
+  const r = tmGuard(model, V, [...hides.filter(c => !delSet.has(c.id)), ...deletes]); if (!Array.isArray(r) || !r.length) return r;
   // what goes, read off the model after: the core's cascade takes a call's reply and a change's constraints too
   const next = apply(model, r), Y = tmIndex(next, tmView(next, V.id)), left = new Set([...Y.changes, ...Y.msgs, ...Y.cons].map(x => x.id));
   // each part said of its own lanes: a change by its lifeline, a message by its ends (a deleted lane's first); the rest with the hidden lanes, as before (audit 25)
@@ -524,6 +552,23 @@ function tmKeyHook(model, view, ids, key) {
   return ls.map(id => ({ op: 'set', view: V.id, path: ['present', id, 'as'], value: as(id) })); // an id named __proto__ too: set writes own keys
 }
 
+/* owner(model, view, id, parent): timing diagrams have no container owners; allow null to clear malformed parents */
+function tmOwner(model, view, id, parent) {
+  const V = tmView(model, view), X = V ? tmIndex(model, V) : null;
+  const c = X ? X.C.get(id) : tmEvery(model).change.find(y => y.id === id);
+  const con = !c ? (X ? X.byCon.get(id) : tmEvery(model).constraint.find(y => y.id === id)) : null;
+  const edge = !c && !con ? ((X && X.byMsg.get(id)) || [...TM_ARR(V && V.edges), ...TM_ARR(model && model.edges)].find(e => TM_OBJ(e) && e.id === id)) : null;
+  const node = !c && !con && !edge ? (X ? X.N.get(id) : TM_ARR(model && model.nodes).find(n => TM_OBJ(n) && n.id === id)) : null;
+  const x = c || con || edge || node;
+  if (!x) return null;
+  if ((x.parent ?? null) === (parent ?? null)) return [];
+  if (parent == null) return null;
+  if (c) return tmErr(`change-lifeline: change ${c.id} has no box owner; set its lifeline instead`);
+  if (con) return tmErr(`timing-kinds: constraint ${con.id} has no owner in a timing diagram`);
+  if (edge) return tmErr(`timing-kinds: message ${edge.id} has no owner in a timing diagram`);
+  return tmErr(`timing-kinds: ${tmName(node)} has no owner in a timing diagram`);
+}
+
 /* ---- the type ---- */
 const TM_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const TM_TYPE = registerDiagramType('uml.timing', {
@@ -545,7 +590,7 @@ const TM_TYPE = registerDiagramType('uml.timing', {
   rules: TM_RULES,
   describe: tmDescribe,
   rows: tmRows,
-  edits: { connect: tmConnect, moveTo: tmMoveTo, add: tmAdd, remove: tmRemove, rename: Object.assign(tmRename, { empty: (model, view, id) => id === TM_RULER }), key: tmKeyHook }, // F2 emptied on the ruler: no unit (audit 18)
+  edits: { connect: tmConnect, moveTo: tmMoveTo, add: tmAdd, remove: tmRemove, rename: Object.assign(tmRename, { empty: (model, view, id) => id === TM_RULER }), key: tmKeyHook, owner: tmOwner }, // F2 emptied on the ruler: no unit (audit 18)
 });
 
 export { TM_TYPE, TM_RULES, TM_RULER, tmRowId, tmInput, tmRun, tmDraw, tmProblems, tmDescribe, tmRows, tmParse, tmPrint, tmAdd, tmConnect, tmMoveTo, tmRename, tmRemove, tmKeyHook };

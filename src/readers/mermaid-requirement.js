@@ -1,6 +1,6 @@
-import { unreadable, jsonText } from '../core/model.js';
+import { unreadable } from '../core/model.js';
 import { trimDash } from '../core/text.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid requirementDiagram: a reader and a writer (notes/milestone-3.md §12, M3.6; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's requirement diagram page (docs/syntax/requirementDiagram.md, read 14 Nov 2026), as the
    other readers are against theirs. Internal: the CLI (`umlimator.py import`) imports this file through Node; a host gets it
@@ -231,7 +231,7 @@ function readMermaidRequirement(text) {
     }
     // a "string" left open (a name, or a field's quoted value) goes on over the lines to its closing quote, as Mermaid's
     // qString (audit 49)
-    if (block ? /^[^:]*:\s*"/.test(t) && mermaidOpen(t) : mermaidOpen(t)) { const o = over(i, t); if (o) ({ s: t, i } = o); }
+    if (block ? /^[^:]*:\s*"/.test(t) && mermaidOpen(t) : mermaidOpen(t)) { const o = over(i, lines[i].trimStart()); if (o) ({ s: t, i } = o); }
     if (block) { leftover(h, []); field(t, no); } else statement(t, no, h);
   }
   if (!started) { say(1, 'skipped', 'not a Mermaid requirementDiagram: nothing read'); return empty(); }
@@ -309,7 +309,15 @@ function readMermaidRequirement(text) {
   return { model: { schemaVersion: 2, ...(title ? { title } : {}), root: view.id, nodes, edges, views: [view] }, report };
 }
 
-function writeMermaidRequirement(model, viewId) {
+function writeMermaidRequirement(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
+  try { return mqWrite(model, viewId); } catch (e) {
+    let why = '(unreadable)';
+    try { why = mermaidTxt(e && e.message || e).split('\n')[0]; } catch { try { why = mermaidTxt(e).split('\n')[0]; } catch {} }
+    return `%% not written: the model (${why})\n`;
+  }
+}
+
+function mqWrite(model, viewId) {
   // the model as validate() reads it: a value String() throws on (JSON's {"toString":1}) left out (audit 23)
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
@@ -321,14 +329,14 @@ function writeMermaidRequirement(model, viewId) {
   // a model with views is written through its requirement view; one with none, whole
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return `%% not written: the model, which has no ${MQ_DIAGRAM} view\n`;
-  if (view && view.diagram !== MQ_DIAGRAM) return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a ${MQ_DIAGRAM} one\n`;
+  if (view && view.diagram !== MQ_DIAGRAM) return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a ${MQ_DIAGRAM} one\n`;
   const byId = new Map();
   for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   const once = (seen, id) => { if (!seen.has(id)) return seen.add(id); lose(id, 'listed twice in the view, written once'); return false; };
   const onceKey = (seen, id) => (typeof id === 'string' && id !== '' ? once(seen, id) : !seen.has(id) && seen.add(id));
-  const said = v => (typeof v === 'string' ? v : jsonText(v)); // a value in a note: text as it is, else as validate() quotes it (audit 32)
+  const said = mermaidSaid; // a value in a note: text as it is, else as validate() quotes it (audit 32)
   const seenNodes = new Set(), shown = (view ? arr(view.nodeIds) : [...byId.keys()]).filter(id => byId.has(id) && onceKey(seenNodes, id));
   // an id the reader keeps as a hint: a string of one line, trimmed (as a hint is read), not empty, with no ->
   const keeps = id => typeof id === 'string' && id !== '' && !nl(id) && id.trim() === id && !id.includes('->');
@@ -355,13 +363,13 @@ function writeMermaidRequirement(model, viewId) {
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view && view.title) || word(m.title);
   const yamlText = t => /^\p{L}[\p{L}\p{N} _.,()-]*$/u.test(t) && !t.endsWith(' ') && !/^(null|true|false|yes|no|on|off|y|n)$/i.test(t) ? t : JSON.stringify(t);
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
-  if (m.title != null && word(m.title) !== title) notWritten.push(`the model's title ${flat(m.title)}, read back as the view's`);
-  if (m.root != null && m.root !== (view ? view.id : MQ_VIEW)) notWritten.push(`the model's root ${flat(m.root)}, read back as the view's id`);
+  if (m.title != null && word(m.title) !== title) notWritten.push(`the model's title ${flat(said(m.title))}, read back as the view's`);
+  if (m.root != null && m.root !== (view ? view.id : MQ_VIEW)) notWritten.push(`the model's root ${flat(said(m.root))}, read back as the view's id`);
   if (view && view.id !== MQ_VIEW) { if (keeps(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which the reader would not keep"); }
   out.push('requirementDiagram');
   if (view && view.direction != null) {
     const d = view.direction === 'down' ? 'TB' : view.direction === 'right' ? 'LR' : null; // no table: "constructor" is no direction
-    if (!d) lose(view.id, `direction ${view.direction}: written as Mermaid's LR, as it is drawn`);
+    if (!d) lose(view.id, `direction ${said(view.direction)}: written as Mermaid's LR, as it is drawn`);
     out.push(`  direction ${d || 'LR'}`);
   }
 

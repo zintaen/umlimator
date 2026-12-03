@@ -89,9 +89,10 @@ TYPED.edit = (I, c) => {
     // a moveTo's own reparent is asked of TYPED.owns too (a stereotype dropped into a state or a partition, audit 47)
     const r = h(model(), view(), n.id, { ...near(hint.x, hint.y + Math.sign(dy) * n.h / 2), pt: [hint.x, hint.y], col, geo: g }), cs = Array.isArray(r) ? r : isRec(r) && Array.isArray(r.commands) ? r.commands : [];
     return ran(cs.map(x => isRec(x) && x.op === 'reparent' && owns(x.id, x.parent)).find(Boolean) ?? r, dflt); };
-  I.addNode = i => { const h = hook('add'), t = c.nodeTypes()[i], cam = api.cam(); if (!t || !can('add') || !cam || (!h && t.name !== false)) return base.addNode(i);
+  I.addNode = (i, name) => { const h = hook('add'), t = c.nodeTypes()[i], cam = api.cam(); if (!t || !can('add') || !cam || (!h && t.name !== false && name === undefined)) return base.addNode(i);
     const s = keyAt(), at = s && { ...s, sel: c.picks() }; // where the selection is now, before the name field takes the focus
     const go = label => ran(h && h(model(), view(), t, label, at), () => emit([{ op: 'add', element: { ...c.typed(t, 'node'), ...(label ? { label } : {}) }, view: api.view() }]));
+    if (typeof name === 'string') return go(name);
     if (t.name === false) return go('');
     api.editor({ x: cam.s.cx - 80, y: cam.s.cy - 13, w: 160, h: 26 }, '', go); };
   const refId = ref => ref && (ref.type === 'edge' ? arrOf(ref.ids).find(x => !String(x).includes('->')) : ref.id);
@@ -102,7 +103,8 @@ TYPED.edit = (I, c) => {
   // F2's field passes an empty text on only where the rename hook says it reads one (rename.empty: the timing ruler's unit, audit 18)
   I.empty = ref => { const h = hook('rename'), id = refId(ref); return !!(h && typeof h.empty === 'function' && can('rename') && id != null && h.empty(model(), view(), id)); };
   // V: the views a selected node may open, by its palette entry's opens; the one chosen is its opensView (notes/stage-4.md S18)
-  function opens(id) { const x = arrOf(model().nodes).find(n => isRec(n) && n.id === id), t = x && c.nodeTypes().find(e => e.type === x.type && typeof e.opens === 'string');
+  // a view's own node too (view.nodes: an interaction use, a call behavior action kept in the view), as the model's (audit 89 [9])
+  function opens(id) { const x = [...arrOf(model().nodes), ...arrOf((view() || {}).nodes)].find(n => isRec(n) && n.id === id), t = x && c.nodeTypes().find(e => e.type === x.type && typeof e.opens === 'string');
     if (!t) return false;
     const vs = arrOf(model().views).filter(v => isRec(v) && v.diagram === t.opens);
     choose(vs.map(v => String(labelOr(v.title, v.id))), i => emit([{ op: 'set', id, path: 'opensView', value: vs[i].id }]), 'Opens view', id); return true; }

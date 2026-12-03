@@ -4,6 +4,7 @@ import { idTable } from '../core/registry.js';
 import { SHAPE, SHAPE_NAMES, shapeOf } from '../draw/shapes.js';
 import { WIRES, badgesOf } from '../map/cards.js';
 import { critical, msText, paths, reach, whatIf } from '../map/insight.js';
+import { edgeRefIds } from '../map/api.js';
 import { KIND, SIGIL, kindOf } from '../map/kinds.js';
 import { arrOf, runSteps } from '../map/validate.js';
 import { elementCount } from '../map/context.js';
@@ -109,10 +110,18 @@ function pieces(X, el, o) {
   const setTree = on => { o.frame.classList.toggle('tree-open', on); if (o.toggle) o.toggle.setAttribute('aria-expanded', on); };
 
   /* the details panel: header, actions and tabs of the selected card */
+  const boxIn = (id, vid = X().view()) => {
+    let g = null;
+    try { g = vid === X().view() ? X().geo() : X().geoOf(vid); } catch {}
+    const v = X().ctx().V[vid];
+    const fam = ((g && g.families) || []).find(f => f && f.id === id);
+    const box = ((v && v.containers) || []).find(c => c && c.id === id);
+    return fam || box ? { ...(box || {}), ...(fam || {}), label: (box && box.label) || (fam && (fam.label || fam.title)) || id } : null;
+  };
   function relRows(list, dir) {
-    const { N } = X().ctx(), here = X().geo().byId || {};
+    const { N, nodeIn } = X().ctx(), here = X().geo().byId || {}, curVid = X().view();
     if (!list.length) return `<div class="rel-none">${dir === 'up' ? 'Nothing calls this here' : 'Calls nothing here'}</div>`;
-    return '<ul class="relation-list">' + list.map(({ e, id, inView, view }) => { const at = view ? X().geoOf(view).byId : here, o = N[id] || at[id] || { label: id, kind: '' }, k = kindOf(o.kind, true);
+    return '<ul class="relation-list">' + list.map(({ e, id, inView, view }) => { const vid = view || curVid, at = view ? X().geoOf(view).byId : here, o = (N[id] ? nodeIn(id, vid) : at[id] || boxIn(id, vid)) || { label: id, kind: '' }, k = kindOf(o.kind, true);
       const up = !N[id] && o.owner != null && (N[o.owner] || at[o.owner]), label = up ? `${o.label} of ${String(up.label).split(" : ")[0]}` : o.label; // a port or a parameter: of its part, as it is announced
       return `<li><button class="rel" data-n="${esc(id)}"${view ? ` data-v="${esc(view)}"` : ''} title="${esc((e.when ? e.when + ' — ' : '') + (inView ? 'Select' : 'Find in another view'))}"><i style="background:var(--um-${KIND[k][0]})"></i><span class="rel-l">${esc(label)}</span>
         <span class="rel-e">${e.step != null ? esc(e.step) + ' · ' : ''}${esc(e.label || '')}${inView ? '' : ' ↗'}</span></button></li>`; }).join('') + '</ul>';
@@ -142,8 +151,10 @@ function pieces(X, el, o) {
       : encodeURI((root ? root + '/' : '') + base + srcPath(p)));
     const srcList = n => (Array.isArray(n.source) ? n.source : n.source ? [n.source] : []).filter(s => typeof s === 'string'); // a path is text
     // a part or a port is no card: its drawn name and type, so its kind word, never the map's "Script INTERNAL" (audit 12)
-    const n = N[nid] || !geo.byId?.[nid] ? nodeIn(nid, cur) : { ...geo.byId[nid] }, ty = n.type && wordOf(D, V[cur], nid, n.type), k = kindOf(n.kind, true), c = `var(--um-${KIND[k][0]})`, pub = k === 'm-public', ext = k === 'm-ext';
-    const inView = new Set(geo.nodes.map(x => x.id)), seen = new Set();
+    const bx = !N[nid] && !geo.byId?.[nid] ? boxIn(nid, cur) : null;
+    const n = N[nid] ? nodeIn(nid, cur) : geo.byId?.[nid] ? { ...geo.byId[nid] } : bx || nodeIn(nid, cur);
+    const ty = n.type ? wordOf(D, V[cur], nid, n.type) : bx ? 'Box' : '', k = kindOf(n.kind, true), c = `var(--um-${KIND[k][0]})`, pub = k === 'm-public', ext = k === 'm-ext';
+    const inView = new Set([...geo.nodes.map(x => x.id), ...(geo.families || []).map(f => f && f.id).filter(Boolean)]), seen = new Set();
     // a typed view draws a member end (a port of a part, a constraint's parameter) as "<part>-><end>": the end's id in geometry g
     const drawnIn = (e, side, g) => { const p = (((e.props || {}).ends || {})[side] || {}).part, d = `${p}->${e[side]}`; return p != null && g.byId && g.byId[d] ? d : e[side]; };
     const elsewhere = (e, side) => { for (const v of views.filter(x => x.diagram && x.id !== cur)) { // ponytail: lays out each typed view once (pic's cache), on the first such end
@@ -186,7 +197,7 @@ function pieces(X, el, o) {
         ${(() => { const iMap = D.icons, rawI = iMap && typeof iMap === 'object' && Object.hasOwn(iMap, n.icon) ? iMap[n.icon] : null, I = rawI && typeof rawI === 'object' && !Array.isArray(rawI) ? rawI : null;
   return I && I.src ? `<span class="big logo${I.dark ? ' dark' : ''}" aria-hidden="true"><img src="${esc(I.src)}" width="22" height="22" alt=""></span>`
   : `<span class="big" style="background:${c}" aria-hidden="true"><svg viewBox="0 0 ${I && I.g ? 24 : 16} ${I && I.g ? 24 : 16}" width="20" height="20" fill="none" stroke="currentColor" stroke-width="${I && I.g ? 2 : 1.5}" stroke-linecap="round" stroke-linejoin="round">${I && I.g ? glyph(I.g) : SIGIL[k]}</svg></span>`; })()}
-        <div class="pt"><h2>${esc(n.label || nid)}</h2><small><span>${esc(ty || KIND[k][1])}</span><span class="vis ${pub ? 'pub' : ext ? 'ext' : ''}">${ty ? '' : badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : pub ? 'PUBLIC' : ext ? 'EXTERNAL' : 'INTERNAL'}</span>${by}${n.origin ? `<span class="origin">${esc(n.origin)}</span>` : ''}</small></div>
+        <div class="pt"><h2>${esc(n.label || nid)}</h2><small><span>${esc(ty || KIND[k][1])}</span><span class="vis ${pub ? 'pub' : ext ? 'ext' : ''}">${ty ? (bx && badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : '') : badgesOf(n).length ? badgesOf(n).map(b => esc(b.text.toUpperCase())).join(' · ') : pub ? 'PUBLIC' : ext ? 'EXTERNAL' : 'INTERNAL'}</span>${by}${n.origin ? `<span class="origin">${esc(n.origin)}</span>` : ''}</small></div>
         <div class="acts">${V[child] || later ? `<button class="obtn" data-open="${esc(nid)}" style="--c:${c}">⤢ Open ${esc(shortT(V[child] ? labelOr(V[child].title, child) : child))} <span>${count ? count + ' · ' : ''}Enter</span></button>` : ''}${!X().editable && (unfoldable(nid, cur) || later) ? `<button class="obtn" data-unfold="${esc(nid)}" style="--c:${c}">⤡ Unfold here <span>E</span></button>` : ''}${litButtons()}<button class="ibtn x" data-close title="Close (Esc)" aria-label="Close details">×</button></div>
       </div>
       <div class="ptabs"><div class="ptablist" role="tablist" aria-label="Details">${tabs.map(t => `<button class="ptab" role="tab" id="pt-${t[0]}" data-tab="${t[0]}" aria-selected="${t[0] === tab}" aria-controls="m-pbody">${t[1]}${t[2] != null ? `<em>${t[2]}</em>` : ''}</button>`).join('')}</div>
@@ -211,7 +222,8 @@ function pieces(X, el, o) {
 
   /* paths and reach (#64): lit on the map from the details panel or by key, and said in the hint line (a live region); a
      new selection or view clears them, and the same key again does */
-  const cardName = id => X().ctx().nodeIn(id, X().view()).label || id, nCards = n => `${n} card${n === 1 ? '' : 's'}`;
+  const cardName = id => { const vid = X().view(), fam = ((X().geo() || {}).families || []).find(f => f && f.id === id), box = ((X().ctx().V[vid] || {}).containers || []).find(c => c && c.id === id);
+    return X().ctx().nodeIn(id, vid).label || (fam && (fam.label || fam.title)) || (box && box.label) || id; }, nCards = n => `${n} card${n === 1 ? '' : 's'}`;
   // the slowest and the costliest path (#95), offered where the view's lines have latency or cost
   const BY = { latency: ['⏱', 'slowest'], cost: ['¤', 'costliest'] }, budgets = () => Object.keys(BY).filter(k => X().ctx().viewEdges(X().ctx().V[X().view()]).some(e => typeof e[k] === 'number'));
   const litOn = k => !!lit && lit.split(' ')[0] === k; // the button whose light is on says so (aria-pressed)
@@ -221,9 +233,24 @@ function pieces(X, el, o) {
     + `<button class="ibtn" data-lit="down" title="What if this goes down?" aria-label="What if this goes down?" aria-pressed="${litOn('down')}">⊘</button>`;
   /* what is lit is the pieces' own layer, 'lit' (0.14.0): it never takes a host's highlight() or a story's away, nor they it */
   const lv = r => Math.min(1, Math.max(0, +(r.level ?? (r.distance > 0 ? Math.max(.45, 1 - .15 * r.distance) : 1)) || 0)); // as highlight() fades a Ref
-  function litLayer(refs, marks) { // the cards and lines lit, the rest dimmed, with the marks that go with them (a path's total, the card that is down)
+  const isStopRef = r => !!r && (r.type === 'node' || r.type === 'container');
+  const boxTree = (vid, id) => { const ctx = X().ctx(), v = ctx.V[vid]; if (!v) return [new Set(), new Set()];
+    const g = vid === X().view() ? X().geo() : X().geoOf(vid), bs = [...(v.containers || []), ...((g && g.families) || [])].filter(Boolean), ins = new Set(), boxes = new Set();
+    const walk = b => { if (boxes.has(b)) return; const hit = bs.filter(x => x.id === b); if (!hit.length) return; boxes.add(b);
+      hit.forEach(c => (c.nodeIds || []).forEach(i => ins.add(i))); bs.filter(x => x.parent === b).forEach(x => walk(x.id)); };
+    walk(id);
+    if (g && g.nodes) { let more = 1; while (more) { more = 0; g.nodes.forEach(n => {
+      if (n && n.owner != null && (boxes.has(n.owner) || ins.has(n.owner)) && !ins.has(n.id)) { ins.add(n.id); more = 1; } }); } }
+    return [ins, boxes]; };
+  function litLayer(refs, marks) { // the cards, boxes and lines lit, the rest dimmed, with the marks that go with them (a path's total, the card that is down)
     const L = { nodes: idTable(), edges: idTable(), dim: refs.length > 0 }, put = (to, x, r) => { to[x] = { level: Math.max(lv(r), (to[x] || {}).level || 0) }; };
-    refs.forEach(r => { if (r.type === 'node') put(L.nodes, r.id, r); else if (r.type === 'edge') (r.ids || []).forEach(x => put(L.edges, x, r)); });
+    refs.forEach(r => { if (r.type === 'node') put(L.nodes, r.id, r);
+      else if (r.type === 'edge') (r.ids || []).forEach(x => put(L.edges, x, r));
+      else if (r.type === 'container') { const vid = r.view ?? X().view(), ctx = X().ctx(), [ins, boxes] = boxTree(vid, r.id), at = x => ins.has(x) || boxes.has(x);
+        ins.forEach(x => put(L.nodes, x, r)); boxes.forEach(x => put(L.nodes, x, r));
+        if (ctx.V[vid]) { const g = vid === X().view() ? X().geo() : X().geoOf(vid);
+          ctx.viewEdges(ctx.V[vid]).forEach(e => { if (at(e.from) && at(e.to) && e._id) put(L.edges, e._id, r); });
+          ((g && g.edges) || []).forEach(e => { if (at(e.from) && at(e.to)) edgeRefIds(e).forEach(x => put(L.edges, x, r)); }); } } });
     Object.entries((marks || {}).nodes || {}).forEach(([id, m]) => { L.nodes[id] = { ...L.nodes[id], ...m }; });
     return L;
   }
@@ -234,8 +261,8 @@ function pieces(X, el, o) {
     lit = key; X().overlay('lit', refs.length || marks ? litLayer(refs, marks) : null, [X().view()]); pressed(); o.status(said, 3600);
   }
   function lightReach(back) {
-    if (!sel || !X().geo().byId[sel]) return;
-    const refs = reach(X().ctx().D, X().view(), sel, { backward: back }), n = refs.filter(r => r.type === 'node').length - 1, s = cardName(sel);
+    if (!sel || (!X().geo().byId[sel] && !X().boxHere(sel))) return;
+    const refs = reach(X().ctx().D, X().view(), sel, { backward: back }), n = refs.filter(isStopRef).length - 1, s = cardName(sel);
     light((back ? 'in ' : 'out ') + sel, n ? refs : [], !n ? (back ? `Nothing leads to ${s} here` : `${s} leads nowhere here`)
       : back ? `${nCards(n)} ${n === 1 ? 'leads' : 'lead'} to ${s}: lit on the map` : `${s} leads to ${nCards(n)}: lit on the map`);
   }
@@ -244,20 +271,20 @@ function pieces(X, el, o) {
     const D = X().ctx().D, cur = X().view();
     let refs = paths(D, cur, a, b), [x, y] = [a, b];
     if (!refs.length) { refs = paths(D, cur, b, a); [x, y] = [b, a]; } // the two cards in either order
-    const n = refs.filter(r => r.type === 'node').length;
+    const n = refs.filter(isStopRef).length;
     light(`paths ${a} ${b}`, refs, n ? `Every path from ${cardName(x)} to ${cardName(y)}: ${nCards(n)}, lit on the map` : `No path joins ${cardName(a)} and ${cardName(b)} here`);
   }
   function lightCritical(by) { // the slowest or costliest path from the selected card, or between the two selected, its total on its last card (#95)
     if (!sel) return;
     const D = X().ctx().D, cur = X().view(), [a, b] = picked.length > 1 ? picked.slice(-2) : [sel], run = (from, to) => critical(D, cur, { from, to, by });
     let r = run(a, b); if (b && !r.refs.length) r = run(b, a); // the two cards in either order
-    const cs = r.refs.filter(x => x.type === 'node').map(x => x.id), sum = by === 'latency' ? msText(r.total) : `cost ${r.total}`, word = BY[by][1];
+    const cs = r.refs.filter(isStopRef).map(x => x.id), sum = by === 'latency' ? msText(r.total) : `cost ${r.total}`, word = BY[by][1];
     light(`${by} ${a} ${b || ''}`, r.refs, !cs.length ? (b ? `No path joins ${cardName(a)} and ${cardName(b)} here` : `${cardName(a)} leads nowhere here`)
       : `The ${word} path${r.approximate ? ' found (too many ways between the cards to try them all)' : ''}: ${cs.map(cardName).join(' → ')}, ${sum}`, cs.length ? { nodes: { [cs[cs.length - 1]]: { badge: { text: sum, tone: 'amber' } } } } : null);
   }
   function lightDown() { // what if the selected card goes down (#95): what loses its way to it
     if (!sel) return;
-    const r = whatIf(X().ctx().D, X().view(), { remove: [sel] }), n = r.unreachable.filter(x => x.type === 'node').length - 1;
+    const r = whatIf(X().ctx().D, X().view(), { remove: [sel] }), n = r.unreachable.filter(isStopRef).length - 1;
     light('down ' + sel, r.unreachable, `If ${cardName(sel)} goes down: ${n ? `${nCards(n)} lose${n === 1 ? 's its' : ' their'} way to it` : 'nothing here leads to it'}`,
       { nodes: { [sel]: { tone: 'rose', badge: { text: 'down', tone: 'rose' } } } });
   }
@@ -302,7 +329,7 @@ function pieces(X, el, o) {
   /* a story's step points at a card (0.14.0): the select its step makes is a pointer, which opens no details; a card the
      reader picks opens them, that one too. One rule, by id: a step's select is a card's id or a Ref (a chip's or a badge's
      names its card) */
-  const pointerOf = x => typeof x === 'string' ? x : x && typeof x === 'object' ? (x.type === 'node' ? x.id : x.node ?? null) : null;
+  const pointerOf = x => typeof x === 'string' ? x : x && typeof x === 'object' ? (isStopRef(x) ? x.id ?? null : x.node ?? x.container ?? null) : null;
   function story(e) { // the map's story event
     if (!e || e.step == null) { told = null; return; }
     const ch = e.chapter == null ? null : e.chapter; // a chapter's step: the chapter's own steps
@@ -317,7 +344,7 @@ function pieces(X, el, o) {
   return {
     chrome() { if (el.legend) legend(); if (el.tree) tree(); if (sel && el.panel && !el.panel.hidden) show(sel); }, // each picture of the map
     select(target, targets) { // the map's select event: the selected card's details, unless it is the select a story's step makes (a pointer)
-      sel = target && target.type === 'node' ? target.id : null; picked = (targets || []).filter(t => t.type === 'node').map(t => t.id);
+      sel = target && isStopRef(target) ? target.id : null; picked = (targets || []).filter(isStopRef).map(t => t.id);
       const pointer = !!(told && told.pending && sel != null && sel === told.pointer); if (pointer) told.pending = false;
       unlight(); if (el.panel) { if (sel && !pointer) show(sel); else hide(); }
     },

@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { routeAudit } from '../src/layout/audit.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -398,6 +400,29 @@ test('audit 15: an interface or actor in a deployment view is drawn with its key
     [['classifier', ['interface'], 'Interface Orders'], ['classifier', ['actor'], 'Actor Clerk'], ['classifier', [], 'Class Order']]);
 });
 
+test('audit 89 [5]: routeAudit(..., only) ignores unrelated families and deployment open-box chain scales sub-cubically (timed)', () => {
+  const f1 = { id: 'f1', label: 'F1', x: 0, y: 0, w: 100, h: 100, nodeIds: ['a'] };
+  const f2 = { id: 'f2', label: 'F2', x: 50, y: 0, w: 100, h: 100, nodeIds: ['b'] };
+  const aNode = { id: 'a', x: 10, y: 40, w: 20, h: 20 }, bNode = { id: 'b', x: 110, y: 40, w: 20, h: 20 };
+  const e0 = { id: 'e0', from: 'a', to: 'b', pts: [[10, 50], [110, 50]], s: aNode, t: bNode };
+  const e1 = { id: 'e1', from: 'a', to: 'b', pts: [[10, 10], [80, 10]], s: aNode, t: bNode };
+  assert.deepEqual(routeAudit({ edges: [e0, e1], families: [f1, f2], byId: { a: aNode, b: bNode } }, 'v', new Set([e0]), []), []);
+
+  const chain = k => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < k; i++) {
+      nodes.push(N('p' + i, 'Node', 'Box ' + i), N('c' + i, 'Artifact', 'Art ' + i, 'p' + i));
+      nodeIds.push('p' + i, 'c' + i);
+      if (i > 0) edges.push(L('e' + i, 'CommunicationPath', 'p' + (i - 1), 'p' + i));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.deployment', nodeIds }] };
+  };
+  layout(chain(20), 'v');
+  const best = fn => { let lo = Infinity; for (let i = 0; i < 2; i++) { const t0 = performance.now(); fn(); lo = Math.min(lo, performance.now() - t0); } return lo; };
+  const t100 = best(() => layout(chain(100), 'v')), t400 = best(() => layout(chain(400), 'v'));
+  assert.ok(t400 < 16 * Math.max(t100, 5), `deployment 100->400 took ${(t400 / Math.max(t100, 5)).toFixed(2)}x (${t100.toFixed(1)}ms -> ${t400.toFixed(1)}ms)`);
+});
+
 test('audit 20: a manifestation from anything but an artifact, not drawn from a component to an artifact, is refused (manifest-ends); every pair the tool accepts passes the rule', () => {
   const v = DEP.views[0], t = T.lines.find(l => l.type === 'uml.Manifestation');
   assert.deepEqual(T.edits.connect(DEP, v, 'edge-node', 'shop-api', null, t), { error: 'A manifestation runs from an artifact' });
@@ -670,4 +695,105 @@ test('tablesOf() scales near-linearly on uml.deployment with targets, artifacts 
   assert.equal(tsf[0].rows.length, 2400);
   assert.ok(tsf[0].rows[0].includes('app0.jar') && tsf[0].rows[1].includes('manifests Svc0'));
   assert.ok(ratio < 8, `expected near-linear growth (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
+
+test('audit 87 [7]: uml.deployment validate() and describe() scale near-linearly on deeply nested targets with communication paths (timed)', () => {
+  const mkNested = (n, eMult = 1, showAll = false) => {
+    const h = n >> 1, nodes = [], edges = [];
+    for (let i = 0; i < h; i++) nodes.push({ id: 'a' + i, type: 'uml.Node', label: 'A' + i, ...(i ? { parent: 'a' + (i - 1) } : {}) });
+    for (let i = 0; i < h; i++) nodes.push({ id: 'b' + i, type: 'uml.Node', label: 'B' + i, ...(i ? { parent: 'b' + (i - 1) } : {}) });
+    for (let k = 0; k < eMult; k++) {
+      for (let i = 0; i < h; i++) edges.push({ id: `e${k}_${i}`, type: 'uml.CommunicationPath', from: 'a' + i, to: 'b' + i });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.deployment', nodeIds: showAll ? nodes.map(x => x.id) : ['a0', 'b0'] }] };
+  };
+  const best = (fn, k = 3) => { let b = Infinity, out; for (let i = 0; i < k; i++) { const t0 = performance.now(); out = fn(); b = Math.min(b, performance.now() - t0); } return [b, out]; };
+
+  validate(mkNested(200, 1, false));
+  const wAll = mkNested(100, 1, true);
+  validate(wAll);
+  describe(wAll, 'v');
+
+  const q1 = mkNested(2000, 1, false), f1 = mkNested(8000, 1, false);
+  const [tq1, pq1] = best(() => validate(q1)), [tf1, pf1] = best(() => validate(f1));
+  assert.deepEqual(pq1, []);
+  assert.deepEqual(pf1, []);
+  const r1 = tf1 / Math.max(tq1, 0.5);
+  console.log(`# deployment nested validate (top view) 2000=${tq1.toFixed(1)}ms 8000=${tf1.toFixed(1)}ms (${r1.toFixed(2)}x)`);
+  assert.ok(r1 < 8, `expected near-linear validate() growth (< 8x for 4x), got ${r1.toFixed(2)}x (${tq1.toFixed(1)}ms -> ${tf1.toFixed(1)}ms)`);
+
+  const q2 = mkNested(500, 1, true), f2 = mkNested(2000, 1, true);
+  const [tq2, pq2] = best(() => validate(q2)), [tf2, pf2] = best(() => validate(f2));
+  assert.deepEqual(pq2, []);
+  assert.deepEqual(pf2, []);
+  const r2 = tf2 / Math.max(tq2, 0.5);
+  console.log(`# deployment nested validate (all boxes) 500=${tq2.toFixed(1)}ms 2000=${tf2.toFixed(1)}ms (${r2.toFixed(2)}x)`);
+  assert.ok(r2 < 8, `expected near-linear boxed validate() growth (< 8x for 4x), got ${r2.toFixed(2)}x (${tq2.toFixed(1)}ms -> ${tf2.toFixed(1)}ms)`);
+
+  const [dq, dsq] = best(() => describe(q2, 'v')), [df, dsf] = best(() => describe(f2, 'v'));
+  const rd = df / Math.max(dq, 0.5);
+  console.log(`# deployment nested describe (all boxes) 500=${dq.toFixed(1)}ms 2000=${df.toFixed(1)}ms (${rd.toFixed(2)}x)`);
+  assert.match(dsq, /^v: a deployment diagram of 500 elements and 250 lines\./);
+  assert.match(dsf, /^v: a deployment diagram of 2000 elements and 1000 lines\./);
+  assert.ok(rd < 8, `expected near-linear describe() growth (< 8x for 4x), got ${rd.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
+
+  // Invalid CommunicationPath between ancestor and deep descendant is still flagged
+  const bad = mkNested(40, 1, false);
+  bad.edges.push({ id: 'bad', type: 'uml.CommunicationPath', from: 'a0', to: 'a19' });
+  assert.deepEqual(validate(bad).filter(p => p.rule === 'path-ends').map(p => p.ids), [['bad', 'a0', 'a19']]);
+});
+
+test('audit 88 [6]: dpOwner refuses artifacts in non-targets and non-target/non-artifact elements in any owner, keeping null repair and profile-owns', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { dpOwner } = await import('../src/uml/deployment.js');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  const m = model([
+    N('n1', 'Node', 'Host'),
+    N('d1', 'Device', 'Phone'),
+    N('e1', 'ExecutionEnvironment', 'JVM'),
+    N('art1', 'Artifact', 'api.jar'),
+    N('art2', 'Artifact', 'worker.jar'),
+    N('spec', 'DeploymentSpecification', 'app.yaml'),
+    N('comp', 'Component', 'API'),
+    N('pkg', 'Package', 'Infra'),
+    N('cmt', 'Comment', 'Note'),
+    N('cls', 'Class', 'Cfg'),
+    { id: 'raw', label: 'Plain' },
+    N('prof', 'Profile', 'Prof'),
+    { id: 'st', type: 'uml.Stereotype', label: 'cloud', parent: 'prof' },
+  ], []);
+  const v = m.views[0];
+
+  // Artifacts and DeploymentSpecifications require DP_TARGETS owners
+  for (const id of ['art1', 'spec']) {
+    for (const bad of ['art2', 'comp', 'pkg', 'cmt', 'cls', 'raw', 'prof']) {
+      const r = dpOwner(m, v, id, bad);
+      assert.ok(r && /its owner is a node, a device or an execution environment$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      assert.match(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, /its owner is a node, a device or an execution environment$/);
+    }
+    for (const ok of ['n1', 'd1', 'e1']) assert.equal(dpOwner(m, v, id, ok), null, `${id} -> ${ok}`);
+    assert.equal(dpOwner(m, v, id, null), null, `${id} -> null`);
+  }
+
+  // Non-target / non-artifact elements (Component, Comment, Class, Package, untyped) have no owner in uml.deployment
+  for (const id of ['comp', 'pkg', 'cmt', 'cls', 'raw']) {
+    for (const bad of ['n1', 'd1', 'e1', 'art1', 'comp', 'cmt']) {
+      if (id === bad) continue;
+      const r = dpOwner(m, v, id, bad);
+      assert.ok(r && r.error, `${id} -> ${bad} refused`);
+      assert.ok(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, `${id} -> ${bad} CLI refused`);
+    }
+    assert.equal(dpOwner(m, v, id, null), null, `${id} -> null repair allowed`);
+  }
+
+  // Missing owner & stereotype/profile preservation
+  assert.match(dpOwner(m, v, 'art1', 'missing').error, /^No owner /);
+  assert.equal(dpOwner(m, v, 'st', 'prof'), null);
+  assert.match(dpOwner(m, v, 'st', 'n1').error, /profile/);
+  assert.match(dpOwner(m, v, 'st', null).error, /profile/);
 });

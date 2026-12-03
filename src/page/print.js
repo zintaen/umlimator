@@ -19,7 +19,7 @@ import { labelOr, elName } from '../core/model.js';
      runs out of room goes on in the next column, under its heading and header row again; a row is never cut, and a
      heading never ends a column.
    - The rules, when the model has any: each holding or broken in the views printed, and what breaks it. */
-function printDoc(X, model, Q) {
+function printDoc(X, model, Q, teardown) {
   const { D, views, V, N, chain, viewEdges, geoCache } = X.ctx();
   const only = (Q.get('views') || '').split(',').filter(Boolean).map(p => { try { return decodeURIComponent(p); } catch { return p; } }), ids = new Set(views.map(v => v.id)), want = v => !only.length || only.some(p => v.id === p || (p.endsWith('*') && !ids.has(p) && v.id.startsWith(p.slice(0, -1))));
   const shown = views.filter(want).map(v => [v, X.standalone(1, v.id)]).filter(([, s]) => s), on = new Set(shown.map(([v]) => v.id));
@@ -30,6 +30,7 @@ function printDoc(X, model, Q) {
   const boxes = v => handBoxes(v).filter(c => c && c.id); // as rules() reads a view
   // each view's tables, made once: the cover counts the cards and lines they list (a typed view's are those its type draws, audits 15, 85)
   const made = new Map(shown.map(([v]) => [v, tablesOf(X.ctx(), v, (geoCache[v.id] || {}).g || { nodes: [], edges: [] })]));
+  if (typeof teardown === 'function') teardown(); // tear down the interactive viewer before replacing document.body
   document.title = String(labelOr(D.title, 'Map')); document.body.removeAttribute('class');
   document.body.innerHTML = `<style>@page { size: ${pw}mm ${ph}mm; margin: 11mm 13mm 9mm; background: var(--um-bg); }
     html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: var(--um-bg); } body { margin: 0; background-image: none; }
@@ -64,7 +65,7 @@ function printDoc(X, model, Q) {
     #um-pdf .cover .body { flex-direction: row; gap: 28pt; margin-top: 0; } #um-pdf .cover .ttl { flex: 0 0 40%; padding-top: 34mm; } #um-pdf .cover .cols { padding-top: 34mm; }
     #um-pdf .sum { font-size: 10pt; margin: 6pt 0 0; } #um-pdf .toc td { padding: 4pt 6pt 4pt 0; } #um-pdf .toc td.pg { width: 3em; padding-right: 0; text-align: right; }
     #um-pdf .toc td span { display: block; color: var(--um-muted); font-size: 7.5pt; }
-    #um-pdf footer { display: flex; justify-content: space-between; margin-top: 6pt; padding: 5pt 0 0; border-top: .5pt solid var(--um-border); color: var(--um-dim); font: 7pt var(--um-sans); }</style><main id="um-pdf"></main>`;
+    #um-pdf footer { display: flex; justify-content: space-between; margin-top: 6pt; padding: 5pt 0 0; border-top: .5pt solid var(--um-border); color: var(--um-muted); font: 7pt var(--um-sans); }</style><main id="um-pdf"></main>`;
   const doc = document.getElementById('um-pdf');
   // a sheet: its header, the body its content fills, and its footer (`key` names the view or section it starts)
   const sheet = (head, key = '') => { doc.insertAdjacentHTML('beforeend', `<section class="sheet" data-key="${key}">${head}<div class="body"></div><footer><span>${title}</span><span class="pn"></span></footer></section>`);

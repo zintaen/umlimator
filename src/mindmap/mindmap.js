@@ -218,6 +218,7 @@ const mmUnside = (X, V, id) => (MM_OBJ(X.P[id]) && X.P[id].side !== undefined ? 
 // with it) are pinned, as the demote does: a deeper T moved changes the bands' heights all the same (audit 43)
 const mmLeave = (X, V, g, T, but = T.id) => [...mmPins(X, V, g, but), ...mmUnside(X, V, T.id)];
 const mmInside = (X, id, of) => { for (let p = of; p != null; p = X.up(p)) if (p === id) return true; return false; }; // of is id or under it
+const mmRealInside = (X, id, of) => mmInside(X, id, of) || mmUnder(X, id, of); // model parent cycle too (audit 89 [16])
 const mmGeo = (model, V, at) => (MM_OBJ(at && at.geo) && at.geo.mm ? at.geo : mmRun(model, V)); // the canvas's, as measured in the host's font
 
 /* add(model, view, entry, label, at): a child of the topic selected (the root when none), after its parent's last shown
@@ -254,10 +255,12 @@ function mmKeyMove(X, V, g, T, [dx, dy]) {
   const inward = (T.side === 'right') === (dx < 0);
   if (T.depth === 1 && inward) return [...mmPins(X, V, g, id), mmSide(V, id, T.side === 'right' ? 'left' : 'right')]; // across the root
   if (inward) { const P = T.parent, G = X.up(P), was = g.byId[P], ps = X.kids.get(G), nx = ps[ps.indexOf(P) + 1]; // promote: under its grandparent, after its old parent
+    if (mmRealInside(X, id, G)) return mmErr('A topic cannot go under one of its own subtopics');
     // and before the parent's next sibling, which a nodeIds not in pre-order lists before the parent's last subtopic (audit 11)
     const mv = nx != null ? mmBefore(X, V, id, Math.min(X.pos.get(nx), mmEnd(X, P, id) + 1)) : mmAfter(X, V, id, mmEnd(X, P, id));
     return [...mmPins(X, V, g, null), ...(was.depth === 1 ? [mmSide(V, id, was.side)] : []), { op: 'reparent', id, parent: G }, ...mv]; } // every promote pins (audit 43)
   const S = sibs[i - 1]; if (S == null) return mmErr(`No topic above ${name} to move it into`); // demote: into the sibling before it, last
+  if (mmRealInside(X, id, S)) return mmErr('A topic cannot go under one of its own subtopics');
   return [...mmLeave(X, V, g, T), { op: 'reparent', id, parent: S }, ...mmAfter(X, V, id, mmEnd(X, S, id))];
 }
 function mmDrop(X, V, g, T, [x, y]) {
@@ -265,10 +268,10 @@ function mmDrop(X, V, g, T, [x, y]) {
   // a root dropped: its first-level topics go deeper, so their sides go and none is pinned (audit 26)
   const deep = T.depth === 0 ? g.nodes.filter(n => n.depth === 1 && n.parent === id).map(n => n.id) : [], but = new Set([id, ...deep]), off = deep.flatMap(k => mmUnside(X, V, k));
   if (hit) {
-    if (mmInside(X, id, hit.id)) return mmErr('A topic cannot go under one of its own subtopics');
     if (hit.root && T.depth === 1 && hit.id === T.parent) { const s = x < hit.x + hit.w / 2 ? 'left' : 'right'; // the root's other half: the other side
       return s === T.side ? [] : [...mmPins(X, V, g, id), mmSide(V, id, s)]; }
     if (hit.id === T.parent) return [];
+    if (mmRealInside(X, id, hit.id)) return mmErr('A topic cannot go under one of its own subtopics');
     const top = hit.root ? [...mmPins(X, V, g, but), mmSide(V, id, x < hit.x + hit.w / 2 ? 'left' : 'right')] : mmLeave(X, V, g, T, but);
     return [...top, ...off, { op: 'reparent', id, parent: hit.id }, ...mmAfter(X, V, id, mmEnd(X, hit.id, id))];
   }
@@ -277,10 +280,59 @@ function mmDrop(X, V, g, T, [x, y]) {
     for (const list of kids) for (let k = 1; k < list.length; k++) { const a = list[k - 1], b = list[k];
       if (y < a.y + a.h || y > b.y || x < Math.min(a.x, b.x) || x > Math.max(a.x + a.w, b.x + b.w)) continue;
       if (a.id === id || b.id === id) return [];
-      if (mmInside(X, id, P.id)) return mmErr('A topic cannot go under one of its own subtopics');
+      if (mmInside(X, id, P.id) || (P.id !== T.parent && mmUnder(X, id, P.id))) return mmErr('A topic cannot go under one of its own subtopics');
       const top = P.root ? [...mmPins(X, V, g, but), mmSide(V, id, a.side)] : mmLeave(X, V, g, T, but);
       return [...top, ...off, ...(P.id !== T.parent ? [{ op: 'reparent', id, parent: P.id }] : []), ...mmBefore(X, V, id, X.pos.get(b.id))]; } }
   return mmErr('Drop a topic on another to move it under it, or between two topics to put it there');
+}
+
+/* owner(model, view, id, parent): the Owner field and MCP move_to_box: keeps first-level sides pinned and clears stale
+   sides when a topic leaves depth 1; refuses non-topic owners, cycles, view-own parents for model topics, and detaching
+   a topic into a second root */
+function mmOwner(model, view, id, parent) {
+  const V = mmView(model, view); if (!V) return null;
+  const X = mmIndex(model, V), to = parent ?? null;
+  if (!X.topic(id)) {
+    const x = X.N.get(id);
+    if (!x) return null;
+    if (to == null) return x.parent == null ? [] : null;
+    return mmErr(`mindmap-kinds: ${mmOne(x)} is not a topic`);
+  }
+  const x = X.N.get(id);
+  if ((x.parent ?? null) === to) return [];
+  if (to == null) {
+    if (X.parentOf(id) != null) {
+      let top = id;
+      for (const seen = new Set([id]); ;) {
+        const p = X.parentOf(top);
+        if (p == null) break;
+        if (seen.has(p)) { top = null; break; }
+        seen.add(p); top = p;
+      }
+      const otherRoot = X.roots.find(r => r !== id) ?? (top != null && top !== id ? top : null);
+      if (otherRoot != null) return mmErr(`mindmap-root: ${mmOne(X.N.get(otherRoot))} is already the root; move ${mmOne(x)} under a topic instead`);
+    }
+  } else {
+    if (!X.topic(to)) {
+      const p = X.N.get(to);
+      return mmErr(`topic-parent: ${p ? `${mmOne(p)} (${jsonText(to)})` : jsonText(to)} is not a topic`);
+    }
+    if (to === id) return mmErr('A topic cannot go under itself');
+    if (mmUnder(X, id, to) || (X.shown.has(id) && X.shown.has(to) && mmInside(X, id, to))) return mmErr('A topic cannot go under one of its own subtopics');
+  }
+  const rep = n => (MM_OBJ(n) && n.id === id ? (to != null ? { ...n, parent: to } : (() => { const { parent: _, ...rest } = n; return rest; })()) : n);
+  const nextModel = { ...model, nodes: MM_ARR(model && model.nodes).map(rep) };
+  const nextView = { ...V, nodeIds: [...MM_ARR(V.nodeIds)], ...(Array.isArray(V.nodes) ? { nodes: V.nodes.map(rep) } : {}) };
+  const after = mmIndex(nextModel, nextView), skip = new Set(), off = [];
+  X.ids.forEach(k => {
+    const keepSide = after.depth.get(k) === 1 || (mmKept(after, k) && !!X.side(k));
+    if (X.depth.get(k) === 1 && !keepSide) skip.add(k);
+    if (!keepSide || (k === id && X.depth.get(k) !== 1 && !mmKept(X, k))) off.push(...mmUnside(X, V, k));
+  });
+  if (!X.shown.has(id) && to != null && X.parentOf(to) != null) off.push(...mmUnside(X, V, id));
+  const affectsShown = X.shown.has(id) || X.ids.some(k => mmUnder(X, id, k));
+  const pins = affectsShown ? mmPinsAt(model, X, V, null, skip) : [];
+  return ownGuard(model, [...pins, ...off, { op: 'reparent', id, parent: to }]);
 }
 
 /* remove(model, view, ids, fromModel): Delete hides each topic and its shown descendants (decision 15); Shift + Delete
@@ -288,29 +340,64 @@ function mmDrop(X, V, g, T, [x, y]) {
 function mmRemove(model, view, ids, fromModel) {
   const V = mmView(model, view); if (!V) return null;
   const X = mmIndex(model, V), mine = [...new Set(MM_ARR(ids))]; if (!mine.length || mine.some(id => !X.topic(id))) return null;
-  const top = mine.filter(id => !mine.some(o => o !== id && (fromModel ? mmUnder(X, o, id) : mmInside(X, o, id)))); // one under another goes with it
-  const said = (k, verb) => `${verb} ${top.map(id => mmOne(X.N.get(id))).join(', ')}${k ? ` and ${top.length === 1 ? 'its' : 'their'} ${mmPlural(k, 'subtopic')}` : ''}`;
+  const said = (list, k, verb) => `${verb} ${list.map(id => mmOne(X.N.get(id))).join(', ')}${k ? ` and ${list.length === 1 ? 'its' : 'their'} ${mmPlural(k, 'subtopic')}` : ''}`;
   // every view's own topics too: apply() deletes another view's own topic under a model topic, so the hint counts it (audit 52, as clRemove)
-  if (fromModel) { const M = everyOwn(model, V), all = mmAllKids(mmIndex(M.model, V)), gone = new Set(), own = new Set(MM_ARR(M.model.nodes).slice(M.k).filter(MM_OBJ).map(x => x.id));
+  if (fromModel) { const M = everyOwn(model, V), MX = mmIndex(M.model, V), all = mmAllKids(MX), gone = new Set(), own = new Set(MM_ARR(M.model.nodes).slice(M.k).filter(MM_OBJ).map(x => x.id));
+    // keep one representative per selected parent cycle, preferring model topics over view-own ones that would lift them (audit 90 [16])
+    const delParent = c => { const p = MX.parentOf(c); return p != null && (!own.has(p) || own.has(c)) ? p : null; };
+    const minePos = new Map(mine.map((id, i) => [id, i])), state = new Map(), rep = new Map();
+    for (const id of mine) {
+      if (state.has(id)) continue;
+      const path = []; let p = id;
+      for (; p != null && !state.has(p); p = delParent(p)) { state.set(p, 1); path.push(p); }
+      let k = path.length;
+      if (p != null && state.get(p) === 1) {
+        k = path.indexOf(p); const cyc = path.slice(k);
+        const cycRep = cyc.filter(c => minePos.has(c)).sort((a, b) => minePos.get(a) - minePos.get(b))[0] ?? null;
+        cyc.forEach(c => rep.set(c, cycRep));
+      }
+      let above = p == null ? null : rep.get(p);
+      for (let i = k - 1; i >= 0; i--) {
+        const c = path[i];
+        if (above != null) rep.set(c, above);
+        else if (minePos.has(c)) { above = c; rep.set(c, c); }
+        else rep.set(c, null);
+      }
+      path.forEach(c => state.set(c, 2));
+    }
+    const top = mine.filter(id => rep.get(id) === id);
     // a model topic under one a view alone holds is not taken with it: apply() lifts it (audit 23)
     top.forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); if (gone.has(k)) continue; gone.add(k); MM_ARR(all.get(k)).forEach(c => (!own.has(k) || own.has(c)) && s.push(c)); } });
-    return { commands: [...mmPinsAt(model, X, V, null, gone), ...top.map(id => ({ op: 'delete', id }))], say: said(gone.size - top.length, 'Deleted') }; }
+    return { commands: [...mmPinsAt(model, X, V, null, gone), ...top.map(id => ({ op: 'delete', id }))], say: said(top, gone.size - top.length, 'Deleted') }; }
+  const top = mine.filter(id => !mine.some(o => o !== id && mmInside(X, o, id))); // one under another goes with it
   const hide = []; top.filter(id => X.shown.has(id)).forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); hide.push(k); s.push(...X.kids.get(k)); } });
   if (!hide.length) return [];
-  // core hide drops present.<id>: a side set again, so Show brings the topic back on it (a hidden topic's side is ignored)
-  const side = hide.filter(id => MM_OBJ(X.P[id]) && X.P[id].side !== undefined).map(id => mmSide(V, id, X.P[id].side));
   // a topic in the view's own nodes lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
-  const own = new Set(MM_ARR(V.nodes).filter(MM_OBJ).map(x => x.id)), dead = new Set(hide.filter(id => own.has(id)));
+  const modelIds = new Set(MM_ARR(model && model.nodes).filter(MM_OBJ).map(x => x.id));
+  const own = new Set(MM_ARR(V.nodes).filter(MM_OBJ).map(x => x.id).filter(id => !modelIds.has(id)));
+  // the view's subject (or a model topic holding it in members) is never hidden (apply() refuses it): skipped, said
+  const holdsSubj = id => { if (V.subject == null) return false;
+    for (const s = [X.N.get(id)], seen = new Set(); s.length;) { const y = s.pop(); if (!MM_OBJ(y) || seen.has(y)) continue; seen.add(y);
+      if (y.id === V.subject) return true; MM_ARR(y.members).forEach(m => s.push(m)); }
+    return false; };
+  const kept = hide.filter(id => !own.has(id) && holdsSubj(id)), keptSet = new Set(kept), out = hide.filter(id => !keptSet.has(id));
+  const keptSay = kept.map(id => `kept ${mmOne(X.N.get(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+  if (!out.length) return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
+  // core hide drops present.<id>: a side set again, so Show brings the topic back on it (a hidden topic's side is ignored)
+  const side = out.filter(id => MM_OBJ(X.P[id]) && X.P[id].side !== undefined).map(id => mmSide(V, id, X.P[id].side));
+  const dead = new Set(out.filter(id => own.has(id)));
   // apply()'s delete takes what is parented to it: a model topic under a deleted own topic, shown or not, first moves up to
   // its nearest ancestor not deleted (none: a root), so Delete deletes only what lives in this view (audit 22)
   const lift = id => { let p = X.parentOf(id); for (const seen = new Set(); p != null && dead.has(p) && !seen.has(p); p = X.parentOf(p)) seen.add(p); return p != null && dead.has(p) ? null : p; };
   const keep = dead.size ? MM_ARR(model && model.nodes).filter(n => MM_OBJ(n) && typeof n.id === 'string' && !own.has(n.id) && X.topic(n.id) && dead.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: lift(n.id) })) : [];
-  const k = hide.length - top.filter(id => X.shown.has(id)).length, them = n => (n === 1 ? 'it' : 'them');
-  return { commands: [...mmPinsAt(model, X, V, null, new Set(hide)), ...keep, ...hide.filter(id => !own.has(id)).map(id => ({ op: 'hide', id, view: V.id })),
-    ...hide.filter(id => own.has(id)).map(id => ({ op: 'delete', id })), ...side.filter(c => !own.has(c.path[1]))],
-  say: dead.size === hide.length ? `${said(k, 'Deleted')}: ${hide.length === 1 ? 'it' : 'they'} lived in this view only; undo brings ${them(hide.length)} back`
-    : !dead.size ? `${said(k, 'Hid')}: the outline's Show, or undo, brings ${them(hide.length)} back`
-      : `${said(k, 'Removed')}: deleted ${mmPlural(dead.size, 'topic')} that lived in this view only, and hid ${mmPlural(hide.length - dead.size, 'topic')}, which the outline's Show brings back; undo brings all back` };
+  const outSet = new Set(out), outTop = keptSet.size ? out.filter(id => !outSet.has(X.up(id))) : top;
+  const k = out.length - (keptSet.size ? outTop.length : top.filter(id => X.shown.has(id)).length), them = n => (n === 1 ? 'it' : 'them');
+  const head = dead.size === out.length ? `${said(outTop, k, 'Deleted')}: ${out.length === 1 ? 'it' : 'they'} lived in this view only; undo brings ${them(out.length)} back`
+    : !dead.size ? `${said(outTop, k, 'Hid')}: the outline's Show, or undo, brings ${them(out.length)} back`
+      : `${said(outTop, k, 'Removed')}: deleted ${mmPlural(dead.size, 'topic')} that lived in this view only, and hid ${mmPlural(out.length - dead.size, 'topic')}, which the outline's Show brings back; undo brings all back`;
+  return { commands: [...mmPinsAt(model, X, V, null, outSet), ...keep, ...out.filter(id => !own.has(id)).map(id => ({ op: 'hide', id, view: V.id })),
+    ...out.filter(id => own.has(id)).map(id => ({ op: 'delete', id })), ...side.filter(c => !own.has(c.path[1]))],
+  say: [head, ...keptSay].join('; ') };
 }
 const mmAllKids = X => { const m = new Map(); X.N.forEach((n, id) => { const p = X.topic(id) && X.parentOf(id); if (p != null) (m.get(p) || m.set(p, []).get(p)).push(id); }); return m; };
 const mmUnder = (X, id, of) => { for (let p = X.parentOf(of), seen = new Set(); p != null && !seen.has(p); seen.add(p), p = X.parentOf(p)) if (p === id) return true; return false; };
@@ -324,7 +411,15 @@ function mmRename(model, view, id, text) {
   const s = String(text ?? '').trim(); if (!s) return mmErr('a topic needs its text');
   return [...mmPinsAt(model, X, V, null), { op: 'set', id, path: 'label', value: s }];
 }
-const mmField = (model, view, id, path, value) => (String(path) === 'label' && typeof value === 'string' ? mmRename(model, view, id, value) : null);
+const mmField = (model, view, id, path, value) => {
+  if (!(path === 'label' || (Array.isArray(path) && path.length === 1 && path[0] === 'label'))) return null;
+  if (typeof value === 'string' || value == null) return mmRename(model, view, id, value);
+  if (typeof value === 'number') {
+    const V = mmView(model, view), X = V && mmIndex(model, V);
+    return X && X.topic(id) ? [...mmPinsAt(model, X, V, null), { op: 'set', id, path: 'label', value }] : null;
+  }
+  return null;
+};
 const mmConnect = () => mmErr('A mindmap has no lines; drop a topic on another to move it');
 
 /* the outline's Show on a topic: the topic and the descendants hidden with it (under it through hidden topics only), in
@@ -359,7 +454,7 @@ const MM_TYPE = registerDiagramType('mindmap', {
   describe: mmDescribe,
   word: () => 'Topic',
   rows: mmRows,
-  edits: { connect: mmConnect, moveTo: mmMoveTo, add: mmAdd, remove: mmRemove, rename: mmRename, field: mmField },
+  edits: { connect: mmConnect, moveTo: mmMoveTo, add: mmAdd, remove: mmRemove, rename: mmRename, field: mmField, owner: mmOwner },
 });
 
 // the outline's Show, on a mindmap topic, shows what was hidden with it (the canvas's Show adds the one id): heard on the
@@ -371,4 +466,4 @@ TYPED.edit = (I, c) => { mmEdit(I, c);
     const r = mmShow(c.model(), c.view(), b.dataset.show); if (!r) return;
     e.preventDefault(); e.stopPropagation(); I.ran(r); }, true); };
 
-export { MM_TYPE, MM_RULES, MM_INK, mmIndex, mmSize, mmRun, mmDraw, mmProblems, mmDescribe, mmRows, mmAdd, mmMoveTo, mmRemove, mmRename, mmConnect, mmShow };
+export { MM_TYPE, MM_RULES, MM_INK, mmIndex, mmSize, mmRun, mmDraw, mmProblems, mmDescribe, mmRows, mmAdd, mmMoveTo, mmOwner, mmRemove, mmRename, mmConnect, mmShow };

@@ -450,6 +450,37 @@ try {
       f.remove();
     }
   }
+  {
+    const boxModel = {
+      title: 'Container story',
+      nodes: [{ id: 'n1', label: 'N1' }, { id: 'n2', label: 'N2' }, { id: 'n3', label: 'N3' }],
+      edges: [{ id: 'e1', from: 'n1', to: 'bx' }, { id: 'e2', from: 'bx', to: 'n3' }],
+      views: [{ id: 'v', nodeIds: ['n1', 'n2', 'n3'], containers: [{ id: 'bx', label: 'Box', nodeIds: ['n2'] }] }],
+      stories: [{
+        id: 'bx-s',
+        steps: [
+          { view: 'v', caption: 'Select box', select: 'bx', highlight: ['n1', 'bx'], tour: ['n1', 'bx', 'n3'], camera: { card: 'bx', zoom: 1.4 } },
+          { view: 'v', caption: 'Missing container Ref', select: { type: 'container', id: 'NOPE' }, highlight: [{ type: 'container', id: 'NOPE' }] },
+        ],
+      }],
+    };
+    const bxHost = document.createElement('div'); bxHost.style.cssText = 'width:800px;height:500px'; document.body.appendChild(bxHost);
+    const bh = render(bxHost, boxModel, { view: 'v', instant: true });
+    const bsr = bxHost.querySelector('.umlimator').shadowRoot, bstage = bsr.querySelector('.stage'), blive = () => bsr.querySelector('.um-live').textContent;
+    const bp = bh.play('bx-s', { auto: false });
+    await until(() => blive().startsWith('Step 1'));
+    await wait(50);
+    const s1Sel = bh.selection && bh.selection.type === 'container' && bh.selection.id === 'bx';
+    const s1FamSel = !!bsr.querySelector('.family.sel[data-family="bx"]');
+    const s1Dim = bstage.classList.contains('um-lit') && bsr.querySelector('.node[data-id="n3"]').getAttribute('opacity') === '0.2' && !bsr.querySelector('.family[data-family="bx"]').hasAttribute('opacity');
+    check('audit 87 [28]: play() selects, highlights, and tours a container box step cleanly', s1Sel && s1FamSel && s1Dim, { sel: bh.selection, s1FamSel, s1Dim });
+    bp.next();
+    await until(() => blive().startsWith('Step 2'));
+    await wait(50);
+    const s2Cleared = bh.selection === null && !bsr.querySelector('.family.sel') && !bstage.classList.contains('um-lit');
+    check('audit 87 [28]: nonexistent object container Ref clears prior selection without dimming the diagram', s2Cleared, { sel: bh.selection, lit: bstage.classList.contains('um-lit') });
+    bp.stop(); bh.destroy(); bxHost.remove();
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

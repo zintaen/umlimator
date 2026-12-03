@@ -723,3 +723,681 @@ test('audit 85 [20]: BPMN add_card with box and move_to_box refuse nesting Parti
   assert.equal(unnest.model.nodes.find(n => n.id === 'bp-payment-provider')?.parent, undefined);
   assert.deepEqual(validate(unnest.model).filter(p => p.level === 'error'), []);
 });
+
+test('audit 86 [20]: rename without view locates and renames map container boxes via viewsShowing()', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const minimal = {
+    title: 'Map With Box',
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [],
+    views: [{ id: 'v1', title: 'V1', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Old Box', nodeIds: ['a'] }] }],
+  };
+  const r1 = runEdit(minimal, [{ tool: 'rename', id: 'box1', label: '  New Box  ' }]);
+  assert.equal(r1.error, undefined, r1.error);
+  assert.deepEqual(r1.commands, [{ op: 'set', view: 'v1', path: 'containers', value: [{ id: 'box1', label: 'New Box', nodeIds: ['a'] }] }]);
+  assert.equal(r1.model.views[0].containers[0].label, 'New Box');
+  const rEmpty = runEdit(minimal, [{ tool: 'rename', id: 'box1', label: '   ' }]);
+  assert.equal(rEmpty.error, 'rename: a name is not empty');
+  const rRm = runEdit(minimal, [{ tool: 'remove', ids: ['box1'], from_model: true }]);
+  assert.equal(rRm.error, 'remove: "box1" is not an element');
+
+  // Typed view carrying an ignored containers array must not shadow a map view's container box
+  const typedAndMap = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }],
+    edges: [],
+    views: [
+      { id: 'cls', diagram: 'uml.class', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Ignored', nodeIds: ['a'] }] },
+      { id: 'm1', diagram: 'map', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Real Box', nodeIds: ['a'] }] },
+    ],
+  };
+  const rTyped = runEdit(typedAndMap, [{ tool: 'rename', id: 'box1', label: 'Updated Box' }]);
+  assert.equal(rTyped.error, undefined, rTyped.error);
+  assert.equal(rTyped.commands[0].view, 'm1');
+  assert.equal(rTyped.model.views[1].containers[0].label, 'Updated Box');
+  assert.equal(rTyped.model.views[0].containers[0].label, 'Ignored');
+
+  // Multiple map views defining the same container box id pick the first map view that shows it
+  const twoMaps = {
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [],
+    views: [
+      { id: 'v0', nodeIds: ['a'] },
+      { id: 'v1', nodeIds: ['a'], containers: [{ id: 'box1', label: 'First', nodeIds: ['a'] }] },
+      { id: 'v2', nodeIds: ['a'], containers: [{ id: 'box1', label: 'Second', nodeIds: ['a'] }] },
+    ],
+  };
+  const rTwo = runEdit(twoMaps, [{ tool: 'rename', id: 'box1', label: 'Renamed First' }]);
+  assert.equal(rTwo.error, undefined, rTwo.error);
+  assert.equal(rTwo.commands[0].view, 'v1');
+  assert.equal(rTwo.model.views[1].containers[0].label, 'Renamed First');
+  assert.equal(rTwo.model.views[2].containers[0].label, 'Second');
+
+  // Prototype-key container id and edge touching a map container box without view
+  const protoAndEdge = {
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: [{ id: 'eb', from: 'constructor', to: 'a', label: 'feeds' }],
+    views: [{ id: 'v1', nodeIds: ['a'], containers: [{ id: 'constructor', label: 'Proto Box', nodeIds: [] }] }],
+  };
+  const rProto = runEdit(protoAndEdge, [{ tool: 'rename', id: 'constructor', label: 'Safe Box' }]);
+  assert.equal(rProto.error, undefined, rProto.error);
+  assert.equal(rProto.model.views[0].containers[0].label, 'Safe Box');
+  const rEdge = runEdit(protoAndEdge, [{ tool: 'rename', id: 'eb', label: 'drives' }]);
+  assert.equal(rEdge.error, undefined, rEdge.error);
+  assert.equal(rEdge.model.edges[0].label, 'drives');
+
+  // Real multi-view integration fixture: rename('rides', 'Ride services') without view matches view='system'
+  const integ = fixture('integration.json');
+  const rNoView = runEdit(integ, [{ tool: 'rename', id: 'rides', label: 'Ride services' }]);
+  const rWithView = runEdit(integ, [{ tool: 'rename', view: 'system', id: 'rides', label: 'Ride services' }]);
+  assert.equal(rNoView.error, undefined, rNoView.error);
+  assert.deepEqual(rNoView.commands, rWithView.commands);
+  assert.deepEqual(rNoView.summary, rWithView.summary);
+  assert.deepEqual(validate(rNoView.model).filter(p => p.level === 'error'), []);
+});
+
+test('audit 87 [23]: connect() on map views accepts container box endpoints in view.containers', async () => {
+  const { validate, layout, check, describe } = await import('../lib/umlimator-all.js');
+
+  // Inline map model: card -> box, box -> card, box -> box (with label, kind, custom id)
+  const base = {
+    title: 'Map With Boxes',
+    nodes: [
+      { id: 'api', label: 'API', kind: 'backend' },
+      { id: 'db', label: 'DB', kind: 'database' },
+      { id: 'redis', label: 'Redis', kind: 'database' },
+      { id: 'off', label: 'OffView', kind: 'backend' },
+    ],
+    edges: [{ id: 'e0', from: 'api', to: 'db', label: 'writes' }],
+    views: [
+      {
+        id: 'v1',
+        title: 'Main',
+        nodeIds: ['api', 'db', 'redis'],
+        containers: [
+          { id: 'data', label: 'Data', nodeIds: ['db'] },
+          { id: 'cache', label: 'Cache', nodeIds: ['redis'] },
+        ],
+      },
+      {
+        id: 'v2',
+        title: 'Other',
+        nodeIds: ['off'],
+        containers: [{ id: 'other-box', label: 'Other Box', nodeIds: ['off'] }],
+      },
+    ],
+  };
+
+  for (const [step, expected] of [
+    [{ tool: 'connect', view: 'v1', from: 'api', to: 'data', label: 'reads', kind: 'state' }, { from: 'api', to: 'data', label: 'reads', kind: 'state' }],
+    [{ tool: 'connect', view: 'v1', from: 'data', to: 'api', label: 'notifies', kind: 'triggers', id: 'data-api' }, { id: 'data-api', from: 'data', to: 'api', label: 'notifies', kind: 'triggers' }],
+    [{ tool: 'connect', view: 'v1', from: 'data', to: 'cache', label: 'syncs', id: 'box-to-box' }, { id: 'box-to-box', from: 'data', to: 'cache', label: 'syncs' }],
+  ]) {
+    const res = runEdit(base, [step]);
+    assert.equal(res.error, undefined, `${step.from}->${step.to}: ${res.error}`);
+    const edge = res.model.edges.at(-1);
+    for (const [k, v] of Object.entries(expected)) assert.equal(edge[k], v, `${step.from}->${step.to} ${k}`);
+    if (step.id) assert.equal(res.steps[0].id, step.id);
+    assert.deepEqual(validate(res.model).filter(p => p.level === 'error'), [], `${step.from}->${step.to} validate`);
+    assert.ok(layout(res.model, 'v1').edges.some(e => e._id === edge.id), `${step.from}->${step.to} layout`);
+    assert.ok(Array.isArray(check(res.model, 'v1')), `${step.from}->${step.to} check`);
+    assert.match(describe(res.model, 'v1'), new RegExp(expected.label), `${step.from}->${step.to} describe`);
+  }
+
+  // SchemaVersion 2 map view with diagram: 'map' and explicit edges list appends new edge id to view.edges
+  const v2Map = {
+    schemaVersion: 2,
+    title: 'Explicit Map',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e0', from: 'a', to: 'b', label: 'init' }],
+    views: [{
+      id: 'm',
+      diagram: 'map',
+      title: 'M',
+      nodeIds: ['a', 'b'],
+      edges: ['e0'],
+      containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['b'] }],
+    }],
+  };
+  const v2Res = runEdit(v2Map, [{ tool: 'connect', view: 'm', from: 'a', to: 'box1', label: 'feeds', kind: 'feeds', id: 'e-box' }]);
+  assert.equal(v2Res.error, undefined, v2Res.error);
+  assert.deepEqual(v2Res.model.views[0].edges, ['e0', 'e-box']);
+  assert.deepEqual(validate(v2Res.model), []);
+  assert.ok(layout(v2Res.model, 'm').edges.some(e => e._id === 'e-box'));
+
+  // Shipped fixtures with map containers (both omitted and explicit view.edges)
+  for (const [file, view, from, to, label] of [
+    ['integration.json', 'system', 'monitoring', 'rides', 'scrapes'],
+    ['integration.json', 'system', 'rides', 'apps', 'serves'],
+    ['map-shop.json', 'shop', 'hosts', 'data', 'backs'],
+    ['atlas-overview.json', 'machines', 'page', 'handle', 'drives'],
+  ]) {
+    const fx = fixture(file);
+    const r = runEdit(fx, [{ tool: 'connect', view, from, to, label, id: 'fx-box-edge' }]);
+    assert.equal(r.error, undefined, `${file} ${view} ${from}->${to}: ${r.error}`);
+    assert.equal(r.steps[0].id, 'fx-box-edge');
+    assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), [], `${file} ${view} validate`);
+    assert.ok(layout(r.model, view).edges.some(e => e._id === 'fx-box-edge' || (Array.isArray(e.ids) && e.ids.includes('fx-box-edge'))), `${file} ${view} layout`);
+    assert.ok(Array.isArray(check(r.model, view)), `${file} ${view} check`);
+    assert.ok(describe(r.model, view).length > 0, `${file} ${view} describe`);
+  }
+
+  // Refusals: off-view card, box from another view, edge id, missing/undefined endpoint with id-less container, colliding custom id, typed-view box
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'off' }]).error, 'connect: "off" is not a card or box on view "v1"');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'other-box' }]).error, 'connect: "other-box" is not an element');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'e0' }]).error, 'connect: "e0" is not a card or box on view "v1"');
+  assert.equal(runEdit(base, [{ tool: 'connect', view: 'v1', from: 'api', to: 'data', id: 'data' }]).error, 'id "data" is used already');
+
+  const noIdBox = structuredClone(base);
+  noIdBox.views[0].containers.push({ label: 'MissingId' });
+  assert.equal(runEdit(noIdBox, [{ tool: 'connect', view: 'v1', from: 'api' }]).error, 'connect: undefined is not an element');
+  assert.equal(runEdit(noIdBox, [{ tool: 'connect', view: 'v1', from: 'api', to: null }]).error, 'connect: null is not an element');
+
+  const cls = fixture('mcp-class.json');
+  assert.match(runEdit(cls, [{ tool: 'connect', view: 'sales', from: 'customer', to: 'payments', type: 'Dependency' }]).error,
+    /is not drawn as a card on view "sales" but as a box that holds cards/);
+});
+
+test('audit 88 [11]: add_card allows blank or omitted label on name:false and sequence-view-titled entries and keeps explicit Region labels', async () => {
+  const { diagramOf, typedEditor } = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf, typedEditor };\n',
+  ).toString('base64'));
+  const { layout, validate, describe } = await import('../lib/umlimator-all.js');
+  const { svgOf } = await import('../src/draw/svg.js');
+  await import('../src/uml/state.js');
+
+  // 1. Blank and omitted labels succeed on uml.activity, uml.interaction-overview, uml.state-machine, and c4.deployment name:false entries
+  const act = fixture('fulfil-activity.json');
+  for (const labelProp of [{ label: '' }, {}]) {
+    for (const [type, expectedType] of [
+      ['Fork', 'uml.ForkNode'],
+      ['Initial', 'uml.InitialNode'],
+      ['Activity final', 'uml.ActivityFinalNode'],
+      ['Flow final', 'uml.FlowFinalNode'],
+      ['Join', 'uml.JoinNode'],
+    ]) {
+      const r = runEdit(act, [{ tool: 'add_card', view: 'fulfil', type, ...labelProp }]);
+      assert.equal(r.error, undefined, `activity ${type} ${JSON.stringify(labelProp)}: ${r.error}`);
+      const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+      assert.equal(el?.type, expectedType);
+      assert.equal(el?.label, undefined);
+      assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), []);
+    }
+  }
+
+  const ov = fixture('buy-book-overview.json');
+  // Omitted type defaults to first entry (Initial, name: false) and blank/omitted InteractionUse/Interaction default label from sequence view title
+  for (const step of [
+    { tool: 'add_card', view: 'buy-book', type: 'Initial', label: '' },
+    { tool: 'add_card', view: 'buy-book' },
+    { tool: 'add_card', view: 'buy-book', type: 'Merge', label: '' },
+    { tool: 'add_card', view: 'buy-book', type: 'Fork' },
+    { tool: 'add_card', view: 'buy-book', type: 'Join', label: '   ' },
+  ]) {
+    const r = runEdit(ov, [step]);
+    assert.equal(r.error, undefined, `overview ${JSON.stringify(step)}: ${r.error}`);
+    assert.equal(r.model.nodes.find(n => n.id === r.steps[0].id)?.label, undefined);
+  }
+  for (const type of ['Interaction use', 'Inline interaction']) {
+    for (const labelProp of [{ label: '' }, {}]) {
+      const r = runEdit(ov, [{ tool: 'add_card', view: 'buy-book', type, choose: 0, ...labelProp }]);
+      assert.equal(r.error, undefined, `overview ${type} ${JSON.stringify(labelProp)}: ${r.error}`);
+      const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+      assert.equal(el?.label, 'Find a book');
+      assert.equal(el?.opensView, 'find-book');
+    }
+  }
+  // Explicit Merge label is preserved when given
+  const ovMergeNamed = runEdit(ov, [{ tool: 'add_card', view: 'buy-book', type: 'Merge', label: 'Converge' }]);
+  assert.equal(ovMergeNamed.error, undefined);
+  assert.equal(ovMergeNamed.model.nodes.find(n => n.id === ovMergeNamed.steps[0].id)?.label, 'Converge');
+
+  const sm = fixture('order-states.json');
+  const smEmpty = {
+    schemaVersion: 2,
+    nodes: [{ id: 's1', type: 'uml.State', label: 'Empty' }],
+    edges: [],
+    views: [{ id: 'sm', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+  };
+  for (const [modelData, viewId, extra, type, expectedType, expectedKind] of [
+    [smEmpty, 'sm', {}, 'Initial', 'uml.Pseudostate', 'initial'],
+    [smEmpty, 'sm', { box: 's1' }, 'Shallow history', 'uml.Pseudostate', 'shallowHistory'],
+    [smEmpty, 'sm', { box: 's1' }, 'Deep history', 'uml.Pseudostate', 'deepHistory'],
+    [sm, 'order-life', {}, 'Fork', 'uml.Pseudostate', 'fork'],
+    [sm, 'order-life', {}, 'Join', 'uml.Pseudostate', 'join'],
+    [sm, 'order-life', {}, 'Choice', 'uml.Pseudostate', 'choice'],
+    [sm, 'order-life', {}, 'Junction', 'uml.Pseudostate', 'junction'],
+    [sm, 'order-life', {}, 'Terminate', 'uml.Pseudostate', 'terminate'],
+    [sm, 'order-life', {}, 'Final state', 'uml.FinalState', undefined],
+  ]) {
+    const r = runEdit(modelData, [{ tool: 'add_card', view: viewId, type, label: '', ...extra }]);
+    assert.equal(r.error, undefined, `state-machine ${type}: ${r.error}`);
+    const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+    assert.equal(el?.type, expectedType);
+    if (expectedKind) assert.equal(el?.props?.kind, expectedKind);
+    assert.equal(el?.label, undefined);
+  }
+
+  // Empty/omitted label on c4.deployment Container instance falls back to deployed container name
+  const c4 = fixture('bookshop-c4.json');
+  const depBlank = runEdit(c4, [{ tool: 'add_card', view: 'c4-deployment', type: 'Container instance', label: '', choose: 0 }]);
+  assert.equal(depBlank.error, undefined, depBlank.error);
+  const depEl = depBlank.model.nodes.find(n => n.id === depBlank.steps[0].id);
+  assert.equal(depEl?.type, 'c4.ContainerInstance');
+  assert.ok(typeof depEl?.label === 'string' && depEl.label.length > 0);
+
+  // 2. Explicit label on uml.Region is preserved in model, layout rname, describe(), and rendered SVG
+  const smCustoms = runEdit(sm, [
+    { tool: 'add_card', view: 'order-life', type: 'Region', box: 'fulfilling', label: 'Customs' },
+  ]);
+  assert.equal(smCustoms.error, undefined, smCustoms.error);
+  const addedRegion = smCustoms.model.nodes.find(n => n.id === 'fulfilling').members.find(m => m.id === smCustoms.steps[0].id);
+  assert.equal(addedRegion?.label, 'Customs');
+  const smWithSub = runEdit(smCustoms.model, [{ tool: 'add_card', view: 'order-life', type: 'State', box: addedRegion.id, label: 'Duty check' }]);
+  assert.equal(smWithSub.error, undefined, smWithSub.error);
+  const smGeo = layout(smWithSub.model, 'order-life');
+  assert.equal(smGeo.families.find(f => f.id === addedRegion.id)?.rname, 'Customs');
+  assert.match(svgOf(smGeo), /<text class="family-title"[^>]*>Customs<\/text>/);
+  assert.match(describe(smWithSub.model, 'order-life'), /Customs/);
+  assert.deepEqual(validate(smWithSub.model).filter(p => p.level === 'error'), []);
+
+  // Omitted label on uml.Region still creates an unnamed region
+  const smAnonReg = runEdit(sm, [{ tool: 'add_card', view: 'order-life', type: 'Region', box: 'fulfilling' }]);
+  assert.equal(smAnonReg.error, undefined, smAnonReg.error);
+  const anonRegion = smAnonReg.model.nodes.find(n => n.id === 'fulfilling').members.find(m => m.id === smAnonReg.steps[0].id);
+  assert.equal(anonRegion?.label, undefined);
+
+  // 3. Named cards and map cards still refuse blank or omitted labels
+  assert.equal(runEdit(act, [{ tool: 'add_card', view: 'fulfil', type: 'Action', label: '' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit(act, [{ tool: 'add_card', view: 'fulfil', type: 'Call behaviour' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit(fixture('mcp-class.json'), [{ tool: 'add_card', view: 'sales', label: ' ' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit({ nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }, [{ tool: 'add_card', view: 'v', label: '' }]).error, 'add_card: a card needs a label');
+
+  // 4. Browser 1-arg typedEditor.I.addNode(i) still skips opening the inline prompt for name:false entries
+  let promptOpened = 0;
+  const cmds = [];
+  const bzTypes = diagramOf(fixture('bookshop-order-to-shipment.json').views[0]).elements;
+  const startIdx = bzTypes.findIndex(t => t.type === 'bpmn.StartEvent' && t.label === 'Start');
+  const I = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    editor: () => { promptOpened++; }, picked: () => [], emit: c => cmds.push(...c),
+    view: () => 'order-to-shipment', model: () => fixture('bookshop-order-to-shipment.json'),
+    geo: () => ({ nodes: [], edges: [], byId: {}, slots: [{ after: 'bp-take-payment', parent: 'bp-sales', x: 0, y: 0 }] }),
+    cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [800, 600], toWorld: (x, y) => [x, y] }),
+    sel: () => null, drawn: () => false, rename() {}, focus() {},
+  });
+  I.addNode(startIdx);
+  assert.equal(promptOpened, 0);
+  assert.equal(cmds[0]?.element?.type, 'bpmn.StartEvent');
+  assert.equal(cmds[0]?.element?.label, undefined);
+});
+
+test('audit 88 [17]: add_card on BPMN events and gateways preserves label, id slug, drawn label, and describe() text', async () => {
+  const { layout, validate, describe } = await import('../lib/umlimator-all.js');
+  const bz = fixture('bookshop-order-to-shipment.json');
+
+  for (const [step, expectedId, expectedType, extraCheck] of [
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.ExclusiveGateway', label: 'In stock?', box: 'bp-sales' }, 'in-stock', 'bpmn.ExclusiveGateway'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Parallel gateway', label: 'Split work', box: 'bp-sales' }, 'split-work', 'bpmn.ParallelGateway'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.BoundaryEvent', label: 'No answer in 2 minutes', box: 'cancel-order' }, 'no-answer-in-2-minutes', 'bpmn.BoundaryEvent', n => n.props?.attachedTo === 'cancel-order'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Start', label: 'Order submitted', box: 'bp-sales' }, 'order-submitted', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Message start', label: 'Webhook received', box: 'bp-sales' }, 'webhook-received', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Timer start', label: 'Every morning', box: 'bp-sales' }, 'every-morning', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Intermediate catch', label: 'Invoice paid', box: 'bp-sales' }, 'invoice-paid', 'bpmn.IntermediateCatchEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Intermediate throw', label: 'Receipt sent', box: 'bp-sales' }, 'receipt-sent', 'bpmn.IntermediateThrowEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'End', label: 'All done', box: 'bp-sales' }, 'all-done', 'bpmn.EndEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Message end', label: 'Reply sent', box: 'bp-sales' }, 'reply-sent', 'bpmn.EndEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Terminate end', label: 'Abort run', box: 'bp-sales' }, 'abort-run', 'bpmn.EndEvent'],
+  ]) {
+    const r = runEdit(bz, [step]);
+    assert.equal(r.error, undefined, `${step.type}: ${r.error}`);
+    const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+    assert.equal(el?.id, expectedId, `${step.type} id`);
+    assert.equal(el?.type, expectedType, `${step.type} type`);
+    assert.equal(el?.label, step.label, `${step.type} label`);
+    if (extraCheck) assert.ok(extraCheck(el), `${step.type} extraCheck`);
+    assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), [], `${step.type} validate`);
+    const g = layout(r.model, 'order-to-shipment');
+    assert.equal(g.labels?.find(l => l.id === el.id)?.lines.join(' '), step.label, `${step.type} external label drawn`);
+    assert.ok(describe(r.model, 'order-to-shipment').includes(step.label), `${step.type} describe`);
+  }
+
+  // Omitted or blank label on BPMN event/gateway keeps unnamed palette behavior cleanly
+  const unnamedGw = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'Exclusive gateway', box: 'bp-sales' }]);
+  assert.equal(unnamedGw.error, undefined, unnamedGw.error);
+  const gwNode = unnamedGw.model.nodes.find(n => n.id === unnamedGw.steps[0].id);
+  assert.equal(gwNode?.type, 'bpmn.ExclusiveGateway');
+  assert.equal(gwNode?.label, undefined);
+});
+
+test('audit 89 [4]: composite structure move_to_box and add_card(box) keep a bound collaboration use in the subject and nothing else in the subject or a collaboration', async () => {
+  const { validate } = await import('../lib/umlimator-all.js');
+  const cs = (bound = true) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'S', type: 'uml.Class', label: 'Shop', members: [{ id: 'S.a', type: 'uml.Property', label: 'a', props: { valueType: 'A' } }] },
+      { id: 'A', type: 'uml.Class', label: 'A' },
+      { id: 'C', type: 'uml.Collaboration', label: 'Observer', members: [{ id: 'C.r', type: 'uml.Property', label: 'subject' }] },
+      { id: 'u1', type: 'uml.CollaborationUse', label: 'watch', parent: 'S', props: { collaboration: 'Observer' } },
+      { id: 'k1', type: 'uml.Comment', label: 'a note' },
+      { id: 'cls1', type: 'uml.Class', label: 'Other' },
+    ],
+    edges: bound ? [{ id: 'b1', type: 'uml.RoleBinding', from: 'S.a', to: 'u1', label: 'subject' }] : [],
+    views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'S', nodeIds: ['S', 'u1', 'C', 'k1', 'cls1'] }],
+  });
+  const errors = m => validate(m).filter(p => p.level === 'error').map(p => p.rule);
+  assert.deepEqual(errors(cs()), []);
+  // a bound collaboration use stays in the subject: out of it, or into a collaboration, is refused
+  for (const box of [null, 'C', 'cls1']) {
+    const r = runEdit(cs(), [{ tool: 'move_to_box', view: 'v', id: 'u1', box }]);
+    assert.match(r.error || '', /binding-ends/, `u1 -> ${box}`);
+  }
+  // unbound: out of the subject is the default; into a collaboration or another class still refused
+  const out = runEdit(cs(false), [{ tool: 'move_to_box', view: 'v', id: 'u1', box: null }]);
+  assert.equal(out.error, undefined, out.error);
+  assert.deepEqual(out.commands, [{ op: 'reparent', id: 'u1', parent: null }]);
+  assert.match(runEdit(cs(false), [{ tool: 'move_to_box', view: 'v', id: 'u1', box: 'C' }]).error || '', /binding-ends/);
+  // and back into the subject
+  const back = runEdit(out.model, [{ tool: 'move_to_box', view: 'v', id: 'u1', box: 'S' }]);
+  assert.equal(back.error, undefined, back.error);
+  assert.deepEqual(errors(back.model), []);
+  // a comment, a class or a collaboration is drawn in neither the subject nor a collaboration: refused
+  for (const [id, box] of [['k1', 'S'], ['k1', 'C'], ['cls1', 'S'], ['cls1', 'C'], ['C', 'S']]) {
+    const r = runEdit(cs(), [{ tool: 'move_to_box', view: 'v', id, box }]);
+    assert.match(r.error || '', /cannot be owned by/, `${id} -> ${box}`);
+  }
+  for (const [type, box] of [['Comment', 'S'], ['Collaboration', 'C'], ['Collaboration use', 'C']]) {
+    const r = runEdit(cs(), [{ tool: 'add_card', view: 'v', type, label: type === 'Collaboration use' ? 'w2 : Observer' : 'X', box }]);
+    assert.ok(r.error, `add_card ${type} into ${box}: ${JSON.stringify(r.commands)}`);
+  }
+  // what the subject draws still goes in: a collaboration use added into the subject
+  const use = runEdit(cs(), [{ tool: 'add_card', view: 'v', type: 'Collaboration use', label: 'w2 : Observer', box: 'S' }]);
+  assert.equal(use.error, undefined, use.error);
+  assert.equal(use.model.nodes.find(n => n.id === 'w2')?.parent, 'S');
+});
+
+test('audit 89 [19]: rename, remove and set_field without view use the typed view that draws the element before a map or mindmap that lists it', () => {
+  const overview = ids => ({ id: 'overview', title: 'Overview', nodeIds: ids });
+  // a BPMN lane: the pool listed first by a map overview; remove keeps what the lane held (bzRemove), not a cascade delete
+  const bp = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pool', type: 'bpmn.Participant', label: 'Shop', members: [{ id: 'sales', type: 'bpmn.Lane', label: 'Sales' }, { id: 'ship', type: 'bpmn.Lane', label: 'Shipping' }] },
+      { id: 'start', type: 'bpmn.StartEvent', label: 'Order', parent: 'sales' },
+      { id: 'task', type: 'bpmn.Task', label: 'Pack', parent: 'ship' },
+    ],
+    edges: [{ id: 'f1', type: 'bpmn.SequenceFlow', from: 'start', to: 'task' }],
+    views: [overview(['pool']), { id: 'mm', diagram: 'mindmap', nodeIds: ['pool'] }, { id: 'proc', diagram: 'bpmn', nodeIds: ['pool', 'start', 'task'] }],
+  };
+  const lane = runEdit(bp, [{ tool: 'remove', ids: ['sales'], from_model: true }]);
+  assert.equal(lane.error, undefined, lane.error);
+  assert.deepEqual(lane.model.nodes.map(n => n.id), ['pool', 'start', 'task']);
+  assert.deepEqual(lane.commands, runEdit(bp, [{ tool: 'remove', view: 'proc', ids: ['sales'], from_model: true }]).commands);
+  // a requirement listed by a map overview first: rqRemove keeps its children
+  const rq = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'top', type: 'sysml.Requirement', label: 'Shop', props: { reqId: 'R1', text: 'sells' } },
+      { id: 'ordering', type: 'sysml.Requirement', label: 'Ordering', parent: 'top', props: { reqId: 'R2', text: 'orders' } },
+      { id: 'search', type: 'sysml.Requirement', label: 'Search', parent: 'ordering', props: { reqId: 'R3', text: 'finds' } },
+    ],
+    edges: [],
+    views: [overview(['ordering']), { id: 'reqs', diagram: 'sysml.requirement', nodeIds: ['top', 'ordering', 'search'] }],
+  };
+  const req = runEdit(rq, [{ tool: 'remove', ids: ['ordering'], from_model: true }]);
+  assert.equal(req.error, undefined, req.error);
+  assert.deepEqual(req.model.nodes.map(n => n.id), ['top', 'search']);
+  assert.equal(req.model.nodes.find(n => n.id === 'search').parent, 'top');
+  // a link's rename by the object type's rules: a stereotype written as a name is refused as nothing to change
+  const ob = {
+    schemaVersion: 2,
+    nodes: [{ id: 'o1', type: 'uml.InstanceSpecification', label: 'alice' }, { id: 'o2', type: 'uml.InstanceSpecification', label: 'bob' }],
+    edges: [{ id: 'lnk', type: 'uml.Link', from: 'o1', to: 'o2', label: '', props: { association: 'orders', stereotypes: ['rel'] } }],
+    views: [overview(['o1', 'o2']), { id: 'obj', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+  };
+  assert.equal(runEdit(ob, [{ tool: 'rename', id: 'lnk', label: '\u00abrel\u00bb' }]).error, 'rename: nothing to change');
+  // a port of a component: the component view, not a package view listed first that does not draw ports
+  const cp = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Component', label: 'Auth', members: [{ id: 'c1.p', type: 'uml.Port', label: 'p' }] }],
+    edges: [],
+    views: [overview(['c1']), { id: 'pk', diagram: 'uml.package', nodeIds: ['c1'] }, { id: 'cmp', diagram: 'uml.component', nodeIds: ['c1'] }],
+  };
+  const port = runEdit(cp, [{ tool: 'rename', id: 'c1.p', label: 'q : Api' }]);
+  assert.deepEqual(port.commands, runEdit(cp, [{ tool: 'rename', view: 'cmp', id: 'c1.p', label: 'q : Api' }]).commands);
+  assert.notEqual(port.model.nodes[0].members[0].label, 'q : Api');
+  // set_field by the class type's field hook: an interface is refused as an association class
+  const cl = {
+    schemaVersion: 2,
+    nodes: [{ id: 'iface', type: 'uml.Interface', label: 'I' }, { id: 'k', type: 'uml.Class', label: 'K' }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'iface', to: 'k' }],
+    views: [overview(['iface', 'k']), { id: 'cls', diagram: 'uml.class', nodeIds: ['iface', 'k'] }],
+  };
+  assert.match(runEdit(cl, [{ tool: 'set_field', id: 'iface', path: 'props.associationClass', value: 'e1' }]).error || '', /association-class/);
+  // a map-only element still edits on the map view
+  const plain = { nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] };
+  assert.equal(runEdit(plain, [{ tool: 'rename', id: 'a', label: 'B' }]).model.nodes[0].label, 'B');
+});
+
+test('Findings [3, 4]: umlimator_edit.mjs set_field refuses cleared-label collisions and typedEditor renders inherited enum tag select', async () => {
+  const clashModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order' },
+      { id: 'Order', type: 'uml.Class', label: 'OrderV2' },
+      { id: 'p1', type: 'uml.Package', label: 'Billing' },
+      { id: 'Billing', type: 'uml.Package', label: 'BillingV2' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'prof' },
+      { id: 'Entity', type: 'uml.Stereotype', label: 'EntityV2', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['c1', 'Order'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'Billing'] },
+      { id: 'vpr', diagram: 'uml.profile', nodeIds: ['prof', 's1', 'Entity'] },
+    ],
+  };
+  for (const [view, id, value, pat] of [
+    ['vc', 'Order', '', /classifier named Order already/],
+    ['vc', 'Order', undefined, /classifier named Order already/],
+    ['vp', 'Billing', '', /package named Billing already/],
+    ['vpr', 'Entity', '', /stereotype entity already/],
+  ]) {
+    const res = runEdit(clashModel, [{ tool: 'set_field', view, id, path: 'label', ...(value !== undefined ? { value } : {}) }]);
+    assert.match(res.error || '', pat, `${view} ${id}`);
+  }
+  const okM = {
+    schemaVersion: 2,
+    nodes: [{ id: 'UniqueId', type: 'uml.Class', label: 'TempLabel' }],
+    edges: [],
+    views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['UniqueId'] }],
+  };
+  const cleared = runEdit(okM, [{ tool: 'set_field', view: 'vc', id: 'UniqueId', path: 'label', value: '' }]);
+  assert.equal(cleared.error, undefined);
+
+  await import('../lib/umlimator-all.js');
+  await import('../src/map/typed.js');
+  await import('../src/typed/edit.js');
+  await import('../src/uml/profile.js');
+  const { layout } = await import('../src/map/api.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Profile', label: 'BaseProf' },
+      { id: 'en', type: 'uml.Enumeration', label: 'Tier', parent: 'p1', members: [{ id: 'l1', type: 'uml.EnumerationLiteral', label: 'GOLD' }, { id: 'l2', type: 'uml.EnumerationLiteral', label: 'SILVER' }] },
+      { id: 's1', type: 'uml.Stereotype', label: 'Base', parent: 'p1', members: [{ id: 't1', type: 'uml.Property', label: 'tier', props: { valueType: 'Tier', multiplicity: '0..1' } }] },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'p1' },
+      { id: 'p2', type: 'uml.Profile', label: 'AppProf' },
+      { id: 's2', type: 'uml.Stereotype', label: 'Sub', parent: 'p2' },
+      { id: 'pkg', type: 'uml.Package', label: 'App' },
+      { id: 'c', type: 'uml.Class', label: 'Svc', parent: 'pkg', props: { stereotypes: ['Sub'], tags: { Sub: { tier: 'GOLD' } } } },
+    ],
+    edges: [
+      { id: 'ex', type: 'uml.Extension', from: 's1', to: 'mc' },
+      { id: 'g', type: 'uml.Generalization', from: 's2', to: 's1' },
+      { id: 'pa', type: 'uml.ProfileApplication', from: 'pkg', to: 'p2' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['p1', 'en', 's1', 'mc', 'p2', 's2', 'pkg', 'c'] }],
+  };
+  const mk = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(x) { this.children.push(x); return x; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = mk('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: mk };
+  try {
+    const host = mk('div'), st = mk('div'); host.appendChild(st);
+    typedEditor({
+      root: host, stage: st, can: () => true, model: () => m, view: () => 'v',
+      sel: () => ({ type: 'node', id: 'c', view: 'v' }), picked: () => [{ type: 'node', id: 'c', view: 'v' }],
+      geo: () => layout(m, 'v'), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+    }).mount();
+    const html = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+    assert.match(html, /<select[^>]*data-key="p:Sub:tier"[^>]*>.*<option value="GOLD" selected>GOLD<\/option><option value="SILVER">SILVER<\/option><\/select>/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Finding [24]: typedEditor put() preserves focus across removed member rows, show buttons, last member deletion, empty sections, and mock DOMs', async () => {
+  await import('../lib/umlimator-all.js');
+  await import('../src/map/typed.js');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  // Parse serialized HTML fragments generated by typedEditor sections into a lightweight DOM tree with closest/contains/focus tracking
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  function createMockDom() {
+    const root = { activeElement: null, children: [], appendChild(c) { c.parentNode = root; root.children.push(c); return c; }, addEventListener() {} };
+    const mkNode = (tagName, attrs = {}) => {
+      const n = {
+        tagName: tagName.toUpperCase(), parentNode: null, children: [], style: {}, dataset: {},
+        hidden: Object.hasOwn(attrs, 'hidden'), disabled: Object.hasOwn(attrs, 'disabled'),
+        type: attrs.type || '', value: attrs.value ?? '', checked: Object.hasOwn(attrs, 'checked'),
+        className: attrs.class || '', _html: '',
+        setAttribute(k, v) { if (k === 'class') n.className = v; else if (k.startsWith('data-')) n.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v; },
+        removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+        appendChild(c) { c.parentNode = n; n.children.push(c); return c; },
+        remove() { if (n.parentNode) n.parentNode.children = n.parentNode.children.filter(c => c !== n); n.parentNode = null; },
+        contains(x) { for (let p = x; p; p = p.parentNode) if (p === n) return true; return false; },
+        closest(s) {
+          const wantHidden = s === '[hidden]';
+          for (let p = n; p; p = p.parentNode) {
+            if (wantHidden && p.hidden) return p;
+            if (!wantHidden && s.toUpperCase() === p.tagName) return p;
+          }
+          return null;
+        },
+        focus() { root.activeElement = n; },
+        querySelectorAll(sel) {
+          const out = [], walk = cur => {
+            for (const c of cur.children) {
+              const cls = (c.className || '').split(/\s+/);
+              const ok = sel === '[data-f]' ? c.dataset && c.dataset.f != null
+                : sel === 'ul' ? c.tagName === 'UL'
+                : sel === 'li' ? c.tagName === 'LI'
+                : sel.startsWith('.') ? cls.includes(sel.slice(1)) : false;
+              if (ok) out.push(c);
+              walk(c);
+            }
+          };
+          walk(n); return out;
+        },
+        querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+        set innerHTML(h) {
+          n._html = h; n.children = [];
+          const stack = [n];
+          const re = /<(\/?)(section|ul|li|label|button|input|select|option|textarea|h3|p|div|dl|dt|dd|small)\b([^>]*)>/gi;
+          for (const m of String(h).matchAll(re)) {
+            const [, close, t, raw] = m;
+            if (close) { if (stack.length > 1) stack.pop(); continue; }
+            const a = {};
+            for (const am of raw.matchAll(/([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g)) a[am[1]] = am[2] !== undefined ? unesc(am[2]) : '';
+            const c = mkNode(t, a);
+            for (const [k, v] of Object.entries(a)) if (k.startsWith('data-')) c.dataset[k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = v;
+            stack.at(-1).appendChild(c);
+            if (!['input'].includes(t.toLowerCase())) stack.push(c);
+          }
+        },
+        get innerHTML() { return n._html; },
+      };
+      return n;
+    };
+    return { root, createElement: mkNode };
+  }
+
+  let m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order', members: [
+        { id: 'c1.a', type: 'uml.Property', label: 'a' },
+        { id: 'c1.b', type: 'uml.Property', label: 'b' },
+      ] },
+      { id: 'hid1', type: 'uml.Class', label: 'Catalog' },
+      { id: 'hid2', type: 'uml.Class', label: 'Audit' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1'] }],
+  };
+  let curSel = { type: 'node', id: 'c1', view: 'v' }, canOps = new Set(['add', 'rename', 'delete', 'reorder', 'move']), focusHits = 0;
+  const dom = createMockDom(), stage = dom.createElement('div'); dom.root.appendChild(stage);
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: dom.createElement };
+  try {
+    const I = typedEditor({
+      root: dom.root, stage, can: op => canOps.has(op), model: () => m, view: () => 'v',
+      sel: () => curSel, picked: () => (curSel ? [curSel] : []), geo: () => ({ nodes: [], edges: [], byId: {} }),
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit() {}, status() {}, say() {}, drawn: id => m.views[0].nodeIds.includes(id), touch() {}, selectId: () => true,
+      focus() { focusHits++; },
+    });
+    I.mount();
+    const panel = dom.root.children.find(c => c.className === 'um-editor');
+    const findF = f => panel.querySelectorAll('[data-f]').find(x => x.dataset.f === f);
+
+    // 1. Removing first member moves focus to next member row's mx button; removing last member moves focus to [data-f="new"]
+    findF('mx:c1.a').focus();
+    m = { ...m, nodes: m.nodes.map(n => (n.id === 'c1' ? { ...n, members: n.members.slice(1) } : n)) };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'mx:c1.b');
+
+    m = { ...m, nodes: m.nodes.map(n => (n.id === 'c1' ? { ...n, members: [] } : n)) };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'new');
+
+    // 2. Showing element from outline moves to safe go:<id> (not destructive x:<id>) when not filtered, or next show:<id> when orphans=true
+    findF('show:hid1').focus();
+    m = { ...m, views: [{ ...m.views[0], nodeIds: [...m.views[0].nodeIds, 'hid1'] }] };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'go:hid1');
+
+    // 3. Clearing selection (hide) leaves .um-props without focusable controls -> moves focus to another visible section rather than body
+    findF('hide').focus();
+    curSel = null;
+    I.refresh();
+    assert.ok(dom.root.activeElement && dom.root.activeElement.dataset?.f, 'focus landed on a visible control in panel');
+
+    // 4. Deleting an element in outline moves to next row's x:<id>; hiding palette falls back to live controls or api.focus() when none are visible
+    findF('x:hid1').focus();
+    m = { ...m, nodes: m.nodes.filter(n => n.id !== 'hid1'), views: [{ ...m.views[0], nodeIds: m.views[0].nodeIds.filter(id => id !== 'hid1') }] };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'x:hid2');
+
+    m = { ...m, nodes: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] };
+    I.refresh();
+    findF('add:0').focus();
+    panel.querySelector('.um-els').hidden = true;
+    canOps = new Set();
+    I.refresh();
+    assert.equal(focusHits, 1);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

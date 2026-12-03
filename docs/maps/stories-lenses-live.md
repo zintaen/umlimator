@@ -21,10 +21,10 @@ only `view` is required.
 
 | Step field | What it does |
 |---|---|
-| `select` | a card id, a line id, or a Ref |
-| `highlight` | card ids, line ids or Lits; the lines between two cards it names light too |
-| `tour` | card ids, the path the dot rides once the step is shown |
-| `camera` | `"fit"` (the default), `{ x, y, zoom }`, or `{ card, zoom }` to frame a card |
+| `select` | a card or box id, a line id, or a Ref |
+| `highlight` | card or box ids, line ids or Lits; the lines between two cards or boxes it names light too |
+| `tour` | card or box ids, the path the dot rides once the step is shown |
+| `camera` | `"fit"` (the default), `{ x, y, zoom }`, or `{ card, zoom }` to frame a card or box |
 | `duration` | the step's time in ms while playing (default 4000) |
 
 A story may name its `audience` (`"business"`, `"engineering"`, any name); the standalone page's Stories menu lists the stories that name none first, then each audience's in a group under its name. A story's `chapters` are stories of their own, each with `at`, the step (0-based) it is offered at:
@@ -45,7 +45,7 @@ one, and `#story=<id>&step=<n>` links to a step.
 
 **From the main flow.** `storyFromFlow(model, viewId)` tells a story from a view's main flow (the lines marked `flow: "main"`, else its steps, else its longest path of flow lines), with no story written by hand: a step per card on the main flow, each selecting the card, lighting it and the main line into it, riding that line, and saying what the line does, from its `what` or its label (`"4. Charges: Cart charges Payments."`). A dependency line is no step: the store it reads or writes is named in the caption (`"5. Ships: Payments ships Shipping; reads Orders."`). On a typed view the type says which lines are dependencies (a DFD flow to or from a data store, a comment link), and the main flow is the one its arranged picture draws as the main row; a view whose type reads no flow, such as a use case or class view, has none. A flowchart's story runs from its start terminal to an end one, through the data symbols' band and on-page connector pairs, and a node with no name is called by its kind ("the initial node", "the fork"). Each branch off the main flow comes back as a chapter, a story of its own with `at`, the step it leaves from. A sequence view tells its messages in order, a BPMN view its main path, from the start event whose path is longest (in a collaboration, the main process the arranged picture draws), a communication view its numbered messages in time order (`"1.1. place(order): storefront calls api."`). With `audience: "business"` the captions leave out the stores. The story is not added to the model: `map.play(story)` plays it as given, its branches offered as chapters, and the page's link does not name it. In the standalone page, on a view with `arrange: "flow"`, the Stories menu offers **From the main flow**, which plays it; on a view that is not arranged it is not offered. From an assistant, the MCP tool `story_from_flow` returns it, and `play_story` plays it on the page as it is, without writing the model ([MCP server](../use/mcp.md)). See [`storyFromFlow()`](../api/apply-and-commands.md#storyfromflow).
 
-**From a pull request's diff.** `storyFromDiff(before, after, viewId)` tells what a change does to a view: a step per card and line it adds, changes or removes, along the view's main flow, each captioned `"Added: ..."`, `"Changed: ..."` or `"Removed: ..."`. `umlimator.py diff --story` puts one per changed view in the diff page's Stories menu, and the MCP tool `story_from_diff` returns one ([`storyFromDiff()`](../api/apply-and-commands.md#storyfromdiff)).
+**From a pull request's diff.** `storyFromDiff(before, after, viewId)` tells what a change does to a view: a step per card, drawn box and line it adds, changes or removes, along the view's main flow, each captioned `"Added: ..."`, `"Changed: ..."` or `"Removed: ..."`. `umlimator.py diff --story` puts one per changed view in the diff page's Stories menu, and the MCP tool `story_from_diff` returns one ([`storyFromDiff()`](../api/apply-and-commands.md#storyfromdiff)).
 
 **Recording one.** In the page, Export ▸ Record a story… turns each view and card you come to into a step, takes
 captions, and saves `<id>.story.json` for the model's `stories`. `umlimator.py record PAGE.html --story ID --out
@@ -104,7 +104,7 @@ layer. Marks survive `update()` and `setView()`, and `toSVG()` and `toPNG()` dra
 ### Highlights and tours
 
 - `map.highlight(refs | null)` lights these cards and lines and dims the rest.
-- `map.tour(path)` sends a dot along the lines between each pair of cards in turn; it resolves `true` at the end.
+- `map.tour(path)` sends a dot along the lines between each pair of cards or boxes in turn; it resolves `true` at the end.
 - `paths(model, viewId, from, to)` and `reach(model, viewId, from, { backward, depth })` walk a view's lines with no
   DOM, and return Refs for `highlight()`.
 - `describe(model, viewId)` puts a view in plain sentences: a text alternative, docs, or context for an AI model

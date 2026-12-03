@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 import { parseTransition, printTransition, trScan } from '../uml/transition.js';
 /* ---------- Mermaid stateDiagram: a reader and a writer (notes/stage-4.md §13, S12, S22; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's state diagram page (docs/syntax/stateDiagram.md, read 13 Nov 2026) and its lexer, as
@@ -203,7 +203,7 @@ function readMermaidState(text) {
     }
     // state "description" as name: a description left open goes on over the lines to its closing quote, as Mermaid's
     // string token; a state's : text and a note's never do (audit 49)
-    if (/^state\s+"/i.test(s) && mermaidOpen(s)) { const o = over(i, s); if (o) ({ s, i } = o); }
+    if (/^state\s+"/i.test(s) && mermaidOpen(s)) { const raw = lines[i].trimStart(), o = over(i, raw.startsWith('%%') ? s : raw); if (o) ({ s, i } = o); }
     const word = mtWord(s), rest = s.slice(word.length).trim(), arrow = s.indexOf('-->'), colon = textColon(s);
     if (s.startsWith('}')) {
       const o = stack.pop();
@@ -430,7 +430,15 @@ function readMermaidState(text) {
   return { model: { schemaVersion: 2, ...(title ? { title } : {}), root: view.id, nodes, edges, views: [view] }, report };
 }
 
-function writeMermaidState(model, viewId) {
+function writeMermaidState(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
+  try { return mtWrite(model, viewId); } catch (e) {
+    let why = '(unreadable)';
+    try { why = mermaidTxt(e && e.message || e).split('\n')[0]; } catch { try { why = mermaidTxt(e).split('\n')[0]; } catch {} }
+    return `%% not written: the model (${why})\n`;
+  }
+}
+
+function mtWrite(model, viewId) {
   // the model as validate() reads it: a value String() throws on (JSON's {"toString":1}) left out (audit 23)
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
@@ -441,13 +449,16 @@ function writeMermaidState(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.state-machine');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no uml.state-machine view\n';
-  if (view.diagram !== 'uml.state-machine') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a uml.state-machine one\n`;
+  if (view.diagram !== 'uml.state-machine') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a uml.state-machine one\n`;
   // text: Mermaid's own characters as entities, a line break as <br>, a space at either end as an entity, which the
   // reader's trim keeps, and the space after "direction", which Mermaid's lexer takes anywhere in a line
   const ent = c => `#${c.codePointAt(0)};`;
-  const enc = s => String(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
+  const enc = s => txt(s).replace(/[#;:"<>\\\r]/g, ent).replace(/\n/g, '<br>').replace(/^\s|\s$/g, ent).replace(/(direction)(\s)/gi, (_, w, c) => w + ent(c));
   const okId = id => str(id) && id !== '' && id.trim() === id && !/[\r\n]/.test(id) && !id.includes('->'); // a hint keeps it
   const out = [], notWritten = [], skip = x => notWritten.push(`${flat(x.id)} (${flat(x.type)})`), lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
+  // a label written as text: a number or true is (audit 30); another (an object, a list) is not written and is said, as
+  // validate() quotes it, never as [object Object] (audit 89)
+  const said = (x, then = '') => (has(x.label) && !str(mermaidText(x.label)) ? (lose(x.id, `label ${jsonText(x.label)}, which is not text${then}`), undefined) : x.label);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
   const word = x => ['string', 'number', 'boolean'].includes(typeof x) ? String(x) : '', title = word(view.title) || word(m.title);
@@ -473,13 +484,13 @@ function writeMermaidState(model, viewId) {
   const regionsOf = new Map(), regionAt = new Map(); // a state's regions; a region's id -> its state
   for (const st of stateOf.values()) {
     let rs = arr(st.members).filter(x => isObj(x) && x.type === 'uml.Region');
-    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${r.id}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
+    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${mermaidSaid(r.id)}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
     // a %% region: hint (one region, an id not the reader's own <state>.r<k>, a label) is split at its first space, so only
     // a region that needs one must have an id with no space; one the reader derives is written as a plain -- (audit 31).
     // Each refusal moves the regions after it, so again until none is refused
     for (let again = true; again;) { again = false;
       rs = rs.filter((r, k) => { const hint = rs.length === 1 || r.id !== `${st.id}.r${k + 1}` || has(r.label); if (!hint || (okId(r.id) && !/\s/.test(r.id))) return true;
-        lose(st.id, `region ${r.id}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
+        lose(st.id, `region ${mermaidSaid(r.id)}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
     regionsOf.set(st.id, rs);
   }
   // each node's scope: '' the top, a state's id (no regions), or a region's id; a parent the view does not show is the top
@@ -487,7 +498,7 @@ function writeMermaidState(model, viewId) {
   for (const n of nodes) {
     let k = n.parent ?? '';
     if (regionAt.has(k)) { /* a region */ } else if (stateOf.has(k) && k !== n.id) { const rs = regionsOf.get(k); if (rs.length) { lose(n.id, `its parent ${k} has regions: written in the first`); k = rs[0].id; } }
-    else { if (k !== '') lose(n.id, `parent ${k}, not a state in the view: written at the top`); k = ''; }
+    else { if (k !== '') lose(n.id, `parent ${mermaidSaid(k)}, not a state in the view: written at the top`); k = ''; }
     keyOf.set(n.id, k);
   }
   const ownerOf = k => (regionAt.has(k) ? regionAt.get(k) : stateOf.get(k)); // the state a scope is in
@@ -499,8 +510,9 @@ function writeMermaidState(model, viewId) {
     for (let j = path.length - 1; j >= 0; j--) if (!depth.has(path[j])) depth.set(path[j], depth.get(outer(path[j])) + 1);
     return depth.get(k0);
   };
-  for (const n of nodes) if (depthOf(keyOf.get(n.id)) > MT_DEEP) { // a cycle of parents, or a nest too deep for the reader, is written at the top
-    lose(n.id, `parent ${n.parent}: it is nested over ${MT_DEEP} deep or in itself, so it is written at the top`); keyOf.set(n.id, '');
+  // collect all deep/cyclic nodes before mutating keyOf so unvisited descendants do not recompute against reset parents
+  for (const n of nodes.filter(n => depthOf(keyOf.get(n.id)) > MT_DEEP)) { // a cycle of parents, or a nest too deep for the reader, is written at the top
+    lose(n.id, `parent ${flat(n.parent)}: it is nested over ${MT_DEEP} deep or in itself, so it is written at the top`); keyOf.set(n.id, '');
   }
   const chain = k => { const c = [k]; while (k !== '' && c.length <= MT_DEEP + 1) c.push(k = outer(k)); return c; };
   const kids = new Map();
@@ -597,12 +609,12 @@ function writeMermaidState(model, viewId) {
   const writeComments = (n, d) => {
     for (const c of notesOn.get(n.id) || []) {
       const link = links.get(c.id)[0], ch = idOf(c.id, `note-${++notes}`), lh = idOf(link.id, `${c.id}-link`), desc = c.ext?.mermaid?.description === true;
-      const heads = [...(ch ? [`%% id: ${ch}`] : []), ...(lh ? [`%% link-id: ${lh}`] : [])];
-      if (desc && has(c.label) && mtLine(String(c.label)).description) put(d, ...heads, textLine(n, c.label));
+      const heads = [...(ch ? [`%% id: ${ch}`] : []), ...(lh ? [`%% link-id: ${lh}`] : [])], cl = said(c);
+      if (desc && has(cl) && mtLine(txt(cl)).description) put(d, ...heads, textLine(n, cl));
       else {
         // a note with no text reads back as the comment it is: said only of a description, which is written as a note (audit 56)
-        if (desc) lose(c.id, has(c.label) ? 'its text reads as an activity or a transition, so it is written as a note' : 'a description with no text, so it is written as a note');
-        put(d, ...heads, `note right of ${names.get(n.id)} : ${has(c.label) ? enc(c.label) : ''}`);
+        if (desc) lose(c.id, has(cl) ? 'its text reads as an activity or a transition, so it is written as a note' : 'a description with no text, so it is written as a note');
+        put(d, ...heads, `note right of ${names.get(n.id)} : ${has(cl) ? enc(cl) : ''}`);
       }
       Object.keys(c).filter(p => !['id', 'type', 'label', 'ext'].includes(p)).forEach(p => lose(c.id, p));
       lostExt(c, 'description');
@@ -620,20 +632,21 @@ function writeMermaidState(model, viewId) {
     lostKeys(n, NODE_KEYS);
     const name = names.get(n.id), heads = n.id !== name ? [`%% id: ${n.id}`] : [], kind = n.props?.kind;
     if (n.type === 'uml.Pseudostate' && MT_FORKS.includes(kind)) {
-      if (has(n.label)) lose(n.id, `label ${typeof n.label === 'string' ? n.label : jsonText(n.label)}`); // as validate() quotes it (audit 32)
+      if (has(n.label)) lose(n.id, `label ${mermaidSaid(n.label)}`); // as validate() quotes it (audit 32)
       put(d, ...heads, `state ${name} <<${kind}>>`);
     } else if (plain.has(n.id)) {
       lose(n.id, `it would be ${plain.get(n.id)}: written as a state`);
-      put(d, ...heads, `state "${enc(has(n.label) ? n.label : MT_KINDS[kind])}" as ${name}`);
+      const l = said(n);
+      put(d, ...heads, `state "${enc(has(l) ? l : MT_KINDS[kind])}" as ${name}`);
     } else if (n.type !== 'uml.State') {
-      const k = n.type === 'uml.FinalState' ? 'final' : kind;
-      if (has(n.label) && n.label === MT_KINDS[k]) lose(n.id, `label ${n.label}, read as none`);
-      put(d, ...heads, `%% kind: ${k}`, `state "${enc(has(n.label) ? n.label : MT_KINDS[k])}" as ${name}`);
+      const k = n.type === 'uml.FinalState' ? 'final' : kind, l = said(n, ', read as none');
+      if (has(l) && l === MT_KINDS[k]) lose(n.id, `label ${flat(l)}, read as none`);
+      put(d, ...heads, `%% kind: ${k}`, `state "${enc(has(l) ? l : MT_KINDS[k])}" as ${name}`);
     } else {
       const rs = regionsOf.get(n.id), inner = rs.length > 0 || kids.has(n.id);
       if (inner) inners.add(n.id);
       if (!has(n.label)) lose(n.id, 'no label, read as its name');
-      const head = has(n.label) && n.label !== name ? `state "${enc(n.label)}" as ${name}` : inner ? `state ${name}` : name;
+      const l = said(n, ', read as its name'), head = has(l) && l !== name ? `state "${enc(l)}" as ${name}` : inner ? `state ${name}` : name;
       if (!inner) put(d, ...heads, head);
       else {
         put(d, ...heads, head + ' {');
@@ -643,7 +656,8 @@ function writeMermaidState(model, viewId) {
           const h = idOf(r.id, `${n.id}.r${k + 1}`);
           if (r.label === '') lose(r.id, 'an empty label');
           lostKeys(r, ['id', 'type', 'label']);
-          if (rs.length === 1 || h || has(r.label)) put(d + 1, `%% region: ${r.id}${has(r.label) ? ' ' + enc(r.label) : ''}`);
+          const rl = said(r);
+          if (rs.length === 1 || h || has(r.label)) put(d + 1, `%% region: ${r.id}${has(rl) ? ' ' + enc(rl) : ''}`);
           writeScope(r.id, d + 1);
         });
         put(d, '}');
@@ -651,7 +665,7 @@ function writeMermaidState(model, viewId) {
       const p = isObj(n.props) ? n.props : {};
       for (const a of MT_ACTS) if (p[a] !== undefined) {
         const v = p[a], line = str(v) && mtLine(`${a} / ${v}`);
-        if (line && line.activity === a && line.value === v) put(d, textLine(n, `${a} / ${v}`)); else lose(n.id, `${a} ${flat(v)}`);
+        if (line && line.activity === a && line.value === v) put(d, textLine(n, `${a} / ${v}`)); else lose(n.id, `${a} ${mermaidSaid(v)}`);
       }
       Object.keys(p).filter(a => !MT_ACTS.includes(a)).forEach(a => lose(n.id, `property ${a}`));
       for (const x of arr(n.members)) {

@@ -7,7 +7,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, commentConnect, commentLinkProblems, LINE_WORDS, legendOf, lineIn, lineLabel, lineLook, lineRename, memberClash, memberEdit, multBounds, printMember } from './class.js'; // a subject's other members, as the class type's; SHAPE.note, a comment's look
 import './usecase.js'; // SHAPE.ellipse, a collaboration use's; SHAPE.subject, a class subject's frame
 import { SN_SAY, STRUCT_RULES, sideProblem, snKindName, snKindWord, portFit, portSides, portsHeld, structProblems } from './structure.js';
-import { viewLines } from './owners.js';
+import { defOwner, ownerChoices, viewLines } from './owners.js';
 import { usedIds, jsonText, labelOr, elName, oneNamed, propTextProblems, isGone } from '../core/model.js';
 
 /* ---------- the composite structure diagram, uml.composite-structure (work package 5.6, notes/stage-5.md §6, §10.2) ----------
@@ -510,10 +510,17 @@ function csAdd(model, view, entry, label, at) {
     return sel && CS_TYPED.includes(sel.type) ? member(sel, t, null, PORT) : { error: 'Select the subject, a part, a class or a component to add a port to' };
   }
   if (entry.type === 'uml.Property' && entry.label === 'Role') return sel && sel.type === 'uml.Collaboration' ? member(sel, t, null, PART) : { error: 'Select a collaboration to add a role to' };
-  if (entry.type === 'uml.Property') return P.S ? member(P.S, t, null, PART) : { error: 'This view has no subject to add a part to' };
-  if (entry.type === 'uml.CollaborationUse') { if (!P.S || !CS_TYPED.includes(P.S.type)) return { error: 'A collaboration use goes in a class or component subject' };
+  if (entry.type === 'uml.Property') {
+    if (!P.S) return { error: 'This view has no subject to add a part to' };
+    if (at && at.box != null && at.box !== P.sid) return { error: `Parts belong in ${csName(P.S)}, not ${P.at.get(at.box) ? csName(P.at.get(at.box)) : jsonText(at.box)}` };
+    return member(P.S, t, null, PART);
+  }
+  if (entry.type === 'uml.CollaborationUse') {
+    if (!P.S || !CS_TYPED.includes(P.S.type)) return { error: 'A collaboration use goes in a class or component subject' };
+    if (at && at.box != null && at.box !== P.sid) return { error: `A collaboration use goes in ${csName(P.S)}, not ${P.at.get(at.box) ? csName(P.at.get(at.box)) : jsonText(at.box)}` };
     const r = csParse(t); if (r.error || r.multiplicity) return { error: 'A collaboration use is name : Collaboration' };
-    return [{ op: 'add', element: { id: csFresh(model, csIdOf(null, r)), type: 'uml.CollaborationUse', ...(r.label != null ? { label: r.label } : {}), parent: P.sid, props: r.valueType ? { collaboration: r.valueType } : {} }, view: view.id }]; }
+    return [{ op: 'add', element: { id: csFresh(model, csIdOf(null, r)), type: 'uml.CollaborationUse', ...(r.label != null ? { label: r.label } : {}), parent: P.sid, props: r.valueType ? { collaboration: r.valueType } : {} }, view: view.id }];
+  }
   return null;
 }
 /* remove: a part, a port or a role is a member, which a view cannot hide (S20): Delete deletes it from the model, as Shift +
@@ -664,6 +671,65 @@ function csViewMemo(make) {
 }
 const csWordPic = csModelMemo(m => csPic(m, {})), csPdfPic = csViewMemo((m, v) => csPic(m, v));
 
+/* owner: the Owner field, move_to_box and a drop into a box (src/typed/edit.js asks TYPED.owns first). The subject's box draws its
+   parts and its collaboration uses, an open collaboration's its roles: a collaboration use goes in the subject or in nothing,
+   and leaves the subject only with no role binding to it in the model or any composite structure view (binding-ends); nothing
+   else takes a parent here (stereotypes/metaclasses keep their profile). A member or port refuses reparenting */
+function csViewFor(model, view, id) {
+  if (CS_OBJ(view)) return view;
+  const vs = CS_ARR(model && model.views).filter(CS_OBJ);
+  if (typeof view === 'string') return vs.find(v => v.id === view) || {};
+  return vs.find(v => v.diagram === 'uml.composite-structure' && (v.subject === id || CS_ARR(v.nodeIds).includes(id)))
+    || vs.find(v => v.diagram === 'uml.composite-structure') || {};
+}
+function csRoleBindings(model, V, id) {
+  const modelEdges = CS_ARR(model && model.edges).filter(CS_OBJ);
+  const hit = modelEdges.find(e => e.type === 'uml.RoleBinding' && e.to === id && !isGone(e));
+  if (hit) return hit;
+  const taken = new Set(modelEdges.map(e => e.id));
+  const views = [V, ...CS_ARR(model && model.views).filter(w => CS_OBJ(w) && w !== V && w.diagram === 'uml.composite-structure' && !isGone(w))];
+  for (const w of views) {
+    if (!CS_OBJ(w)) continue;
+    for (const e of CS_ARR(w.edges)) {
+      if (!CS_OBJ(e) || typeof e.id !== 'string' || taken.has(e.id)) continue;
+      taken.add(e.id);
+      if (e.type === 'uml.RoleBinding' && e.to === id && !isGone(e)) return e;
+    }
+  }
+  return null;
+}
+function csOwner(model, view, id, parent) {
+  const V = csViewFor(model, view, id);
+  const P = csPic(model, V), x = P.at.get(id), sid = V.subject, p = parent != null ? P.at.get(parent) : null;
+  if (!x) return P.mem.has(id) || csSplit(id) ? { error: `${JSON.stringify(String(id))} is a member or port: move it to another owner with move` } : null;
+  const d = defOwner(model, V, id, parent); if (d) return d;
+  if ((x.parent ?? null) === (parent ?? null)) return null;
+  const q = n => JSON.stringify(csName(n));
+  if (x.type === 'uml.CollaborationUse') {
+    if (parent != null && (parent !== sid || !(p && CS_TYPED.includes(p.type)))) return { error: `binding-ends: ${q(x)} is a collaboration use: it goes in the subject${P.at.get(sid) ? `, ${q(P.at.get(sid))},` : ''} or in nothing` };
+    const bound = csRoleBindings(model, V, id);
+    if (x.parent != null && bound) return { error: `binding-ends: ${q(x)} stays in ${P.at.get(x.parent) ? q(P.at.get(x.parent)) : 'its subject'} while a role binding, ${bound.id}, runs to it from a part of that subject` };
+    return null;
+  }
+  if (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') return null;
+  if (parent != null) {
+    if (!p) return { error: `No owner ${jsonText(parent)}` };
+    if (parent === sid || p.type === 'uml.Collaboration') return { error: `${q(x)} cannot be owned by ${q(p)}: ${parent === sid ? 'the subject draws its parts and collaboration uses' : 'a collaboration draws its roles'} inside it, nothing else` };
+    return { error: `${q(x)} cannot be owned by ${q(p)}: composite structure only nests inside a subject or collaboration` };
+  }
+  return null;
+}
+function csOwners(model, x, view) {
+  if (!CS_OBJ(x) || x.from != null) return null;
+  if (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') return ownerChoices(model, x);
+  if (x.type === 'uml.CollaborationUse') {
+    const V = csViewFor(model, view, x.id), P = csPic(model, V);
+    if (P.S && !csOwner(model, V, x.id, P.S.id)) return [{ id: P.S.id, label: csName(P.S) }];
+    return x.parent != null ? [] : null;
+  }
+  return x.parent != null ? [] : null;
+}
+
 const CS_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const CS_TYPE = registerDiagramType('uml.composite-structure', {
   title: 'composite structure diagram',
@@ -678,6 +744,8 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
   unnamed: ['uml.CommentLink'], // its label is neither drawn nor said (csLineText): the panel offers no Name field (audit 22)
   refs: { 'uml.Connector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } }, // a deleted part takes its connectors (S14)
   layout: Object.assign(csGeo, { rank: false }), // csGeo ranks the parts itself: the host passes only the pins
+  boxIds: (model, view) => [...csPic(model, view).boxed],
+  owners: csOwners,
   member: CS_MEMBER,
   validate: csProblems,
   rules: CS_RULES,
@@ -700,7 +768,7 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
     return [...(CS_HAS(CS_PROPS(u).collaboration) ? [String(CS_PROPS(u).collaboration)] : []),
       // its bindings as the view draws and describe() says them (P.lines: a view's own line too, audit 26)
       ...(P.bindingsByTo.get(id) || []).map(({ e }) => `${labelOr(e.label, '?')} ← ${csName(P.el(e.from) || { id: e.from })}`)]; },
-  edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField },
+  edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField, owner: csOwner },
 });
 
-export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csParse, csRow, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };
+export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csOwner, csOwners, csParse, csRow, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };

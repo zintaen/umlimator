@@ -1,4 +1,4 @@
-import { TYPED, diagramOf, drawnKind, heldBy } from '../core/registry.js';
+import { TYPED, diagramOf, drawnKind, heldBy, propRefs } from '../core/registry.js';
 import { copyOf, usedIds, labelOr, elName } from '../core/model.js';
 import { esc } from '../core/text.js';
 import { num } from '../draw/shapes.js';
@@ -86,15 +86,32 @@ function typedEditor(api) {
     if (!can('delete') || !ids.length) return false;
     if (fromModel) return emit(ids.map(id => ({ op: 'delete', id })));
     // what this view holds as its own, and their members at any depth (a port of its own component: audit 24)
-    const v = view(), at = elementsOf(model()), own = new Set(), out = [], put = x0 => { for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop(); if (!isRec(x) || typeof x.id !== 'string' || seen.has(x)) continue; seen.add(x); own.add(x.id); for (const y of arrOf(x.members)) s.push(y); } };
+    const v = view(), at = elementsOf(model()), own = new Set(), hides = [], dels = [], put = x0 => { for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop(); if (!isRec(x) || typeof x.id !== 'string' || seen.has(x)) continue; seen.add(x); own.add(x.id); for (const y of arrOf(x.members)) s.push(y); } };
     [...arrOf(v.nodes), ...arrOf(v.edges), ...arrOf(TYPED.edit && v.fragments)].forEach(put);
+    const gone = new Set(ids.filter(id => own.has(id)));
+    const dig = (x, p) => p.split('.').reduce((o, k) => (isRec(o) ? o[k] : undefined), x);
+    for (let more = true; more;) {
+      more = false;
+      for (const [id, o] of at) {
+        if (gone.has(id)) continue;
+        const x = o.x;
+        if ((o.owner && gone.has(o.owner.id)) || (own.has(id) && o.kind === 'node' && gone.has(x.parent))
+          || (o.kind === 'edge' && (gone.has(x.from) || gone.has(x.to)))
+          || Object.entries(propRefs(x.type)).some(([p, how]) => { const val = dig(x, p);
+            return (/\bcascade\b/.test(how) && [].concat(val).some(k => gone.has(k)))
+              || (/\bempties\b/.test(how) && Array.isArray(val) && val.length && val.every(k => gone.has(k))); })) {
+          gone.add(id); more = true;
+        }
+      }
+    }
     const holds = id => { for (let s = at.get(v.subject); s; s = s.owner && at.get(s.owner.id)) if (s.x.id === id) return true; return false; }; // the subject, or a member path to it (apply() refuses its hide)
     ids.forEach(id => { const e = at.get(id);
-      if (own.has(id)) out.push({ op: 'delete', id }); // lives in this view only: hiding it is deleting it
+      if (own.has(id)) dels.push({ op: 'delete', id }); // lives in this view only: hiding it is deleting it
+      else if (gone.has(id)) return; // already cascade-deleted by a deleted view-own element
       else if (e && e.kind === 'edge' && !Array.isArray(v.edges)) api.status('This view shows every line between its cards: Shift + Delete deletes the line');
       else if (holds(id)) api.status(`This box ${id === v.subject ? 'is' : 'holds'} the view's subject: change the view's subject, or Shift + Delete deletes it`); // audit 17
-      else out.push({ op: 'hide', id, view: v.id }); });
-    return emit(out);
+      else hides.push({ op: 'hide', id, view: v.id }); });
+    return emit([...hides, ...dels]);
   }
   function addNode(i) {
     const t = nodeTypes()[i], cam = api.cam(); if (!t || !can('add') || !cam) return;
@@ -179,13 +196,59 @@ function typedEditor(api) {
   }
 
   /* the panels: palette, properties, problems, and the outline of elements (risks.md M5) */
-  function put(sel, html) { // a section drawn again only when it changed; the field that had the focus keeps it, and its text (E1)
+  function put(sel, html) { // a section drawn again only when it changed; the field that had focus keeps it (or moves to a neighbor) and its text (E1)
     if (last[sel] === html) return; last[sel] = html;
-    const el = panel.querySelector(sel); el.hidden = !html; // a palette with nothing to add is not there
-    const a = root.activeElement, f = a && el.contains(a) ? a.dataset.f : null, text = f && a.type !== 'checkbox' ? a.value : null;
+    const el = panel.querySelector(sel); if (!el) return; el.hidden = !html; // a palette with nothing to add is not there
+    const fn = (o, m) => !!o && typeof o[m] === 'function';
+    const all = (n, q) => (fn(n, 'querySelectorAll') ? [...n.querySelectorAll(q)] : []);
+    const live = x => !!x && !x.disabled && !x.hidden && !(fn(x, 'closest') && x.closest('[hidden]')) && fn(x, 'focus');
+    const a = root ? root.activeElement : null, had = !!a && (a === el || (fn(el, 'contains') && el.contains(a)));
+    let f = null, text = null, prefix = null, isShow = false, allIdx = -1, ulIdx = -1, rowIdx = -1, rowCtrlIdx = -1;
+    if (had) {
+      f = a.dataset && a.dataset.f != null ? String(a.dataset.f) : null;
+      text = f != null && a.type !== 'checkbox' && a.type !== 'radio' && a.tagName !== 'SELECT' ? a.value : null;
+      const k = f && f.indexOf(':');
+      prefix = f && k > 0 ? f.slice(0, k) : null;
+      isShow = !!(a.dataset && a.dataset.show != null || prefix === 'show');
+      allIdx = all(el, '[data-f]').indexOf(a);
+      const li = fn(a, 'closest') ? a.closest('li') : null, ul = li && fn(li, 'closest') ? li.closest('ul') : null;
+      if (ul) {
+        ulIdx = all(el, 'ul').indexOf(ul);
+        rowIdx = (Array.isArray(ul.children) || ul.children ? [...ul.children].filter(c => c.tagName === 'LI') : all(ul, 'li')).indexOf(li);
+        rowCtrlIdx = all(li, '[data-f]').indexOf(a);
+      }
+    }
     el.innerHTML = html;
-    const b = f && [...el.querySelectorAll('[data-f]')].find(x => x.dataset.f === f);
-    if (b) { if (text != null && (b.tagName === 'INPUT' || b.tagName === 'TEXTAREA')) b.value = text; b.focus(); }
+    if (!had) return;
+    const ctrls = all(el, '[data-f]').filter(live);
+    let b = f != null ? ctrls.find(x => x.dataset && x.dataset.f === f) || null : null;
+    if (b) { if (text != null && (b.tagName === 'INPUT' || b.tagName === 'TEXTAREA')) b.value = text; b.focus(); return; }
+    if (rowIdx >= 0) {
+      const nextUl = (ulIdx >= 0 ? all(el, 'ul')[ulIdx] : null) || (fn(el, 'querySelector') ? el.querySelector('ul') : null);
+      const rows = nextUl ? (nextUl.children ? [...nextUl.children].filter(c => c.tagName === 'LI') : all(nextUl, 'li')) : [];
+      if (rows.length) {
+        const row = rows[Math.min(rowIdx, rows.length - 1)], rCtrls = all(row, '[data-f]').filter(live);
+        if (rCtrls.length) {
+          if (isShow) b = rCtrls.find(x => x.dataset && (x.dataset.show != null || String(x.dataset.f).startsWith('show:')))
+            || rCtrls.find(x => x.dataset && (x.dataset.go != null || String(x.dataset.f).startsWith('go:')))
+            || rCtrls.find(x => !x.dataset || (x.dataset.del == null && !String(x.dataset.f).startsWith('x:'))) || rCtrls[0];
+          else b = (prefix && rCtrls.find(x => x.dataset && String(x.dataset.f).startsWith(prefix + ':')))
+            || rCtrls[Math.min(Math.max(rowCtrlIdx, 0), rCtrls.length - 1)];
+        }
+      } else {
+        b = ctrls.find(x => x.dataset && x.dataset.f === 'new') || null;
+      }
+    }
+    if (!b && ctrls.length) b = ctrls[Math.min(Math.max(allIdx, 0), ctrls.length - 1)];
+    if (b) { b.focus(); return; }
+    const secs = ['.um-pal', '.um-props', '.um-probs', '.um-els'], at = secs.indexOf(sel);
+    for (const s of (at >= 0 ? [...secs.slice(at + 1), ...secs.slice(0, at)] : secs)) {
+      const sec = fn(panel, 'querySelector') ? panel.querySelector(s) : null;
+      if (!sec || sec.hidden) continue;
+      const t = all(sec, '[data-f]').find(live);
+      if (t) { t.focus(); return; }
+    }
+    if (fn(api, 'focus')) api.focus();
   }
   const nameOf = x => String(labelOr(x.label, x.from != null ? `${x.from} → ${x.to}` : x.id));
   function palette() { // with `add` only

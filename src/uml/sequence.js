@@ -112,6 +112,10 @@ function sqFragOps(X, f) {
   for (const m of SQ_ARR(f.members)) if (SQ_OBJ(m) && typeof m.id === 'string' && X.opOf.get(m.id) === f) own.push(m.id);
   return sqSubOps(X, own);
 }
+function sqOpOccs(X, opId) {
+  const f = X.opOf.get(opId), sub = f && X.reachesCycle.has(f) ? null : sqSubOps(X, [opId]);
+  return sub ? X.occ.filter(o => sub.has(o.parent)) : X.occ.filter(o => X.chain(o.parent).some(c => c.op === opId));
+}
 
 /* ---- layout: the view as layoutTimeAxis's input (notes/stage-3.md §3.2), measured with textW in the host's measure ---- */
 function sqInput(model, view, X = sqIndex(model, view)) {
@@ -202,7 +206,7 @@ function sqLegend(edges) {
 /* ---- validators (notes/stage-3.md §4.3). Each problem: { level, rule, path, message, ids }; the shared ones are
    interaction.js's ---- */
 const SQ_RULES = {
-  'parent-operand': 'an occurrence\'s or a fragment\'s parent is an operand of this view, and no fragment lies inside itself',
+  'parent-operand': 'a lifeline has no owner; an occurrence\'s or a fragment\'s parent is an operand of this view, and no fragment lies inside itself',
   contiguous: 'a fragment\'s occurrences, nested ones included, are one run in edges, operand by operand in members order',
   'message-ends': 'a message joins two lifelines of the view',
   ...INTERACTION_RULES,
@@ -213,8 +217,12 @@ const SQ_RULES = {
 };
 function sqProblems(model, view) {
   const out = [], V = sqView(model, view); if (!SQ_OBJ(model) || !V) return out;
-  const vi = SQ_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = sqIndex(model, V), ids = sqHeads(model, V).map(n => n.id), col = new Map(ids.map((id, j) => [id, j])); // the lifelines drawn, left to right: a nodeIds entry that is no element is none (audit 43)
+  const vi = SQ_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = sqIndex(model, V), heads = sqHeads(model, V), ids = heads.map(n => n.id), col = new Map(ids.map((id, j) => [id, j])); // the lifelines drawn, left to right: a nodeIds entry that is no element is none (audit 43)
   const say = (rule, path, who, msg, level = 'error') => out.push({ level, rule, path, ids: who.filter(x => x != null), message: `${rule}: ${msg}` });
+  const nodePath = new Map();
+  SQ_ARR(model.nodes).forEach((n, i) => { if (SQ_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`); });
+  SQ_ARR(V.nodes).forEach((n, i) => { if (SQ_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
+  heads.forEach(h => { if (h.parent != null) say('parent-operand', (nodePath.get(h.id) || at) + '.parent', [h.id], `lifeline ${h.id} has parent ${jsonText(h.parent)}: a lifeline has no owner`); });
   const fIdx = new Map(); SQ_ARR(V.fragments).forEach((f, i) => { if (!fIdx.has(f)) fIdx.set(f, i); });
   const fPath = f => `${at}.fragments[${fIdx.get(f) ?? -1}]`;
   // parent-operand: an occurrence's or a fragment's parent; a fragment inside itself
@@ -475,7 +483,7 @@ function sqMoveTo(model, view, id, at) {
     const j = by ? (by[0] ? null : k + Math.sign(by[1])) : place();
     if (j == null) return null; if (j < 0 || j >= ops.length || j === k) return [];
     const R = sqRunOf(X, V, f.id); if (R.error) return R;
-    const mine = opId => { const sub = X.reachesCycle.has(f) ? null : sqSubOps(X, [opId]); return (sub ? X.occ.filter(x => sub.has(x.parent)) : X.occ.filter(x => X.chain(x.parent).some(c => c.op === opId))).map(x => x.i); }, now = mine(id);
+    const mine = opId => sqOpOccs(X, opId).map(x => x.i), now = mine(id);
     const out = [{ op: 'move', id, index: mem.indexOf(rawOps[j]) }], past = ops.slice(Math.min(j, k + 1), Math.max(j + 1, k)).flatMap(mine); // what it passes
     const es = SQ_ARR(V.edges);
     if (now.length && past.length) { const ids = now.map(i => (typeof es[i] === 'string' ? es[i] : es[i].id));
@@ -558,32 +566,117 @@ function sqAdd(model, view, entry, label, at) {
    operand's content moves to just after its fragment before it goes (S6); the last operand, or all of them at once, takes
    its fragment. With a lifeline among what goes, the commands come as { commands, say }: say, for the hint line, counts the
    messages that go with it */
+/* owner(model, view, id, parent): a lifeline has no owner (clearing a malformed parent is left to the default); an operand
+   belongs to its fragment; an occurrence or fragment moves to a contiguous slot in the target operand (or outside at top level) */
+function sqOwnerSlots(X, V, id, R, parent) {
+  const mine = new Set(R.ids), occOf = opId => sqOpOccs(X, opId).filter(o => !mine.has(o.id)), cands = [];
+  if (parent == null) {
+    const c = X.chain(R.parent), topF = c.length ? c[c.length - 1].f : null, topR = topF ? sqRunOf(X, V, topF.id) : null;
+    if (topR && !topR.error && topR.hi != null) cands.push(topR.hi + 1, topR.lo);
+    else cands.push(SQ_ARR(V.edges).length);
+    return [...new Set(cands)];
+  }
+  for (let op = parent; op != null && X.opOf.has(op);) {
+    const inside = occOf(op);
+    if (inside.length) { cands.push(inside[inside.length - 1].i + 1, inside[0].i); break; }
+    const cf = X.opOf.get(op), ops = SQ_ARR(cf.members).filter(SQ_OBJ).map(m => m.id), pos = ops.indexOf(op);
+    const prev = pos > 0 ? ops.slice(0, pos).flatMap(occOf).sort((a, b) => a.i - b.i) : [];
+    const next = pos >= 0 && pos + 1 < ops.length ? ops.slice(pos + 1).flatMap(occOf).sort((a, b) => a.i - b.i) : [];
+    if (prev.length) cands.push(prev[prev.length - 1].i + 1);
+    if (next.length) cands.push(next[0].i);
+    if (prev.length || next.length) break;
+    if (R.parent != null && X.opOf.get(R.parent) === cf && R.lo != null) { cands.push(R.lo); break; }
+    op = cf.parent;
+  }
+  if (!cands.length) cands.push(R.lo != null ? R.lo : SQ_ARR(V.edges).length);
+  return [...new Set(cands)];
+}
+function sqOwner(model, view, id, parent) {
+  const V = sqView(model, view); if (!V) return null;
+  const X = sqIndex(model, V);
+  if (X.opOf.has(id)) return sqErr('An operand belongs to its combined fragment');
+  if (X.byId.has(id) || X.F.has(id)) {
+    const el = X.byId.has(id) ? X.byId.get(id).el : X.F.get(id), p = parent ?? null;
+    if ((el.parent ?? null) === p) return [];
+    if (p != null && !X.opOf.has(p)) return sqErr(`parent-operand: ${id}'s parent ${jsonText(parent)} is not an operand of view ${V.id}`);
+    const R = sqRunOf(X, V, id); if (R.error) return R;
+    let firstErr = null;
+    for (const index of sqOwnerSlots(X, V, id, R, p)) {
+      const cmds = sqPut(V, id, R, { index, parent: p }, el);
+      if (!Array.isArray(cmds)) return cmds;
+      const guarded = sqGuard(model, V, cmds);
+      if (Array.isArray(guarded)) return guarded;
+      if (!firstErr) firstErr = guarded;
+    }
+    return firstErr || sqErr(`parent-operand: ${id} cannot move to ${jsonText(parent)}`);
+  }
+  const nodes = new Map(); [...SQ_ARR(V.nodes), ...SQ_ARR(model.nodes)].forEach(n => { if (SQ_OBJ(n) && typeof n.id === 'string' && !nodes.has(n.id)) nodes.set(n.id, n); });
+  const n = nodes.get(id); if (!n) return null;
+  if ((n.parent ?? null) === (parent ?? null)) return [];
+  return parent == null ? null : sqErr('parent-operand: a lifeline has no owner');
+}
+
 function sqRemove(model, view, ids, fromModel) {
   const V = sqView(model, view); if (!V) return null;
-  const X = sqIndex(model, V), lifelines = SQ_ARR(V.nodeIds), out = [], sel = new Set(SQ_ARR(ids));
-  // every operand of a fragment selected: the fragment goes instead (its content stays, as an unwrap)
-  const whole = id => { const f = X.opOf.get(id); return f && SQ_ARR(f.members).filter(SQ_OBJ).every(m => sel.has(m.id)) ? f.id : id; };
+  const X = sqIndex(model, V), lifelines = SQ_ARR(V.nodeIds), sel = new Set(SQ_ARR(ids));
+  // every operand of a fragment selected, or the fragment itself too: the fragment goes instead (its content stays, as an unwrap)
+  const whole = id => { const f = X.opOf.get(id); return f && (sel.has(f.id) || SQ_ARR(f.members).filter(SQ_OBJ).every(m => sel.has(m.id))) ? f.id : id; };
+  const remIds = [...new Set([...sel].map(whole))], rem = new Set(remIds);
+  const viewOwnNode = id => SQ_ARR(V.nodes).some(n => SQ_OBJ(n) && n.id === id);
+  const modelNode = id => SQ_ARR(model.nodes).some(n => SQ_OBJ(n) && n.id === id);
+  const goneNodes = new Set(remIds.filter(id => lifelines.includes(id) || viewOwnNode(id) || modelNode(id)));
+  // every occurrence going directly, with its lifeline, or as a reply to one that goes never receives a stale move before its delete/hide
+  const goneOcc = new Set();
+  for (let more = true; more;) {
+    more = false;
+    X.occ.forEach(o => {
+      if (goneOcc.has(o.id)) return;
+      if (rem.has(o.id) || (o.message && (goneNodes.has(o.from) || goneNodes.has(o.to) || goneOcc.has(o.replyTo)))) {
+        goneOcc.add(o.id); more = true;
+      }
+    });
+  }
   // a fragment's covers lose every lifeline that goes, in one set: two lifelines of one fragment, or one hidden and one of the view's own
   // deleted, set it once, not each the other's back (audit 25)
-  const going = new Set([...sel].filter(id => lifelines.includes(id))), covered = new Set(), off = [];
-  for (const id of new Set([...sel].map(whole))) {
-    if (lifelines.includes(id) && !fromModel && !SQ_ARR(V.nodes).some(n => SQ_OBJ(n) && n.id === id)) { // one of the view's own goes by delete
-      X.occ.filter(o => !o.message && !covered.has(o.id) && SQ_ARR(sqProps(o.el).covers).includes(id)).forEach(o => { covered.add(o.id); out.push({ op: 'set', id: o.id, path: 'props.covers', value: sqProps(o.el).covers.filter(x => !going.has(x)) }); });
-      out.push({ op: 'hide', id, view: V.id }); continue; }
+  const going = new Set(remIds.filter(id => lifelines.includes(id))), covered = new Set(), off = [];
+  const moves = [], sets = [], hides = [], deletes = [], multiOps = [];
+  for (const id of remIds) {
+    if (lifelines.includes(id) && !fromModel && !viewOwnNode(id)) { // one of the view's own goes by delete
+      X.occ.filter(o => !o.message && !goneOcc.has(o.id) && !covered.has(o.id) && SQ_ARR(sqProps(o.el).covers).includes(id)).forEach(o => { covered.add(o.id); sets.push({ op: 'set', id: o.id, path: 'props.covers', value: sqProps(o.el).covers.filter(x => !going.has(x)) }); });
+      hides.push({ op: 'hide', id, view: V.id }); continue; }
     const f = X.opOf.get(id);
-    if (f && SQ_ARR(f.members).filter(SQ_OBJ).length > 1) { const R = sqRunOf(X, V, f.id); if (R.error) return R;
-      const sub = X.reachesCycle.has(f) ? null : sqSubOps(X, [id]);
-      const mine = (sub ? X.occ.filter(o => sub.has(o.parent)) : X.occ.filter(o => X.chain(o.parent).some(c => c.op === id))).map(o => o.id);
-      if (mine.length && X.byId.get(mine[mine.length - 1]).i !== R.hi) mine.forEach(x => out.push({ op: 'move', id: x, view: V.id, index: R.hi }));
-      out.push({ op: 'delete', id }); continue; }
+    if (f && SQ_ARR(f.members).filter(SQ_OBJ).length > 1) { multiOps.push(id); deletes.push({ op: 'delete', id }); continue; }
     // a model message the view lists by id leaves this view only, as Delete takes any element of the model out of a view; it stays in
     // the model and in every other view that lists it. Shift + Delete deletes it; one the view holds lives there, so goes (audit 31)
-    if (!f && !fromModel && SQ_ARR(V.edges).includes(id)) { out.push({ op: 'hide', id, view: V.id }); off.push(id); continue; }
-    out.push({ op: 'delete', id: f ? f.id : id });
+    if (!f && !fromModel && SQ_ARR(V.edges).includes(id)) { hides.push({ op: 'hide', id, view: V.id }); off.push(id); continue; }
+    deletes.push({ op: 'delete', id: f ? f.id : id });
+  }
+  // move surviving content of removed multi-operand operands innermost-first, before any sets, hides, or deletes run
+  if (multiOps.length) {
+    multiOps.sort((a, b) => (X.depthMap.get(X.opOf.get(b)) ?? 0) - (X.depthMap.get(X.opOf.get(a)) ?? 0));
+    let curM = model, curV = V, curX = X;
+    for (const opId of multiOps) {
+      const cf = curX.opOf.get(opId); if (!cf) continue;
+      const R = sqRunOf(curX, curV, cf.id); if (R.error) return R;
+      const mine = sqOpOccs(curX, opId).filter(o => !goneOcc.has(o.id)).map(o => o.id);
+      const last = mine.length ? curX.byId.get(mine[mine.length - 1]) : null;
+      if (last && last.i !== R.hi) {
+        const step = mine.map(x => ({ op: 'move', id: x, view: V.id, index: R.hi }));
+        moves.push(...step);
+        if (multiOps.length > 1) { curM = apply(curM, step); curV = sqView(curM, V.id); curX = sqIndex(curM, curV); }
+      }
+    }
   }
   // a call taken off the view takes its replies with it, as its delete does (one the view lists by id leaves it, one it holds goes)
-  const offCalls = new Set(off); X.occ.forEach(o => { if (!o.message || sel.has(o.id) || !offCalls.has(sqProps(o.el).replyTo)) return;
-    if (SQ_ARR(V.edges).includes(o.id)) { out.push({ op: 'hide', id: o.id, view: V.id }); off.push(o.id); } else out.push({ op: 'delete', id: o.id }); });
+  const offCalls = new Set(off), seenReply = new Set();
+  for (let more = true; more;) {
+    more = false;
+    X.occ.forEach(o => { if (!o.message || sel.has(o.id) || seenReply.has(o.id) || !offCalls.has(sqProps(o.el).replyTo)) return;
+      seenReply.add(o.id); more = true;
+      if (SQ_ARR(V.edges).includes(o.id)) { hides.push({ op: 'hide', id: o.id, view: V.id }); off.push(o.id); offCalls.add(o.id); }
+      else { deletes.push({ op: 'delete', id: o.id }); offCalls.add(o.id); } });
+  }
+  const out = [...moves, ...sets, ...hides, ...deletes];
   const r = sqGuard(model, V, out), heads = sqHeads(model, V).filter(n => sel.has(n.id)), hs = new Set(heads.map(n => n.id));
   // a message on a lifeline that goes is counted with it, not said again as taken off (audit 32)
   const offSaid = off.filter(id => { const o = X.byId.get(id); return !o || !(hs.has(o.from) || hs.has(o.to)); });
@@ -652,7 +745,7 @@ const SEQ_TYPE = registerDiagramType('uml.sequence', {
   text: (model, view, id) => { const e = sqEdgeIdx(model, view).get(id); return e && e.type === 'uml.Message' ? sqMsgText(e) || null : null; },
   paths: sqPaths,
   member: SQ_MEMBER,
-  edits: { connect: sqConnect, moveTo: sqMoveTo, wrap: sqWrap, add: sqAdd, remove: sqRemove, rename: sqRename },
+  edits: { connect: sqConnect, moveTo: sqMoveTo, wrap: sqWrap, add: sqAdd, remove: sqRemove, rename: sqRename, owner: sqOwner },
 });
 const sqEdgeIdx = umlViewMemo((model, view) => {
   const m = new Map();
@@ -661,4 +754,4 @@ const sqEdgeIdx = umlViewMemo((model, view) => {
   return m;
 });
 
-export { SEQ_TYPE, SQ_RULES, sqDrawnMessages, sqInput, sqRun, sqDraw, sqProblems, sqDescribe, sqPaths, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove, sqRename };
+export { SEQ_TYPE, SQ_RULES, sqDrawnMessages, sqInput, sqRun, sqDraw, sqProblems, sqDescribe, sqPaths, sqConnect, sqMoveTo, sqWrap, sqAdd, sqRemove, sqRename, sqOwner };

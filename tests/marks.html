@@ -141,6 +141,142 @@ try {
     h2.select({ type: 'node', id: 'constructor', view: 'w' });
     check('…and select() refuses a card named constructor on a view that does not draw it', h2.selection == null, h2.selection);
     h2.destroy(); }
+
+  // audit 90 [22]: highlight() resolves non-drawn member node/chip/badge Refs (including nested members) to their owning drawn card on the rendered view
+  { const elM = document.getElementById('a');
+    const MM = {
+      nodes: [
+        { id: 'a', label: 'A', members: [{ id: 'a.p', members: [{ id: 'a.p.q' }] }] },
+        { id: 'b', label: 'B', members: [{ id: 'b.r' }] },
+        { id: 'c', label: 'C' },
+      ],
+      edges: [{ id: 'ab', from: 'a', to: 'b' }],
+      views: [
+        { id: 'v', title: 'V', nodeIds: ['a', 'b', 'c'] },
+        { id: 'w', title: 'W', nodeIds: ['a', 'c'] },
+      ],
+    };
+    const hm = render(elM, MM, { view: 'v', measure: false }), sm = elM.querySelector('.umlimator').shadowRoot;
+    const opm = id => sm.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity');
+    const litOn = () => !!sm.querySelector('.stage')?.classList.contains('um-lit');
+    hm.highlight([{ type: 'node', id: 'a.p' }]);
+    const r1 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'a.p.q' }]);
+    const r2 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'b' }, { type: 'node', id: 'a.p' }]);
+    const r3 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'chip', node: 'a.p', index: 0, value: 'x' }]);
+    const r4 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'badge', node: 'a.p.q', index: 0, value: 'x' }]);
+    const r5 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.highlight([{ type: 'node', id: 'a.p', level: 0.7 }]);
+    const r6 = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    const wSvg = hm.toSVG({ view: 'w' });
+    const wDoc = new DOMParser().parseFromString(wSvg, 'image/svg+xml');
+    const wOp = id => wDoc.querySelector(`.node[data-id="${id}"]`)?.getAttribute('opacity');
+    const rw = [wOp('a'), wOp('c')];
+    hm.highlight(null);
+    hm.overlay('host', { nodes: { 'a.p': { tone: 'rose' } }, dim: true });
+    const rOv = { lit: litOn(), ops: ['a', 'b', 'c'].map(opm) };
+    hm.overlay('host', null);
+    check('audit 90 [22]: highlight() resolves non-drawn member node/chip/badge Refs (and nested members) to owning drawn card without breaking plain overlay()',
+      r1.lit && r1.ops.join() === ',0.2,0.2'
+      && r2.lit && r2.ops.join() === ',0.2,0.2'
+      && r3.lit && r3.ops.join() === ',,0.2'
+      && r4.lit && r4.ops.join() === ',0.2,0.2'
+      && r5.lit && r5.ops.join() === ',0.2,0.2'
+      && r6.lit && r6.ops.join() === '0.7,0.2,0.2'
+      && rw.join() === '0.7,0.2'
+      && !rOv.lit && rOv.ops.join() === ',,',
+      { r1, r2, r3, r4, r5, r6, rw, rOv });
+    hm.destroy(); }
+
+  // drawMarks() CJK/emoji .um-tab width, CJK box title .um-lab avoidance, and toSVG() role="img" preservation
+  { const mCjk = { title: 'CJK Marks',
+      nodes: [
+        { id: 'a', label: 'Alpha', badges: [{ text: 'A' }] },
+        { id: 'b', label: 'Beta' },
+        { id: 'c', label: 'Gamma', opensView: 'sub' },
+        { id: 'd', label: 'Delta' },
+      ],
+      edges: [
+        { id: 'e1', from: 'a', to: 'b' },
+        { id: 'e2', from: 'c', to: 'd' },
+        { id: 'e3', from: 'a', to: 'c' },
+        { id: 'e4', from: 'b', to: 'd' },
+      ],
+      views: [
+        { id: 'v', title: 'Main', nodeIds: ['a', 'b', 'c', 'd'],
+          containers: [{ id: 'bx', label: '核心业务身份认证权限管理系统平台服务核心业务身份认证', nodeIds: ['a', 'b'] }, { id: 'bx2', label: 'Grp', badge: 'TAG', nodeIds: ['c', 'd'] }],
+          layout: { a: [0, 0], b: [1, 0], c: [0, 1], d: [1, 1] } },
+        { id: 'sub', title: 'Sub', parent: 'v', nodeIds: ['a'] },
+      ] };
+    const elStyled = document.createElement('div');
+    elStyled.style.cssText = 'width:900px;height:600px;position:relative;--um-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;--um-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif';
+    document.body.appendChild(elStyled);
+    const h3 = render(elStyled, mCjk, { view: 'v', on: { click() {} } });
+    h3.overlay('cjk', {
+      nodes: { a: { badge: { text: '核心模块', tone: 'amber' } }, b: { badge: { text: '🔴重要', tone: 'rose' } } },
+      edges: { e1: { label: 'LATENCY-SPIKE-120MS', tone: 'rose' } },
+    });
+    const sr3 = elStyled.querySelector('.umlimator').shadowRoot;
+    const tabs = [...sr3.querySelectorAll('.um-tab')].map(g => {
+      const rb = g.querySelector('rect').getBoundingClientRect(), tb = g.querySelector('text').getBoundingClientRect();
+      return { text: g.querySelector('text').textContent, rb: +rb.width.toFixed(2), tb: +tb.width.toFixed(2) };
+    });
+    check('drawMarks() sizes CJK and emoji .um-tab pills without text overflow', tabs.length === 2 && tabs.every(t => t.tb <= t.rb + 0.5), tabs);
+    const ft3 = sr3.querySelector('.family-title')?.getBoundingClientRect();
+    const lab3 = sr3.querySelector('.um-lab')?.getBoundingClientRect();
+    const hit3 = !!(ft3 && lab3 && ft3.left < lab3.right && lab3.left < ft3.right && ft3.top < lab3.bottom && lab3.top < ft3.bottom);
+    check('drawMarks() keeps .um-lab off long CJK .family-title headers in styled host', !hit3, [ft3, lab3]);
+
+    // exported SVG keeps role="img" on [aria-label] nodes while stripping tabindex, aria-pressed and unlabelled badge roles
+    const doc3 = new DOMParser().parseFromString(h3.toSVG(), 'image/svg+xml');
+    const labelled3 = [...doc3.querySelectorAll('[aria-label]')];
+    const missingRole3 = labelled3.filter(el => el.getAttribute('role') !== 'img').map(el => el.outerHTML.slice(0, 120));
+    const strays3 = [...doc3.querySelectorAll('[tabindex], [aria-pressed]')].length;
+    const bareRoles3 = [...doc3.querySelectorAll('[role]')].filter(el => !el.hasAttribute('aria-label')).length;
+    check('toSVG() preserves role="img" on [aria-label] elements and removes interactive attributes', labelled3.length >= 4 && !missingRole3.length && !strays3 && !bareRoles3, [labelled3.length, missingRole3, strays3, bareRoles3]);
+    h3.destroy(); elStyled.remove();
+
+    // unthemed fallback host too: long CJK .family-title avoids .um-lab overlap via live SVG bounds
+    const elRaw = document.createElement('div');
+    elRaw.style.cssText = 'width:1000px;height:600px;position:relative';
+    document.body.appendChild(elRaw);
+    const mRaw = { title: 'CJK Raw',
+      nodes: [{ id: 't1', label: 'Top' }, { id: 'b0', label: 'LeftCard' }, { id: 'b1', label: 'MidCard' }, { id: 'b2', label: 'RightCard' }],
+      edges: [{ id: 'e1', from: 't1', to: 'b1' }],
+      views: [{ id: 'v', title: 'V', nodeIds: ['t1', 'b0', 'b1', 'b2'],
+        containers: [{ id: 'bx', label: '用户身份认证与权限管理系统用户身份认证系统', nodeIds: ['b0', 'b1', 'b2'] }],
+        layout: { t1: [1, 0], b0: [0, 1], b1: [1, 1], b2: [2, 1] } }] };
+    const hRaw = render(elRaw, mRaw);
+    hRaw.overlay('ov', { edges: { e1: { label: 'ERR', tone: 'rose' } } });
+    const srRaw = elRaw.querySelector('.umlimator').shadowRoot;
+    const ftR = srRaw.querySelector('.family-title')?.getBoundingClientRect();
+    const labR = srRaw.querySelector('.um-lab')?.getBoundingClientRect();
+    const hitR = !!(ftR && labR && ftR.left < labR.right && labR.left < ftR.right && ftR.top < labR.bottom && labR.top < ftR.bottom);
+    check('drawMarks() keeps .um-lab off long CJK .family-title even when --um-mono is unset', !hitR, [ftR, labR]);
+    hRaw.destroy(); elRaw.remove(); }
+
+  // audit 89: a box's own tabs (badges, ⤡) and its change badge sit at its top right; the change badge keeps clear of the
+  // badges, and an overlay's badge (drawMarks() .um-tab) of any width keeps clear of both, inside the box where it fits there
+  // (one wider than the room left of them goes after them, out past the box's right)
+  { const el9 = document.createElement('div'); el9.style.cssText = 'width:1200px;height:700px;position:relative'; document.body.appendChild(el9);
+    const box = (r, p = 0) => { const b = r.getBBox(); return { x: b.x - p, y: b.y, r: b.x + b.width + p, b: b.y + b.height }; };
+    const meets = (a, b) => a.x < b.r && b.x < a.r && a.y < b.b && b.y < a.b;
+    for (const [badges, change, ov] of [[['PCI'], 'added', 'OV1'], [['PCI', 'SOX', 'PII', 'GDPR'], null, 'OV1'], [['PCI', 'SOX', 'PII', 'GDPR'], 'removed', 'OV1'],
+      [['COMPLIANCE-1', 'COMPLIANCE-2'], null, 'OV1'], [['OWNER: PLATFORM-INFRA'], 'planned', 'OV1'], [['PCI', 'SOX'], 'changed', 'VERY-LONG-OVERLAY'], [[], 'added', 'VERY-LONG-OVERLAY-STATUS-BADGE']]) {
+      const m9 = { title: 'Box tabs', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [{ id: 'v', title: 'Main', nodeIds: ['a', 'b'], containers: [{ id: 'G1', label: 'Payments', nodeIds: ['b'], badges, ...(change ? { change } : {}) }] }] };
+      const h9 = render(el9, m9, { view: 'v' }), sr9 = el9.querySelector('.umlimator').shadowRoot, g1 = sr9.querySelector('[data-family="G1"]');
+      h9.overlay('ov', { nodes: { G1: { badge: { text: ov, tone: 'amber' } } } });
+      const fb = box(g1.querySelector('.family-box')), pubs = [...g1.querySelectorAll('.pub-tab rect')].map(r => box(r)), chg = g1.querySelector('.change-tab rect');
+      const cb = chg && box(chg, 2), um = sr9.querySelector('.um-marks .um-tab rect'), ub = um && box(um, 2), info = { badges, change, ov, pubs, cb, ub, fb };
+      check(`audit 89: a box's change badge clears its badges (${badges.join(' ') || 'none'}, ${change})`, !change || (cb && pubs.every(p => !meets(p, cb))), info);
+      check(`audit 89: an overlay's badge on a box clears its badges and change badge, inside it (${badges.join(' ') || 'none'}, ${change}, ${ov})`,
+        !!ub && pubs.every(p => !meets(p, ub)) && !(cb && meets(cb, ub)) && ub.x >= fb.x && (ov.length > 8 || ub.r <= fb.r), info);
+      h9.destroy(); el9.innerHTML = ''; }
+    el9.remove(); }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

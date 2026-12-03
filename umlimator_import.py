@@ -698,6 +698,7 @@ def structurizr(text, name):
             stack.append(push or ("skip", None))
             opened.append((no, s))
     left_open(m, opened, comment and ("/*", comment, len(split_lines(text))))
+    style_shapes = {tag: sh for tag, sh in styles}  # last style per tag wins, indexed once in O(S)
     for cid, e in els.items():
         tags = " ".join(e["tags"]).lower()
         kind = ("user" if "external" in tags else "person") if e["type"] == "person" else "external" if "external" in tags else c4guess([tags, e["tech"], e["name"]])
@@ -705,7 +706,7 @@ def structurizr(text, name):
         # for each tag its styles in the order written; a later shape wins
         shape = None
         for t in dict.fromkeys(["Element", TAG[e["type"]], *e["tags"]]):
-            shape = next((sh for tag, sh in reversed(styles) if tag == t), shape)
+            shape = style_shapes.get(t, shape)
         shape = shape and SZ_SHAPE.get(shape.lower())
         if not shape and (e["type"] in ("softwaresystem", "component") and kind in TOOL_KINDS or kind == "cloud"):
             shape = "box"  # the colour its words give, but a box, as Structurizr draws it: only a container takes a tool's shape
@@ -1448,7 +1449,7 @@ def compose(d, name):
         build = c.get("build")
         ctx = build.get("context") if isinstance(build, dict) else build
         ctx = (words([ctx], "build", "a path") or [None])[0] if ctx else None
-        nets[s] = words(many(c.get("networks")), "networks", "a network's name") or ([] if c.get("network_mode") else ["default"])
+        nets[s] = list(dict.fromkeys(words(many(c.get("networks")), "networks", "a network's name"))) or ([] if c.get("network_mode") else ["default"])
         ports = words([(p.get("published") or p.get("target")) if isinstance(p, dict) else p for p in many(c.get("ports"))], "ports", "a port")
         what = [f"Publishes {', '.join(ports)}." if ports else "", f"On networks {', '.join(nets[s])}." if len(nets[s]) > 1 else ""]
         image = (words([c.get("image")], "image", "an image's name") or [None])[0] if c.get("image") is not None else None
@@ -1579,7 +1580,7 @@ def kubernetes(d, name):
             ports = ", ".join(f"{word(p.get('port'))}→{word(p.get('targetPort')) or word(p.get('port'))}" for p in objs_in(spec.get("ports")) if word(p.get("port")))
             m.card(cid, nm, "external" if ext else "cloud", f"Service · {word(spec.get('externalName')) if ext else word(spec.get('type')) or 'ClusterIP'}" + (f" · {ports}" if ports and not ext else ""))
         elif kind == "Ingress":
-            hosts = [word(r["host"]) for r in objs_in(spec.get("rules")) if word(r.get("host"))]
+            hosts = list(dict.fromkeys(word(r["host"]) for r in objs_in(spec.get("rules")) if word(r.get("host"))))
             m.card(cid, nm, "cloud", f"Ingress · {hosts[0]}" if hosts else "Ingress", f"Hosts: {', '.join(hosts)}." if len(hosts) > 1 else None)
         else:
             pod = obj(obj(spec.get("template")).get("spec"))

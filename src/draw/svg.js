@@ -39,7 +39,7 @@ function svgOf(geo, opts = {}) {
     : nodes.map(n => [n, n.shape != null && cardLook(n, false, false, null)]).filter(x => x[1]));
   const drawn = edges.map(e => map && looks.size ? drawnPts(e, n => looks.get(n) || null) : e.pts);
   const T = !map && TYPED.lines ? TYPED.lines({ id, nodes, families: geo.families, edges, drawn, lstyle, MC }) : null; // a typed view's line ends and end labels (src/typed/draw.js)
-  let s = `<svg viewBox="${B.x} ${B.y} ${B.w} ${B.h}" data-w="${B.w}" data-h="${B.h}" role="group" aria-label="${esc(opts.title == null || opts.title === '' ? 'Diagram' : opts.title)}" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
+  let s = `<svg viewBox="${B.x} ${B.y} ${B.w} ${B.h}" data-w="${B.w}" data-h="${B.h}" role="group" aria-label="${esc(opts.title == null || !String(opts.title).trim() ? 'Diagram' : opts.title)}" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet">
     <defs>${marker('d', LINE)}${marker('g', 'var(--um-green)')}${marker('r', 'var(--um-rose)')}${marker('v', 'var(--um-violet)')}${marker('h', 'var(--um-cyan)')}${map ? WIRES.map(w => marker(w[0], `var(--um-w-${w[0]})`)).join('') : ''}${heavy.map(m => { const [c, k] = m.split('-w'); return marker(m, MC[c], 1 + (k - 1) * .35); }).join('')}${T ? T.defs : ''}</defs>`;
   const chWord = x => { const c = CHG[lc(x)]; return c ? ', ' + c[1].toLowerCase() : ''; }; // a key and a line's title say its change (audits 44, 45)
   // a line says only the marks a line is drawn with ('planned' is drawn unmarked, as validate() warns), and its edit mark, as
@@ -53,28 +53,29 @@ function svgOf(geo, opts = {}) {
   const marked = markShape; // a typed shape's or box's change (src/draw/shapes.js)
   // how many boxes a box sits in, each counted once: a container that names itself, or another in a cycle, as its parent
   // (validate()'s "ends up inside itself") draws, as BPMN draws an owner cycle (audit 48: the recursion overflowed the stack)
-  const families = geo.families || [], familyDepth = f => { let d = 0; for (let p = f, seen = new Set([f]); p && p.parent != null && (p = families.find(q => q.id === p.parent)) && !seen.has(p); d++) seen.add(p); return d; };
-  families.slice().sort((a,b) => familyDepth(a)-familyDepth(b)).forEach(f => {
-    // a typed view's box whose shape draws a frame (notes/stage-2.md §5): the shape's markup, in the group the canvas selects. It keeps
-    // .family-title (the audit, the canvas's "Box …, selected") and draws its border with class family-box: the canvas outlines a
-    // selected box and the box under a drag by .family-box alone (src/canvas/styles.js)
-    if (!map && hasKey(SHAPE, f.shape) && SHAPE[f.shape].frame) { s += marked(f, `<g class="family" data-family="${esc(f.id)}"${f.parent ? ` data-parent="${esc(f.parent)}"` : ''}${f.aria ? ` role="img" aria-label="${esc(f.aria)}"` : ''}>${SHAPE[f.shape].frame(f)}</g>`); return; }
-    s += marked(f, `<g class="family${f.tone ? ' toned' : ''}" data-family="${esc(f.id)}"${f.parent ? ` data-parent="${esc(f.parent)}"` : ''}${f.tone ? ` style="--um-tone:${toneOf(f)}"` : ''}><rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="14" stroke="var(--um-${familyDepth(f) ? 'cyan' : 'border-2'})"/>
-      ${(map ? [f.label || f.id] : String(f.title || f.label || f.id).split(/\r\n?|[\n\u2028\u2029]/)).map((t, i) => `<text class="family-title" x="${f.x+12}" y="${f.y+18+i*14}" fill="var(--um-muted)" data-t="ft" data-o="${esc(f.id)}">${esc(t)}</text>`).join('')}${(f.tabs || []).map(t => t.fold ? `
-      <g class="fold-hint"><title>Fold back into one card (E, or Alt + click a card in it)</title><rect x="${t.x}" y="${f.y - 8}" width="${t.w}" height="16" rx="8" class="n-mask" stroke="var(--um-accent)"/><text x="${t.x + t.w / 2}" y="${f.y + 4}" text-anchor="middle" class="badge-tx" fill="var(--um-accent)">⤡</text></g>` : `
-      <g class="pub-tab" data-badge="${t.badge}"><rect x="${t.x}" y="${f.y - 8}" width="${t.w}" height="15" rx="4" fill="${t.fill}"/><text x="${t.x + t.w / 2}" y="${f.y + 3}" text-anchor="middle" class="tab-tx">${esc(t.text)}</text></g>`).join('')}</g>`);
-  });
-  (geo.lanes || []).forEach((l, i) => {
-    s += `<g class="lane" data-lane="${i}">${l.bare ? '' : `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="14" class="lane-box"/>`}
-      <circle cx="${l.x + 20}" cy="${l.y + 20}" r="8" class="lane-num"/><text x="${l.x + 20}" y="${l.y + 24}" text-anchor="middle" class="lane-num-tx">${i + 1}</text>
-      <text x="${l.x + 34}" y="${l.y + 24}" class="lane-t" data-t="lt" data-o="lane:${i}">${esc(l.title)}</text>
-      <text x="${l.x + 34 + sansW(l.title, 11, .95) + 8}" y="${l.y + 24}" class="lane-c">${l.ids.length} ${l.ids.length === 1 ? 'part' : 'parts'}</text></g>`;
-    if (!l.bare && i < geo.lanes.length - 1) s += `<text x="${l.x + l.w + (l.gap || 32) / 2}" y="${l.y + 25}" text-anchor="middle" class="lane-arrow">→</text>`;
-  });
-  groups.forEach(g => {
-    s += `<g class="grp"><rect x="${g.x}" y="${g.y}" width="${g.x2 - g.x}" height="${g.y2 - g.y}" rx="12" fill="${fill(g.k)}" fill-opacity=".35" stroke="${col(g.k)}" stroke-opacity=".55" stroke-dasharray="6 4"/>
-      <text x="${g.x + 12}" y="${g.y + 16}" class="g-label" fill="${col(g.k)}">${esc(fit(g.label, 10, g.x2 - g.x - 24))}</text></g>`;
-  });
+  const families = geo.families || [], famById = new Map(), depthMap = new Map();
+  for (const q of families) if (q && !famById.has(q.id)) famById.set(q.id, q);
+  const familyDepth = f => {
+    if (!f) return 0;
+    const hit = depthMap.get(f);
+    if (hit !== undefined) return hit;
+    const path = [], pos = new Map();
+    let p = f;
+    while (p && !depthMap.has(p)) {
+      if (pos.has(p)) {
+        const k = pos.get(p), L = path.length - k;
+        for (let i = k; i < path.length; i++) depthMap.set(path[i], L - 1);
+        for (let i = k - 1, v = L; i >= 0; i--, v++) depthMap.set(path[i], v);
+        return depthMap.get(f);
+      }
+      pos.set(p, path.length);
+      path.push(p);
+      p = p.parent != null ? famById.get(p.parent) : null;
+    }
+    let base = p ? depthMap.get(p) + 1 : 0;
+    for (let i = path.length - 1; i >= 0; i--, base++) depthMap.set(path[i], base);
+    return depthMap.get(f);
+  };
   // tour (map): one ticket dot rides the view's loop; each stop pulses and each wire glows as it passes
   const TOUR = 8, f2 = v => +Math.min(1, Math.max(0, v)).toFixed(4), tour = map && opts.tour !== false && (geo.tour || []).length > 1 ? (() => {
     const pts = [], legs = {}, at = Object.create(null), ends = [];
@@ -92,6 +93,29 @@ function svgOf(geo, opts = {}) {
     return { d: roundPath(P), legs, at };
   })() : null;
   const tourAnim = (vals, times) => `<animate attributeName="opacity" values="${vals}" keyTimes="${times.map(f2).join(';')}" dur="${TOUR}s" repeatCount="indefinite"/>`;
+  families.slice().sort((a,b) => familyDepth(a)-familyDepth(b)).forEach(f => {
+    // a typed view's box whose shape draws a frame (notes/stage-2.md §5): the shape's markup, in the group the canvas selects. It keeps
+    // .family-title (the audit, the canvas's "Box …, selected") and draws its border with class family-box: the canvas outlines a
+    // selected box and the box under a drag by .family-box alone (src/canvas/styles.js)
+    if (!map && hasKey(SHAPE, f.shape) && SHAPE[f.shape].frame) { s += marked(f, `<g class="family" data-family="${esc(f.id)}"${f.parent ? ` data-parent="${esc(f.parent)}"` : ''}${f.aria && String(f.aria).trim() ? ` role="img" aria-label="${esc(f.aria)}"` : ''}>${SHAPE[f.shape].frame(f)}</g>`); return; }
+    const fTour = tour && f.id in tour.at;
+    const fStyle = [f.tone ? `--um-tone:${toneOf(f)}` : '', fTour ? `animation-delay:${(tour.at[f.id] * TOUR - .32).toFixed(2)}s` : ''].filter(Boolean).join(';');
+    s += marked(f, `<g class="family${f.tone ? ' toned' : ''}${fTour ? ' tour-stop' : ''}" data-family="${esc(f.id)}"${f.parent ? ` data-parent="${esc(f.parent)}"` : ''}${fStyle ? ` style="${fStyle}"` : ''}><rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="14" stroke="var(--um-${familyDepth(f) ? 'cyan' : 'border-2'})"/>
+      ${(map ? [f.label || f.id] : String(f.title || f.label || f.id).split(/\r\n?|[\n\u2028\u2029]/)).map((t, i) => `<text class="family-title" x="${f.x+12}" y="${f.y+18+i*14}" fill="var(--um-muted)" data-t="ft" data-o="${esc(f.id)}">${esc(t)}</text>`).join('')}${(f.tabs || []).map(t => t.fold ? `
+      <g class="fold-hint"><title>Fold back into one card (E, or Alt + click a card in it)</title><rect x="${t.x}" y="${f.y - 8}" width="${t.w}" height="16" rx="8" class="n-mask" stroke="var(--um-accent)"/><text x="${t.x + t.w / 2}" y="${f.y + 4}" text-anchor="middle" class="badge-tx" fill="var(--um-accent)">⤡</text></g>` : `
+      <g class="pub-tab" data-badge="${t.badge}"><rect x="${t.x}" y="${f.y - 8}" width="${t.w}" height="15" rx="4" fill="${t.fill}"/><text x="${t.x + t.w / 2}" y="${f.y + 3}" text-anchor="middle" class="tab-tx">${esc(t.text)}</text></g>`).join('')}</g>`);
+  });
+  (geo.lanes || []).forEach((l, i) => {
+    s += `<g class="lane" data-lane="${i}">${l.bare ? '' : `<rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="14" class="lane-box"/>`}
+      <circle cx="${l.x + 20}" cy="${l.y + 20}" r="8" class="lane-num"/><text x="${l.x + 20}" y="${l.y + 24}" text-anchor="middle" class="lane-num-tx">${i + 1}</text>
+      <text x="${l.x + 34}" y="${l.y + 24}" class="lane-t" data-t="lt" data-o="lane:${i}">${esc(l.title)}</text>
+      <text x="${l.x + 34 + sansW(l.title, 11, .95) + 8}" y="${l.y + 24}" class="lane-c">${l.ids.length} ${l.ids.length === 1 ? 'part' : 'parts'}</text></g>`;
+    if (!l.bare && i < geo.lanes.length - 1) s += `<text x="${l.x + l.w + (l.gap || 32) / 2}" y="${l.y + 25}" text-anchor="middle" class="lane-arrow">→</text>`;
+  });
+  groups.forEach(g => {
+    s += `<g class="grp"><rect x="${g.x}" y="${g.y}" width="${g.x2 - g.x}" height="${g.y2 - g.y}" rx="12" fill="${fill(g.k)}" fill-opacity=".35" stroke="${col(g.k)}" stroke-opacity=".55" stroke-dasharray="6 4"/>
+      <text x="${g.x + 12}" y="${g.y + 16}" class="g-label" fill="${col(g.k)}">${esc(fit(g.label, 10, g.x2 - g.x - 24))}</text></g>`;
+  });
   s += (opts.under || '') + '<g class="edges">'; // a type's layers (registry.js draw)
   (geo.intake || []).forEach(b => {
     const bp = roundPath(looks.size ? drawnPts({ pts: b.pts, t: geo.byId[b.to], ts: 'L' }, n => looks.get(n) || null) : b.pts); // its end on the card's outline, as a line's

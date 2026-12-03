@@ -233,3 +233,72 @@ test('a raw character XML cannot hold in a table, column or type name is read as
   const say = (line, c) => ({ line, status: 'approximated', message: `the character U+${c}, which SVG or XML cannot hold, is read as U+FFFD` });
   assert.deepEqual(r.report.filter(x => x.message.includes('U+FFFD')), [say('schemas[0].tables[0]', '0001'), say('schemas[0].tables[1].fields[0]', '0002'), say('schemas[0].tables[1].fields[0]', 'D800')]);
 });
+
+test('audit 86 [17]: readDbml scrubs XML-1.0-illegal characters from schema, table, field, enum, tableGroup, ref, and error report messages', () => {
+  const rawRe = /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]|\p{Cs}/u;
+  const checkClean = (res, label) => {
+    for (const r of res.report) {
+      assert.ok(!rawRe.test(r.message), `${label} raw XML-illegal char in message: ${JSON.stringify(r)}`);
+      assert.ok(!rawRe.test(r.line), `${label} raw XML-illegal char in line: ${JSON.stringify(r)}`);
+    }
+  };
+
+  // 1) Schema, enum, tableGroup, deps, duplicate table, non-public schema, table notes/partials, field dup/untyped/notes, non-pk index, bad fields/indexes
+  const r1 = read({
+    schemas: [{
+      name: 's\x01\ud800🚀',
+      enums: [{ name: 'e\x02\ufffe' }],
+      tableGroups: [{ name: 'g\x1f\uffff' }],
+      deps: [{}],
+      tables: [
+        {
+          name: 't\x01\ud800🚀',
+          note: 'n',
+          partials: [{}],
+          fields: [
+            { name: 'id\x03', type: { type_name: 'int' }, pk: true, note: 'fn' },
+            { name: 'id\x03', type: { type_name: 'int' } },
+            { name: 'bad\x04\uffff', type: { type_name: 7 } },
+            { name: null },
+          ],
+          indexes: [{ pk: false, columns: [] }],
+        },
+        { name: 't\x01\ud800🚀', fields: 'not-a-list', indexes: 'not-a-list' },
+        { name: 't_bad\x05', fields: 'bad', indexes: 'bad' },
+      ],
+    }],
+  });
+  checkClean(r1, 'schema/table/field');
+  assert.ok(r1.report.some(x => x.message.includes('table s\uFFFD\uFFFD🚀.t\uFFFD\uFFFD🚀: its schema is not kept, so it is read as t\uFFFD\uFFFD🚀')));
+  assert.ok(r1.report.some(x => x.message.includes('enum e\uFFFD\uFFFD: not read')));
+  assert.ok(r1.report.some(x => x.message.includes('table group g\uFFFD\uFFFD: not read')));
+  assert.ok(r1.report.some(x => x.message.includes('schema s\uFFFD\uFFFD🚀: its dependencies are not read')));
+  assert.ok(r1.report.some(x => x.message.includes('table t\uFFFD\uFFFD🚀: its note is not read')));
+
+  // 2) Refs (inactive, mismatched columns, many-to-many, extra note/name, duplicate references) with raw illegal chars still resolving
+  const r2 = read({
+    schemas: [{
+      name: 'public',
+      tables: [
+        { name: 'a\x01', fields: [{ name: 'id\ud800', type: { type_name: 'int' }, pk: true }] },
+        { name: 'b\x02', fields: [{ name: 'a1\ufffe', type: { type_name: 'int' }, not_null: true }, { name: 'a2\uffff', type: { type_name: 'int' }, not_null: true }] },
+      ],
+      refs: [
+        { name: 'r_inactive', inactive: true, endpoints: [{ tableName: 'b\x02', fieldNames: ['a1\ufffe'], relation: '*' }, { tableName: 'a\x01', fieldNames: ['id\ud800'], relation: '1' }] },
+        { name: 'r_mismatch', endpoints: [{ tableName: 'b\x02', fieldNames: ['a1\ufffe', 'a2\uffff'], relation: '*' }, { tableName: 'a\x01', fieldNames: ['id\ud800'], relation: '1' }] },
+        { name: 'r_m2m', endpoints: [{ tableName: 'b\x02', fieldNames: ['a1\ufffe'], relation: '*' }, { tableName: 'a\x01', fieldNames: ['id\ud800'], relation: '*' }] },
+        { name: 'r_ok1', note: 'rn', endpoints: [{ tableName: 'b\x02', fieldNames: ['a1\ufffe'], relation: '*' }, { tableName: 'a\x01', fieldNames: ['id\ud800'], relation: '1' }] },
+        { name: 'r_ok2', endpoints: [{ tableName: 'b\x02', fieldNames: ['a1\ufffe'], relation: '*' }, { tableName: 'a\x01', fieldNames: ['id\ud800'], relation: '1' }] },
+      ],
+    }],
+  });
+  checkClean(r2, 'refs');
+  assert.equal(r2.model.edges.length, 3);
+  assert.ok(r2.report.some(x => x.message.includes('ref b\uFFFD.(a1\uFFFD) - a\uFFFD.(id\uFFFD): inactive')));
+  assert.ok(r2.report.some(x => x.message.includes('ref b\uFFFD.(a1\uFFFD, a2\uFFFD) -> a\uFFFD.(id\uFFFD): its two ends name different numbers of columns')));
+
+  // 3) Thrown error message with XML-illegal chars is scrubbed too
+  const r3 = read({ get schemas() { throw new Error('boom\x01\ud800'); } });
+  checkClean(r3, 'catch');
+  assert.ok(r3.report.some(x => x.message.includes('(boom\uFFFD\uFFFD)')));
+});

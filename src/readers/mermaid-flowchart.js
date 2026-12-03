@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid flowchart: a reader and a writer (notes/milestone-2.md §8, §8.2, M2.9; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's flowchart page (docs/syntax/flowchart.md) and its shapes' names and aliases
    (rendering-elements/shapes.ts), both read on Mermaid's repository 14 Nov 2026, and ported from the map
@@ -406,7 +406,15 @@ function readMermaidFlowchart(text) {
   return { model: { schemaVersion: 2, ...(title ? { title } : {}), root: view.id, nodes: out, edges, views: [view] }, report };
 }
 
-function writeMermaidFlowchart(model, viewId) {
+function writeMermaidFlowchart(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
+  try { return mfWrite(model, viewId); } catch (e) {
+    let why = '(unreadable)';
+    try { why = mermaidTxt(e && e.message || e).split('\n')[0]; } catch { try { why = mermaidTxt(e).split('\n')[0]; } catch {} }
+    return `%% not written: the model (${why})\n`;
+  }
+}
+
+function mfWrite(model, viewId) {
   // the model as validate() reads it: a value String() throws on (JSON's {"toString":1}) left out (audit 23)
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
@@ -417,7 +425,7 @@ function writeMermaidFlowchart(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'flowchart');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no flowchart view\n';
-  if (view.diagram !== 'flowchart') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a flowchart one\n`;
+  if (view.diagram !== 'flowchart') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a flowchart one\n`;
   // text, always quoted: Mermaid's own characters as entity codes, a line break as <br>, a space at either end as an
   // entity, which the reader's trim keeps; # first, so no other text reads as a code
   const ent = c => `#${c.codePointAt(0)};`;

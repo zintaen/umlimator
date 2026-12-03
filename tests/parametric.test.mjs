@@ -54,7 +54,8 @@ test('the definition: sysml.parametric with its palette, two lines, its properti
   assert.deepEqual(T.refs, { 'sysml.BindingConnector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } });
   assert.equal(T.layout.rank, false);
   for (const k of ['layout', 'validate', 'describe', 'word', 'rows', 'text']) assert.equal(typeof T[k], 'function', k);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'remove', 'rename']);
+  assert.equal(typeof T.owners, 'function', 'owners');
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'field', 'member', 'moveTo', 'owner', 'remove', 'rename']);
   assert.deepEqual(Object.keys(T.rules), ['subject-kind', 'binding-ends', 'binding-parameter', 'binding-types', 'parameter-bound', 'connector-drawn', 'present-values', 'value-type', 'constraint-type']);
   assert.deepEqual(['sysml.Block', 'sysml.ConstraintBlock', 'sysml.InterfaceBlock'].map(t => T.member.holds({ type: t })), [true, true, false]);
 });
@@ -655,4 +656,177 @@ test('audit 83 [18]: Parametric describe(), layout(), validate(), and tablesOf()
   const [tq, tf, tRatio, tOut] = interleavedMed(() => mkPar(300), () => mkPar(1200), runTables, 3);
   assert.equal(tOut[1].rows.length, 1200);
   assert.ok(tRatio <= 8, `PAR tablesOf 300->1200: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
+});
+
+test('audit 90 [12]: sysml.parametric edits.owner, owners, and add(box) refuse reparenting into block or constraint-block subject frames and boxed members', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = structuredClone(NEST);
+  m.nodes.push(
+    { id: 'prof', type: 'uml.Profile', label: 'P' },
+    { id: 'st', type: 'uml.Stereotype', label: 'eq', parent: 'prof' },
+    { id: 'other', type: 'sysml.Block', label: 'Other' },
+    { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+    { id: 'cmt', type: 'uml.Comment', label: 'note' },
+    { id: 'cmtBad', type: 'uml.Comment', label: 'bad', parent: 'ebike' },
+  );
+  const v = m.views[0];
+  v.nodeIds.push('other', 'pkg', 'cmt', 'cmtBad');
+  const mv = m.views.find(x => x.id === 'model');
+  mv.nodeIds.push('cmt');
+
+  assert.equal(typeof T.owners, 'function');
+  assert.equal(T.owners(m, node(m, 'cmt'), v), null);
+  assert.deepEqual(T.owners(m, node(m, 'cmtBad'), v), []);
+  assert.deepEqual(T.owners(m, node(m, 'st'), v), [{ id: 'prof', label: 'P' }]);
+  assert.equal(T.owners(m, m.edges[0], v), null);
+
+  for (const [vidArg, name] of [[v, 'viewObj'], [VID, 'viewId'], [undefined, 'noView']]) {
+    for (const box of ['ebike', 'ebike.usable', 'ebike.emptyRange', 'ebike.empty->range-equation.range', 'range-equation.range', 'other', 'pkg']) {
+      assert.match(T.edits.owner(m, vidArg, 'cmt', box)?.error || '', /cannot be owned by/, `${name}: cmt -> ${box}`);
+    }
+    assert.match(T.edits.owner(m, vidArg, 'other', 'ebike')?.error || '', /cannot be owned by/, `${name}: other -> ebike`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike', 'other')?.error || '', /cannot be owned by/, `${name}: ebike -> other`);
+    assert.match(T.edits.owner(m, vidArg, 'cmt', 'noSuch')?.error || '', /^No owner /, `${name}: noSuch`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike.usable', 'ebike')?.error || '', /member or parameter/, `${name}: member`);
+    assert.match(T.edits.owner(m, vidArg, 'ebike.empty->range-equation.range', 'ebike')?.error || '', /member or parameter/, `${name}: param`);
+    assert.match(T.edits.owner(m, vidArg, m.edges[0].id, 'ebike')?.error || '', /line/, `${name}: edge`);
+    assert.match(T.edits.owner(m, vidArg, 'st', 'ebike')?.error || '', /profile/, `${name}: st -> ebike`);
+    assert.equal(T.edits.owner(m, vidArg, 'st', 'prof'), null, `${name}: st -> prof`);
+    assert.equal(T.edits.owner(m, vidArg, 'cmtBad', null), null, `${name}: clear malformed parent`);
+  }
+  for (const box of ['range-model', 'range-model.u', 'range-model.capacity']) {
+    assert.match(T.edits.owner(m, mv, 'cmt', box)?.error || '', /cannot be owned by/, `constraint-block subject: cmt -> ${box}`);
+  }
+
+  const E = l => T.elements.find(e => e.label === l);
+  assert.ok(Array.isArray(T.edits.add(m, v, E('Constraint property'), 'city : RangeEquation', { box: 'ebike' })));
+  assert.ok(Array.isArray(T.edits.add(m, v, E('Value property'), 'mass : Mass', { box: 'ebike' })));
+  assert.match(T.edits.add(m, v, E('Constraint property'), 'city : RangeEquation', { box: 'ebike.usable' })?.error || '', /^Properties belong in CargoBike/);
+  assert.match(T.edits.add(m, v, E('Value property'), 'mass : Mass', { box: 'ebike.emptyRange' })?.error || '', /^Properties belong in CargoBike/);
+
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = makeEl('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: makeEl };
+  try {
+    const propsHtmlFor = selId => {
+      const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+      typedEditor({
+        root: host, stage: st, can: () => true, model: () => m, view: () => VID,
+        sel: () => ({ type: 'node', id: selId, view: VID }), picked: () => [{ type: 'node', id: selId, view: VID }],
+        geo: () => layout(m, VID), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+        emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+      }).mount();
+      return host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+    };
+    assert.doesNotMatch(propsHtmlFor('cmt'), /data-owner/);
+    assert.match(propsHtmlFor('cmtBad'), /<select data-f="owner" data-owner>.*<option value="">none<\/option>.*<option value="ebike" selected>CargoBike<\/option>/);
+    assert.match(propsHtmlFor('st'), /<select data-f="owner" data-owner>.*<option value="prof" selected>P<\/option>/);
+
+    const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+    const emitted = [], statuses = [];
+    const ed = typedEditor({
+      root: host, stage: st, can: () => true, model: () => m, view: () => VID,
+      sel: () => null, picked: () => [], geo: () => layout(m, VID),
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit: c => emitted.push(...c), status: s => statuses.push(s), say() {}, drawn: () => true, touch() {},
+    });
+    assert.equal(ed.drop({ id: 'cmt', col: 0, row: 0, y: 0, h: 40 }, { col: 1, row: 1, x: 50, y: 50 }, 'ebike', null), false);
+    assert.deepEqual(emitted, []);
+    assert.match(statuses.at(-1) || '', /cannot be owned by/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  for (const [viewId, box] of [[VID, 'ebike'], [VID, 'ebike.usable'], [VID, 'ebike.emptyRange'], [VID, 'other'], ['model', 'range-model'], ['model', 'range-model.u']]) {
+    assert.match(edit([{ tool: 'add_card', view: viewId, type: 'uml.Comment', label: 'noteBox', box }]).error || '', /cannot be owned by/, `add Comment ${viewId} -> ${box}`);
+    assert.match(edit([{ tool: 'move_to_box', view: viewId, id: 'cmt', box }]).error || '', /cannot be owned by/, `move cmt ${viewId} -> ${box}`);
+  }
+  assert.match(edit([{ tool: 'add_card', view: VID, type: 'Constraint property', label: 'city : RangeEquation', box: 'ebike.usable' }]).error || '', /Properties belong in CargoBike/);
+  assert.match(edit([{ tool: 'add_card', view: VID, type: 'Value property', label: 'mass : Mass', box: 'ebike.emptyRange' }]).error || '', /Properties belong in CargoBike/);
+  const cleared = edit([{ tool: 'move_to_box', view: VID, id: 'cmtBad', box: null }]);
+  assert.equal(cleared.error, undefined, cleared.error);
+  assert.equal(node(cleared.model, 'cmtBad').parent, undefined);
+  const okCon = edit([{ tool: 'add_card', view: VID, type: 'Constraint property', label: 'city : RangeEquation', box: 'ebike' }]);
+  assert.equal(okCon.error, undefined, okCon.error);
+  assert.equal(mem(okCon.model, 'ebike.city')?.type, 'sysml.ConstraintProperty');
+  const okVal = edit([{ tool: 'add_card', view: VID, type: 'Value property', label: 'mass : Mass', box: 'ebike' }]);
+  assert.equal(okVal.error, undefined, okVal.error);
+  assert.equal(mem(okVal.model, 'ebike.mass')?.type, 'sysml.ValueProperty');
+});
+
+test('audit 90 [13]: sysml.parametric edits.field enforces SYS_PAR_KEEP across string, array, and props paths', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = structuredClone(M19);
+  m.nodes.push({ id: 'mass-vt', type: 'sysml.ValueType', label: 'Mass' });
+  const v = m.views[0];
+
+  // Cross-kind retyping refused identically to edits.member and edits.rename
+  for (const path of ['props.valueType', ['props', 'valueType']]) {
+    for (const cb of ['UsableEnergy', 'RangeEquation']) {
+      const r = T.edits.field(m, v, 'ebike.emptyRange', path, cb);
+      assert.match(r?.error || '', /^A row keeps its member's kind: value emptyRange is typed by no constraint block/, `${JSON.stringify(path)} -> ${cb}`);
+    }
+    for (const val of ['Mass', 'Distance', 'Real', 'CargoBike', '', undefined]) {
+      const r = T.edits.field(m, v, 'ebike.usable', path, val);
+      assert.match(r?.error || '', /^A row keeps its member's kind: constraint property usable is typed by a constraint block/, `${JSON.stringify(path)} -> ${String(val)}`);
+    }
+  }
+  assert.match(T.edits.field(m, v, 'ebike.emptyRange', 'props', { valueType: 'UsableEnergy' })?.error || '', /^A row keeps its member's kind:/);
+  assert.match(T.edits.field(m, v, 'ebike.usable', 'props', { multiplicity: '1' })?.error || '', /^A row keeps its member's kind:/);
+  assert.match(T.edits.field(m, undefined, 'ebike.emptyRange', 'props.valueType', 'UsableEnergy')?.error || '', /^A row keeps its member's kind:/);
+
+  // Same-kind edits, ConstraintParameter edits, multiplicity, and label edits still pass
+  assert.equal(T.edits.field(m, v, 'ebike.usable', 'props.valueType', 'RangeEquation'), null);
+  assert.equal(T.edits.field(m, v, 'ebike.usable', ['props', 'valueType'], 'RangeEquation'), null);
+  assert.equal(T.edits.field(m, v, 'ebike.emptyRange', 'props.valueType', 'Real'), null);
+  assert.equal(T.edits.field(m, v, 'ebike.emptyRange', 'props.valueType', undefined), null);
+  assert.equal(T.edits.field(m, v, 'ebike.emptyRange', 'props.multiplicity', '0..1'), null);
+  assert.equal(T.edits.field(m, v, 'range-equation.range', 'props.valueType', 'Length'), null);
+  assert.equal(T.edits.field(m, v, 'ebike.usable', 'label', 'usable2'), null);
+
+  // typedEditor.I.field refuses cross-kind retype without emitting
+  const emitted = [], statuses = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    model: () => m, view: () => VID, picked: () => [], sel: () => null,
+    geo: () => ({ byId: {}, nodes: [] }), cam: () => null,
+    emit: c => emitted.push(...c), status: s => statuses.push(s), say() {}, focus() {}, touch() {},
+  });
+  const set = (id, path, value) => ed.field(id, path, value, () => { emitted.push({ op: 'set', id, path, value }); return true; });
+  assert.equal(set('ebike.emptyRange', 'props.valueType', 'UsableEnergy'), false);
+  assert.equal(set('ebike.usable', 'props.valueType', 'Mass'), false);
+  assert.deepEqual(emitted, []);
+  assert.equal(statuses.length, 2);
+  assert.ok(statuses.every(s => /^A row keeps its member's kind:/.test(s)));
+  assert.equal(set('ebike.usable', 'props.valueType', 'RangeEquation'), true);
+  assert.equal(emitted.length, 1);
+
+  // umlimator_edit.mjs set_field refuses cross-kind retype and allows same-kind retype
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  for (const path of ['props.valueType', ['props', 'valueType']]) {
+    assert.match(edit([{ tool: 'set_field', view: VID, id: 'ebike.emptyRange', path, value: 'UsableEnergy' }]).error || '', /^set_field: A row keeps its member's kind:/);
+    assert.match(edit([{ tool: 'set_field', view: VID, id: 'ebike.usable', path, value: 'Mass' }]).error || '', /^set_field: A row keeps its member's kind:/);
+  }
+  assert.match(edit([{ tool: 'set_field', view: VID, id: 'ebike.usable', path: 'props.valueType' }]).error || '', /^set_field: A row keeps its member's kind:/);
+  const okCon = edit([{ tool: 'set_field', view: VID, id: 'ebike.empty', path: 'props.valueType', value: 'UsableEnergy' }]);
+  assert.equal(okCon.error, undefined, okCon.error);
+  assert.equal(mem(okCon.model, 'ebike.empty').props.valueType, 'UsableEnergy');
+  const okVal = edit([{ tool: 'set_field', view: VID, id: 'ebike.emptyRange', path: 'props.valueType', value: 'Real' }]);
+  assert.equal(okVal.error, undefined, okVal.error);
+  assert.equal(mem(okVal.model, 'ebike.emptyRange').props.valueType, 'Real');
 });

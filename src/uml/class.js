@@ -1,5 +1,5 @@
 import { jsonText, labelOr, elName, labelProblem, propTextProblems, usedIds } from '../core/model.js';
-import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
+import { aKind, aWord, diagramOf, drawnKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { brLines, esc, fit, textW, widest, wrapLines } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import '../typed/draw.js'; // SHAPE.classifier, which the note's outline and ports take
@@ -644,6 +644,11 @@ function classField(model, view, id, path, value) {
   // the model's associations, and the view's own (an object in its edges), which it draws (audit 65)
   const t = String(value).trim();
   if (!t) return [{ op: 'set', id, path: 'props.associationClass', value: undefined }];
+  const r = classIndex(UML_OBJ(model) ? model : {}).get(id);
+  if (!r || r.kind !== 'node' || (r.x.type || 'uml.Class') !== 'uml.Class') {
+    const what = !r ? 'not a node' : r.kind === 'node' ? aWord(typeWord(r.x.type).toLowerCase()) : r.x.type ? aWord(typeWord(r.x.type).toLowerCase()) : aWord(r.kind);
+    return { error: `association-class: ${r ? JSON.stringify(nameOfEl(r.x)) : JSON.stringify(String(id))} is ${what}: only a class is an association class` };
+  }
   const es = [...UML_ARR(model && model.edges), ...UML_ARR(UML_OBJ(view) && view.edges)].filter(e => UML_OBJ(e) && e.type === 'uml.Association');
   const e = es.find(x => x.id === t) || (es.filter(x => String(x.label ?? '') === t).length === 1 ? es.find(x => String(x.label ?? '') === t) : null);
   if (!e) return { error: `association-class: no association has the id or the one name ${JSON.stringify(t)}` };
@@ -832,16 +837,21 @@ const CLASS_TYPE = registerDiagramType('uml.class', {
 // index for every owner the field asks of
 const classAt = model => { const at = new Map(); UML_ARR(model && model.nodes).forEach(n => { if (UML_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); }); return at; };
 const classShown = view => new Set(UML_OBJ(view) && /^(uml\.(class|package|profile)|sysml\.block-definition)$/.test(view.diagram) ? UML_ARR(view.nodeIds) : []);
-function siblingClashes(at, view, self, tx, nm, sameSty = false) {
+function siblingClashes(at, view, self, tx, nm, sameSty = false, globalProf = false) {
   // an element of no type a class, package or profile view shows is a class there (classProblems' tyOf); an object view's, an instance
   const shown = classShown(view), ty = n => (!n.type && shown.has(n.id) ? 'uml.Class' : n.type);
   const cl = CLASSIFIERS.includes(tx), pk = OWN_BOXES.includes(tx); if (!cl && !pk) return () => null;
   // a stereotype meets one in a profile with the first letter in either case, as rule stereotype-names keys them (audit 78)
-  const by = new Map(), sty = new Set(), key = tx === 'uml.Stereotype' && !sameSty ? styKey(nm) : null;
+  const by = new Map(), sty = new Set(), prof = new Set(), isProf = tx === 'uml.Profile', key = tx === 'uml.Stereotype' && !sameSty ? styKey(nm) : null;
+  let anyProf = false;
   at.forEach(n => { if (n === self) return; if (key != null && n.type === 'uml.Stereotype' && styKey(nameOfEl(n)) === key) sty.add(n.parent ?? null);
-    if (nameOfEl(n) === nm && (cl ? CLASSIFIERS.includes(ty(n)) : OWN_BOXES.includes(n.type) && (tx === 'uml.Package' || n.type === 'uml.Package'))) by.set(n.parent ?? null, true); });
+    if (nameOfEl(n) !== nm) return;
+    if (isProf && n.type === 'uml.Profile') { anyProf = true; prof.add(n.parent ?? null); }
+    if (cl ? CLASSIFIERS.includes(ty(n)) : OWN_BOXES.includes(n.type) && (tx === 'uml.Package' || n.type === 'uml.Package')) by.set(n.parent ?? null, true); });
   return parent => { const p = parent ?? null, pn = p != null && at.has(p) ? nameOfEl(at.get(p)) : 'The model';
     if (sty.has(p) && at.has(p) && at.get(p).type === 'uml.Profile') return `${pn} has a stereotype ${key} already: names meet with the first letter in either case`;
+    if (globalProf && anyProf) return `The model has a profile named ${nm} already`;
+    if (prof.has(p)) return `${pn} has a profile named ${nm} already`;
     return by.has(p) ? `${pn} has a ${cl ? 'classifier' : 'package'} named ${nm} already` : null; };
 }
 function clashes(model, view, id) {
@@ -850,21 +860,80 @@ function clashes(model, view, id) {
   return parent => ((x.parent ?? null) === (parent ?? null) ? null : fn(parent));
 }
 function classClash(model, view, id, label) {
-  const nm = label == null ? '' : String(label).trim(); if (!nm) return null;
-  const at = classAt(model), x = at.get(id); if (!x || nameOfEl(x) === nm) return null;
+  const nm = label == null ? '' : String(label).trim();
+  const at = classAt(model), x = at.get(id); if (!x) return null;
+  const eff = nm || elName({ ...x, label: undefined });
+  if (!eff || nameOfEl(x) === eff) return null;
   const shown = classShown(view), tx = !x.type && shown.has(x.id) ? 'uml.Class' : x.type;
-  const msg = siblingClashes(at, view, x, tx, nm, tx === 'uml.Stereotype' && styKey(nameOfEl(x)) === styKey(nm))(x.parent ?? null);
+  const msg = siblingClashes(at, view, x, tx, eff, tx === 'uml.Stereotype' && styKey(nameOfEl(x)) === styKey(eff), true)(x.parent ?? null);
   return msg ? { error: msg } : null;
 }
 function classAdd(model, view, entry, label, at) {
   const nm = label == null ? '' : String(label).trim(); if (!nm || !UML_OBJ(entry) || !entry.type) return null;
   const box = UML_OBJ(at) ? (at.box !== undefined ? at.box : at.parent) : undefined;
-  const msg = siblingClashes(classAt(model), view, null, entry.type, nm)(box ?? null);
+  const msg = siblingClashes(classAt(model), view, null, entry.type, nm, false, true)(box ?? null);
   return msg ? { error: msg } : null;
 }
-function classRename(model, view, id, text) { return classClash(model, view, id, text) ?? lineRename(lineLabel)(model, view, id, text); }
-function classNameField(model, view, id, path, value) { return (Array.isArray(path) ? path.join('.') : String(path)) === 'label' ? classClash(model, view, id, value) : null; }
-function classOwner(model, view, id, parent) { const d = defOwner(model, view, id, parent); if (d) return d; const c = clashes(model, view, id)(parent); return c ? { error: c } : null; }
-function classOwners(model, x, view) { const os = ownerChoices(model, x); if (!Array.isArray(os)) return os; const c = clashes(model, view, x.id); return os.filter(o => !c(o.id)); }
+function classMemberClash(model, view, id, label) {
+  const nm = label == null ? '' : String(label).trim();
+  if (!nm) return null;
+  const r = classIndex(UML_OBJ(model) ? model : {}).get(id);
+  if (!r || r.kind !== 'member' || !r.owner) return null;
+  const shown = classShown(view), ot = !r.owner.type && shown.has(r.owner.id) ? 'uml.Class' : r.owner.type;
+  return CLASSIFIERS.includes(ot) || ot === 'uml.InstanceSpecification' ? memberClash(r.owner, r.x, { ...r.x, label: nm }) : null;
+}
+function classRename(model, view, id, text) { return classClash(model, view, id, text) ?? classMemberClash(model, view, id, text) ?? lineRename(lineLabel)(model, view, id, text); }
+function classNameField(model, view, id, path, value) { return (Array.isArray(path) ? path.join('.') : String(path)) === 'label' ? classClash(model, view, id, value) ?? classMemberClash(model, view, id, value) : null; }
+function classOwner(model, view, id, parent) {
+  const d = defOwner(model, view, id, parent); if (d) return d;
+  if (parent != null) {
+    const at = classAt(model), x = at.get(id), p = at.get(parent);
+    if (x && !p) return { error: `No owner ${jsonText(parent)}` };
+    if (x && p && !OWN_BOXES.includes(p.type)) {
+      return { error: `owner-kinds: ${JSON.stringify(nameOfEl(x))} cannot be owned by ${JSON.stringify(nameOfEl(p))}, ${aKind(diagramOf(view), p)}: not a package` };
+    }
+  }
+  const c = clashes(model, view, id)(parent); return c ? { error: c } : null;
+}
+function classOwners(model, x, view) {
+  const k = UML_OBJ(x) && view ? drawnKind(diagramOf(view), x) : x && x.type;
+  const os = ownerChoices(model, k && k !== x.type ? { ...x, type: k } : x);
+  if (!Array.isArray(os)) return os;
+  const c = clashes(model, view, x.id); return os.filter(o => !c(o.id));
+}
 
-export { umlModelMemo, umlPicBox, umlViewMemo, classOwner, classOwners, clashes, classAdd, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };
+/** Return a cycle-safe O(1) strict-ancestry predicate holds(a, b) over a node Map. */
+function treeHolds(at) {
+  let tin = null, tout = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map();
+    const kids = new Map(), roots = [];
+    at.forEach((n, id) => {
+      const p = n.parent;
+      if (p != null && p !== id && at.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+      else if (p == null || !at.has(p)) roots.push(id);
+    });
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); stI[k] = 0; continue; }
+        const ks = kids.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; const c = ks[i]; if (!tin.has(c)) { stN.push(c); stI.push(-1); } }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  return (a, b) => {
+    if (a == null || b == null || a === b || !at.has(a) || !at.has(b)) return false;
+    tour();
+    if (tin.has(b)) return tin.has(a) && tin.get(a) < tin.get(b) && tout.get(b) <= tout.get(a);
+    const seen = new Set([b]);
+    for (let p = at.get(b).parent; p != null && at.has(p) && !seen.has(p); p = at.get(p).parent) { if (p === a) return true; seen.add(p); }
+    return false;
+  };
+}
+
+export { umlModelMemo, umlPicBox, umlViewMemo, treeHolds, classOwner, classOwners, clashes, classIndex, classMemberClash, classAdd, classClash, classRename, classNameField, styKey, CLASSIFIERS, compartmentsOf, LINE_WORDS, lineVerb, lineIn, lineRename, CLASS_LINES, CLASS_TYPE, CLASS_DEF, RULES, lineName, lineLook, lineLabel, legendOf, legendItem, lineItem, LINE_SAYS, LEGEND_ENDS, multBounds, multProblem, parseMember, printMember, rowMember, memberEdit, memberClash, paramTextProblems, classProblems, closesCycle, commentConnect, commentLinkProblems, classDescribe, classGeo, typeGeo, describeAs, drawnLines, tieDraw, tiePath, TIE_CELLS, TIE_WORK };

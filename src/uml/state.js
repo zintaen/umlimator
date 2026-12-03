@@ -110,7 +110,7 @@ function stIndex(model) {
   const N = new Map(), M = new Map();
   ST_ARR(model && model.nodes).forEach((n, i) => { if (!ST_OBJ(n) || typeof n.id !== 'string' || N.has(n.id)) return; N.set(n.id, { x: n, path: `nodes[${i}]` });
     ST_ARR(n.members).forEach((m, j) => { if (ST_OBJ(m) && typeof m.id === 'string' && !M.has(m.id)) M.set(m.id, { x: m, owner: n, path: `nodes[${i}].members[${j}]` }); }); });
-  const kids = new Map(); N.forEach(({ x }) => { if (x.parent != null) kids.set(x.parent, [...(kids.get(x.parent) || []), x]); });
+  const kids = new Map(); N.forEach(({ x }) => { if (x.parent != null && x.type !== 'uml.Comment') kids.set(x.parent, [...(kids.get(x.parent) || []), x]); });
   // a state's substates in the model: those it owns, directly or through its regions
   const subs = id => [...(kids.get(id) || []), ...stMembers((N.get(id) || {}).x, 'uml.Region').flatMap(r => kids.get(r.id) || [])];
   // place(s, r): region r's place among state s's regions, from 1, or 0; each state's read once (audit 81: an indexOf for every
@@ -132,7 +132,11 @@ const ST_OWN_KINDS = ['uml.State', 'uml.Region', 'uml.Comment'];
 const stActs = x => ST_ACTS.filter(k => ST_HAS(ST_PROPS(x)[k])).map(k => [k, String(ST_PROPS(x)[k])]);
 const stRows = x => [...stActs(x).map(([k, t]) => `${k} / ${t}`), ...stMembers(x, 'uml.InternalTransition').map(stPartsText)];
 function stPic(model, view) {
-  const pic = ownersOn(model, view, ST_LOOK), I = stIndex(model);
+  const hasNestedCmt = ns => ST_ARR(ns).some(n => ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null);
+  const stripCmt = ns => (hasNestedCmt(ns) ? ns.map(n => (ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null ? { ...n, parent: undefined } : n)) : ns);
+  const picModel = ST_OBJ(model) && hasNestedCmt(model.nodes) ? { ...model, nodes: stripCmt(model.nodes) } : model;
+  const picView = ST_OBJ(view) && hasNestedCmt(view.nodes) ? { ...view, nodes: stripCmt(view.nodes) } : view;
+  const pic = ownersOn(picModel, picView, ST_LOOK), I = stIndex(model);
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id);
     if (x.type === 'uml.Region') { const s = pic.at.get(b.parent), k = I.place(s, x); // s: none when ownersOn broke a cycle
       const st = stStereo(x); // its «stereotypes» before its name, drawn and said (audit 17)
@@ -311,9 +315,14 @@ function stProblems(model, view) {
   const has = (e, k) => ST_HAS(ST_PROPS(e)[k]), list = es => es.map(([e]) => e.id).join(', ');
   // nodes: owners, kinds, and the pseudostates' and final states' lines; a member's path by its place (one with no id is in no index)
   const inits = new Map(), hist = new Map();
+  const shown = ST_OBJ(view) ? new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)]) : null;
   N.forEach(({ x, path }, id) => {
     if (ST_VERTEX.includes(x.type) && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
       if (!(r && r.x.type === 'uml.Region' && r.owner.type === 'uml.State') && !(p && p.x.type === 'uml.State')) say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is owned by ${q(x.parent)}, which is not a state or a region of one`); }
+    if (x.type === 'uml.Comment' && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
+      const okExt = !r && p && (!shown || !shown.has(x.parent)) && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.x.type);
+      if (!okExt && (!shown || shown.has(id) || (r && r.x.type === 'uml.Region') || (p && ST_VERTEX.includes(p.x.type))))
+        say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is a comment and has no owner: a comment is not nested in a state or region`); }
     stMembers(x, 'uml.Region').forEach(m => { if (x.type !== 'uml.State') say('error', 'owner-kinds', `${path}.members[${x.members.indexOf(m)}]`, [id, m.id], `region ${m.id} is a member of ${q(id)}, which is not a state`); });
     const i = ins.get(id) || [], o = outs.get(id) || [], ids = es => [id, ...es.map(([e]) => e.id)];
     if (x.type === 'uml.FinalState') {
@@ -419,14 +428,22 @@ function stAdd(model, view, entry, label, at) {
 }
 // the commands that give an element of `e`'s the parts `text` reads as, one set per part that changed (undefined clears one)
 const stSetParts = (x, r) => ['trigger', 'guard', 'effect'].filter(k => (ST_PROPS(x)[k] ?? undefined) !== r[k]).map(k => ({ op: 'set', id: x.id, path: 'props.' + k, value: r[k] }));
-// rename: F2 on a transition parses its text (§7.2)
+// rename: F2 on a transition or internal transition parses its text (§7.2, audit 89 [8])
 function stRename(model, view, id, text) {
   // the view's own transition too (audit 20, as flowOf since audit 19)
-  const e = [...ST_ARR(view && view.edges), ...ST_ARR(model && model.edges)].find(x => ST_OBJ(x) && x.id === id); if (!e || e.type !== 'uml.Transition') return null;
-  if (printTransition(ST_PROPS(e)) == null) return { error: `${id}'s text does not read back: edit its trigger, guard and effect in the properties panel` };
+  const e = [...ST_ARR(view && view.edges), ...ST_ARR(model && model.edges)].find(x => ST_OBJ(x) && x.id === id);
+  const m = (!e || e.type !== 'uml.Transition')
+    && (stIndex(model).M.get(id)?.x || ST_ARR(view && view.nodes).flatMap(n => ST_OBJ(n) ? ST_ARR(n.members) : []).find(x => ST_OBJ(x) && x.id === id));
+  const target = e && e.type === 'uml.Transition' ? e : m && m.type === 'uml.InternalTransition' ? m : null;
+  if (!target) return null;
+  if (printTransition(ST_PROPS(target)) == null) return { error: `${id}'s text does not read back: edit its trigger, guard and effect in the properties panel` };
   // the text F2 opens is the drawn label, its «stereotypes» first: they are not parts
-  const pre = stStereo(e).map(t => `«${t}»`).join(' '), t = String(text ?? '').trimStart(), r = parseTransition(pre && t.startsWith(pre) ? t.slice(pre.length) : t);
-  return r.error ? r : stGuard(model, view, stSetParts(e, r));
+  const pre = stStereo(target).map(t => `«${t}»`).join(' '), t = String(text ?? '').trimStart();
+  const raw = pre && t.startsWith(pre) ? t.slice(pre.length) : t;
+  const r = target === e ? parseTransition(raw) : parseTransition(raw, 'an internal transition is trigger [guard] / effect');
+  if (r.error) return r;
+  if (target === m && ST_ACTS.includes(r.trigger)) return { error: `${r.trigger} / … is the state's ${r.trigger} activity` };
+  return stGuard(model, view, stSetParts(target, r));
 }
 // a compartment row typed on a state: `entry / …`, `do / …` and `exit / …` set that activity (a second one replaces the
 // first, said); null for any other row, which is an internal transition or a region (member below). member: the row's id
@@ -476,13 +493,17 @@ const ST_MOVED = ['composite-inner', 'region-cross'];
 function stBlocks(model, view, id) {
   const I = stIndex(model), g = stGuardOn(model, view, ST_MOVED);
   return parent => { if (!I.N.has(id) || (I.N.get(id).x.parent ?? null) === (parent ?? null) || parent != null && stWithin(I, parent, id)) return null;
+    const x = I.N.get(id).x;
+    if (x.type === 'uml.Comment' && parent != null) return { error: `owner-kinds: ${JSON.stringify(stName(x))} is a comment and has no owner: a comment is not nested in a state or region` };
     const r = g([{ op: 'reparent', id, parent: parent ?? null }]); return Array.isArray(r) ? null : r; };
 }
 const stOwner = (model, view, id, parent) => stBlocks(model, view, id)(parent);
 // the Owner field (its path stops at an owner that is no element): every state and region of the model by its name from the top ("Fulfilling", "Fulfilling / Parcel"),
 // but the element itself and what lies under it
 function stOwners(model, x, view) {
-  if (!ST_OBJ(x) || x.from != null || !ST_VERTEX.includes(x.type) && x.type !== 'uml.Comment') return null;
+  if (!ST_OBJ(x) || x.from != null) return null;
+  if (x.type === 'uml.Comment') return x.parent != null ? [] : null;
+  if (!ST_VERTEX.includes(x.type)) return null;
   const I = stIndex(model), k = x.type === 'uml.Pseudostate' && stKind(x);
   // an owner that holds another initial, or history of x's kind, is no choice: x there would be a second (initial-one, history-one)
   const taken = ['initial', 'shallowHistory', 'deepHistory'].includes(k) ? new Set([...I.N.values()].filter(({ x: y }) => y !== x && y.type === 'uml.Pseudostate' && stKind(y) === k).map(({ x: y }) => y.parent)) : new Set();
@@ -514,19 +535,65 @@ function stRemove(model, view, ids, fromModel) {
 // region, with it, said on the hint line (docs/editing.md), as a BPMN sub-process takes what it shows (audit 26): a substate
 // is not drawn loose at the top, its regions' orthogonality lost. A selection with none under it is the canvas's (null)
 function stHide(model, view, ids, I, own) {
-  const shown = [...new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)])], tops = ids.filter(id => I.N.has(id));
-  const under = shown.filter(n => !ids.includes(n) && I.N.has(n) && tops.some(t => n !== t && stWithin(I, n, t)));
-  if (!under.length) return null;
-  const E = new Set(ST_ARR(model.edges).filter(ST_OBJ).map(e => e.id)), all = [...ids, ...under];
+  const shown = [...new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)])];
+  const isModelReg = id => !own.has(id) && I.M.has(id) && I.M.get(id).x.type === 'uml.Region';
+  // a model element that is the view's subject or holds it in members cannot be hidden (apply() refuses it): skipped, said
+  const holdsSubj = id => {
+    if (view.subject == null || own.has(id)) return false;
+    const root = (I.N.get(id) || I.M.get(id) || {}).x;
+    if (!ST_OBJ(root)) return id === view.subject;
+    for (const s = [root], seen = new Set(); s.length;) {
+      const x = s.pop();
+      if (!ST_OBJ(x) || seen.has(x)) continue; seen.add(x);
+      if (x.id === view.subject) return true;
+      ST_ARR(x.members).forEach(m => s.push(m));
+    }
+    return false;
+  };
+  const subjKept = [], keepSubj = id => { if (!subjKept.includes(id)) subjKept.push(id); };
+  const tops = ids.filter(id => (I.N.has(id) || isModelReg(id)) && (!holdsSubj(id) || (keepSubj(id), false)));
+  const underRaw = shown.filter(n => !ids.includes(n) && I.N.has(n) && tops.some(t => n !== t && stWithin(I, n, t)));
+  const under = underRaw.filter(n => !holdsSubj(n) || (keepSubj(n), false));
+  const badMems = ids.filter(id => I.M.has(id) && !own.has(id));
+  if (!under.length && !underRaw.length && !badMems.length && !subjKept.length) return null;
+  const E = new Set(ST_ARR(model.edges).filter(ST_OBJ).map(e => e.id));
+  const all = [...new Set([...ids.filter(id => (!I.M.has(id) || own.has(id)) && (!holdsSubj(id) || (keepSubj(id), false))), ...under])];
+  const delSet = new Set(all.filter(id => own.has(id)));
+  const allEdges = [...ST_ARR(model.edges), ...ST_ARR(view.edges)].filter(ST_OBJ);
+  for (let more = true; more;) {
+    more = false;
+    for (const [id, r] of I.M) if (!delSet.has(id) && r.owner && delSet.has(r.owner.id)) { delSet.add(id); more = true; }
+    for (const [id, r] of I.N) if (!delSet.has(id) && own.has(id) && delSet.has(r.x.parent)) { delSet.add(id); more = true; }
+    for (const e of allEdges) if (typeof e.id === 'string' && !delSet.has(e.id) && (delSet.has(e.from) || delSet.has(e.to))) { delSet.add(e.id); more = true; }
+  }
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, said, as the canvas's Delete does
-  const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id));
-  // a view-own line first, deleted: a hide or delete of a state after it takes the lines to it out of the view (audit 22)
+  const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id) && !delSet.has(id));
   const ownLine = id => own.has(id) && !I.N.has(id) && !I.M.has(id);
-  const commands = [...all.filter(ownLine).map(id => ({ op: 'delete', id })),
-    ...all.filter(id => !ownLine(id) && !(kept && E.has(id) && !own.has(id))).map(id => (own.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id }))];
-  const hosts = tops.filter(t => under.some(n => stWithin(I, n, t))).map(t => stName(I.N.get(t).x));
-  return { commands, say: [`Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`,
-    ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : [])].join('; ') };
+  const hides = all.filter(id => !own.has(id) && !delSet.has(id) && !(kept && E.has(id))).map(id => ({ op: 'hide', id, view: view.id }));
+  const deletes = [...all.filter(ownLine), ...all.filter(id => own.has(id) && !ownLine(id))].map(id => ({ op: 'delete', id }));
+  const commands = [...hides, ...deletes];
+  const labelOf = id => { const r = I.N.get(id) || I.M.get(id); return r && ST_HAS(r.x.label) ? r.x.label : id; };
+  const keptSay = subjKept.map(id => {
+    const r = I.N.get(id) || I.M.get(id);
+    return `kept ${r ? stName(r.x) : id}, ${id === view.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`;
+  });
+  if (!commands.length) {
+    if (badMems.length) {
+      const id = badMems[0], m = I.M.get(id), owner = stName(m.owner);
+      const memSay = m.x.type === 'uml.Region'
+        ? `Region ${labelOf(id)} is a member of ${owner} with no shown elements to hide: remove ${owner} from the view, or Shift + Delete deletes it`
+        : `${labelOf(id)} is a member of ${owner}, shown with its owner: Shift + Delete deletes it`;
+      return subjKept.length ? { commands: [], say: [memSay, ...keptSay].join('; ') } : { error: memSay };
+    }
+    return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
+  }
+  const hostName = t => (isModelReg(t) ? 'region ' + labelOf(t) : stName(I.N.get(t).x));
+  const hosts = tops.filter(t => !tops.some(o => o !== t && stWithin(I, t, o)) && under.some(n => stWithin(I, n, t))).map(hostName);
+  const shownLeft = all.filter(id => I.N.has(id) && !under.includes(id));
+  const head = hosts.length ? `Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`
+    : shownLeft.length ? `Removed ${shownLeft.map(id => stName(I.N.get(id).x)).join(', ')} from the view`
+    : `Removed ${stPlural(commands.length, 'element')} from the view`;
+  return { commands, say: [head, ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : []), ...keptSay].join('; ') };
 }
 
 /* the panel's member rows (edits.member, src/typed/edit.js; notes/stage-5.md §12.1): a row `entry / …` typed on a selected
@@ -542,7 +609,7 @@ const stPdfIdx = umlModelMemo(model => {
     if (!ST_OBJ(n) || typeof n.id !== 'string' || N.has(n.id)) return;
     N.set(n.id, n);
   });
-  N.forEach(x => { if (x.parent != null) parents.add(x.parent); });
+  N.forEach(x => { if (x.parent != null && x.type !== 'uml.Comment') parents.add(x.parent); });
   return { N, parents };
 });
 const ST_TYPE = registerDiagramType('uml.state-machine', {

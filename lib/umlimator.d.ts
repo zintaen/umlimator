@@ -660,11 +660,11 @@ export interface Handle {
    *  owner's tone, and a legend over the controls names them. It stays across update() and setView(); a model without the
    *  lens takes it off. False when the model has no lens `id`. */
   lens(id: string | null): boolean;
-  /** The tour dot rides the line between each pair of cards in turn (either way), through each card to its next line; a card
-   *  it reaches flashes, and a pair with no line between them is skipped. Resolves true at the end, false when cut short (a
-   *  new tour or replay, tour(null), Esc on the map, a new picture of the view, destroy()). With reduced motion no dot rides:
-   *  it resolves at once, and the path is lit at rest (its cards ringed and numbered in turn, its lines glowing: the 'tour'
-   *  layer) and said, until the next tour or replay, tour(null), Esc or a new picture. speed: map units a second (default 240). */
+  /** The tour dot rides the line between each pair of cards or boxes in turn (either way), through each stop to its next line;
+   *  a card or box it reaches flashes, and a pair with no line between them is skipped. Resolves true at the end, false when cut
+   *  short (a new tour or replay, tour(null), Esc on the map, a new picture of the view, destroy()). With reduced motion no dot
+   *  rides: it resolves at once, and the path is lit at rest (its cards or boxes ringed and numbered in turn, its lines glowing:
+   *  the 'tour' layer) and said, until the next tour or replay, tour(null), Esc or a new picture. speed: map units a second (default 240). */
   tour(path: string[] | null, options?: { speed?: number }): Promise<boolean>;
   /** Plays a trace: each call from one card to another (a span and its parent's) runs along their line at the trace's relative
    *  time; the line glows while the call lasts and keeps its duration as a label (the 'replay' layer, until stop() or the next
@@ -688,8 +688,8 @@ export interface Handle {
 export interface Story { id: string; title?: string; audience?: string; steps: StoryStep[]; chapters?: StoryChapter[] }
 /** A chapter of a story: offered at the story's step `at` (0-based); its end, or ‹ on its first step, returns there. */
 export interface StoryChapter { id: string; title?: string; audience?: string; at: number; steps: StoryStep[] }
-/** What one step shows. select: a card id, a line id, or a Ref. highlight: card ids, line ids or Lits; the lines between
- *  two cards it names light too. tour: card ids, the dot's path. camera: 'fit' (the default), a point and zoom, or a card
+/** What one step shows. select: a card or box id, a line id, or a Ref. highlight: card or box ids, line ids or Lits; the lines between
+ *  two cards or boxes it names light too. tour: card or box ids, the dot's path. camera: 'fit' (the default), a point and zoom, or a card or box
  *  to frame. duration: the step's time in ms when playing (default 4000; its tour runs to its end first). */
 export interface StoryStep {
   view: string; caption?: string; select?: string | Ref; highlight?: (string | Lit)[]; tour?: string[];

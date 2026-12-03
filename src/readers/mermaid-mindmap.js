@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid mindmap: a reader and a writer (notes/milestone-4a.md §8, 4a.5; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's mindmap page (docs/syntax/mindmap.md) and its lexer and database
    (diagrams/mindmap/parser/mindmap.jison, mindmapDb.ts), read on Mermaid's repository 14 Nov 2026. Internal: the CLI
@@ -54,21 +54,20 @@ function mmrText(s, bad, badChar) {
   });
 }
 
-// a topic's line (indent taken off): { id, text, shape, md, quote, after, bare } or { unclosed }. more(): the next line,
-// for a Markdown string over several lines, or null. ahead(stops): { line, take } for the next line holding one of stops,
-// or null; take() its lines from the next on, the reader moved past them. Each search is one indexOf from where the last
-// stopped, or one look-up (R2)
-function mmrTopic(s, more, ahead) {
+// a topic's line (indent taken off): { id, text, shape, md, quote, after, bare } or { unclosed }. ahead(stops, exact?):
+// { line, p, take } for the next line holding stops (exact substring when exact is true, else one of stops), or null;
+// take() its lines from the next on, the reader moved past them. Each search is one indexOf or one look-up (R2)
+function mmrTopic(s, ahead) {
   let k = 0;
   if (!s.startsWith('-)')) while (k < s.length && !'()[]{}'.includes(s[k])) k++; // -) opens a line with no id (Mermaid's id text takes a -)
   if (k === s.length) return { text: s.trim(), bare: true };
   const id = s.slice(0, k).trim(), sh = MMR_SHAPES.find(([o]) => s.startsWith(o, k));
   if (!sh) return { text: s.trim(), bare: true, unclosed: `${s[k]} opens no shape` };
   const [o, c, shape, what] = sh, j = k + o.length, out = { id, shape, ...(!shape && what ? { plain: o } : {}) };
-  // Mermaid's string ("[^"]+) and a shape's bare text ([^)\](}]+) run over line breaks (audit 49): when the line holds
-  // no stop, the text goes on to the next stop, if that stop is the quote before the closer, or the closer
-  const over = (stops, q) => {
-    const n = ahead(stops);
+  // Mermaid's Markdown string ("`...`"), string ("[^"]+) and a shape's bare text ([^)\](}]+) run over line breaks
+  // (audit 49): when the line holds no stop, the text goes on to the next stop, if that stop is followed by the closer
+  const over = (stops, q, exact = false) => {
+    const n = ahead(stops, exact);
     if (!n) return null;
     const p = n.p;
     if (!n.line.startsWith(c, p + q)) return null;
@@ -77,12 +76,10 @@ function mmrTopic(s, more, ahead) {
   };
   let end, x;
   if (s.startsWith('"`', j)) { // a Markdown string: to its `", over lines if it must
-    let q = s.indexOf('`"', j + 2), at = s.length + 1; // `" never spans a line break: each line is searched once
-    const parts = [s];
-    while (q < 0) { const n = more(); if (n == null) break; parts.push(n); q = n.indexOf('`"'); if (q < 0) at += n.length + 1; else q += at; }
-    s = parts.join('\n');
+    const q = s.indexOf('`"', j + 2);
+    if (q < 0 && (x = over('`"', 2, true))) return Object.assign(out, { text: x.text, md: true, after: x.after });
     if (q >= 0 && s.startsWith(c, q + 2)) { out.text = s.slice(j + 2, q); out.md = true; end = q + 2 + c.length; }
-    else return { text: parts[0].trim(), bare: true, unclosed: `${o}"\` is not closed by \`"${c}`, rewind: true };
+    else return { text: s.trim(), bare: true, unclosed: `${o}"\` is not closed by \`"${c}` };
   } else if (s[j] === '"') {
     const q = s.indexOf('"', j + 1);
     if (q < 0 && (x = over('"', 1))) return Object.assign(out, { text: x.text, quote: true, after: x.after });
@@ -137,37 +134,33 @@ function mmrRead(text, report, say, empty) {
   // A %% comment line inside a string is taken out by Mermaid before it reads (audit 51): its stops are no stops, and it
   // is not part of the text; cut is the first such line a topic took, said once the topic is read
   let cut = -1;
-  const nextAt = new Map(), ahead = stops => {
-    let entry = nextAt.get(stops);
+  const nextAt = new Map(), ahead = (stops, exact = false) => {
+    const key = exact ? `\0${stops}` : stops;
+    let entry = nextAt.get(key);
     if (!entry) {
       const next = new Int32Array(lines.length + 1).fill(-1), pos = new Int32Array(lines.length).fill(-1);
-      for (let k = lines.length - 1; k >= 0; k--) next[k] = !mermaidComment(lines[k]) && [...stops].some(ch => lines[k].includes(ch)) ? k : next[k + 1];
+      for (let k = lines.length - 1; k >= 0; k--) {
+        const hit = !mermaidComment(lines[k]) && (exact ? lines[k].includes(stops) : [...stops].some(ch => lines[k].includes(ch)));
+        next[k] = hit ? k : next[k + 1];
+      }
       entry = { next, pos };
-      nextAt.set(stops, entry);
+      nextAt.set(key, entry);
     }
     const m = entry.next[i + 1];
     if (m < 0) return null;
     let p = entry.pos[m];
     if (p < 0) {
       const ln = lines[m];
-      p = 0;
-      while (p < ln.length && !stops.includes(ln[p])) p++;
+      if (exact) p = ln.indexOf(stops);
+      else { p = 0; while (p < ln.length && !stops.includes(ln[p])) p++; }
       entry.pos[m] = p;
     }
     return { line: lines[m], p, take: () => { const u = mermaidUncomment(lines.slice(i + 1, m + 1)); if (u.cut >= 0 && cut < 0) cut = i + 1 + u.cut; i = m; return u.kept; } };
   };
-  // the next line of a Markdown string, past %% comment lines and the blank lines before them, or null
-  const more = () => {
-    if (!(i + 1 < lines.length && i < dry)) return null;
-    let k = i + 1, last = -1;
-    for (; k < lines.length && (!lines[k].trim() || mermaidComment(lines[k])); k++) if (mermaidComment(lines[k])) { last = k; if (cut < 0) cut = k; }
-    if (last >= 0) i = last;
-    return i + 1 < lines.length && i < dry ? lines[++i] : null;
-  };
   const topics = [], stack = [], once = new Set(), hints = new Map();
   const first = (key, no, message) => { if (!once.has(key)) { once.add(key); say(no, 'approximated', message); } };
   const unused = () => { for (const [k, h] of hints) say(h.no, 'skipped', `%% ${k}: ${h.v}: no topic below it takes it`); hints.clear(); };
-  let started = false, viewId, deep = false, dry = Infinity; // past line dry, no `" is left: an unclosed Markdown string looks no further
+  let started = false, viewId, deep = false;
   for (; i < lines.length; i++) {
     const no = i + 1, line = lines[i], s = line.trim();
     if (!s) continue;
@@ -210,9 +203,8 @@ function mmrRead(text, report, say, empty) {
     let ind = 0;
     while (/\s/.test(line[ind])) ind++;
     cut = -1;
-    const t = mmrTopic(line.slice(ind), more, ahead);
-    if (t.rewind) { dry = no - 1; i = no - 1; } // unclosed: the one line read as text, the lines after it read as they are
-    else if (cut >= 0) say(cut + 1, 'approximated', MERMAID_IN_STRING);
+    const t = mmrTopic(line.slice(ind), ahead);
+    if (cut >= 0) say(cut + 1, 'approximated', MERMAID_IN_STRING);
     if (t.unclosed) say(no, 'approximated', `${mmrClip(t.text)}: ${t.unclosed}, read as text`);
     if (t.after) say(no, 'skipped', `${mmrClip(t.after)}: text after the topic is not read`);
     const bad = e => say(no, 'skipped', `${e}: an entity Mermaid does not know, kept as written`);
@@ -262,7 +254,15 @@ function mmrRead(text, report, say, empty) {
   return { model: { schemaVersion: 2, ...(title ? { title } : {}), root: vid, nodes, edges: [], views: [view] }, report };
 }
 
-function writeMermaidMindmap(model, viewId) {
+function writeMermaidMindmap(model, viewId) { // it never throws: what a host built that breaks it is said in one comment
+  try { return mmrWrite(model, viewId); } catch (e) {
+    let why = '(unreadable)';
+    try { why = mermaidTxt(e && e.message || e).split('\n')[0]; } catch { try { why = mermaidTxt(e).split('\n')[0]; } catch {} }
+    return `%% not written: the model (${why})\n`;
+  }
+}
+
+function mmrWrite(model, viewId) {
   // the model as validate() reads it: a value String() throws on (JSON's {"toString":1}) left out (audit 23)
   model = unreadable(model).model;
   const m = model && typeof model === 'object' ? model : {}, arr = x => (Array.isArray(x) ? x : []), isObj = x => !!x && typeof x === 'object';
@@ -273,7 +273,7 @@ function writeMermaidMindmap(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'mindmap');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no mindmap view\n';
-  if (view.diagram !== 'mindmap') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a mindmap one\n`;
+  if (view.diagram !== 'mindmap') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a mindmap one\n`;
   const out = [], notWritten = [], lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
@@ -296,12 +296,13 @@ function writeMermaidMindmap(model, viewId) {
     shown.set(id, n);
   }
   // each one hangs from its nearest shown ancestor, as the view draws it (mmIndex.up); each hidden one walked once
-  const A = new Map(), parentOf = id => { const p = byId.get(id).parent; return p != null && byId.has(p) && byId.get(p).type === 'mindmap.Topic' ? p : null; };
+  const A = new Map(), CYC = Symbol(), parentOf = id => { const p = byId.get(id).parent; return p != null && byId.has(p) && byId.get(p).type === 'mindmap.Topic' ? p : null; };
   const up = id => { const path = [id], seen = new Set(path); let p = parentOf(id);
     while (p != null && !shown.has(p) && !A.has(p) && !seen.has(p)) { path.push(p); seen.add(p); p = parentOf(p); }
-    const r = p == null || seen.has(p) ? null : shown.has(p) ? p : A.get(p); path.slice(1).forEach(x => A.set(x, r)); return r; };
+    const r = p == null ? null : seen.has(p) ? CYC : shown.has(p) ? p : A.get(p); path.slice(1).forEach(x => A.set(x, r)); return r; };
   for (const n of shown.values()) {
     const u = up(n.id);
+    if (u === CYC) continue;
     if (u != null) { if (!kids.has(u)) kids.set(u, []); kids.get(u).push(n); } else roots.push(n);
   }
   for (const r of roots.slice(1)) lose(r.id, 'a further root, which Mermaid refuses: it and what it holds');
@@ -322,13 +323,13 @@ function writeMermaidMindmap(model, viewId) {
     if (!str(lab)) lose(n.id, has(lab) ? 'its label, which is not text' : 'no label, read as an empty one');
     const sh = MMR_OPEN.get(mer.shape), md = mer.markdown === true, side = Object.hasOwn(present, n.id) && isObj(present[n.id]) ? present[n.id].side : undefined;
     if (/\r/.test(label)) lose(n.id, 'a carriage return in its label, written as a line break');
-    if (has(mer.shape) && !sh) lose(n.id, `shape ${mer.shape}, which Mermaid's mindmap does not have`);
+    if (has(mer.shape) && !sh) lose(n.id, `shape ${mermaidSaid(mer.shape)}, which Mermaid's mindmap does not have`);
     if (side === 'left' || side === 'right') out.push(`${pad}%% side: ${side}`);
     if (has(n.opensView)) { if (hintable(n.opensView)) out.push(`${pad}%% opens: ${n.opensView}`); else lose(n.id, 'its opensView, which a comment cannot hold'); }
     if (!sh && !md && bareOk(label) && n.id === mmrSlug(label)) out.push(pad + label);
     else {
       const [o, c] = sh || ['[', ']'];
-      const body = md ? `"\`${enc(label).replace(/\r\n|\r/g, '\n').replace(/\n([ \t]*)%%/g, '\n$1#37;%')}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
+      const body = md ? `"\`${enc(label).replace(/\r\n|\r/g, '\n').replace(/\n(\s*)%%/g, '\n$1#37;%')}\`"` : /^[^()[\]{}"#<`\r\n]+$/.test(label) && label.trim() === label && !(o === '(' && label[0] === '-') ? label : `"${enc(label).replace(/\r\n|\r|\n/g, '<br>')}"`;
       if (!idOk(n.id)) out.push(`${pad}%% id: ${n.id}`);
       out.push(`${pad}${idOk(n.id) ? n.id : 't'}${o}${body}${c}`);
     }

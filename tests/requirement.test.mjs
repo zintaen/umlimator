@@ -7,10 +7,14 @@
 // keyboard. Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -146,7 +150,11 @@ test('Delete and Shift + Delete on a containment line re-home the child to its o
   }
   assert.deepEqual(T.edits.remove(M16, M16.views[0], ['spec->range'], false).commands, [{ op: 'reparent', id: 'range', parent: null }]);
   assert.deepEqual(T.edits.remove(PKG, PKG.views[0], ['a->b'], false).commands, [{ op: 'reparent', id: 'b', parent: 'eb' }], 'into the package');
-  for (const ids of [['spec'], ['assist->range'], ['assist->cut-off', 'spec'], []]) assert.equal(T.edits.remove(M16, M16.views[0], ids, false), null, String(ids));
+  for (const ids of [['spec'], ['assist->range'], []]) assert.equal(T.edits.remove(M16, M16.views[0], ids, false), null, String(ids));
+  assert.deepEqual(T.edits.remove(M16, M16.views[0], ['assist->cut-off', 'spec'], false), {
+    commands: [{ op: 'reparent', id: 'cut-off', parent: 'spec' }, { op: 'hide', id: 'spec', view: V }],
+    say: 'Assistance cut-off is no longer contained in Pedal assistance; hid Cargo bike specification',
+  });
   for (const ids of [['battery'], ['battery', 'why-500'], ['availability']]) assert.deepEqual(T.edits.remove(M16, M16.views[0], ids, true), ids.includes('availability') ? { commands: [{ op: 'delete', id: 'availability' }], say: null } : null, String(ids));
 });
 test('Shift + Delete on a requirement or a package deletes it and moves what it holds to its nearest owner left (§6.4); the core alone would take it along', () => {
@@ -668,4 +676,359 @@ test('audit 83 [17]: requirement describe() and tablesOf() scale <= 8x for 4x re
   const [tq, tf, tRatio, tOut] = interleavedBest(() => mkReq(500, true), () => mkReq(2000, true), runTables);
   assert.equal(tOut[0].rows.length, 2000);
   assert.ok(tRatio <= 8, `REQ tablesOf 500->2000: ${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms (${tRatio.toFixed(2)}x)`);
+});
+
+const runEditCliReq = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [16]: rqRemove handles mixed containment-edge and element/edge selections in both fromModel modes', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'spec', type: 'sysml.Requirement', label: 'Spec', props: { reqId: 'R-1', text: 'Parent' } },
+      { id: 'assist', type: 'sysml.Requirement', label: 'Assist', parent: 'spec', props: { reqId: 'R-1.1', text: 'Child' } },
+      { id: 'cutoff', type: 'sysml.Requirement', label: 'Cutoff', parent: 'assist', props: { reqId: 'R-1.2', text: 'Grandchild' } },
+      { id: 'range', type: 'sysml.Requirement', label: 'Range', props: { reqId: 'R-2', text: 'Other' } },
+    ],
+    edges: [{ id: 'd1', type: 'sysml.DeriveReqt', from: 'range', to: 'assist' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['spec', 'assist', 'cutoff', 'range'] }],
+  });
+
+  // 1. Mixed containment cut + model requirement on Delete (fromModel=false)
+  const m1 = mk(), v1 = m1.views[0];
+  const rMixHide = T.edits.remove(m1, v1, ['spec->assist', 'range'], false);
+  assert.deepEqual(rMixHide, {
+    commands: [{ op: 'reparent', id: 'assist', parent: null }, { op: 'hide', id: 'range', view: 'v' }],
+    say: 'Assist is no longer contained in Spec; hid Range',
+  });
+  const cliHide = runEditCliReq(m1, [{ tool: 'remove', view: 'v', ids: ['spec->assist', 'range'], from_model: false }]);
+  assert.equal(cliHide.error, undefined, cliHide.error);
+  assert.equal(cliHide.model.nodes.find(n => n.id === 'assist').parent, undefined);
+  assert.deepEqual(cliHide.model.views[0].nodeIds, ['spec', 'assist', 'cutoff']);
+
+  // Canvas typedEditor also applies both commands cleanly without throwing in apply()
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'v', model: () => m1, picked: () => [], sel: () => null,
+    geo: () => layout(m1, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['spec->assist', 'range']);
+  assert.deepEqual(emitted, rMixHide.commands);
+
+  // 2. Mixed containment cut + unhidable model edge (no view.edges list) on fromModel=false skips hide on d1 cleanly
+  const rMixEdge = T.edits.remove(m1, v1, ['spec->assist', 'd1'], false);
+  assert.deepEqual(rMixEdge.commands, [{ op: 'reparent', id: 'assist', parent: null }]);
+  assert.match(rMixEdge.say, /Assist is no longer contained in Spec; this view shows every line/);
+  const cliEdge = runEditCliReq(m1, [{ tool: 'remove', view: 'v', ids: ['spec->assist', 'd1'], from_model: false }]);
+  assert.equal(cliEdge.error, undefined, cliEdge.error);
+  assert.equal(cliEdge.model.nodes.find(n => n.id === 'assist').parent, undefined);
+
+  // 3. Mixed containment cut + view.subject skips hiding subject and reports kept notice
+  const mSubj = mk();
+  mSubj.views[0].subject = 'spec';
+  const rSubj = T.edits.remove(mSubj, mSubj.views[0], ['spec->assist', 'spec'], false);
+  assert.deepEqual(rSubj.commands, [{ op: 'reparent', id: 'assist', parent: null }]);
+  assert.match(rSubj.say, /Assist is no longer contained in Spec; kept Spec, the view's subject/);
+
+  // 4. Mixed containment cut + view-owned node & edge on fromModel=false
+  const mOwn = mk();
+  mOwn.views[0].edges = ['d1', { id: 've', type: 'sysml.Trace', from: 'range', to: 'vn' }];
+  mOwn.views[0].nodes = [{ id: 'vn', type: 'sysml.Requirement', label: 'OwnReq', props: { reqId: 'O-1', text: 'Own' } }];
+  mOwn.views[0].nodeIds.push('vn');
+  const rOwn = T.edits.remove(mOwn, mOwn.views[0], ['spec->assist', 'vn', 've'], false);
+  assert.deepEqual(rOwn.commands, [{ op: 'delete', id: 've' }, { op: 'reparent', id: 'assist', parent: null }, { op: 'delete', id: 'vn' }]);
+  assert.match(rOwn.say, /Assist is no longer contained in Spec; deleted OwnReq, ve/);
+  assert.equal(apply(mOwn, rOwn.commands).views[0].nodes.length, 0);
+
+  // 5. Mixed containment cut + sibling deletion on fromModel=true includes deleted item in say
+  const rDelRange = T.edits.remove(m1, v1, ['spec->assist', 'range'], true);
+  assert.deepEqual(rDelRange.commands, [{ op: 'reparent', id: 'assist', parent: null }, { op: 'delete', id: 'range' }]);
+  assert.equal(rDelRange.say, 'Assist is no longer contained in Spec; deleted Range');
+
+  // 6. Both spec->assist and assist selected on fromModel=true skips redundant reparent on assist and keeps cutoff
+  const rDelAssist = T.edits.remove(m1, v1, ['spec->assist', 'assist'], true);
+  assert.deepEqual(rDelAssist.commands, [{ op: 'reparent', id: 'cutoff', parent: 'spec' }, { op: 'delete', id: 'assist' }]);
+  assert.match(rDelAssist.say, /1 element kept, moved to the owner; deleted Assist/);
+  assert.equal(apply(m1, rDelAssist.commands).nodes.find(n => n.id === 'cutoff').parent, 'spec');
+});
+
+test('audit 88 [14]: Delete (fromModel=false) on a view-owned requirement or package preserves and reparents its children', () => {
+  const mkOwn = () => ({
+    schemaVersion: 2,
+    title: 'OwnDelete',
+    nodes: [
+      { id: 'r_gp', type: 'sysml.Requirement', label: 'GP', props: { reqId: 'R-0', text: 'GP text' } },
+      { id: 'm1', type: 'sysml.Requirement', label: 'ModelParent', props: { reqId: 'R-M', text: 'M text' } },
+    ],
+    edges: [],
+    views: [{
+      id: 'v1',
+      diagram: 'sysml.requirement',
+      title: 'Own',
+      nodeIds: ['r_gp', 'm1', 'r1', 'r_child', 'c_child'],
+      nodes: [
+        { id: 'r1', type: 'sysml.Requirement', label: 'OwnParent', parent: 'r_gp', props: { reqId: 'R-1', text: 'Parent text' } },
+        { id: 'r_child', type: 'sysml.Requirement', label: 'OwnChild', parent: 'r1', props: { reqId: 'R-1.1', text: 'Child text' } },
+        { id: 'c_child', type: 'uml.Comment', label: 'OwnNote', parent: 'r1' },
+      ],
+      edges: [],
+    }],
+  });
+
+  // 1. Direct rqRemove, typedEditor, and CLI remove on view-owned sysml.Requirement holding child req & comment
+  const m1 = mkOwn(), v1 = m1.views[0];
+  const rReq = T.edits.remove(m1, v1, ['r1'], false);
+  assert.deepEqual(rReq, {
+    commands: [
+      { op: 'reparent', id: 'r_child', parent: 'r_gp' },
+      { op: 'reparent', id: 'c_child', parent: 'r_gp' },
+      { op: 'delete', id: 'r1' },
+    ],
+    say: '2 elements kept, moved to the owner',
+  });
+  const afterReq = apply(m1, rReq.commands);
+  assert.deepEqual(validate(afterReq), []);
+  assert.deepEqual(afterReq.views[0].nodes.map(n => [n.id, n.parent]), [['r_child', 'r_gp'], ['c_child', 'r_gp']]);
+
+  // Also works when passed view id string instead of view object
+  assert.deepEqual(T.edits.remove(m1, 'v1', ['r1'], false), rReq);
+
+  const edCmds = [], edStatus = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say() {}, status: s => edStatus.push(s), emit: c => edCmds.push(...c),
+    view: () => 'v1', model: () => m1, picked: () => [], sel: () => null,
+    geo: () => layout(m1, 'v1'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['r1']);
+  assert.deepEqual(edCmds, rReq.commands);
+  assert.deepEqual(edStatus, ['2 elements kept, moved to the owner']);
+
+  const cliReq = runEditCliReq(m1, [{ tool: 'remove', view: 'v1', ids: ['r1'], from_model: false }]);
+  assert.equal(cliReq.error, undefined, cliReq.error);
+  assert.deepEqual(cliReq.model.views[0].nodes.map(n => [n.id, n.parent]), [['r_child', 'r_gp'], ['c_child', 'r_gp']]);
+
+  // 2. View-owned uml.Package holding Requirement, Block, TestCase, nested Package, and Comment
+  const mPkg = {
+    schemaVersion: 2,
+    title: 'OwnPkg',
+    nodes: [{ id: 'p_gp', type: 'uml.Package', label: 'PkgGP' }],
+    edges: [],
+    views: [{
+      id: 'v1',
+      diagram: 'sysml.requirement',
+      nodeIds: ['p_gp', 'p_own', 'k_req', 'k_blk', 'k_tc', 'k_pkg', 'k_cmt'],
+      nodes: [
+        { id: 'p_own', type: 'uml.Package', label: 'OwnPkg', parent: 'p_gp' },
+        { id: 'k_req', type: 'sysml.Requirement', label: 'KReq', parent: 'p_own', props: { reqId: 'K-1', text: 'Keep me' } },
+        { id: 'k_blk', type: 'sysml.Block', label: 'KBlk', parent: 'p_own' },
+        { id: 'k_tc', type: 'sysml.TestCase', label: 'KTc', parent: 'p_own' },
+        { id: 'k_pkg', type: 'uml.Package', label: 'KPkg', parent: 'p_own' },
+        { id: 'k_cmt', type: 'uml.Comment', label: 'KCmt', parent: 'p_own' },
+      ],
+      edges: [],
+    }],
+  };
+  const rPkg = T.edits.remove(mPkg, mPkg.views[0], ['p_own'], false);
+  assert.equal(rPkg.say, '5 elements kept, moved to the owner');
+  const afterPkg = apply(mPkg, rPkg.commands);
+  assert.deepEqual(validate(afterPkg), []);
+  assert.deepEqual(afterPkg.views[0].nodes.map(n => [n.id, n.parent]), [
+    ['k_req', 'p_gp'], ['k_blk', 'p_gp'], ['k_tc', 'p_gp'], ['k_pkg', 'p_gp'], ['k_cmt', 'p_gp'],
+  ]);
+
+  // 3. Top-level view-owned requirement (no parent) and leaf view-owned requirement (0 children)
+  const mTop = {
+    schemaVersion: 2,
+    title: 'TopOwn',
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v1',
+      diagram: 'sysml.requirement',
+      nodeIds: ['r_top', 'r_sub', 'r_leaf'],
+      nodes: [
+        { id: 'r_top', type: 'sysml.Requirement', label: 'Top', props: { reqId: 'T-1', text: 'Top' } },
+        { id: 'r_sub', type: 'sysml.Requirement', label: 'Sub', parent: 'r_top', props: { reqId: 'T-2', text: 'Sub' } },
+        { id: 'r_leaf', type: 'sysml.Requirement', label: 'Leaf', props: { reqId: 'T-3', text: 'Leaf' } },
+      ],
+    }],
+  };
+  const afterTop = apply(mTop, T.edits.remove(mTop, mTop.views[0], ['r_top'], false).commands);
+  assert.deepEqual(afterTop.views[0].nodes.map(n => [n.id, n.parent ?? null]), [['r_sub', null], ['r_leaf', null]]);
+  assert.deepEqual(T.edits.remove(mTop, mTop.views[0], ['r_leaf'], false), { commands: [{ op: 'delete', id: 'r_leaf' }], say: null });
+
+  // 4. Mixed selection [modelParent, viewOwnedChildHolder] on Delete (fromModel=false)
+  const mMix = mkOwn();
+  mMix.views[0].nodes[0].parent = 'm1';
+  const rMix = T.edits.remove(mMix, mMix.views[0], ['m1', 'r1'], false);
+  assert.deepEqual(rMix.commands, [
+    { op: 'reparent', id: 'r_child', parent: 'm1' },
+    { op: 'reparent', id: 'c_child', parent: 'm1' },
+    { op: 'hide', id: 'm1', view: 'v1' },
+    { op: 'delete', id: 'r1' },
+  ]);
+  const afterMix = apply(mMix, rMix.commands);
+  assert.deepEqual(validate(afterMix), []);
+  assert.deepEqual(afterMix.views[0].nodes.map(n => [n.id, n.parent]), [['r_child', 'm1'], ['c_child', 'm1']]);
+  assert.equal(afterMix.views[0].nodeIds.includes('m1'), false);
+
+  // 5. Multi-view safety: view-owned requirement in v1 holding view-owned requirement in v2 lifts cross-view child to model owner
+  const mCross = {
+    schemaVersion: 2,
+    title: 'Cross',
+    nodes: [{ id: 'm_gp', type: 'sysml.Requirement', label: 'MGP', props: { reqId: 'M-0', text: 'MGP' } }],
+    edges: [],
+    views: [
+      {
+        id: 'v1',
+        diagram: 'sysml.requirement',
+        nodeIds: ['m_gp', 'r_v1', 'r_v1_gp'],
+        nodes: [
+          { id: 'r_v1_gp', type: 'sysml.Requirement', label: 'V1GP', parent: 'm_gp', props: { reqId: 'V-0', text: 'V1GP' } },
+          { id: 'r_v1', type: 'sysml.Requirement', label: 'V1', parent: 'r_v1_gp', props: { reqId: 'V-1', text: 'V1' } },
+        ],
+      },
+      {
+        id: 'v2',
+        diagram: 'sysml.requirement',
+        nodeIds: ['m_gp', 'r_v2'],
+        nodes: [{ id: 'r_v2', type: 'sysml.Requirement', label: 'V2', parent: 'r_v1', props: { reqId: 'V-2', text: 'V2' } }],
+      },
+    ],
+  };
+  const rCross = T.edits.remove(mCross, mCross.views[0], ['r_v1'], false);
+  const afterCross = apply(mCross, rCross.commands);
+  assert.deepEqual(afterCross.views[1].nodes.map(n => [n.id, n.parent]), [['r_v2', 'm_gp']]);
+});
+
+test('audit 88 [15]: rqRemove reparents cut containment children past all deleted ancestors', () => {
+  const mkChain = () => ({
+    schemaVersion: 2,
+    title: 'Chain',
+    nodes: [
+      { id: 'root', type: 'sysml.Requirement', label: 'Root', props: { reqId: 'R-0', text: 'Root' } },
+      { id: 'gp', type: 'sysml.Requirement', label: 'GP', parent: 'root', props: { reqId: 'R-1', text: 'GP' } },
+      { id: 'spec', type: 'sysml.Requirement', label: 'Spec', parent: 'gp', props: { reqId: 'R-1.1', text: 'Spec' } },
+      { id: 'assist', type: 'sysml.Requirement', label: 'Assist', parent: 'spec', props: { reqId: 'R-1.1.1', text: 'Assist' } },
+      { id: 'cutoff', type: 'sysml.Requirement', label: 'Cutoff', parent: 'assist', props: { reqId: 'R-1.1.1.1', text: 'Cutoff' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['root', 'gp', 'spec', 'assist', 'cutoff'] }],
+  });
+
+  // 1. Cut spec->assist while deleting both spec and gp (fromModel=true)
+  const m1 = mkChain(), v1 = m1.views[0];
+  const r1 = T.edits.remove(m1, v1, ['spec->assist', 'spec', 'gp'], true);
+  assert.deepEqual(r1, {
+    commands: [
+      { op: 'reparent', id: 'assist', parent: 'root' },
+      { op: 'delete', id: 'spec' },
+      { op: 'delete', id: 'gp' },
+    ],
+    say: 'Assist is no longer contained in Spec; deleted Spec, GP',
+  });
+  const a1 = apply(m1, r1.commands);
+  assert.deepEqual(validate(a1), []);
+  assert.deepEqual(a1.nodes.map(n => [n.id, n.parent ?? null]), [['root', null], ['assist', 'root'], ['cutoff', 'assist']]);
+
+  // Also test top-level gp (parent: null) via CLI remove and typedEditor Shift+Delete
+  const mNull = mkChain();
+  mNull.nodes.shift();
+  delete mNull.nodes[0].parent;
+  mNull.views[0].nodeIds.shift();
+  const cliNull = runEditCliReq(mNull, [{ tool: 'remove', view: 'v', ids: ['spec->assist', 'spec', 'gp'], from_model: true }]);
+  assert.equal(cliNull.error, undefined, cliNull.error);
+  assert.deepEqual(cliNull.model.nodes.map(n => [n.id, n.parent ?? null]), [['assist', null], ['cutoff', 'assist']]);
+
+  const edCmds = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say() {}, status() {}, emit: c => edCmds.push(...c),
+    view: () => 'v', model: () => mNull, picked: () => [], sel: () => null,
+    geo: () => layout(mNull, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(true, ['spec->assist', 'spec', 'gp']);
+  assert.deepEqual(apply(mNull, edCmds).nodes.map(n => [n.id, n.parent ?? null]), [['assist', null], ['cutoff', 'assist']]);
+
+  // 2. Cut child edge while deleting grandparent (omitting direct parent from selection)
+  const m2 = mkChain();
+  const r2 = T.edits.remove(m2, m2.views[0], ['assist->cutoff', 'spec'], true);
+  assert.deepEqual(r2.commands, [
+    { op: 'reparent', id: 'cutoff', parent: 'gp' },
+    { op: 'reparent', id: 'assist', parent: 'gp' },
+    { op: 'delete', id: 'spec' },
+  ]);
+  assert.deepEqual(apply(m2, r2.commands).nodes.map(n => [n.id, n.parent ?? null]), [
+    ['root', null], ['gp', 'root'], ['assist', 'gp'], ['cutoff', 'gp'],
+  ]);
+
+  // 3. Cut spec->assist while deleting only gp (omitting spec from selection)
+  const m3 = mkChain();
+  const r3 = T.edits.remove(m3, m3.views[0], ['spec->assist', 'gp'], true);
+  assert.deepEqual(apply(m3, r3.commands).nodes.map(n => [n.id, n.parent ?? null]), [
+    ['root', null], ['spec', 'root'], ['assist', 'root'], ['cutoff', 'assist'],
+  ]);
+
+  // 4. Chained cuts alongside ancestor deletions
+  const m4 = mkChain();
+  const r4 = T.edits.remove(m4, m4.views[0], ['spec->assist', 'assist->cutoff', 'spec', 'gp'], true);
+  assert.deepEqual(apply(m4, r4.commands).nodes.map(n => [n.id, n.parent ?? null]), [
+    ['root', null], ['assist', 'root'], ['cutoff', 'root'],
+  ]);
+
+  // 5. Package-nested ancestor: outerPkg -> innerPkg -> spec -> assist
+  const mPkg = {
+    schemaVersion: 2,
+    title: 'PkgChain',
+    nodes: [
+      { id: 'outerPkg', type: 'uml.Package', label: 'Outer' },
+      { id: 'innerPkg', type: 'uml.Package', label: 'Inner', parent: 'outerPkg' },
+      { id: 'spec', type: 'sysml.Requirement', label: 'Spec', parent: 'innerPkg', props: { reqId: 'S-1', text: 'S' } },
+      { id: 'assist', type: 'sysml.Requirement', label: 'Assist', parent: 'spec', props: { reqId: 'S-2', text: 'A' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['outerPkg', 'innerPkg', 'spec', 'assist'] }],
+  };
+  const aPkg = apply(mPkg, T.edits.remove(mPkg, mPkg.views[0], ['spec->assist', 'spec', 'innerPkg'], true).commands);
+  assert.deepEqual(validate(aPkg), []);
+  assert.deepEqual(aPkg.nodes.map(n => [n.id, n.parent]), [['outerPkg', undefined], ['assist', 'outerPkg']]);
+
+  // 6. View-owned ancestor chain with fromModel=false
+  const mOwn = {
+    schemaVersion: 2,
+    title: 'OwnChain',
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'sysml.requirement',
+      nodeIds: ['gp', 'spec', 'assist'],
+      nodes: [
+        { id: 'gp', type: 'sysml.Requirement', label: 'GP', props: { reqId: 'G-1', text: 'GP' } },
+        { id: 'spec', type: 'sysml.Requirement', label: 'Spec', parent: 'gp', props: { reqId: 'S-1', text: 'Spec' } },
+        { id: 'assist', type: 'sysml.Requirement', label: 'Assist', parent: 'spec', props: { reqId: 'A-1', text: 'Assist' } },
+      ],
+    }],
+  };
+  const aOwn = apply(mOwn, T.edits.remove(mOwn, mOwn.views[0], ['spec->assist', 'spec', 'gp'], false).commands);
+  assert.deepEqual(validate(aOwn), []);
+  assert.deepEqual(aOwn.views[0].nodes.map(n => [n.id, n.parent ?? null]), [['assist', null]]);
+
+  // 7. Cyclic deleted ancestors terminate safely at null without looping
+  const mCyc = {
+    schemaVersion: 2,
+    title: 'Cyc',
+    nodes: [
+      { id: 'a', type: 'sysml.Requirement', label: 'A', parent: 'b', props: { reqId: '1', text: 'A' } },
+      { id: 'b', type: 'sysml.Requirement', label: 'B', parent: 'a', props: { reqId: '2', text: 'B' } },
+      { id: 'c', type: 'sysml.Requirement', label: 'C', parent: 'b', props: { reqId: '3', text: 'C' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['a', 'b', 'c'] }],
+  };
+  const aCyc = apply(mCyc, T.edits.remove(mCyc, mCyc.views[0], ['b->c', 'a', 'b'], true).commands);
+  assert.deepEqual(aCyc.nodes.map(n => [n.id, n.parent ?? null]), [['c', null]]);
 });

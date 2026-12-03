@@ -2007,3 +2007,422 @@ test('audit 62: a lifeline hidden from a sequence view comes back in the covers 
   assert.deepEqual(validateAll(d.model).filter(x => x.level === 'error').map(x => x.message), []);
   assert.deepEqual(f3(a).props.covers, ['lifeline-api', 'receipt']); // the input is not changed
 });
+
+test('audit 86: diff indexes views[].nodes and members for change marks, restoration, extension points, and onCard edge hiding', async () => {
+  const { layout: layoutAll } = await import('../lib/umlimator-all.js');
+
+  // (a) Adding and renaming a member on a uml.Class inside views[].nodes
+  const a1 = {
+    schemaVersion: 2, nodes: [{ id: 'top', type: 'uml.Class', label: 'Top' }], edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'm1', type: 'uml.Property', label: 'total' }] }], nodeIds: ['top', 'c1'] }]
+  };
+  const a2 = {
+    schemaVersion: 2, nodes: [{ id: 'top', type: 'uml.Class', label: 'Top' }], edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', members: [{ id: 'm1', type: 'uml.Property', label: 'subtotal' }, { id: 'm2', type: 'uml.Property', label: 'tax' }] }], nodeIds: ['top', 'c1'] }]
+  };
+  const da = diffAll(a1, a2);
+  assert.deepEqual(da.summary, ['adds tax to Order', 'renames total to subtotal in Order']);
+  assert.deepEqual(da.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['m1', 'changed'], ['m2', 'added']]);
+
+  // (b) Deleting a uml.Port in views[].nodes referenced by a removed view edge restores it cleanly
+  const b1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [
+        { id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.api', type: 'uml.Port', label: 'api' }] },
+        { id: 'cli', type: 'uml.Component', label: 'Cli' }
+      ],
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'cli', to: 'svc.api' }],
+      nodeIds: ['svc', 'cli'], edgeIds: ['e1']
+    }]
+  };
+  const b2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [] }, { id: 'cli', type: 'uml.Component', label: 'Cli' }],
+      edges: [], nodeIds: ['svc', 'cli'], edgeIds: []
+    }]
+  };
+  const db = diffAll(b1, b2);
+  assert.deepEqual(db.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['svc.api', 'removed']]);
+  assert.deepEqual(validateAll(db.model).filter(x => x.level === 'error'), []);
+  assert.deepEqual(layoutAll(db.model, 'v').edges.map(e => [e.id, e.change]), [['e1', 'removed']]);
+
+  // (c) Deleting a uml.Region member in views[].nodes with a view-own child uml.State restores it
+  const c1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.state-machine',
+      nodes: [
+        { id: 'sm', type: 'uml.State', label: 'Machine', members: [{ id: 'sm.r1', type: 'uml.Region', label: 'main' }] },
+        { id: 's1', type: 'uml.State', label: 'Idle', parent: 'sm.r1' }
+      ],
+      nodeIds: ['sm', 's1']
+    }]
+  };
+  const c2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodes: [{ id: 'sm', type: 'uml.State', label: 'Machine', members: [] }], nodeIds: ['sm'] }]
+  };
+  const dc = diffAll(c1, c2);
+  assert.deepEqual(dc.model.views[0].nodes.find(n => n.id === 'sm').members.map(m => [m.id, m.change]), [['sm.r1', 'removed']]);
+  assert.deepEqual(validateAll(dc.model).filter(x => x.level === 'error'), []);
+
+  // (d) Deleting a view-own uml.ExtensionPoint referenced by an inline uml.Extend resolves e.pointNames label
+  const d1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.use-case',
+      nodes: [
+        { id: 'uc1', type: 'uml.UseCase', label: 'Checkout', members: [{ id: 'uc1.ep', type: 'uml.ExtensionPoint', label: 'checkout discount' }] },
+        { id: 'uc2', type: 'uml.UseCase', label: 'Apply Coupon' }
+      ],
+      edges: [{ id: 'ext1', type: 'uml.Extend', from: 'uc2', to: 'uc1', props: { extensionPoints: ['uc1.ep'] } }],
+      nodeIds: ['uc1', 'uc2'], edgeIds: ['ext1']
+    }]
+  };
+  const d2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.use-case',
+      nodes: [{ id: 'uc1', type: 'uml.UseCase', label: 'Checkout', members: [] }, { id: 'uc2', type: 'uml.UseCase', label: 'Apply Coupon' }],
+      edges: [], nodeIds: ['uc1', 'uc2'], edgeIds: []
+    }]
+  };
+  const dd = diffAll(d1, d2);
+  const gD = layoutAll(dd.model, 'v');
+  assert.equal(gD.edges[0].lbl.text, '«extend» (checkout discount)');
+  assert.ok(svgOf(gD).includes('checkout discount'));
+
+  // (e) Hiding a views[].nodes component (dropped from nodeIds) marks view-listed edge onCard as removed
+  const e1 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'cli', type: 'uml.Component', label: 'Cli' }],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'cli', to: 'svc.api' }],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.api', type: 'uml.Port', label: 'api' }] }],
+      nodeIds: ['cli', 'svc'], edges: ['e1']
+    }]
+  };
+  const e2 = { ...e1, views: [{ ...e1.views[0], nodeIds: ['cli'] }] };
+  const de = diffAll(e1, e2);
+  assert.equal(de.model.views[0].edges[0].change, 'removed');
+
+  // (f) Deleting an edge-less uml.Port in views[].nodes restores it as removed (back2)
+  const f1 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{
+      id: 'v', diagram: 'uml.component',
+      nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [{ id: 'svc.idle', type: 'uml.Port', label: 'idle' }] }],
+      nodeIds: ['svc']
+    }]
+  };
+  const f2 = {
+    schemaVersion: 2, nodes: [], edges: [],
+    views: [{ id: 'v', diagram: 'uml.component', nodes: [{ id: 'svc', type: 'uml.Component', label: 'Svc', members: [] }], nodeIds: ['svc'] }]
+  };
+  const df = diffAll(f1, f2);
+  assert.deepEqual(df.model.views[0].nodes[0].members.map(m => [m.id, m.change]), [['svc.idle', 'removed']]);
+});
+
+test('audit 87: diff() onCard() tracks separate before/after member owners when a member moves across views or cards', async () => {
+  const { diff: diffSrc } = await import('../src/map/diff.js');
+  const { layout: layoutAll, describe: describeAll } = await import('../lib/umlimator-all.js');
+
+  for (const [label, runDiff] of [['src', diffSrc], ['bundle', diffAll]]) {
+    // (a) outS: p1 moves from c1 (hidden from v) to c2 (still in v), while e1 stays listed in v.edges -> stays live and unmarked
+    const mA = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3'], edges: ['e1'] }],
+    };
+    const mB = applyAll(mA, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'hide', id: 'c1', view: 'v' }]);
+    const dOut = runDiff(mA, mB);
+    assert.deepEqual(dOut.model.views[0].edges, ['e1'], `${label} outS: live e1 stays string in view.edges`);
+    assert.equal(dOut.model.views[0].diffMarks, undefined, `${label} outS: no diffMarks.listed`);
+    assert.equal(layoutAll(dOut.model, 'v').edges.find(e => (e._id ?? e.id) === 'e1')?.change, undefined, `${label} outS: layout edge unmarked`);
+    assert.equal(describeAll(dOut.model, 'v'), describeAll(mB, 'v'), `${label} outS: describe matches after`);
+
+    // (b) inS: p1 moves from off-view c1 to newly-shown c2 while e1 stays listed in v.edges -> marked added
+    const mC = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c3'], edges: ['e1'] }],
+    };
+    const mD = applyAll(mC, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'set', view: 'v', path: 'nodeIds', value: ['c3', 'c2'] }]);
+    const dIn = runDiff(mC, mD);
+    assert.equal(dIn.model.views[0].edges[0].change, 'added', `${label} inS: listed edge marked added`);
+    assert.equal(layoutAll(dIn.model, 'v').edges.find(e => (e._id ?? e.id) === 'e1')?.change, 'added', `${label} inS: layout edge added`);
+
+    // (c) kept -> left: p1 moves from kept c1 to c2 which is hidden from v
+    const mE = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'Comp2', members: [] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'c3'], edges: ['e1'] }],
+    };
+    const mF = applyAll(mE, [{ op: 'move', id: 'p1', owner: 'c2' }, { op: 'hide', id: 'c2', view: 'v' }]);
+    const dLeft = runDiff(mE, mF);
+    assert.equal(dLeft.model.views[0].edges[0].change, 'removed', `${label} kept->left hide: edge marked removed`);
+    assert.equal(describeAll(dLeft.model, 'v'), describeAll(mF, 'v'), `${label} kept->left hide: describe matches after`);
+    const mF2 = structuredClone(mF);
+    mF2.views[0].edges = ['e1'];
+    const dLeftListed = runDiff(mE, mF2);
+    assert.equal(dLeftListed.model.views[0].edges[0].change, 'removed', `${label} kept->left listed: edge marked removed`);
+    assert.deepEqual(dLeftListed.model.views[0].diffMarks?.listed, ['e1'], `${label} kept->left listed: listed mark set`);
+    assert.equal(describeAll(dLeftListed.model, 'v'), describeAll(mF2, 'v'), `${label} kept->left listed: describe matches after`);
+
+    // (d) 2-level nested member (Part -> Port) and views[].nodes move where deleted c1 precedes live vc2
+    const mG = {
+      schemaVersion: 2, title: 'T',
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'Comp1', members: [{ id: 'part1', type: 'uml.Property', label: 'Part1', members: [{ id: 'p1', type: 'uml.Port', label: 'P1' }] }] },
+        { id: 'c3', type: 'uml.Component', label: 'Comp3', members: [] },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Connector', from: 'p1', to: 'c3', label: 'wire' }],
+      views: [{
+        id: 'v', diagram: 'uml.component',
+        nodes: [{ id: 'vc2', type: 'uml.Component', label: 'VComp2', members: [] }],
+        nodeIds: ['c1', 'vc2', 'c3'],
+        edges: ['e1'],
+      }],
+    };
+    const mH = structuredClone(mG);
+    mH.views[0].nodes[0].members = mH.nodes[0].members;
+    mH.nodes = [mH.nodes[1]];
+    mH.views[0].nodeIds = ['vc2', 'c3'];
+    const dDel = runDiff(mG, mH);
+    assert.deepEqual(dDel.model.views[0].edges, ['e1'], `${label} deleted owner -> view-own owner: e1 stays live`);
+    assert.equal(describeAll(dDel.model, 'v'), describeAll(mH, 'v'), `${label} deleted owner -> view-own owner: describe matches after`);
+  }
+});
+
+test('audit 87: diff() survives Symbol and throwing conversion values via non-enumerable, prototype, and stealth Proxy getters', async () => {
+  const { diff: diffSrc } = await import('../src/map/diff.js');
+  class ProtoSymbolEdge { get from() { return Symbol('sym-from'); } get to() { return 'a'; } }
+  const nonEnumThrowEdge = { to: 'a' };
+  Object.defineProperty(nonEnumThrowEdge, 'from', { enumerable: false, get: () => ({ toString() { throw new Error('nonenum-boom'); } }) });
+  const nonEnumDataSymbolEdge = { to: 'a' };
+  Object.defineProperty(nonEnumDataSymbolEdge, 'from', { enumerable: false, value: Symbol('sym-data') });
+  class ProtoDataEdge {}
+  ProtoDataEdge.prototype.from = Symbol('proto-data-sym');
+  ProtoDataEdge.prototype.to = 'a';
+  const stealthEdge = new Proxy({ to: 'a' }, {
+    ownKeys: () => ['to'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'from' ? Symbol('stealth-from') : Reflect.get(t, k)),
+  });
+  class ProtoBadIdEdge {
+    get id() { return { toString() { throw new Error('id-boom'); } }; }
+    get from() { return 'a'; }
+    get to() { return 'a'; }
+  }
+  class ProtoBadTitleModel {
+    get title() { return { toString() { throw new Error('title-boom'); } }; }
+  }
+  const toStrSym = { toString: () => Symbol('toStr-sym') };
+
+  const cases = [
+    ['ProtoSymbolEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoSymbolEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['nonEnumThrowEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumThrowEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['nonEnumDataSymbolEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [nonEnumDataSymbolEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoDataEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoDataEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['stealthEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [stealthEdge], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoBadIdEdge', { title: 'T', nodes: [{ id: 'a', label: 'A' }], edges: [new ProtoBadIdEdge()], views: [{ id: 'v', nodeIds: ['a'] }] }],
+    ['ProtoBadTitleModel', Object.assign(new ProtoBadTitleModel(), { nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] })],
+    ['toStringReturnsSymbol', { title: toStrSym, nodes: [{ id: 'a', label: toStrSym }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }],
+  ];
+  for (const [name, m] of cases) {
+    for (const [tag, fn] of [['src', diffSrc], ['core', diff], ['all', diffAll]]) {
+      let res;
+      assert.doesNotThrow(() => { res = fn(m, m); }, `${tag} ${name}`);
+      assert.ok(Array.isArray(res.summary), `${tag} ${name} summary`);
+    }
+  }
+});
+
+test('audit 88 [9]: diff() marks added and edited uml.timing timeline.changes while keeping deleted changes on staying lifelines omitted', async () => {
+  const all = await fromSrc();
+  const base = JSON.parse(readFileSync(modelUrl('integration')));
+  const edited = structuredClone(base);
+  const tl = edited.views.find(v => v.id === 'dock-latch').timeline;
+  tl.changes[0].state = 'Waiting for the dock';
+  tl.changes.push({ id: 'w-extra', type: 'uml.StateInvariant', lifeline: 'lifeline-worker', at: 50, state: 'Recording the release' });
+
+  const d = all.diff(base, edited);
+  const dTl = d.model.views.find(v => v.id === 'dock-latch').timeline;
+  assert.equal(dTl.changes[0].change, 'changed');
+  assert.equal(dTl.changes.at(-1).change, 'added');
+
+  const g = all.layout(d.model, 'dock-latch');
+  assert.equal(g.byId['w-idle'].change, 'changed');
+  assert.equal(g.byId['w-extra'].change, 'added');
+  const svg = svgOf(g);
+  assert.match(svg, /data-id="w-idle"[^>]*data-change="changed"|data-change="changed"[^>]*data-id="w-idle"/);
+  assert.match(svg, /data-id="w-extra"[^>]*data-change="new"|data-change="new"[^>]*data-id="w-extra"/);
+  assert.deepEqual(validateAll(d.model), []);
+
+  // Deleting a StateInvariant on a staying lifeline still does NOT restore it into diff().model
+  const delStay = applyAll(base, [{ op: 'delete', id: 'w-waiting' }]);
+  const dDel = all.diff(base, delStay);
+  assert.ok(!dDel.model.views.find(v => v.id === 'dock-latch').timeline.changes.some(c => c.id === 'w-waiting'));
+  assert.deepEqual(validateAll(dDel.model), []);
+});
+
+test('audit 90 [0]: kept map container change mark edits mark change: changed, draw CHANGED, and tell storyFromDiff without marking label/tone edits', async () => {
+  const all = await fromSrc();
+  const { storyFromDiff: storySrc } = await import('../src/map/stories.js');
+  const { storyFromDiff: storyCore } = await import('../lib/umlimator.js');
+  const { storyFromDiff: storyAll } = await import('../lib/umlimator-all.js');
+  const base = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'bx', label: 'Box', nodeIds: ['a'] }] }],
+  };
+  const withChange = ch => {
+    const m = structuredClone(base);
+    if (ch === undefined) delete m.views[0].containers[0].change;
+    else m.views[0].containers[0].change = ch;
+    return m;
+  };
+  const edited = [
+    ['add added', base, withChange('added')],
+    ['add planned', base, withChange('planned')],
+    ['remove new', withChange('new'), base],
+    ['remove planned', withChange('planned'), base],
+    ['modify new->added', withChange('new'), withChange('added')],
+  ];
+  for (const [label, m0, m1] of edited) {
+    for (const [tag, diffFn, layFn, stFn] of [
+      ['src', all.diff, all.layout, storySrc],
+      ['core', diff, layout, storyCore],
+      ['all', diffAll, (m, v) => all.layout(m, v), storyAll],
+    ]) {
+      const d = diffFn(m0, m1);
+      assert.deepEqual(d.views, ['v'], `${tag} ${label} views`);
+      assert.deepEqual(d.summary, ['changes the box Box (change) in the view v'], `${tag} ${label} summary`);
+      assert.equal(d.model.views[0].containers[0].change, 'changed', `${tag} ${label} container.change`);
+      if (tag !== 'all') {
+        const g = layFn(d.model, 'v');
+        assert.equal(g.families.find(f => f.id === 'bx').change, 'changed', `${tag} ${label} family.change`);
+        const svg = svgOf(g);
+        assert.match(svg, /data-family="bx"[^>]*data-change="changed"|data-change="changed"[^>]*data-family="bx"/, `${tag} ${label} data-change`);
+        assert.match(svg, />CHANGED</, `${tag} ${label} CHANGED badge`);
+      }
+      for (const on of ['after', 'diff']) {
+        const s = stFn(m0, m1, 'v', { on });
+        assert.deepEqual(s.steps.map(x => ({ select: x.select, caption: x.caption })), [{ select: 'bx', caption: '1. Changed: Box.' }], `${tag} ${label} story ${on}`);
+        assert.deepEqual(validateAll({ ...(on === 'diff' ? d.model : m1), stories: [s] }), [], `${tag} ${label} story ${on} valid`);
+      }
+    }
+  }
+  // Combining tone + change edit reports tone in story caption too
+  const toneAndCh = withChange('added');
+  toneAndCh.views[0].containers[0].tone = 'green';
+  assert.deepEqual(storyAll(base, toneAndCh, 'v').steps.map(x => x.caption), ['1. Changed: Box (tone).']);
+  // Part (1) verifier guard: label/tone edits still leave kept container unmarked; unchanged stale author mark is stripped; unchanged planned stays
+  const renamed = structuredClone(base); renamed.views[0].containers[0].label = 'Box 2';
+  const toned = structuredClone(base); toned.views[0].containers[0].tone = 'green';
+  assert.equal(all.diff(base, renamed).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(base, toned).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(withChange('new'), withChange('new')).model.views[0].containers[0].change, undefined);
+  assert.equal(all.diff(withChange('planned'), withChange('planned')).model.views[0].containers[0].change, 'planned');
+});
+
+test('audit 90 [10]: cross-view ER inline view.edges changes mark IDEF1X dependent entities changed across diff() and storyFromDiff()', async () => {
+  const all = await fromSrc();
+  const { storyFromDiff: storySrc } = await import('../src/map/stories.js');
+  const { storyFromDiff: storyAll, layout: layoutAll } = await import('../lib/umlimator-all.js');
+  const col = (id, l, p) => ({ id, type: 'er.Column', label: l, props: p });
+  const rel = (id, from, to, identifying, label) => ({
+    id, type: 'er.Relationship', from, to, ...(label ? { label } : {}),
+    props: { identifying, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } },
+  });
+  const mk = (v2Edges, v3Edges = []) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'o1', type: 'er.Entity', label: 'o1', members: [col('o1.id', 'id', { dataType: 'int', primaryKey: true })] },
+      { id: 'o2', type: 'er.Entity', label: 'o2', members: [col('o2.id', 'id', { dataType: 'int', primaryKey: true })] },
+      {
+        id: 'ln', type: 'er.Entity', label: 'ln',
+        members: [
+          col('ln.o1', 'o1_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'o1.id' }),
+          col('ln.o2', 'o2_id', { dataType: 'int', primaryKey: true, foreignKey: true, references: 'o2.id' }),
+        ],
+      },
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'er', notation: 'idef1x', nodeIds: ['ln'], edges: [] },
+      { id: 'v2', diagram: 'er', notation: 'crowsfoot', nodeIds: ['o1', 'ln'], edges: v2Edges },
+      ...(v3Edges ? [{ id: 'v3', diagram: 'er', notation: 'crowsfoot', nodeIds: ['o2', 'ln'], edges: v3Edges }] : []),
+    ],
+  });
+
+  const mId = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', false)]);
+  const mNonId = mk([rel('r2', 'o1', 'ln', false)], [rel('r3', 'o2', 'ln', false)]);
+  const mNoR2 = mk([], [rel('r3', 'o2', 'ln', false)]);
+  const mBothId = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', true)]);
+  const mRelabel = mk([rel('r2', 'o1', 'ln', true, 'owns')], [rel('r3', 'o2', 'ln', false)]);
+  const mNoV2 = mk([rel('r2', 'o1', 'ln', true)], [rel('r3', 'o2', 'ln', false)]);
+  mNoV2.views = mNoV2.views.filter(v => v.id !== 'v2');
+
+  for (const [label, b, a, wantDep] of [
+    ['identifying true->false', mId, mNonId, undefined],
+    ['identifying false->true', mNonId, mId, true],
+    ['add identifying inline edge', mNoR2, mId, true],
+    ['delete identifying inline edge', mId, mNoR2, undefined],
+    ['remove view holding inline edge', mId, mNoV2, undefined],
+    ['add view holding inline edge', mNoV2, mId, true],
+  ]) {
+    const dSrc = all.diff(b, a);
+    assert.ok(dSrc.views.includes('v1'), `src ${label} views: ${dSrc.views}`);
+    const gSrc = all.layout(dSrc.model, 'v1');
+    assert.equal(gSrc.byId.ln.dep, wantDep, `src ${label} dep`);
+    assert.equal(gSrc.byId.ln.change, 'changed', `src ${label} change`);
+    const svg = svgOf(gSrc);
+    assert.match(svg, /data-id="ln"[^>]*data-change="changed"|data-change="changed"[^>]*data-id="ln"/, `src ${label} data-change`);
+    assert.match(svg, />CHANGED</, `src ${label} CHANGED badge`);
+    for (const on of ['after', 'diff']) {
+      const sSrc = storySrc(b, a, 'v1', { on });
+      assert.deepEqual(sSrc.steps.map(x => ({ select: x.select, caption: x.caption })), [{ select: 'ln', caption: '1. Changed: ln.' }], `src ${label} story ${on}`);
+    }
+    const dAll = diffAll(b, a);
+    assert.ok(dAll.views.includes('v1'), `all ${label} views`);
+    assert.equal(layoutAll(dAll.model, 'v1').byId.ln.change, 'changed', `all ${label} change`);
+    assert.deepEqual(storyAll(b, a, 'v1').steps.map(x => x.caption), ['1. Changed: ln.'], `all ${label} story`);
+  }
+
+  // Multiple inline ER views and non-picture edits: flipping r3 when r2 already keeps ln dependent (or relabeling r2) leaves v1 unmarked & unlisted
+  for (const [label, a] of [['r3 flips while r2 stays identifying', mBothId], ['r2 relabeled only', mRelabel]]) {
+    const d = all.diff(mId, a);
+    assert.ok(!d.views.includes('v1'), `${label}: v1 not in views`);
+    assert.equal(all.layout(d.model, 'v1').byId.ln.change, undefined, `${label}: no change mark`);
+    assert.throws(() => storySrc(mId, a, 'v1'), /shows no change/, label);
+  }
+
+  // Prototype-keyed inline edge/view ids behave identically
+  const p0 = mk([rel('__proto__', 'o1', 'ln', true)], [rel('constructor', 'o2', 'ln', false)]);
+  p0.views[1].id = 'toString';
+  const p1 = structuredClone(p0); p1.views[1].edges[0].props.identifying = false;
+  const dp = all.diff(p0, p1);
+  assert.ok(dp.views.includes('v1'));
+  assert.equal(all.layout(dp.model, 'v1').byId.ln.change, 'changed');
+  assert.deepEqual(storySrc(p0, p1, 'v1').steps.map(x => x.caption), ['1. Changed: ln.']);
+});

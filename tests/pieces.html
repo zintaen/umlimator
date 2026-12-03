@@ -555,6 +555,110 @@ try {
     }
     pf.remove();
   }
+  {
+    const M = {
+      nodes: [{ id: 'a', label: 'Alpha' }, { id: 'x', label: 'Inner' }, { id: 'b', label: 'Beta' }, { id: 'z', label: 'Side' }],
+      edges: [{ id: 'e1', from: 'a', to: 'grp', latency: 100 }],
+      views: [{ id: 'v', title: 'Containers', nodeIds: ['a', 'x', 'b', 'z'], containers: [{ id: 'grp', label: 'Grp', nodeIds: ['x', 'b'] }] }],
+    };
+    const [h, sr, q] = make({ details: true, hints: true, view: 'v' }, M), lit = k => q(`.panel [data-lit="${k}"]`), tab = s => [...sr.querySelectorAll('.um-marks text')].some(t => t.textContent === s);
+    h.select({ type: 'node', id: 'a' });
+    lit('out').click();
+    const outOk = sr.querySelector('.stage').classList.contains('um-lit')
+      && sr.querySelector('.node[data-id="x"]').getAttribute('opacity') === '0.85'
+      && sr.querySelector('.family[data-family="grp"]').getAttribute('opacity') === '0.85'
+      && sr.querySelector('.node[data-id="z"]').getAttribute('opacity') === '0.2'
+      && /Alpha leads to 1 card/.test(q('.hint').textContent);
+    lit('latency').click();
+    const slowOk = sr.querySelector('.stage').classList.contains('um-lit')
+      && !sr.querySelector('.node[data-id="x"]').hasAttribute('opacity')
+      && !sr.querySelector('.family[data-family="grp"]').hasAttribute('opacity')
+      && q('.hint').textContent === 'The slowest path: Alpha → Grp, 100 ms'
+      && tab('100 ms');
+    check('audit 89 [10]: insight buttons light container boxes, interior cards, and box labels', outOk && slowOk, { outOk, slowOk, hint: q('.hint').textContent });
+    h.destroy();
+  }
+  { // audit 90 [9]: container box selection keeps panel open, shows container details/relRows, treats container story Refs as pointers, and reveals boxes
+    const { render: renderAll } = await import('../lib/umlimator-all.js');
+    const M = {
+      nodes: [{ id: 'a', label: 'Alpha' }, { id: 'x', label: 'Inner' }, { id: 'z', label: 'Side' }],
+      edges: [{ id: 'e1', from: 'a', to: 'grp', label: 'calls' }, { id: 'e2', from: 'grp', to: 'z', label: 'feeds' }],
+      views: [{ id: 'v', title: 'Containers', nodeIds: ['a', 'x', 'z'], containers: [{ id: 'grp', label: 'Group Box', badges: ['BUILT'], nodeIds: ['x'] }] }],
+      stories: [{ id: 's', title: 'Box ptr', steps: [
+        { view: 'v', caption: 'Container Ref', select: { type: 'container', id: 'grp' } },
+        { view: 'v', caption: 'Badge container Ref', select: { type: 'badge', container: 'grp', index: 0 } },
+      ] }],
+    };
+    const [h, sr, q] = make({ details: true, hints: true, view: 'v' }, M), panel = q('.panel');
+    h.select({ type: 'node', id: 'a' });
+    q('[data-tab="links"]').click();
+    const linkBtn = q('.rel[data-n="grp"]');
+    const linkOk = !!linkBtn && linkBtn.querySelector('.rel-l')?.textContent === 'Group Box' && !/↗/.test(linkBtn.textContent);
+    linkBtn?.click();
+    const boxSelOk = h.selection?.type === 'container' && h.selection?.id === 'grp' && !panel.hidden
+      && q('.ph h2')?.textContent === 'Group Box' && q('.ph small span')?.textContent === 'Box' && /BUILT/.test(q('.ph small .vis')?.textContent || '');
+    const reachHandled = key('>', q('.um-frame')).defaultPrevented && /^Group Box leads to 1 card/.test(q('.hint').textContent);
+    q('[data-lit="down"]')?.click();
+    const downOk = /^If Group Box goes down: 1 card loses its way to it$/.test(q('.hint').textContent);
+    const st = h.play('s', { auto: false });
+    await until(() => sr.querySelector('.um-live')?.textContent.startsWith('Step 1'));
+    const ptr1Ok = h.selection?.type === 'container' && h.selection?.id === 'grp' && panel.hidden;
+    st.next();
+    await until(() => sr.querySelector('.um-live')?.textContent.startsWith('Step 2'));
+    const ptr2Ok = h.selection?.type === 'container' && h.selection?.id === 'grp' && panel.hidden;
+    st.stop();
+    click(q('.family[data-family="grp"]'));
+    const clickAfterStoryOk = !panel.hidden && q('.ph h2')?.textContent === 'Group Box';
+    check('audit 90 [9]: map container box selection keeps panel open, resolves box label in relRows/header, enables insights, and obeys story pointerOf',
+      linkOk && boxSelOk && reachHandled && downOk && ptr1Ok && ptr2Ok && clickAfterStoryOk,
+      { linkOk, boxSelOk, reachHandled, downOk, ptr1Ok, ptr2Ok, clickAfterStoryOk, hint: q('.hint').textContent, h2: q('.ph h2')?.textContent });
+    h.destroy();
+
+    const [uh, usr, uq] = make({ details: true, hints: true, view: 'system' }, FIX);
+    uh.select({ type: 'node', id: 'trips' });
+    uq('[data-unfold]').click();
+    const unfoldOk = JSON.stringify(uh.expanded) === '["trips"]' && uh.selection?.type === 'container' && uh.selection?.id === 'trips'
+      && !uq('.panel').hidden && uq('.ph h2')?.textContent === 'Trip service'
+      && key('>', uq('.um-frame')).defaultPrevented;
+    check('audit 90 [9]: unfolding a card via [data-unfold] keeps .panel open on the container box and keeps > shortcut active',
+      unfoldOk, { exp: uh.expanded, sel: uh.selection, hidden: uq('.panel').hidden, h2: uq('.ph h2')?.textContent });
+    uh.destroy();
+
+    const C4M = {
+      schemaVersion: 2, title: 'C4 Box Test', root: 'ctx',
+      nodes: [
+        { id: 'u', type: 'c4.Person', label: 'Shopper' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Bookshop', opensView: 'con' },
+        { id: 'web', type: 'c4.Container', label: 'Storefront', parent: 'sys' },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys' },
+        { id: 'pay', type: 'c4.SoftwareSystem', label: 'Payments', props: { external: true } },
+      ],
+      edges: [
+        { id: 'e1', type: 'c4.Relationship', from: 'u', to: 'web', label: 'uses' },
+        { id: 'e2', type: 'c4.Relationship', from: 'web', to: 'api', label: 'calls' },
+        { id: 'e3', type: 'c4.Relationship', from: 'api', to: 'pay', label: 'pays' },
+        { id: 'e4', type: 'c4.Relationship', from: 'sys', to: 'pay', label: 'charges' },
+      ],
+      views: [
+        { id: 'ctx', diagram: 'c4.context', title: 'Context', nodeIds: ['u', 'sys', 'pay'] },
+        { id: 'con', diagram: 'c4.container', title: 'Containers', parent: 'ctx', subject: 'sys', nodeIds: ['sys', 'u', 'web', 'api', 'pay'] },
+      ],
+    };
+    const ch = renderAll(el, C4M, { view: 'con', details: true, hints: true, instant: true });
+    const csr = el.querySelector('.umlimator').shadowRoot, cq = s => csr.querySelector(s);
+    click(cq('.family[data-family="sys"]'));
+    const c4PanelOk = ch.selection?.type === 'container' && ch.selection?.id === 'sys' && !cq('.panel').hidden
+      && cq('.ph h2')?.textContent === 'Bookshop' && /Software system/.test(cq('.ph small')?.textContent || '');
+    for (let i = 0; i < 4; i++) cq('[data-z="in"]').click();
+    ch.select({ type: 'node', id: 'pay' });
+    await wait(60);
+    const cam0 = JSON.stringify(ch.state.camera);
+    ch.select({ type: 'container', id: 'sys' });
+    const panned = await until(() => JSON.stringify(ch.state.camera) !== cam0, 1000);
+    check('audit 90 [9]: C4 container box click opens panel and zoomed select({ type: "container" }) reveals the box with cam.reveal',
+      c4PanelOk && panned, { c4PanelOk, panned, cam0, cam1: JSON.stringify(ch.state.camera) });
+    ch.destroy();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

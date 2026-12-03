@@ -6,11 +6,15 @@
 // keyboard. Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -19,10 +23,11 @@ import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
 import { diff } from '../src/map/diff.js';
-import { stActivityRow } from '../src/uml/state.js';
+import { stActivityRow, stProblems } from '../src/uml/state.js';
 import '../src/uml/usecase.js';
 import '../src/uml/activity.js';
 import '../src/uml/overview.js';
+import '../src/uml/communication.js';
 
 const SM = JSON.parse(readFileSync(new URL('../examples/order-states.json', import.meta.url)));
 const T = diagramOf({ diagram: 'uml.state-machine' }), V = SM.views[0];
@@ -367,7 +372,12 @@ test('the Owner field: every state and region by its name from the top; deleting
   const del = T.edits.remove(SM, V, ['fulfilling.parcel'], true);
   assert.deepEqual(del, { commands: [{ op: 'delete', id: 'fulfilling.parcel' }], say: 'Deleted region Parcel and the 3 elements it held' });
   assert.equal(apply(SM, del.commands).nodes.filter(n => ['parcel-start', 'picking', 'packed'].includes(n.id)).length, 0);
-  assert.equal(T.edits.remove(SM, V, ['fulfilling.parcel'], false), null); assert.equal(T.edits.remove(SM, V, ['placed'], true), null);
+  const rm = T.edits.remove(SM, V, ['fulfilling.parcel'], false);
+  assert.ok(rm && Array.isArray(rm.commands) && rm.commands.length === 3);
+  assert.ok(!rm.commands.some(c => c.id === 'fulfilling.parcel'), 'model region member is not emitted as hide');
+  assert.deepEqual(rm.commands, ['parcel-start', 'picking', 'packed'].map(id => ({ op: 'hide', id, view: 'order-life' })));
+  assert.deepEqual(apply(SM, rm.commands).views[0].nodeIds.filter(id => ['parcel-start', 'picking', 'packed'].includes(id)), []);
+  assert.equal(T.edits.remove(SM, V, ['placed'], true), null);
   const m = apply(SM, [{ op: 'delete', id: 'fulfilling' }]);
   assert.ok(!m.nodes.some(n => ['picking', 'packed', 'capturing', 'captured', 'parcel-start', 'payment-start'].includes(n.id)));
 });
@@ -1224,4 +1234,345 @@ test('tablesOf() scales near-linearly on uml.state-machine with composite states
   assert.match(out[0].rows[2], /entry \/ init\(\)/);
   assert.equal(out[1].rows.length, 2000);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+test('audit 86 [7]: stRemove with fromModel=false hides shown substates of a model region or returns { error } when none are shown', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'comp', type: 'uml.State', label: 'Comp',
+        members: [
+          { id: 'r1', type: 'uml.Region', label: 'R1' },
+          { id: 'r2', type: 'uml.Region', label: 'R2' },
+          { id: 'rEmpty', type: 'uml.Region', label: 'Empty' },
+        ],
+      },
+      { id: 's1', type: 'uml.State', label: 'S1', parent: 'r1' },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1' },
+      { id: 's3', type: 'uml.State', label: 'S3', parent: 'r2' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Transition', from: 's1', to: 's2' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['comp', 's1', 's2', 's3'], edgeIds: ['e1'] }],
+  };
+  const view = m.views[0];
+
+  // Selecting only a model region with shown substates hides its substates (never emits hide on r1)
+  const r1Only = T.edits.remove(m, view, ['r1'], false);
+  assert.deepEqual(r1Only.commands, [{ op: 'hide', id: 's1', view: 'v' }, { op: 'hide', id: 's2', view: 'v' }]);
+  assert.match(r1Only.say, /region R1/);
+  const afterR1 = apply(m, r1Only.commands);
+  assert.deepEqual(afterR1.views[0].nodeIds, ['comp', 's3']);
+  assert.ok(afterR1.nodes[0].members.some(x => x.id === 'r1'));
+
+  // Selecting composite state + region emits no hide on r1 and hides composite + all substates cleanly
+  const compAndR1 = T.edits.remove(m, view, ['comp', 'r1'], false);
+  assert.ok(!compAndR1.commands.some(c => c.id === 'r1'));
+  assert.deepEqual(compAndR1.commands.map(c => c.id), ['comp', 's1', 's2', 's3']);
+  const afterAll = apply(m, compAndR1.commands);
+  assert.deepEqual(afterAll.views[0].nodeIds, []);
+
+  // Model region holding the only explicitly selected substate skips region without failing apply()
+  const r2AndS3 = T.edits.remove(m, view, ['r2', 's3'], false);
+  assert.deepEqual(r2AndS3.commands, [{ op: 'hide', id: 's3', view: 'v' }]);
+  assert.deepEqual(apply(m, r2AndS3.commands).views[0].nodeIds, ['comp', 's1', 's2']);
+
+  // Empty model region (no shown children) returns clear { error } rather than emitting invalid hide
+  const emptyErr = T.edits.remove(m, view, ['rEmpty'], false);
+  assert.match(emptyErr.error, /Empty.*member of Comp.*Shift \+ Delete/s);
+
+  // Shift + Delete (fromModel=true) still deletes the model region and counts its held elements
+  const delR1 = T.edits.remove(m, view, ['r1'], true);
+  assert.deepEqual(delR1, { commands: [{ op: 'delete', id: 'r1' }], say: 'Deleted region R1 and the 2 elements it held' });
+});
+
+const runEditCliState = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [9]: uml.Comment cannot be nested in uml.State or uml.Region and never turns simple states composite', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'SimpleState' },
+      { id: 's0', type: 'uml.State', label: 'Outer', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 'sub', type: 'uml.State', label: 'Sub', parent: 'r1' },
+      { id: 'cmt', type: 'uml.Comment', label: 'A note' },
+    ],
+    edges: [{ id: 'cl1', type: 'uml.CommentLink', from: 'cmt', to: 's1' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1', 's0', 'sub', 'cmt'], edges: ['cl1'] }],
+  };
+  const v = m.views[0];
+  assert.equal(T.owners(m, m.nodes[3]), null);
+
+  for (const box of ['s1', 'r1', 's0']) {
+    assert.match(T.edits.owner(m, v, 'cmt', box).error, /^owner-kinds:.*comment/);
+    const cli = runEditCliState(m, [{ tool: 'move_to_box', view: 'v', id: 'cmt', box }]);
+    assert.match(cli.error, /^move_to_box: owner-kinds:/);
+    const addBox = runEditCliState(m, [{ tool: 'add_card', view: 'v', type: 'Comment', label: 'New note', box }]);
+    assert.match(addBox.error, /^move_to_box: owner-kinds:/);
+  }
+  const g0 = layout(m, 'v'), f0 = g0.families.find(f => f.id === 's0');
+  assert.match(T.edits.moveTo(m, v, 'cmt', { pt: [f0.x + 10, f0.y + 10], geo: g0 }).error, /^owner-kinds:/);
+  // Multi-region composite state has region families; dropping onto either the region or composite state refuses with owner-kinds (never region-mixed)
+  const twoReg = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's0', type: 'uml.State', label: 'Outer', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }, { id: 'r2', type: 'uml.Region', label: 'R2' }] },
+      { id: 'sub1', type: 'uml.State', label: 'Sub1', parent: 'r1' },
+      { id: 'sub2', type: 'uml.State', label: 'Sub2', parent: 'r2' },
+      { id: 'cmt', type: 'uml.Comment', label: 'A note' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s0', 'sub1', 'sub2', 'cmt'] }],
+  };
+  const g2 = layout(twoReg, 'v'), fs0 = g2.families.find(f => f.id === 's0'), fr1 = g2.families.find(f => f.id === 'r1');
+  assert.match(T.edits.moveTo(twoReg, twoReg.views[0], 'cmt', { pt: [fs0.x + 2, fs0.y + 2], geo: g2 }).error, /^owner-kinds:/);
+  assert.match(T.edits.moveTo(twoReg, twoReg.views[0], 'cmt', { pt: [fr1.x + 10, fr1.y + 10], geo: g2 }).error, /^owner-kinds:/);
+
+  // Hand-edited nested Comment: flagged with owner-kinds (not region-mixed/composite-entry), simple state stays simple, CommentLink stays drawn
+  for (const parent of ['s1', 'r1', 's0']) {
+    const bad = structuredClone(m);
+    bad.nodes.find(n => n.id === 'cmt').parent = parent;
+    const probs = validate(bad).filter(p => p.ids.includes('cmt'));
+    assert.deepEqual(probs.map(p => [p.level, p.rule]), [['error', 'owner-kinds']], `parent=${parent}`);
+    assert.equal(validate(bad).some(p => p.rule === 'region-mixed'), false);
+    assert.equal(T.edits.owner(bad, bad.views[0], 'cmt', null), null);
+    assert.deepEqual(T.owners(bad, bad.nodes.find(n => n.id === 'cmt')), []);
+
+    const hidden = structuredClone(bad);
+    hidden.views[0].nodeIds = ['s1', 's0', 'sub'];
+    assert.equal(validate(hidden).filter(p => p.rule === 'owner-kinds' && p.ids.includes('cmt')).length, 1);
+
+    const g = layout(bad, 'v');
+    assert.equal(g.families.some(f => f.id === 's1'), false, `s1 not composite family for parent=${parent}`);
+    assert.equal(g.byId.s1.composite, false);
+    assert.equal(g.byId.s1.aria, 'State SimpleState');
+    assert.ok(g.edges.some(e => e.id === 'cl1'), 'CommentLink stays drawn');
+    assert.doesNotMatch(describe(bad, 'v'), /Composite state SimpleState/);
+    const ctx = mapContext(bad), [els] = tablesOf(ctx, ctx.V.v, g);
+    assert.ok(els.rows.some(r => r.includes('<b>SimpleState</b></td><td>State</td>')));
+  }
+
+  // Comment owned in an external package view does not trigger stProblems owner-kinds (hidden or shown)
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Pkg'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'ext', type: 'uml.Comment', label: 'ExtNote', parent: ownerId },
+        { id: 's1', type: 'uml.State', label: 'S1' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+    };
+    assert.deepEqual(stProblems(multi, multi.views[0]).filter(p => p.rule === 'owner-kinds'), [], `hidden ${ownerType}`);
+
+    const shownExt = structuredClone(multi);
+    shownExt.views[0].nodeIds.push('ext');
+    assert.deepEqual(stProblems(shownExt, shownExt.views[0]).filter(p => p.rule === 'owner-kinds'), [], `shown ${ownerType}`);
+    assert.deepEqual(validate(shownExt).filter(p => p.level === 'error'), [], `validate ${ownerType}`);
+
+    const bothShown = structuredClone(shownExt);
+    bothShown.views[0].nodeIds.push(ownerId);
+    assert.equal(stProblems(bothShown, bothShown.views[0]).filter(p => p.rule === 'owner-kinds' && p.ids.includes('ext')).length, 1, `bothShown ${ownerType}`);
+  }
+
+  // Multi-view use-case + behavioural models: moving shared Comment into Package on use-case view leaves 0 errors
+  const multiAll = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Shop' },
+      { id: 'act1', type: 'uml.Actor', label: 'Customer' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Shared note' },
+      { id: 's0', type: 'uml.State', label: 'Idle' },
+      { id: 'a0', type: 'uml.Action', label: 'Do' },
+      { id: 'o0', type: 'uml.InitialNode' },
+      { id: 'l0', type: 'uml.Lifeline', label: 'L0' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v-uc', diagram: 'uml.use-case', nodeIds: ['pkg', 'act1', 'cmt'] },
+      { id: 'v-st', diagram: 'uml.state-machine', nodeIds: ['s0', 'cmt'] },
+      { id: 'v-act', diagram: 'uml.activity', nodeIds: ['a0', 'cmt'] },
+      { id: 'v-ov', diagram: 'uml.interaction-overview', nodeIds: ['o0', 'cmt'] },
+      { id: 'v-cm', diagram: 'uml.communication', nodeIds: ['l0', 'cmt'] },
+    ],
+  };
+  const moved = runEditCliState(multiAll, [{ tool: 'move_to_box', view: 'v-uc', id: 'cmt', box: 'pkg' }]);
+  assert.equal(moved.error, undefined, moved.error);
+  assert.deepEqual(moved.problems.filter(p => p.level === 'error'), []);
+  assert.deepEqual(validate(moved.model).filter(p => p.level === 'error'), []);
+});
+
+test('audit 87 [11]: stHide excludes view.subject and its member-holders on fromModel=false while hiding other elements cleanly', () => {
+  const base = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's0', type: 'uml.State', label: 'Outer', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 'a', type: 'uml.State', label: 'A', parent: 'r1' },
+      { id: 'c', type: 'uml.State', label: 'C' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.state-machine', subject: 's0', nodeIds: ['s0', 'a', 'c'] }],
+  };
+  const v = base.views[0];
+
+  // Composite view.subject selected with another state: only c is hidden, s0 and its substate a stay
+  const rBoth = T.edits.remove(base, v, ['s0', 'c'], false);
+  assert.deepEqual(rBoth.commands, [{ op: 'hide', id: 'c', view: 'v' }]);
+  assert.match(rBoth.say, /kept Outer, the view's subject/);
+  assert.deepEqual(apply(base, rBoth.commands).views[0].nodeIds, ['s0', 'a']);
+
+  // CLI remove and typedEditor succeed instead of throwing in apply()
+  const cli = runEditCliState(base, [{ tool: 'remove', view: 'v', ids: ['s0', 'c'], from_model: false }]);
+  assert.equal(cli.error, undefined, cli.error);
+  assert.deepEqual(cli.model.views[0].nodeIds, ['s0', 'a']);
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'v', model: () => base, picked: () => [], sel: () => null,
+    geo: () => layout(base, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['s0', 'c']);
+  assert.deepEqual(emitted, [{ op: 'hide', id: 'c', view: 'v' }]);
+  assert.deepEqual(apply(base, emitted).views[0].nodeIds, ['s0', 'a']);
+
+  // view.subject alone or with model region: open hides r1's shown substates without hiding s0; closed returns empty commands
+  const rAlone = T.edits.remove(base, v, ['s0'], false);
+  assert.deepEqual(rAlone.commands, []);
+  assert.match(rAlone.say, /Kept Outer, the view's subject/);
+  const rRegOpen = T.edits.remove(base, v, ['s0', 'r1'], false);
+  assert.deepEqual(rRegOpen.commands, [{ op: 'hide', id: 'a', view: 'v' }]);
+  assert.match(rRegOpen.say, /kept Outer, the view's subject/);
+  assert.deepEqual(apply(base, rRegOpen.commands).views[0].nodeIds, ['s0', 'c']);
+  const closed = structuredClone(base);
+  closed.views[0].nodeIds = ['s0', 'c'];
+  const rRegClosed = T.edits.remove(closed, closed.views[0], ['s0', 'r1'], false);
+  assert.deepEqual(rRegClosed.commands, []);
+  assert.match(rRegClosed.say, /Outer.*view's subject/s);
+
+  // Region member as view.subject keeps outer state s0 and hides c
+  const mRegSubj = structuredClone(base);
+  mRegSubj.views[0].subject = 'r1';
+  const rHolder = T.edits.remove(mRegSubj, mRegSubj.views[0], ['s0', 'c'], false);
+  assert.deepEqual(rHolder.commands, [{ op: 'hide', id: 'c', view: 'v' }]);
+  assert.match(rHolder.say, /which holds the view's subject/);
+
+  // Shown substate as view.subject hides s0 cleanly while keeping substate a
+  const mSubSubj = structuredClone(base);
+  mSubSubj.views[0].subject = 'a';
+  const rSub = T.edits.remove(mSubSubj, mSubSubj.views[0], ['s0'], false);
+  assert.deepEqual(rSub.commands, [{ op: 'hide', id: 's0', view: 'v' }]);
+  assert.match(rSub.say, /kept A, the view's subject/);
+  assert.deepEqual(apply(mSubSubj, rSub.commands).views[0].nodeIds, ['a', 'c']);
+});
+
+test('audit 89 [8]: ST_TYPE.edits.rename edits uml.InternalTransition members via props.* without writing dead .label', () => {
+  const newText = 'address changed / update billing address';
+  const cmds = T.edits.rename(SM, V, 'placed.address', newText);
+  assert.deepEqual(cmds, [{ op: 'set', id: 'placed.address', path: 'props.effect', value: 'update billing address' }]);
+  const cli = runEditCliState(SM, [{ tool: 'rename', id: 'placed.address', label: newText }]);
+  assert.equal(cli.error, undefined, cli.error);
+  assert.deepEqual(cli.problems, []);
+  const mem = node(cli.model, 'placed').members.find(m => m.id === 'placed.address');
+  assert.equal(mem.label, undefined);
+  assert.deepEqual(mem.props, { trigger: 'address changed', effect: 'update billing address' });
+  assert.equal(layout(cli.model, 'order-life').byId.placed.acts.at(-1), newText);
+
+  const stM = structuredClone(SM);
+  node(stM, 'placed').members[0].props.stereotypes = ['signal'];
+  assert.deepEqual(T.edits.rename(stM, stM.views[0], 'placed.address', '«signal» address changed [paid] / ship it'), [
+    { op: 'set', id: 'placed.address', path: 'props.guard', value: 'paid' },
+    { op: 'set', id: 'placed.address', path: 'props.effect', value: 'ship it' },
+  ]);
+  assert.match(T.edits.rename(SM, V, 'placed.address', 'entry / reserve books').error ?? '', /entry activity/);
+  const bad = structuredClone(SM); node(bad, 'placed').members[0].props.trigger = 'bad [x';
+  assert.match(T.edits.rename(bad, bad.views[0], 'placed.address', 'ok / done').error ?? '', /properties panel/);
+});
+
+test('audit 90 [8]: stHide and canvas fallback emit hides before deletes and skip cascaded edges', () => {
+  const mkState = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'S1', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1' },
+      { id: 's3', type: 'uml.State', label: 'S3' },
+    ],
+    edges: [
+      { id: 't1', type: 'uml.Transition', from: 's2', to: 'vs2', label: 'go' },
+      { id: 't2', type: 'uml.Transition', from: 's2', to: 's3', label: 'stay' },
+      { id: 'tChild', type: 'uml.Transition', from: 's2', to: 'vsChild', label: 'deep' },
+    ],
+    views: [{
+      id: 'sv', diagram: 'uml.state-machine', nodeIds: ['s1', 's2', 's3', 'vs2', 'vsParent', 'vsChild'],
+      nodes: [
+        { id: 'vs2', type: 'uml.State', label: 'OwnSub', parent: 'r1' },
+        { id: 'vsParent', type: 'uml.State', label: 'OwnComp', parent: 'r1' },
+        { id: 'vsChild', type: 'uml.State', label: 'OwnInner', parent: 'vsParent' },
+      ],
+      edges: ['t1', 't2', 'tChild'],
+    }],
+  });
+  const errorsOf = m => validate(m).filter(p => p.level === 'error');
+
+  // 1. stHide across region/composite/substate/transition orderings
+  for (const ids of [['r1', 'vs2', 't1'], ['s1', 'vs2', 't1'], ['vs2', 't1', 's1'], ['r1', 'vs2', 't1', 't2']]) {
+    const m = mkState();
+    const res = T.edits.remove(m, m.views[0], ids, false);
+    assert.ok(res && Array.isArray(res.commands), `commands for ${ids.join(',')}`);
+    const cmds = res.commands;
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, `hide before delete: ${JSON.stringify(cmds)}`);
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 't1'), `cascaded t1 skipped: ${JSON.stringify(cmds)}`);
+    if (ids.includes('t2')) assert.ok(cmds.some(c => c.op === 'hide' && c.id === 't2'));
+    assert.deepEqual(errorsOf(apply(m, cmds)), []);
+  }
+
+  // 2. View-own parent -> view-own child cascade skips incident model edge tChild
+  {
+    const m = mkState();
+    const res = T.edits.remove(m, m.views[0], ['r1', 'vsParent', 'tChild'], false);
+    assert.ok(!res.commands.some(c => c.op === 'hide' && c.id === 'tChild'));
+    assert.deepEqual(errorsOf(apply(m, res.commands)), []);
+  }
+
+  // 3. Omitted view.edges does not emit bogus "every line stays" status when model edge is cascade-deleted by view-own node
+  {
+    const mNoEdges = mkState();
+    delete mNoEdges.views[0].edges;
+    const res = T.edits.remove(mNoEdges, mNoEdges.views[0], ['r1', 'vs2', 't1'], false);
+    assert.doesNotMatch(res.say || '', /every line stays/);
+    assert.deepEqual(errorsOf(apply(mNoEdges, res.commands)), []);
+  }
+
+  // 4. Canvas base.remove() fallback via typedEditor and CLI when no region/composite is selected
+  for (const ids of [['vs2', 't1'], ['vs2', 't1', 't2']]) {
+    const m = mkState();
+    assert.equal(T.edits.remove(m, m.views[0], ids, false), null);
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'sv', model: () => m, picked: () => [], sel: () => null,
+      geo: () => layout(m, 'sv'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(false, ids);
+    assert.ok(Array.isArray(emitted) && emitted.length);
+    const firstDel = emitted.findIndex(c => c.op === 'delete');
+    const lastHide = emitted.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, JSON.stringify(emitted));
+    assert.ok(!emitted.some(c => c.op === 'hide' && c.id === 't1'));
+    assert.deepEqual(errorsOf(apply(m, emitted)), []);
+  }
+
+  for (const ids of [['r1', 'vs2', 't1'], ['vs2', 't1']]) {
+    const cli = runEditCliState(mkState(), [{ tool: 'remove', view: 'sv', ids, from_model: false }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(errorsOf(cli.model), []);
+  }
 });

@@ -30,6 +30,8 @@ import { copyOf, lineNames, namesOf, listOf, jsonText } from './model.js';
                                              'cascade' takes what names it; 'drop' takes it out of a list; with
                                              'empties', an element whose list it empties goes too (audit 19)
      reparent  { id, parent }                a new owner by `parent`, or none with parent null
+   After any command but addView, on each view a story step or tour is on: a box no longer drawn takes the Refs to it
+   with it, and a card that became a drawn box has its node and badge Refs made its box's, its chip Refs dropped (audit 88, 89)
      addView   { view, index? }              a view, added to views at index (else at the end); refused when its id is
                                              a view's already, or it is not an object with a string id. Nothing else is
                                              checked: validate() says what it lacks (notes/milestone-2.md §6.2)
@@ -43,6 +45,117 @@ const UNSAFE = new Set(['__proto__', 'constructor', 'prototype']); // never a fi
 const putOwn = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
 const isLine = x => isObj(x) && (x.from != null || x.to != null);
 const dig = (x, path) => path.split('.').reduce((o, k) => (isObj(o) ? o[k] : undefined), x);
+
+function eachStep(m, f) {
+  arr(m.stories).forEach((s, i) => {
+    if (!isObj(s)) return;
+    arr(s.steps).forEach((st, j) => { if (isObj(st)) f(st, ['stories', i, 'steps', j]); });
+    arr(s.chapters).forEach((c, k) => {
+      if (isObj(c)) arr(c.steps).forEach((st, j) => { if (isObj(st)) f(st, ['stories', i, 'chapters', k, 'steps', j]); });
+    });
+  });
+}
+
+function nodeSet(m) {
+  const out = new Set();
+  arr(m.nodes).forEach(n => { if (isObj(n) && typeof n.id === 'string') out.add(n.id); });
+  arr(m.views).forEach(v => { if (isObj(v)) arr(v.nodes).forEach(n => { if (isObj(n) && typeof n.id === 'string') out.add(n.id); }); });
+  return out;
+}
+
+/* Drawn box IDs of a view, matching validate.js checkSteps() (non-empty g.families on typed views, fullBoxes on map views);
+   returns null when a typed diagram's box hook throws on a hostile/partial model. */
+function drawnBoxes(m, v, allNodes) {
+  if (!isObj(v)) return new Set();
+  const typed = m.schemaVersion === 2 && v.diagram != null && v.diagram !== 'map';
+  const T = typed ? diagramOf(v) : null;
+  const mine = new Set(arr(v.nodeIds).filter(id => typeof id === 'string'));
+  if (T && typeof T.boxIds === 'function') {
+    try { return new Set(arr(T.boxIds(m, v)).filter(id => typeof id === 'string' && !id.includes('->'))); } catch { return null; }
+  }
+  if (T && typeof T.boxes === 'function') {
+    let raw; try { raw = arr(T.boxes(m, v)); } catch { return null; }
+    const by = new Map();
+    raw.forEach(b => { if (isObj(b) && typeof b.id === 'string' && !b.id.includes('->') && !by.has(b.id)) by.set(b.id, b); });
+    const full = new Set();
+    for (const [id, b] of by) {
+      if (arr(b.nodeIds).some(x => typeof x === 'string' && mine.has(x))) {
+        for (let p = id, seen = new Set(); p != null && by.has(p) && !seen.has(p); p = by.get(p).parent) { seen.add(p); full.add(p); }
+      }
+    }
+    return full;
+  }
+  const mBy = Object.create(null);
+  arr(v.containers).forEach(c => { if (isObj(c) && typeof c.id === 'string' && c.id && !Object.hasOwn(mBy, c.id) && !mine.has(c.id)) mBy[c.id] = c; });
+  const full = new Set();
+  arr(v.containers).forEach(c => {
+    if (!isObj(c) || typeof c.id !== 'string' || mBy[c.id] !== c) return;
+    if (arr(c.nodeIds).some(id => typeof id === 'string' && mine.has(id) && allNodes.has(id))) {
+      for (let p = c.id, seen = new Set(); p != null && Object.hasOwn(mBy, p) && !seen.has(p); p = mBy[p].parent) { seen.add(p); full.add(p); }
+    }
+  });
+  return full;
+}
+
+function boxCheckViews(m, onlyVi) {
+  const stepViews = new Set();
+  eachStep(m, st => { if (typeof st.view === 'string') stepViews.add(st.view); });
+  const views = arr(m.views);
+  const targets = onlyVi != null ? (isObj(views[onlyVi]) ? [[onlyVi, views[onlyVi]]] : []) : views.map((v, i) => [i, v]);
+  const want = targets.filter(([, v]) => isObj(v) && (arr(v.tour).length > 0 || stepViews.has(v.id)));
+  if (!want.length) return [];
+  const allNodes = nodeSet(m);
+  return want.map(([vi, v]) => [vi, v, drawnBoxes(m, v, allNodes)]);
+}
+
+const BOXY = new Set(['set', 'add', 'move', 'reparent']);
+
+function clearBoxChanges(m, before) {
+  if (!before.length) return;
+  const allNodes = nodeSet(m);
+  for (const [vi, v, beforeBoxes] of before) {
+    if (!beforeBoxes) continue;
+    const afterBoxes = drawnBoxes(m, v, allNodes);
+    if (!afterBoxes) continue;
+    const lostBox = new Set(), gainBox = new Set();
+    beforeBoxes.forEach(id => { if (!afterBoxes.has(id)) lostBox.add(id); });
+    afterBoxes.forEach(id => { if (!beforeBoxes.has(id)) gainBox.add(id); });
+    // a card that became a drawn box (a child added or reparented under it, audit 89): its card Refs on the view become
+    // its box's ({ type: 'node', id } a container Ref, a badge of the card the box's), a chip of it (a verb, no box has) goes
+    if (gainBox.size) {
+      const gained = x => isObj(x) && (x.type === 'node' ? typeof x.id === 'string' && gainBox.has(x.id) && x.node == null && x.container == null && x.ids == null
+        : (x.type === 'badge' || x.type === 'chip') && typeof x.node === 'string' && gainBox.has(x.node) && x.id == null && x.container == null && x.ids == null);
+      const boxOf = x => (x.type === 'node' ? { ...x, type: 'container' } : Object.fromEntries(Object.entries(x).map(([k, y]) => [k === 'node' ? 'container' : k, y])));
+      const chips = [];
+      const turn = (o, k, path) => { const x = o[k]; if (!gained(x)) return; if (x.type === 'chip') chips.push({ path, kind: 'story' }); else o[k] = boxOf(x); };
+      if (Array.isArray(v.tour)) v.tour.forEach((x, j) => turn(v.tour, j, ['views', vi, 'tour', j]));
+      eachStep(m, (st, at) => {
+        if (st.view !== v.id) return;
+        turn(st, 'select', [...at, 'select']);
+        ['highlight', 'tour'].forEach(k => { if (Array.isArray(st[k])) st[k].forEach((x, n) => turn(st[k], n, [...at, k, n])); });
+      });
+      if (chips.length) clear(m, chips);
+    }
+    if (!lostBox.size) continue;
+    const mineAfter = new Set(arr(v.nodeIds).filter(id => typeof id === 'string'));
+    const goneBox = new Set();
+    lostBox.forEach(id => { if (!mineAfter.has(id)) goneBox.add(id); });
+    const isBoxRef = x => isObj(x) && ((x.type === 'container' && typeof x.id === 'string' && lostBox.has(x.id))
+      || (typeof x.container === 'string' && lostBox.has(x.container)));
+    const isGoneRef = x => (typeof x === 'string' && goneBox.has(x)) || (isObj(x) && ((typeof x.id === 'string' && goneBox.has(x.id))
+      || (typeof x.node === 'string' && goneBox.has(x.node)) || arr(x.ids).some(y => typeof y === 'string' && goneBox.has(y))));
+    const drop = x => isBoxRef(x) || isGoneRef(x);
+    const found = [];
+    arr(v.tour).forEach((x, j) => { if ((goneBox.size && typeof x === 'string' && goneBox.has(x)) || isBoxRef(x)) found.push({ path: ['views', vi, 'tour', j], kind: 'view' }); });
+    eachStep(m, (st, at) => {
+      if (st.view !== v.id) return;
+      if (drop(st.select)) found.push({ path: [...at, 'select'], kind: 'story' });
+      ['highlight', 'tour'].forEach(k => arr(st[k]).forEach((x, n) => { if (drop(x)) found.push({ path: [...at, k, n], kind: 'story' }); }));
+      if (isObj(st.camera) && drop(st.camera.card)) found.push({ path: [...at, 'camera'], kind: 'story' });
+    });
+    if (found.length) clear(m, found);
+  }
+}
 
 /* Every element by id: { x, list, kind, owner, view } (owner: the element whose member it is; view: the view a line or
    fragment of its own lives in) */
@@ -66,6 +179,7 @@ function index(m) {
    is not a view's (its nodes and lines, lenses, rules), by default when only is not given. */
 function refs(m, ids, only, top = !only) {
   const out = [], say = (path, kind) => out.push({ path, kind }), has = id => typeof id === 'string' && ids.has(id), up = new Set();
+  const named = x => has(x) || isObj(x) && (has(x.id) || has(x.node) || has(x.container) || arr(x.ids).some(has));
   // a member's path is kept as a link to its owner's, { p, j }, and written out only when said; members on a stack of its own,
   // in the order a recursion took: thousands deep are read, never a stack overflow (audit 35)
   const keys = a => { const ks = []; for (; !Array.isArray(a); a = a.p) ks.push(a.j, 'members'); return [...a, ...ks.reverse()]; };
@@ -81,7 +195,7 @@ function refs(m, ids, only, top = !only) {
   if (top) { arr(m.nodes).forEach((n, i) => element(n, ['nodes', i], false)); arr(m.edges).forEach((e, i) => element(e, ['edges', i], true)); }
   const vids = new Set(), views = new Set(arr(m.views).map(v => isObj(v) && v.id));
   arr(m.views).forEach((v, i) => { if (!isObj(v) || (only && !only(i))) return; const at = ['views', i]; vids.add(v.id);
-    ['nodeIds', 'tour', 'stepIds'].forEach(k => arr(v[k]).forEach((id, j) => { if (has(id)) say([...at, k, j], 'view'); }));
+    ['nodeIds', 'tour', 'stepIds'].forEach(k => arr(v[k]).forEach((id, j) => { if ((k === 'tour' ? named : has)(id)) say([...at, k, j], 'view'); }));
     arr(v.nodes).forEach((n, j) => element(n, [...at, 'nodes', j], false));
     arr(v.edges).forEach((e, j) => { if (has(e)) say([...at, 'edges', j], 'view'); else element(e, [...at, 'edges', j], true); });
     arr(v.fragments).forEach((f, j) => element(f, [...at, 'fragments', j], false));
@@ -92,13 +206,12 @@ function refs(m, ids, only, top = !only) {
     ['containers', 'lanes'].forEach(k => arr(v[k]).forEach((b, j) => arr(isObj(b) && b.nodeIds).forEach((id, n) => { if (has(id)) say([...at, k, j, 'nodeIds', n], 'view'); })));
     arr(v.intake).forEach((x, j) => { if (isObj(x) && has(x.to)) say([...at, 'intake', j], 'view'); }); });
   // a step's select and highlight: an id or a Ref (a line's Ref names several edges: it goes with any of them)
-  const named = x => has(x) || isObj(x) && x.type !== 'container' && (has(x.id) || has(x.node) || arr(x.ids).some(has));
-  const steps = (list, base) => arr(list).forEach((st, j) => { if (!isObj(st) || (only && !vids.has(st.view))) return; const at = [...base, j];
+  eachStep(m, (st, at) => {
+    if (only && !vids.has(st.view)) return;
     if (named(st.select)) say([...at, 'select'], 'story');
     ['highlight', 'tour'].forEach(k => arr(st[k]).forEach((id, n) => { if (named(id)) say([...at, k, n], 'story'); }));
-    if (isObj(st.camera) && has(st.camera.card)) say([...at, 'camera'], 'story'); });
-  arr(m.stories).forEach((s, i) => { if (!isObj(s)) return; steps(s.steps, ['stories', i, 'steps']);
-    arr(s.chapters).forEach((c, k) => isObj(c) && steps(c.steps, ['stories', i, 'chapters', k, 'steps'])); });
+    if (isObj(st.camera) && named(st.camera.card)) say([...at, 'camera'], 'story');
+  });
   if (!top) return out;
   const picks = (sel, at, kind) => { if (!isObj(sel)) return;
     if (has(sel.id)) say([...at, 'id'], kind); else arr(sel.id).forEach((id, k) => { if (has(id)) say([...at, 'id', k], kind); });
@@ -241,7 +354,7 @@ function run(m, c, gone) {
       if (e.kind === 'member') throw new Error(`hide: "${c.id}" is a member, shown with its owner: collapse its compartment with set present, or delete it`);
       if (e.view) throw new Error(`hide: "${c.id}" lives only in view "${e.view.id}": delete it`);
       if (e.kind === 'edge' && !Array.isArray(v.edges)) throw new Error(`hide: view "${c.view}" shows every line between its cards; hide a card, or list its lines`);
-      const names0 = lineNames(m);
+      const names0 = lineNames(m), beforeBoxes = boxCheckViews(m, vi);
       const ids = new Set(), own = x0 => { for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop(); if (seen.has(x)) continue; seen.add(x); ids.add(x.id); // a stack: thousands deep (audit 35)
         arr(x.members).forEach(y => isObj(y) && typeof y.id === 'string' && s.push(y)); } }; own(e.x);
       if (ids.has(v.subject)) throw new Error(`hide: "${v.subject}" is the subject of view "${c.view}": change the view's subject, or delete it from the model (no command deletes a view)`); // audit 17, 18
@@ -269,11 +382,12 @@ function run(m, c, gone) {
       // what names a view's own line gone for good, anywhere, goes as after a delete of it: a class's associationClass (audit 66)
       if (lost.size) clear(m, refs(m, lost));
       follow(m, names0, i => i === vi);
+      clearBoxChanges(m, beforeBoxes);
       return;
     }
     case 'delete': {
       if (!at.has(c.id) && gone.has(c.id)) return; // gone with an earlier command of this transaction
-      need(c.id); const now = new Set(), kids = new Map(), names0 = lineNames(m);
+      need(c.id); const now = new Set(), kids = new Map(), names0 = lineNames(m), beforeBoxes = boxCheckViews(m);
       for (const [k, o] of at) if ((o.kind === 'node' || o.kind === 'member') && o.x.parent != null) { if (!kids.has(o.x.parent)) kids.set(o.x.parent, []); kids.get(o.x.parent).push(k); }
       // what one view alone holds (its own node, a member of one): a model element in it is no part of it (audit 23)
       const hc = new Map(), held = id => { if (hc.has(id)) return hc.get(id); const way = []; let r = at.get(id), h; // once an id: a member chain walked once
@@ -306,6 +420,7 @@ function run(m, c, gone) {
       ls.forEach((xs, l) => { let j = 0; for (let i = 0; i < l.length; i++) if (!(i in l)) delete l[j++]; else if (!xs.delete(l[i])) l[j++] = l[i]; l.length = j; }); // its first time in its list, as indexOf found
       for (let found = refs(m, now); found.length; found = refs(m, now)) clear(m, found); // a line without an id to a gone line goes in a second round
       follow(m, names0);
+      clearBoxChanges(m, beforeBoxes);
       now.forEach(id => gone.add(id));
       return;
     }
@@ -336,6 +451,11 @@ function run(m, c, gone) {
 export function apply(model, commands) {
   if (!isObj(model)) throw new TypeError('apply() needs a model');
   const m = copyOf(model), gone = new Set(); // a host's function stays as it is (audit 24)
-  for (const c of Array.isArray(commands) ? commands : [commands]) run(m, c, gone);
+  for (const c of Array.isArray(commands) ? commands : [commands]) {
+    // a command that can make a card a drawn box, or empty a box (add, reparent, move, set): the drawn boxes of each view a
+    // story or tour is on, before and after, and what names them follows (delete and hide look for themselves; audit 88, 89)
+    const before = isObj(c) && BOXY.has(c.op) ? boxCheckViews(m) : [];
+    run(m, c, gone); clearBoxChanges(m, before);
+  }
   return m;
 }

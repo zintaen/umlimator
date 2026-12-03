@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { validate } from '../lib/umlimator.js';
 // the integration fixture holds typed views: the full bundle validates them, as the page draws them
-import { validate as validateAll } from '../lib/umlimator-all.js';
+import { validate as validateAll, layout as layoutAll } from '../lib/umlimator-all.js';
 
 const fx = JSON.parse(readFileSync(new URL('./fixtures/integration.json', import.meta.url)));
 
@@ -131,4 +131,178 @@ test("a story's audience and chapters: validate() checks each chapter's steps as
     'error stories[0].chapters[3].id',
   ]);
   assert.deepEqual(validate({ ...m, stories: [{ ...m.stories[0], chapters: {} }] }).map(p => p.path), ['stories[0].chapters']);
+});
+
+test('audit 87 [28]: validate() accepts drawn container boxes and typed member parts in story steps and flags unknown or empty container Refs', () => {
+  const readFix = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url)));
+
+  // 1. Map view drawn box (`handle` in atlas-overview) accepted across select, highlight, tour, camera.card, badge Ref; stepIds remains cards-only
+  const atlas = readFix('atlas-overview.json');
+  const mvIdx = atlas.views.findIndex(v => v.id === 'machines');
+  const atlasOk = structuredClone(atlas);
+  atlasOk.views[mvIdx].tour = ['page', 'handle', 'mapstate'];
+  atlasOk.views[mvIdx].containers.push({ id: 'emptyBox', label: 'Empty', nodeIds: [] });
+  atlasOk.stories.push({
+    id: 'box-story',
+    steps: [
+      { view: 'machines', select: 'handle', highlight: ['page', 'handle', { type: 'badge', container: 'handle', index: 0, value: 'x' }], tour: ['page', 'handle', 'mapstate'], camera: { card: 'handle', zoom: 1.4 } },
+      { view: 'machines', select: { type: 'container', id: 'handle', view: 'machines' }, highlight: [{ type: 'container', id: 'handle', view: 'machines' }] },
+    ],
+  });
+  const okMsgs = validate(atlasOk).filter(p => !p.path.endsWith('.emptyBox') && !/holds no cards: it is not drawn, nor its lines/.test(p.message));
+  assert.deepEqual(okMsgs.filter(p => p.path.startsWith('stories') || p.path.startsWith(`views[${mvIdx}].tour`)), [], JSON.stringify(okMsgs));
+
+  const atlasBad = structuredClone(atlasOk);
+  atlasBad.views[mvIdx].stepIds = ['page', 'handle', 'mapstate'];
+  atlasBad.views[mvIdx].tour = ['page', 'emptyBox'];
+  atlasBad.stories.push({
+    id: 'bad-refs',
+    steps: [
+      { view: 'machines', select: { type: 'container', id: 'NOPE' }, highlight: [{ type: 'container', id: 'page' }, { type: 'badge', container: 'NOPE', index: 0, value: 'x' }, { type: 'node', id: 'handle' }, 'emptyBox'], tour: ['page', 'emptyBox'], camera: { card: 'NOPE' } },
+      { view: 'machines', select: { type: 'container', id: '' }, highlight: [{ type: 'container', id: 'emptyBox' }] },
+    ],
+  });
+  const bad = validate(atlasBad);
+  assert.ok(bad.some(p => p.level === 'error' && p.path === `views[${mvIdx}].stepIds[1]` && /"handle" is not one of the view's cards/.test(p.message)), JSON.stringify(bad));
+  assert.ok(bad.some(p => p.level === 'error' && p.path === `views[${mvIdx}].tour[1]` && /emptyBox/.test(p.message)), JSON.stringify(bad));
+  for (const wantPath of [
+    'stories[3].steps[0].select',
+    'stories[3].steps[0].highlight[0]',
+    'stories[3].steps[0].highlight[1]',
+    'stories[3].steps[0].highlight[2]',
+    'stories[3].steps[0].highlight[3]',
+    'stories[3].steps[0].tour[1]',
+    'stories[3].steps[1].select',
+    'stories[3].steps[1].highlight[0]',
+  ]) assert.ok(bad.some(p => p.level === 'error' && p.path === wantPath), `missing error at ${wantPath}: ${JSON.stringify(bad)}`);
+  assert.ok(bad.some(p => p.level === 'warning' && p.path === 'stories[3].steps[0].camera.card'), JSON.stringify(bad));
+
+  // 2. Typed views: drawn member parts (composite/IBD) and drawn boxes not listed in v.nodeIds (uml.Region, sysml.Block frame)
+  for (const [fix, view, stops] of [
+    ['uml-composite-structure.json', 'inside', ['order-service.checkout', 'order-service.pricing']],
+    ['sysml-internal-block.json', 'inside-ebike', ['ebike.battery', 'ebike.dock']],
+    ['order-states.json', 'order-life', ['fulfilling.parcel', 'fulfilling']],
+    ['sysml-block-definition.json', 'ebike-blocks', ['delivery-fleet', 'ebike']],
+  ]) {
+    const m = readFix(fix);
+    m.stories = [{ id: 's', steps: [{ view, select: stops[0], highlight: stops, tour: stops, camera: { card: stops[0], zoom: 1.5 } }] }];
+    assert.deepEqual(validateAll(m).filter(p => p.path.startsWith('stories')), [], `${fix} ${view}`);
+    const badM = readFix(fix);
+    badM.stories = [{ id: 's', steps: [{ view, select: { type: 'container', id: 'NOPE' }, highlight: [{ type: 'badge', container: 'NOPE', index: 0, value: 'x' }] }] }];
+    const b = validateAll(badM).filter(p => p.path.startsWith('stories'));
+    assert.equal(b.filter(p => p.level === 'error').length, 2, `${fix} rejects NOPE container Ref`);
+  }
+});
+
+test('audit 88 [2]: checkSteps() rejects undrawn non-diagram typed nodes and malformed or cross-kind Refs', () => {
+  const mMm = {
+    schemaVersion: 2, title: 'mm',
+    nodes: [
+      { id: 't1', label: 'Root', type: 'mindmap.Topic' },
+      { id: 't2', label: 'Child', type: 'mindmap.Topic', parent: 't1' },
+      { id: 'cls', label: 'Class 1', type: 'uml.Class' },
+    ],
+    edges: [],
+    views: [
+      { id: 'mm', title: 'MM', diagram: 'mindmap', nodeIds: ['t1', 't2', 'cls'], edges: [] },
+      { id: 'vcls', title: 'Cls', diagram: 'uml.class', nodeIds: ['cls'] },
+    ],
+    stories: [{
+      id: 's1', title: 'S1',
+      steps: [{
+        view: 'mm', caption: 'undrawn node refs',
+        select: 'cls',
+        highlight: [{ type: 'node', id: 'cls' }, 'cls'],
+        tour: ['t1', 'cls'],
+        camera: { card: 'cls' },
+      }],
+    }],
+  };
+  assert.equal(Object.hasOwn(layoutAll(mMm, 'mm').byId, 'cls'), false);
+  const mmProbs = validateAll(mMm).filter(p => p.path.startsWith('stories[0].steps[0]'));
+  for (const [level, path] of [
+    ['error', 'stories[0].steps[0].select'],
+    ['error', 'stories[0].steps[0].highlight[0]'],
+    ['error', 'stories[0].steps[0].highlight[1]'],
+    ['error', 'stories[0].steps[0].tour[1]'],
+    ['warning', 'stories[0].steps[0].camera.card'],
+  ]) assert.ok(mmProbs.some(p => p.level === level && p.path === path), `missing ${level} at ${path}: ${JSON.stringify(mmProbs)}`);
+
+  const mTm = {
+    schemaVersion: 2, title: 'tm',
+    nodes: [
+      { id: 'll', label: 'Worker', type: 'uml.Lifeline', props: { states: ['Idle'] } },
+      { id: 'cls', label: 'Class 1', type: 'uml.Class' },
+    ],
+    edges: [],
+    views: [{ id: 'tm', title: 'TM', diagram: 'uml.timing', nodeIds: ['ll', 'cls'], timeline: { changes: [], constraints: [] } }],
+    stories: [{ id: 's1', title: 'S1', steps: [{ view: 'tm', select: 'cls', highlight: [{ type: 'node', id: 'cls' }] }] }],
+  };
+  const tmProbs = validateAll(mTm).filter(p => p.path.startsWith('stories[0].steps[0]') && p.level === 'error');
+  assert.equal(tmProbs.length, 2, JSON.stringify(tmProbs));
+
+  const badTargets = [
+    {},
+    ['a'],
+    3,
+    { type: 'bogus', id: 'a' },
+    { type: 'node' },
+    { type: 'node', id: '' },
+    { type: 'node', node: 'a' },
+    { type: 'node', id: 'e1' },
+    { type: 'node', id: 'box1' },
+    { type: 'container' },
+    { type: 'container', container: 'box1' },
+    { type: 'container', id: 'a' },
+    { type: 'edge' },
+    { type: 'edge', ids: [] },
+    { type: 'edge', ids: ['a'] },
+    { type: 'edge', ids: ['box1'] },
+    { type: 'edge', id: 'e1', ids: ['e1'] },
+    { type: 'chip' },
+    { type: 'chip', container: 'box1' },
+    { type: 'chip', node: 'box1' },
+    { type: 'chip', node: 'e1' },
+    { type: 'badge' },
+    { type: 'badge', node: 'a', container: 'box1' },
+    { type: 'badge', node: 'e1' },
+    { type: 'badge', container: 'a' },
+  ];
+  const mBad = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b' }],
+    views: [{ id: 'v', title: 'V', nodeIds: ['a', 'b'], containers: [{ id: 'box1', label: 'Box1', nodeIds: ['a'] }] }],
+    stories: [{
+      id: 's1', title: 'S1',
+      steps: badTargets.map(t => ({ view: 'v', select: t, highlight: [t] })).concat([{
+        view: 'v',
+        highlight: [
+          null,
+          { type: 'node', id: 'a' },
+          { type: 'container', id: 'box1' },
+          { type: 'edge', ids: ['e1'] },
+          { type: 'chip', node: 'a', index: 0, value: 'go' },
+          { type: 'badge', node: 'a' },
+          { type: 'badge', container: 'box1', value: '3' },
+        ],
+      }]),
+    }],
+  };
+  for (const [label, fn] of [['core', validate], ['all', validateAll]]) {
+    const probs = fn(mBad).filter(p => p.path.startsWith('stories[0]') && p.level === 'error');
+    const paths = new Set(probs.map(p => p.path));
+    badTargets.forEach((_, idx) => {
+      assert.ok(paths.has(`stories[0].steps[${idx}].select`), `${label}: missing select error at ${idx}`);
+      assert.ok(paths.has(`stories[0].steps[${idx}].highlight[0]`), `${label}: missing highlight error at ${idx}`);
+    });
+    const last = badTargets.length;
+    assert.ok(paths.has(`stories[0].steps[${last}].highlight[0]`), `${label}: null in highlight must fail`);
+    for (let k = 1; k <= 6; k++) assert.ok(!paths.has(`stories[0].steps[${last}].highlight[${k}]`), `${label}: valid ref[${k}] must pass`);
+  }
+
+  const comm = JSON.parse(readFileSync(new URL('./communication-minimal.json', import.meta.url)));
+  const msg = comm.edges.find(e => e.type === 'uml.Message');
+  comm.stories = [{ id: 's', title: 'S', steps: [{ view: comm.views[0].id, select: { type: 'edge', ids: [msg.id] }, highlight: [{ type: 'node', id: msg.id }] }] }];
+  const commErrs = validateAll(comm).filter(p => p.path.startsWith('stories') && p.level === 'error').map(p => p.path);
+  assert.deepEqual(commErrs, ['stories[0].steps[0].select']);
 });

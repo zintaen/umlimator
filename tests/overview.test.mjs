@@ -7,10 +7,14 @@
 // in both themes, three fonts and both directions, and drives the gestures by pointer and by keyboard.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -21,6 +25,7 @@ import { layoutTimeAxis } from '../src/layout/timeaxis.js';
 import { FLOW_RULES } from '../src/uml/flow.js';
 import { sqInput } from '../src/uml/sequence.js';
 import { ovProblems, ovAdd, ovRename } from '../src/uml/overview.js';
+import '../src/uml/activity.js'; // a call behavior action's V (audit 89 [9])
 
 const EX = JSON.parse(readFileSync(new URL('../examples/buy-book-overview.json', import.meta.url), 'utf8'));
 const VIEW = m => m.views[0], errors = m => validate(m).filter(p => p.level === 'error');
@@ -59,7 +64,7 @@ test('the definition: uml.interaction-overview is registered with its palette, l
   assert.deepEqual(T.props['uml.ControlFlow'].map(f => f.key), ['guard', 'stereotypes']);
   assert.ok(T.elements.every(e => ['uml.InitialNode', 'uml.ActivityFinalNode', 'uml.FlowFinalNode', 'uml.ForkNode', 'uml.JoinNode', 'uml.Comment'].includes(e.type) !== T.props[e.type].some(f => f.key === 'stereotypes')), 'stereotypes on every element but a glyph with no text (audit 16) and a comment, which draws none (audit 17)');
   assert.deepEqual(Object.keys(T.rules), [...Object.keys(FLOW_RULES), 'opens-sequence', 'overview-kinds', 'comment-link', 'inline-size']);
-  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'rename']); // connect: a comment link (audit 46)
+  assert.deepEqual(Object.keys(T.edits).sort(), ['add', 'connect', 'owner', 'rename']); // connect: a comment link (audit 46); owner: no box owners (audit 87)
   for (const k of ['layout', 'validate', 'describe']) assert.equal(typeof T[k], 'function', k);
 });
 
@@ -497,4 +502,168 @@ test('tablesOf() scales near-linearly on uml.interaction-overview (audit 84 #9) 
   assert.equal(out[0].rows.length, 10002);
   assert.match(out[0].rows[1], /<td>Element<\/td>/);
   assert.ok(ratio < 8, `expected < 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});
+
+const runEditCliOv = (model, steps) => JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+  input: JSON.stringify({ model, steps }), encoding: 'utf8',
+}));
+
+test('audit 87 [10]: OVERVIEW_TYPE.edits.owner refuses nesting nodes or flows, allows null repair, and validates malformed parents', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  const v = m.views[0], T = diagramOf(v);
+  for (const [id, box] of [['init', 'u'], ['u', 'init'], ['cmt', 'u'], ['cf', 'u']]) {
+    assert.match(T.edits.owner(m, v, id, box).error, /^overview-kinds:/);
+    const cli = runEditCliOv(m, [{ tool: 'move_to_box', view: 'v', id, box }]);
+    assert.match(cli.error, /^move_to_box: overview-kinds:/);
+  }
+  const addBox = runEditCliOv(m, [{ tool: 'add_card', view: 'v', type: 'Decision', label: 'Ok?', box: 'u' }]);
+  assert.match(addBox.error, /^move_to_box: overview-kinds:/);
+
+  let emitted = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { emitted = c; }, view: () => 'v', model: () => m, picked: () => [], sel: () => null,
+    geo: () => layout(m, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.owner('init', 'u');
+  assert.equal(emitted, null);
+
+  // Malformed parent fails validate() with overview-kinds and repairs cleanly via null
+  const bad = structuredClone(m);
+  bad.nodes[0].parent = 'u';
+  bad.edges[0].parent = 'u';
+  const probs = validate(bad).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.equal(probs.length, 2);
+  for (const id of ['init', 'cf']) {
+    assert.equal(T.edits.owner(bad, bad.views[0], id, null), null);
+    const fixed = runEditCliOv(bad, [{ tool: 'move_to_box', view: 'v', id, box: null }]);
+    assert.equal(fixed.error, undefined, fixed.error);
+  }
+  const clean = apply(bad, [{ op: 'reparent', id: 'init', parent: null }, { op: 'reparent', id: 'cf', parent: null }]);
+  assert.deepEqual(validate(clean).filter(p => p.level === 'error' && p.rule === 'overview-kinds'), []);
+});
+
+test('audit 88 [10]: ovProblems catches missing Comment/Package parents directly and allows off-view external owners', () => {
+  const bogusOv = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq', parent: 'bogus' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'bogus' },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg', parent: 'bogus' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt', 'pkg'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  const directErrs = ovProblems(bogusOv, bogusOv.views[0]).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.deepEqual(directErrs.map(p => p.ids[0]), ['u', 'cmt', 'pkg']);
+  const valOv = validate(bogusOv).filter(p => p.level === 'error' && p.rule === 'overview-kinds');
+  assert.deepEqual(valOv.map(p => p.ids[0]), ['u', 'cmt', 'pkg']);
+
+  // Off-view Package, Profile, and Requirement owners for shared uml.Comment (and Package/Profile for uml.Package) produce 0 errors
+  for (const [ownerId, ownerType, ownerLabel] of [
+    ['pkg', 'uml.Package', 'Shop'],
+    ['prof', 'uml.Profile', 'Conv'],
+    ['req', 'sysml.Requirement', 'R1'],
+  ]) {
+    const multi = {
+      schemaVersion: 2,
+      nodes: [
+        { id: ownerId, type: ownerType, label: ownerLabel },
+        { id: 'init', type: 'uml.InitialNode' },
+        { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+        { id: 'cmt', type: 'uml.Comment', label: 'Shared note', parent: ownerId },
+      ],
+      edges: [
+        { id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'cmt', to: 'u' },
+      ],
+      views: [
+        { id: 'v-ov', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf', 'cl'] },
+        { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+      ],
+    };
+    assert.deepEqual(ovProblems(multi, multi.views[0]).filter(p => p.level === 'error'), [], `direct ${ownerType}`);
+    assert.deepEqual(errors(multi), [], `validate ${ownerType}`);
+
+    // Showing the owning container itself inside the overview view fails overview-kinds
+    const withOwner = structuredClone(multi);
+    withOwner.views[0].nodeIds.push(ownerId);
+    assert.ok(ovProblems(withOwner, withOwner.views[0]).some(p => p.level === 'error' && p.rule === 'overview-kinds' && p.ids.includes('cmt')), `shown ${ownerType}`);
+  }
+
+  // Non-container off-view owner (e.g. uml.InteractionUse or uml.Comment) still fails overview-kinds
+  const badOwner = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'init', type: 'uml.InitialNode' },
+      { id: 'u', type: 'uml.InteractionUse', label: 'Sub', opensView: 'sq' },
+      { id: 'other', type: 'uml.Comment', label: 'Other' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note', parent: 'other' },
+    ],
+    edges: [{ id: 'cf', type: 'uml.ControlFlow', from: 'init', to: 'u' }],
+    views: [
+      { id: 'v', diagram: 'uml.interaction-overview', nodeIds: ['init', 'u', 'cmt'], edges: ['cf'] },
+      { id: 'sq', diagram: 'uml.sequence', nodeIds: [] },
+    ],
+  };
+  assert.deepEqual(ovProblems(badOwner, badOwner.views[0]).filter(p => p.level === 'error').map(p => [p.rule, p.ids[0]]), [['overview-kinds', 'cmt']]);
+});
+
+test('audit 89 [9]: V opens the Opens view picker on a view-owned (view.nodes) interaction use, interaction or call behavior action', async () => {
+  // a stand-in for the canvas's DOM: each picker opened, with its labels and buttons
+  const open = [];
+  const element = () => { const on = {}, el = { style: {}, dataset: {}, className: '', items: [], labels: [], setAttribute() {}, removeAttribute() {},
+    remove() { const i = open.indexOf(el); if (i >= 0) open.splice(i, 1); }, addEventListener(type, fn) { on[type] = fn; },
+    querySelectorAll: s => (s === 'button' ? el.items : []), querySelector: () => null,
+    set innerHTML(h) { el.labels = [...String(h).matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map(x => x[1]);
+      el.items = el.labels.map((_, i) => { const b = { dataset: { i: String(i) }, focus() {}, click() { on.click && on.click({ stopPropagation() {}, target: { closest: () => b } }); } }; return b; }); } };
+    return el; };
+  const was = globalThis.document; globalThis.document = { createElement: element };
+  const stage = { appendChild: x => { open.push(x); return x; }, querySelector: s => (s === '.um-pick' ? open.at(-1) || null : null), querySelectorAll: () => [],
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }), contains: () => false, addEventListener() {}, removeEventListener() {},
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
+  const press = async (diagram, type, owned) => {
+    const target = diagram === 'uml.activity' ? 'uml.activity' : 'uml.sequence', el = { id: 'u1', type, label: 'Item 1' };
+    const m = { schemaVersion: 2, nodes: owned ? [] : [el], edges: [], views: [
+      { id: 'ov', diagram, title: 'Main', ...(owned ? { nodes: [el] } : {}), nodeIds: ['u1'] },
+      { id: 'sub1', diagram: target, title: 'Sub One', nodeIds: [] }, { id: 'sub2', diagram: target, title: 'Sub Two', nodeIds: [] }] };
+    const g = layout(m, 'ov'), emitted = []; open.length = 0;
+    const I = typedEditor({ root: { activeElement: null, addEventListener() {}, removeEventListener() {} }, stage, can: () => true, say() {}, status() {}, touch() {},
+      emit: cs => emitted.push(...cs), view: () => 'ov', model: () => m, geo: () => g, svg: () => null,
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [800, 600], toWorld: (x, y) => [x, y] }),
+      sel: () => ({ type: 'node', id: 'u1' }), picked: () => [{ type: 'node', id: 'u1' }], selectId() {}, drawn: id => Object.hasOwn(g.byId, id),
+      nearest: () => null, nameOf: id => id, editor() {}, rename() {}, focus() {} });
+    const handled = I.key({ key: 'V', altKey: false, ctrlKey: false, metaKey: false });
+    await new Promise(r => setTimeout(r, 0));
+    const labels = open.at(-1)?.labels ?? [], i = labels.indexOf('Sub Two');
+    if (i >= 0) open.at(-1).items[i].click();
+    return { handled, labels, emitted };
+  };
+  try {
+    for (const [diagram, type, labels] of [['uml.interaction-overview', 'uml.InteractionUse', ['Sub One', 'Sub Two']], ['uml.interaction-overview', 'uml.Interaction', ['Sub One', 'Sub Two']],
+      ['uml.activity', 'uml.CallBehaviorAction', ['Main', 'Sub One', 'Sub Two']]]) {
+      for (const owned of [false, true]) {
+        const r = await press(diagram, type, owned), what = `${type} in ${owned ? 'view.nodes' : 'model.nodes'}`;
+        assert.equal(r.handled, true, what);
+        assert.deepEqual(r.labels, labels, what);
+        assert.deepEqual(r.emitted, [{ op: 'set', id: 'u1', path: 'opensView', value: 'sub2' }], what);
+      }
+    }
+  } finally { globalThis.document = was; }
 });

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { layout, check, history, validate } from '../lib/umlimator.js';
 import { leaveIssues, routeAudit } from '../src/layout/audit.js';
 import { mapContext } from '../src/map/context.js';
-import { fit } from '../src/core/text.js';
+import { fit, measured } from '../src/core/text.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
 // the bench's geometry hash (bench/bench.py, #bench=1): FNV-1a over node boxes, route points and label spots
@@ -202,6 +202,22 @@ test("a container's badges are tabs on its top border, right of its title, and t
   assert.ok(t0.x > f.x + 12 + 'Database'.length * 6.7, 'right of the title');
   assert.ok(t1.x > t0.x + t0.w && t1.x + t1.w <= f.x + f.w - 12, 'left to right, inside the box');
   assert.deepEqual(f.tabs.map(t => [t.text, t.fill]), [['TA-6', 'var(--um-slate)'], ['Owner: data', 'var(--um-violet)']], 'tones as on a card; the text as given, which the sheet upper-cases (#43)');
+});
+
+test("audit 89: a container's badge tabs sit left of its change badge (NEW, REMOVED, CHANGED, PLANNED), clear of it and of its title", () => {
+  const words = { added: 'NEW', New: 'NEW', removed: 'REMOVED', CHANGED: 'CHANGED', modified: 'CHANGED', planned: 'PLANNED' };
+  for (const badges of [['PCI'], ['PCI', 'SOX', 'PII', 'GDPR'], ['OWNER: PLATFORM-INFRA'], [{ text: 'Owner: data', tone: 'violet' }, '認証']])
+    for (const [change, word] of Object.entries(words)) for (const label of ['Payments', 'A much longer payments platform box title']) {
+      const g = layout({ nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ id: 'e', from: 'a', to: 'b' }],
+        views: [{ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'G1', label, nodeIds: ['b'], badges, change }] }] }, 'v');
+      const f = g.families[0], cw = word.length * 6 + 12, chX = f.x + f.w - cw - 8, info = JSON.stringify({ badges, change, label, f: [f.x, f.w], tabs: f.tabs, chX });
+      assert.equal(f.tabs.length, badges.length, info);
+      assert.ok(f.tabs.every(t => t.x + t.w + 4 <= chX), 'every tab ends 4 px or more left of the change badge: ' + info);
+      assert.ok(f.tabs[0].x >= f.x + 12 + label.length * 6.6, 'and right of the title: ' + info);
+    }
+  // a box with no change keeps its tabs where they were: 12 px in from its right
+  const plain = layout({ nodes: [{ id: 'b', label: 'B' }], views: [{ id: 'v', nodeIds: ['b'], containers: [{ id: 'G1', label: 'Payments', nodeIds: ['b'], badges: ['PCI'] }] }] }, 'v').families[0];
+  assert.equal(plain.tabs[0].x + plain.tabs[0].w, plain.x + plain.w - 12);
 });
 
 test('a line to a container takes the sides that face across the wider gap, and ends in line with its other end where the border allows (#39)', () => {
@@ -667,7 +683,7 @@ test('audit 26: a card whose what or name runs to 16,000 characters is drawn mea
   const lines = (label, what) => mapContext({ nodes: [{ id: 'a', label, kind: 'service', what }], views: [{ id: 'v', nodeIds: ['a'] }] }, { measure }).buildView('v').markup.match(/<tspan[^>]*>[^<]*<\/tspan>/g);
   assert.deepEqual(lines('Order and invoice service for shops', 'Reads the orders and writes the invoices for every shop'), ['<tspan x="54">Reads the orders and writes</tspan>', '<tspan x="54" dy="12">the invoices for every shop</tspan>']);
   assert.deepEqual(lines('Order and invoice service for every shop in the whole land of shops'), ['<tspan x="54">Order and invoice service for every</tspan>', '<tspan x="54" dy="15">shop in the whole land of shops</tspan>']);
-  assert.equal(fit('alpha beta gamma delta', 10, 80, true), 'alpha beta…'); assert.equal(fit('ab', 10, 5), 'ab…');
+  assert.equal(fit('alpha beta gamma delta', 10, 80, true), 'alpha beta…'); assert.equal(fit('ab', 10, 5), 'a…');
 });
 test('audit 26: a card whose what or name runs to 40,000 characters is drawn in well under a second, in a measurer that reads every character (timed)', () => {
   const measure = (s, px) => { let w = 0; for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) === 32 ? .28 * px : .55 * px; return w; }; // as a canvas does: each character read
@@ -844,4 +860,206 @@ test('flat container map lays out in <= 16x time for 4x size (timed)', async () 
   console.log(`# map containers 100=${tq.toFixed(1)}ms 400=${tf.toFixed(1)}ms (${(tf / Math.max(tq, 1)).toFixed(2)}x)`);
   assert.equal(g.nodes.length, 800);
   assert.ok(tf / Math.max(tq, 1) <= 16, `expected <= 16x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
+
+test('audit 86: map badges, CJK container titles, nested child enclosure, and custom measure width', async () => {
+  const { mapTabs, mapNodeW } = await import('../src/map/cards.js');
+
+  const cjkTab = mapTabs({ id: 'a', label: 'A', badge: '认证' })[0];
+  const jpKoEmoji = mapTabs({ id: 'b', label: 'B', badges: ['認証', '결제', '🔒AUTH'] });
+  const asciiTab = mapTabs({ id: 'c', label: 'C', badges: ['API'] })[0];
+  assert.ok(cjkTab.w > '认证'.length * 6.4 + 10, `expected CJK badge width > naive ASCII width, got ${cjkTab.w}`);
+  assert.ok(jpKoEmoji[0].w > '認証'.length * 6.4 + 10);
+  assert.ok(jpKoEmoji[1].w > '결제'.length * 6.4 + 10);
+  assert.ok(jpKoEmoji[2].w > '🔒AUTH'.length * 6.4 + 10);
+  assert.ok(Math.abs(asciiTab.w - ('API'.length * 6.4 + 10)) < 1e-6);
+
+  const wideBadgeNode = { id: 'n', label: 'N', badges: ['核心风控认证', '決済基盤'] };
+  const naiveNodeTabSum = ('核心风控认证'.length * 6.4 + 10) + ('決済基盤'.length * 6.4 + 10) + 4 + 120;
+  assert.ok(mapNodeW(wideBadgeNode) > naiveNodeTabSum);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'top', label: 'Top' }, { id: 'a', label: 'A', badge: '核心认证' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'top', to: 'outer' }, { id: 'e2', from: 'top', to: 'inner' }, { id: 'e3', from: 'a', to: 'b' }],
+    views: [{
+      id: 'v',
+      nodeIds: ['top', 'a', 'b'],
+      containers: [
+        { id: 'outer', label: 'Outer', badge: 'P', nodeIds: ['a'] },
+        { id: 'inner', parent: 'outer', label: '核心订单平台服务总览与风控决策引擎子系统', badge: '核心子域', nodeIds: ['a'] }
+      ]
+    }]
+  };
+  const g = layout(m, 'v');
+  const outF = g.families.find(f => f.id === 'outer');
+  const inF = g.families.find(f => f.id === 'inner');
+  assert.ok(inF.w > 280, `expected wide CJK child container width > 280, got ${inF.w}`);
+  assert.ok(inF.tabs[0].w > '核心子域'.length * 6.4 + 10);
+  assert.ok(inF.x >= outF.x && inF.x + inF.w <= outF.x + outF.w, 'nested CJK child must stay enclosed inside parent container');
+  assert.deepEqual(check(m, 'v'), []);
+
+  const gCustom = layout(m, 'v', { measure: (t, px) => String(t).length * px * 2.2 });
+  assert.ok(gCustom.nodes.find(n => n.id === 'a').w > g.nodes.find(n => n.id === 'a').w);
+  assert.ok(gCustom.families.find(f => f.id === 'inner').w > inF.w);
+});
+
+test('audit 86: svgOf familyDepth strokes and ordering for trees, cycles, duplicates, and prototype ids', async () => {
+  const { svgOf } = await import('../src/draw/svg.js');
+  const baseGeo = layout({ schemaVersion: 2, nodes: [{ id: 'n1', label: 'N1' }], edges: [], views: [{ id: 'v', nodeIds: ['n1'] }] }, 'v');
+  const s = svgOf({
+    ...baseGeo, nodes: [], edges: [],
+    families: [
+      { id: 'dup', label: 'FirstDup', x: 10, y: 10, w: 200, h: 200, k: 'box' },
+      { id: 'dup', parent: 'd1', label: 'SecondDup', x: 15, y: 15, w: 180, h: 180, k: 'box' },
+      { id: 'd1', parent: 'dup', label: 'TreeChild', x: 20, y: 20, w: 100, h: 100, k: 'box' },
+      { id: 'd2', parent: 'd1', label: 'TreeGrandchild', x: 25, y: 25, w: 80, h: 80, k: 'box' },
+      { id: 'self', parent: 'self', label: 'Self', x: 50, y: 50, w: 60, h: 60, k: 'box' },
+      { id: 'cycA', parent: 'cycB', label: 'CycA', x: 100, y: 10, w: 90, h: 90, k: 'box' },
+      { id: 'cycB', parent: 'cycA', label: 'CycB', x: 105, y: 15, w: 80, h: 80, k: 'box' },
+      { id: 'tailC', parent: 'cycA', label: 'TailC', x: 110, y: 20, w: 60, h: 60, k: 'box' },
+      { id: '__proto__', label: 'ProtoRoot', x: 220, y: 10, w: 120, h: 120, k: 'box' },
+      { id: 'constructor', parent: '__proto__', label: 'CtorChild', x: 230, y: 20, w: 80, h: 80, k: 'box' }
+    ]
+  });
+  const rows = [...s.matchAll(/<g class="family" data-family="([^"]+)"(?: data-parent="([^"]+)")?><rect[^>]*stroke="([^"]+)"[^>]*>[\s\S]*?<text[^>]*class="family-title"[^>]*>([^<]+)</g)].map(m => [m[4], m[3]]);
+  assert.deepEqual(rows.slice(0, 3), [['FirstDup', 'var(--um-border-2)'], ['Self', 'var(--um-border-2)'], ['ProtoRoot', 'var(--um-border-2)']]);
+  for (const [label, stroke] of rows.slice(3)) assert.equal(stroke, 'var(--um-cyan)', `expected cyan stroke for ${label}`);
+  assert.ok(s.indexOf('FirstDup') < s.indexOf('TreeChild') && s.indexOf('TreeChild') < s.indexOf('TreeGrandchild'));
+  assert.ok(s.indexOf('ProtoRoot') < s.indexOf('CtorChild'));
+  assert.ok(s.indexOf('CycA') < s.indexOf('TailC') && s.indexOf('CycB') < s.indexOf('TailC'));
+});
+
+test('svgOf renders deeply nested families linearly (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const { svgOf } = await import('../src/draw/svg.js');
+  const baseGeo = layout({ schemaVersion: 2, nodes: [{ id: 'n1', label: 'N1' }], edges: [], views: [{ id: 'v', nodeIds: ['n1'] }] }, 'v');
+  const mk = n => {
+    const families = [];
+    for (let i = 0; i < n; i++) families.push({ id: 'f' + i, parent: i > 0 ? 'f' + (i - 1) : undefined, label: 'L' + i, x: 0, y: 0, w: 100, h: 100, k: 'box' });
+    return { ...baseGeo, nodes: [], edges: [], families };
+  };
+  const best = (n, k) => {
+    const g = mk(n); let b = Infinity;
+    for (let i = 0; i < k; i++) { const t = performance.now(); svgOf(g); b = Math.min(b, performance.now() - t); }
+    return b;
+  };
+  svgOf(mk(50));
+  const tq = best(400, 3), tf = best(1600, 3);
+  console.log(`# svgOf nested families 400=${tq.toFixed(1)}ms 1600=${tf.toFixed(1)}ms (${(tf / Math.max(tq, 1)).toFixed(2)}x)`);
+  assert.ok(tf / Math.max(tq, 1) <= 12, `expected <= 12x for 4x size, got ${(tf / Math.max(tq, 1)).toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+});
+
+test('audit 87: mapContext(), layout(), and check() sanitize Proxy and throwing schemaVersion getters before migrate() while preserving schemaVersion > 2 rejection', async () => {
+  const { layout: layoutAll, check: checkAll } = await import('../lib/umlimator-all.js');
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy-bomb'); } });
+  const { proxy: revokedProxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const selectiveProxy = new Proxy({ nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] }, {
+    get(t, k) { if (k === 'schemaVersion') throw new Error('selective-schema-bomb'); return Reflect.get(t, k); },
+  });
+  const stealthSchemaProxy = new Proxy({ nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] }, {
+    ownKeys: () => ['nodes', 'views'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === 'schemaVersion' ? Symbol('sym-ver') : Reflect.get(t, k)),
+  });
+  class ProtoSchemaBomb { get schemaVersion() { throw new Error('proto-schema-bomb'); } }
+  const nonEnumSchemaBomb = { nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b' }], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+  Object.defineProperty(nonEnumSchemaBomb, 'schemaVersion', { enumerable: false, get() { throw new Error('nonenum-schema-bomb'); } });
+  const schemaBomb = {
+    get schemaVersion() { throw new Error('schema-bomb'); },
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ from: 'a', to: 'b' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+  };
+
+  for (const [name, m] of [
+    ['schemaBomb', schemaBomb],
+    ['nonEnumSchemaBomb', nonEnumSchemaBomb],
+    ['protoSchemaBomb', Object.assign(new ProtoSchemaBomb(), { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v', nodeIds: ['a'] }] })],
+    ['selectiveProxy', selectiveProxy],
+    ['stealthSchemaProxy', stealthSchemaProxy],
+  ]) {
+    assert.doesNotThrow(() => mapContext(m), `${name} mapContext`);
+    assert.equal(layout(m, 'v').nodes.length >= 1, true, `${name} layout`);
+    assert.equal(layoutAll(m, 'v').nodes.length >= 1, true, `${name} layoutAll`);
+    assert.ok(Array.isArray(check(m, 'v')), `${name} check`);
+    assert.ok(Array.isArray(checkAll(m, 'v')), `${name} checkAll`);
+  }
+
+  for (const [name, m] of [
+    ['proxyBomb', proxyBomb],
+    ['revokedProxy', revokedProxy],
+    ['Symbol', Symbol('m')],
+    ['number', 42],
+    ['array', []],
+  ]) {
+    assert.doesNotThrow(() => mapContext(m), `${name} mapContext`);
+    assert.throws(() => layout(m, 'v'), /no view "v"/, `${name} layout`);
+    assert.throws(() => check(m, 'v'), /no view "v"/, `${name} check`);
+    assert.throws(() => layoutAll(m, 'v'), /no view "v"/, `${name} layoutAll`);
+    assert.throws(() => checkAll(m, 'v'), /no view "v"/, `${name} checkAll`);
+  }
+
+  const tooNewWithBadLabel = {
+    schemaVersion: 3,
+    nodes: [{ id: 'a', get label() { throw new Error('label-boom'); } }],
+    views: [{ id: 'v', nodeIds: ['a'] }],
+  };
+  assert.throws(() => mapContext(tooNewWithBadLabel), /schemaVersion 3 is newer than this release reads \(2\)/);
+  assert.throws(() => layout(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
+  assert.throws(() => layoutAll(tooNewWithBadLabel, 'v'), /schemaVersion 3 is newer than this release reads \(2\)/);
+});
+
+test('audit 88 [3]: fit() truncates overflowing 2-3 char labels below 3 characters while preserving single code points and surrogate pairs', () => {
+  const wideM = (t, px) => [...String(t)].reduce((w, ch) => w + (/[\u3000-\u9FFF\uFF00-\uFFEF]/.test(ch) ? px : /W|M/.test(ch) ? px * 0.95 : px * 0.55), 0);
+
+  measured(wideM, () => {
+    for (const [s, px, max, expected] of [
+      ['日本語', 13, 20, '日…'],
+      ['手続き', 13, 20, '手…'],
+      ['ＷＷＷ', 13, 20, 'Ｗ…'],
+      ['WWWW', 12, 30, 'WW…'],
+      ['MMMM', 12, 30, 'MM…'],
+      ['ab', 13, 12, 'a…'],
+      ['abc', 13, 20, 'a…'],
+      ['abW', 13, 22, 'ab…'],
+      ['abcdef', 12, 20, 'ab…'],
+      ['abcdef', 12, 18, 'a…'],
+      // Single code points never enlarge to 'W…' or collapse to '…'
+      ['W', 13, 8, 'W'],
+      ['日', 13, 8, '日'],
+      ['😀', 13, 8, '😀'],
+      // Extreme narrow / zero max still floors safely at 1 char + ellipsis
+      ['abc', 13, 0, 'a…'],
+      ['abc', 13, -5, 'a…'],
+      ['W', 13, 0, 'W'],
+    ]) {
+      const got = fit(s, px, max);
+      assert.equal(got, expected, `fit(${JSON.stringify(s)}, ${px}, ${max})`);
+      if (got !== s) assert.ok(wideM(got, px) <= max || got.length <= 2 || max <= 0, `${got} width <= ${max}`);
+    }
+
+    // Surrogate pairs never get split leaving an unpaired high/low surrogate before '…'
+    for (const [s, px, max] of [
+      ['😀abc', 13, 14],
+      ['😀a', 13, 16],
+      ['a😀b', 13, 22],
+      ['a😀', 13, 16],
+    ]) {
+      const got = fit(s, px, max);
+      const body = got.endsWith('…') ? got.slice(0, -1) : got;
+      assert.ok(body.length >= 1, `${s} keeps at least 1 char: ${got}`);
+      assert.equal(/[\uD800-\uDFFF]/.test(body.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, '')), false, `no unpaired surrogate in ${JSON.stringify(got)}`);
+    }
+
+    // Word-cut mode also truncates below 3 chars cleanly
+    assert.equal(fit('a beta', 13, 18, true), 'a…');
+    assert.equal(fit('longword second', 13, 12, true), 'l…');
+  });
+
+  // Fallback path (when measureText is null)
+  assert.equal(fit('abcdef', 10, 15), 'a…');
+  assert.equal(fit('ab', 10, 5), 'a…');
+  assert.equal(fit('W', 10, 5), 'W');
 });

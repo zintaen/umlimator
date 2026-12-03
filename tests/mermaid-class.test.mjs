@@ -1253,3 +1253,260 @@ test('audit 85 [25]: mermaidScrub and all seven JS Mermaid readers handle standa
     assert.deepEqual(mixedGot.report, base.report, `${name} mixed report mismatch`);
   }
 });
+
+test('audit 86 [15]: writeMermaidClass survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedProxy = new Proxy({ id: 'A', type: 'uml.Class', label: 'A', props: {} }, {
+    get(t, k) { if (k === 'associationClass') throw new Error('assoc boom'); return t[k]; },
+  });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'uml.Class', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('uml.class')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'uml.Class', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK'] }] });
+    assert.match(out, /class OK/);
+  }
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'uml.Class', label: 'A', props: unprobedProxy }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
+  assert.match(scrubbed, /class A/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
+});
+
+test('audit 87 [18]: writeMermaidClass handles getter-returned objects, stealth props, and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('c-sym')],
+    ['nullProto', () => Object.create(null)],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('c-proxy'); } })],
+  ]) {
+    const mProps = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Class', label: 'OK' },
+        {
+          id: 'Bad', type: 'uml.Class', label: 'Bad',
+          members: [
+            { id: 'Bad.op', type: 'uml.Operation', label: 'op', props: stealth({}, 'returnType', vf) },
+            { id: 'Bad.p1', type: 'uml.Property', label: 'p1', props: stealth({}, 'visibility', vf) },
+            { id: 'Bad.p2', type: 'uml.Property', label: 'p2', props: stealth({}, 'multiplicity', vf) },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Association', from: 'OK', to: 'Bad', props: { ends: { from: stealth({}, 'multiplicity', vf), to: stealth({}, 'role', vf) } } },
+      ],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad'] }],
+    };
+    const out1 = write(mProps);
+    assert.match(out1, /class OK/, `${vn} stealth props`);
+    assert.doesNotMatch(out1, /%% not written: the model/, `${vn} stealth props:\n${out1}`);
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Class', label: 'OK' },
+        secondRead({
+          id: 'Bad', type: 'uml.Class', label: 'Bad',
+          members: [
+            { id: 'Bad.op', type: 'uml.Operation', label: 'op', props: secondRead({ valueType: 'int' }, 'returnType', vf) },
+            { id: 'Bad.p1', type: 'uml.Property', label: 'p1', props: secondRead({}, 'visibility', vf) },
+            { id: 'Bad.p2', type: 'uml.Property', label: 'p2', props: secondRead({}, 'multiplicity', vf) },
+          ],
+        }, 'parent', vf),
+        secondRead({ id: 'BadLab', type: 'uml.Class', label: 'BadLab' }, 'label', vf),
+      ],
+      edges: [
+        { id: 'e1', type: 'uml.Association', from: 'OK', to: 'Bad', props: { ends: { from: secondRead({}, 'multiplicity', vf), to: secondRead({}, 'role', vf) } } },
+      ],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad', 'BadLab'] }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /class OK/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+
+  const mMultiParent = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'OK', type: 'uml.Class', label: 'OK' },
+      { id: 'Bad', type: 'uml.Class', label: 'Bad', parent: 'p\nclass Injected' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['OK', 'Bad'] }],
+  };
+  const outMulti = write(mMultiParent);
+  assert.doesNotMatch(outMulti, /^class Injected/m);
+  assert.match(outMulti, /%% not written: Bad: its parent p\\nclass Injected/);
+});
+
+test('audit 88 [18, 19, 21]: empty class members, empty package labels, and multiline quoted trailing whitespace', () => {
+  // 1) [18] Empty-named Property/Operation members are skipped with %% not written rather than emitting unparseable lines
+  const emptyMembersModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{
+      id: 'A',
+      type: 'uml.Class',
+      label: 'A',
+      members: [
+        { id: 'A.pType', type: 'uml.Property', label: '', props: { valueType: 'int' } },
+        { id: 'A.pSpace', type: 'uml.Property', label: '   ', props: { valueType: 'int' } },
+        { id: 'A.pBlank', type: 'uml.Property', label: '' },
+        { id: 'A.opVoid', type: 'uml.Operation', label: '', props: { returnType: 'void' } },
+        { id: 'A.opVis', type: 'uml.Operation', label: '', props: { visibility: 'public', parameters: [{ name: 'p', valueType: 'int' }], returnType: 'bool' } },
+        { id: 'A.zero', type: 'uml.Property', label: 0, props: { valueType: 'int' } },
+        { id: 'A.ok', type: 'uml.Property', label: 'ok', props: { valueType: 'string' } },
+      ],
+    }, {
+      id: 'E',
+      type: 'uml.Enumeration',
+      label: 'E',
+      members: [
+        { id: 'E.empty', type: 'uml.EnumerationLiteral', label: '' },
+        { id: 'E.lit', type: 'uml.EnumerationLiteral', label: 'ONE' },
+      ],
+    }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', direction: 'down', nodeIds: ['A', 'E'] }],
+  };
+  const emptyMemTxt = write(emptyMembersModel);
+  for (const id of ['A.pType', 'A.pSpace', 'A.pBlank', 'A.opVoid', 'A.opVis', 'E.empty']) {
+    assert.match(emptyMemTxt, new RegExp(`%% not written: ${id.replace('.', '\\.')} \\(uml\\.`), emptyMemTxt);
+  }
+  assert.doesNotMatch(emptyMemTxt, /^\s*: int/m, emptyMemTxt);
+  assert.doesNotMatch(emptyMemTxt, /^\s*\(\) void/m, emptyMemTxt);
+  assert.doesNotMatch(emptyMemTxt, /%% not written: A\.zero/, emptyMemTxt);
+  const emptyMemBack = read(emptyMemTxt);
+  assert.deepEqual(emptyMemBack.report, [], emptyMemTxt);
+  assert.deepEqual(emptyMemBack.model.nodes.find(n => n.id === 'A').members.map(m => m.id), ['A.zero', 'A.ok']);
+  assert.deepEqual(emptyMemBack.model.nodes.find(n => n.id === 'E').members.map(m => m.id), ['E.lit']);
+
+  // 2) [19] Written uml.Package with empty/missing label reports "no label, read as its name" (braced and dotted)
+  const emptyPkgModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'pBraced', type: 'uml.Package', label: '' },
+      { id: 'pMissing', type: 'uml.Package' },
+      { id: 'pDotted', type: 'uml.Package', label: '' },
+      { id: 'pDotted.sub', type: 'uml.Package', label: 'Sub', parent: 'pDotted' },
+      { id: 'pEmptySkipped', type: 'uml.Package', label: '' },
+      { id: 'C1', type: 'uml.Class', label: 'C1', parent: 'pBraced' },
+      { id: 'C2', type: 'uml.Class', label: 'C2', parent: 'pMissing' },
+      { id: 'C3', type: 'uml.Class', label: 'C3', parent: 'pDotted.sub' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', direction: 'down', nodeIds: ['pBraced', 'pMissing', 'pDotted', 'pDotted.sub', 'pEmptySkipped', 'C1', 'C2', 'C3'] }],
+  };
+  const emptyPkgTxt = write(emptyPkgModel);
+  const pkgLines = emptyPkgTxt.split('\n').filter(l => l.includes('not written')).map(l => l.trim());
+  assert.ok(pkgLines.includes('%% not written: pBraced: no label, read as its name'), emptyPkgTxt);
+  assert.ok(pkgLines.includes('%% not written: pMissing: no label, read as its name'), emptyPkgTxt);
+  assert.equal(pkgLines.filter(l => l === '%% not written: pDotted: no label, read as its name').length, 1, emptyPkgTxt);
+  assert.doesNotMatch(emptyPkgTxt, /%% not written: pEmptySkipped: no label/, emptyPkgTxt);
+  assert.match(emptyPkgTxt, /%% not written: pEmptySkipped \(uml\.Package\)/, emptyPkgTxt);
+
+  // 3) Sibling [21]: readMermaidClass preserves trailing spaces/tabs before newline in multiline quoted labels/notes
+  const multiClass = read([
+    'classDiagram',
+    '  class A["head  ',
+    '    tail"]',
+    '  note for A "line 1\t',
+    '    line 2"',
+  ].join('\n'));
+  assert.deepEqual(multiClass.report, []);
+  assert.equal(multiClass.model.nodes.find(n => n.id === 'A').label, 'head  \n    tail');
+  assert.equal(multiClass.model.nodes.find(n => n.type === 'uml.Comment').label, 'line 1\t\n    line 2');
+});
+
+test('audit 89 [18]: writeMermaidClass writes no [object Object]: a label, type, default, parameter, role or multiplicity that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'P1', type: 'uml.Package', label: o },
+    { id: 'C1', type: 'uml.Class', label: o, parent: 'P1', members: [
+      { id: 'C1.p1', type: 'uml.Property', label: 'p1', props: { valueType: o, default: o } },
+      { id: 'C1.p2', type: 'uml.Property', label: 'p2', props: { valueType: ['x', 'y'], multiplicity: o } },
+      { id: 'C1.o1', type: 'uml.Operation', label: 'o1', props: { parameters: [{ name: 'a', valueType: o }], returnType: o } },
+      { id: 'C1.o2', type: 'uml.Operation', label: 'o2', props: { parameters: [{ name: 'n', valueType: 5 }], returnType: true } }] },
+    { id: 'C2', type: 'uml.Class', label: ['x', 'y'] },
+    { id: 'N1', type: 'uml.Comment', label: o }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'C1', to: 'C2', label: o, props: { ends: { from: { role: o, multiplicity: o }, to: { role: ['r', 1] } } } }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['P1', 'C1', 'C2', 'N1'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|x,y|r,1/, out);
+  for (const line of ['P1: label {"a":1}, which is not text, read as its name', 'C1: label {"a":1}, which is not text, read as its name',
+    'C2: label ["x","y"], which is not text, read as its name', 'C1.p1: type {"a":1}, which is not text', 'C1.p1: default {"a":1}, which is not text',
+    'C1.p2: type ["x","y"], which is not text', 'C1.p2: multiplicity {"a":1}, which is not text', 'C1.o1: type {"a":1}, which is not text',
+    'e1: label {"a":1}, which is not text', 'e1: role {"a":1} at the from end, which is not text', 'e1: multiplicity {"a":1} at the from end, which is not text',
+    'e1: role ["r",1] at the to end, which is not text', 'N1: label {"a":1}, which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+  // a number or true is still written as its text
+  assert.match(out, /^ {6}o2\(n : 5\) true$/m, out);
+  assert.match(out, /^ {6}p1$/m, out);
+});
+
+test('audit 90 [20]: writeMermaidClass quotes non-text objects with jsonText across all %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'C1', type: 'uml.Class', label: 'C1', props: { associationClass: o, stereotypes: [o, 'a>>b'] }, members: [
+      { id: 'C1.p1', type: 'uml.Property', label: 'p1', props: { visibility: o, stereotypes: [o, 'bad>>s'] } },
+      { id: 'C1.p2', type: 'uml.Property', label: 'p2', props: { visibility: 'bogus' } },
+      { id: 'C1.p3', type: 'uml.Property', label: 'p3', props: { visibility: ['public'] } }] },
+    { id: 'C2', type: 'uml.Class', label: 'C2', parent: o, props: { associationClass: 42 } },
+    { id: 'N1', type: 'uml.Comment', label: 'note', parent: ['pkg'] }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'C1', to: 'C2', props: { stereotypes: [o, ' bad '] } }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['C1', 'C2', 'N1'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'C1: association class of {"a":1}, which Mermaid has no notation for: the class and the association are written apart',
+    'C1: stereotype {"a":1}',
+    'C1: stereotype a>>b',
+    'C1.p1: visibility {"a":1}',
+    'C1.p1: stereotype {"a":1}',
+    'C1.p1: stereotype bad>>s',
+    'C1.p2: visibility bogus',
+    'C1.p3: visibility ["public"]',
+    'C2: its parent {"a":1}, which the model does not have',
+    'C2: association class of 42, which Mermaid has no notation for: the class and the association are written apart',
+    'N1: its parent ["pkg"], which the model does not have',
+    'e1: stereotype {"a":1}',
+    'e1: stereotype  bad ',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.class one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

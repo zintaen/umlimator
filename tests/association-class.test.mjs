@@ -440,3 +440,55 @@ test('audit 85 #7: diff marks and draws added, cleared, re-pointed, removed, and
     assert.equal(ties[0].change, 'removed');
   }
 });
+
+test('audit 88 [8]: classField refuses non-empty props.associationClass on non-class elements while allowing clearing and untyped/uml.Class', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  const T = diagramOf({ diagram: 'uml.class' });
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'person', type: 'uml.Class', label: 'Person' },
+      { id: 'company', type: 'uml.Class', label: 'Company' },
+      { id: 'cls', type: 'uml.Class', label: 'Contract', members: [{ id: 'cls.rate', type: 'uml.Property', label: 'rate' }] },
+      { id: 'raw', label: 'Untitled' },
+      { id: 'iface', type: 'uml.Interface', label: 'Payable', props: { associationClass: 'works' } },
+      { id: 'en', type: 'uml.Enumeration', label: 'Status' },
+      { id: 'dt', type: 'uml.DataType', label: 'Money' },
+      { id: 'pkg', type: 'uml.Package', label: 'HR' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+    ],
+    edges: [
+      { id: 'works', type: 'uml.Association', from: 'person', to: 'company', label: 'works for' },
+    ],
+    views: [
+      { id: 'v', diagram: 'uml.class', nodeIds: ['person', 'company', 'cls', 'raw', 'iface', 'en', 'dt', 'pkg', 'cmt'] },
+    ],
+  };
+  const v = m.views[0];
+
+  for (const id of ['iface', 'en', 'dt', 'pkg', 'cmt', 'works', 'cls.rate', 'missing']) {
+    for (const p of ['props.associationClass', ['props', 'associationClass']]) {
+      const r = T.edits.field(m, v, id, p, 'works');
+      assert.ok(r && /^association-class: .*: only a class is an association class$/.test(r.error), `${id} (${JSON.stringify(p)}): ${JSON.stringify(r)}`);
+    }
+    if (id !== 'missing') {
+      assert.match(edit(m, { tool: 'set_field', view: 'v', id, path: 'props.associationClass', value: 'works' }).error, /^set_field: association-class: .*: only a class is an association class$/);
+    }
+  }
+  // Pre-existing invalid props.associationClass on a non-class can still be cleared cleanly
+  assert.deepEqual(T.edits.field(m, v, 'iface', 'props.associationClass', ''), [{ op: 'set', id: 'iface', path: 'props.associationClass', value: undefined }]);
+  assert.deepEqual(T.edits.field(m, v, 'iface', 'props.associationClass', '   '), [{ op: 'set', id: 'iface', path: 'props.associationClass', value: undefined }]);
+  assert.equal(T.edits.field(m, v, 'iface', 'props.associationClass', null), null);
+  const cleared = edit(m, { tool: 'set_field', view: 'v', id: 'iface', path: 'props.associationClass', value: '' });
+  assert.equal(cleared.error, undefined);
+  assert.equal(cleared.model.nodes.find(n => n.id === 'iface').props?.associationClass, undefined);
+
+  // uml.Class and untyped nodes still accept valid associations
+  assert.deepEqual(T.edits.field(m, v, 'cls', 'props.associationClass', 'works'), [{ op: 'set', id: 'cls', path: 'props.associationClass', value: 'works' }]);
+  assert.deepEqual(T.edits.field(m, v, 'raw', 'props.associationClass', 'works for'), [{ op: 'set', id: 'raw', path: 'props.associationClass', value: 'works' }]);
+});

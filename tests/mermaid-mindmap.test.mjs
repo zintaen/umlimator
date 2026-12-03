@@ -447,3 +447,251 @@ test('audit 85 [25]: readMermaidMindmap handles standalone CR and mixed CR/CRLF/
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidMindmap survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedExt = new Proxy({}, {
+    get(t, k) { if (k === 'mermaid') throw new Error('mermaid ext boom'); return t[k]; },
+  });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'OK', type: 'mindmap.Topic', label: 'OK' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('mindmap')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
+    assert.match(out, /OK/);
+  }
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'mindmap.Topic', label: 'OK', ext: unprobedExt }], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
+  assert.match(scrubbed, /OK/);
+  assert.doesNotMatch(scrubbed, /%% not written: the model/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['OK'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
+});
+
+test('audit 86 [13]: unclosed or mismatched Markdown topic does not disable subsequent multiline Markdown topics', () => {
+  const afterMismatched = read([
+    'mindmap',
+    '  root',
+    '    a("`oops`"',
+    '    b("`hello',
+    '      world`")',
+  ].join('\n'));
+  assert.deepEqual(
+    afterMismatched.model.nodes.map(n => ({ id: n.id, parent: n.parent ?? null, label: n.label, ext: n.ext })),
+    [
+      { id: 'root', parent: null, label: 'root', ext: undefined },
+      { id: 'a-oops', parent: 'root', label: 'a("`oops`"', ext: undefined },
+      { id: 'b', parent: 'root', label: 'hello\n      world', ext: { mermaid: { shape: 'rounded', markdown: true } } },
+    ],
+  );
+  assert.deepEqual(lines(afterMismatched), [
+    '3 approximated: a("`oops`": ("` is not closed by `"), read as text',
+    '4 approximated: a rounded rectangle ( ) is kept, drawn as a rounded box',
+    '4 approximated: a Markdown string is kept, drawn as plain text',
+  ]);
+
+  const afterMultilineMissing = read([
+    'mindmap',
+    '  root',
+    '    a("`line1',
+    '      line2`"',
+    '    b("`hello',
+    '      world`")',
+  ].join('\n'));
+  assert.deepEqual(
+    afterMultilineMissing.model.nodes.map(n => ({ id: n.id, parent: n.parent ?? null, label: n.label, ext: n.ext })),
+    [
+      { id: 'root', parent: null, label: 'root', ext: undefined },
+      { id: 'a-line1', parent: 'root', label: 'a("`line1', ext: undefined },
+      { id: 'line2', parent: 'a-line1', label: 'line2`"', ext: undefined },
+      { id: 'b', parent: 'root', label: 'hello\n      world', ext: { mermaid: { shape: 'rounded', markdown: true } } },
+    ],
+  );
+  assert.deepEqual(lines(afterMultilineMissing), [
+    '3 approximated: a("`line1: ("` is not closed by `"), read as text',
+    '5 approximated: a rounded rectangle ( ) is kept, drawn as a rounded box',
+    '5 approximated: a Markdown string is kept, drawn as plain text',
+  ]);
+
+  const shapesAfter = read([
+    'mindmap',
+    '  root',
+    '    a["`bad1',
+    '      bad2`")',
+    '    b["`hello',
+    '      world`"]',
+    '    c(("`circle',
+    '      two`"))',
+    '    d{{"`hex',
+    '      two`"}}',
+    '    e)"`cloud',
+    '      two`"(',
+  ].join('\n'));
+  const shapeById = Object.fromEntries(shapesAfter.model.nodes.map(n => [n.id, n]));
+  assert.deepEqual([shapeById.b.label, shapeById.b.ext], ['hello\n      world', { mermaid: { markdown: true } }]);
+  assert.deepEqual([shapeById.c.label, shapeById.c.ext], ['circle\n      two', { mermaid: { shape: 'circle', markdown: true } }]);
+  assert.deepEqual([shapeById.d.label, shapeById.d.ext], ['hex\n      two', { mermaid: { shape: 'hexagon', markdown: true } }]);
+  assert.deepEqual([shapeById.e.label, shapeById.e.ext], ['cloud\n      two', { mermaid: { shape: 'cloud', markdown: true } }]);
+
+  const withCommentAfter = read([
+    'mindmap',
+    '  root',
+    '    a("`oops`"',
+    '    b["`open',
+    '      bad`"',
+    '    c("`single`"',
+    '    d("`first',
+    '      %% hidden comment',
+    '      second`")',
+  ].join('\n'));
+  const dNode = withCommentAfter.model.nodes.find(n => n.id === 'd');
+  assert.equal(dNode.label, 'first\n      second');
+  assert.deepEqual(dNode.ext, { mermaid: { shape: 'rounded', markdown: true } });
+  assert.ok(withCommentAfter.report.some(r => r.line === 8 && r.message.startsWith('a %% line inside a "string"')));
+
+  const eofUnclosed = read('mindmap\n  root\n    a["`open\n    b\n    c\n');
+  assert.deepEqual(eofUnclosed.model.nodes.map(n => [n.id, n.parent ?? null]), [['root', null], ['a-open', 'root'], ['b', 'root'], ['c', 'root']]);
+  assert.deepEqual(lines(eofUnclosed), ['3 approximated: a["`open: ["` is not closed by `"], read as text']);
+});
+
+test('audit 86 [13]: repeated unclosed Markdown topics before a mismatched closer scan in linear time (timed)', () => {
+  const make = n => 'mindmap\n  root\n' + '    a("`open\n'.repeat(n) + '    x`"]\n';
+  const measure = n => {
+    const s = make(n);
+    let best = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const t0 = performance.now();
+      const r = read(s);
+      best = Math.min(best, performance.now() - t0);
+      assert.ok(r.model.nodes.length >= n);
+    }
+    return best;
+  };
+  measure(50);
+  const quarter = measure(1500), full = measure(6000);
+  assert.ok(full < 10 * Math.max(quarter, 2), `four times lines took ${(full / Math.max(quarter, 2)).toFixed(1)}x (${quarter.toFixed(1)} ms vs ${full.toFixed(1)} ms)`);
+});
+
+test('audit 88 [22]: writeMermaidMindmap reports self-parented and hidden-cycle topics as cyclic instead of writing them as roots', () => {
+  const loneSelf = write({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'self', type: 'mindmap.Topic', label: 'Self', parent: 'self' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['self'] }],
+  });
+  assert.doesNotMatch(loneSelf, /^\s*self\[Self\]/m, loneSelf);
+  assert.match(loneSelf, /%% not written: self: in a cycle of parents, so no root holds it/, loneSelf);
+
+  const mixed = write({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'r', type: 'mindmap.Topic', label: 'Root', parent: null },
+      { id: 'self', type: 'mindmap.Topic', label: 'Self', parent: 'self' },
+      { id: 'c1', type: 'mindmap.Topic', label: 'C1', parent: 'c2' },
+      { id: 'c2', type: 'mindmap.Topic', label: 'C2', parent: 'c1' },
+      { id: 'shownH', type: 'mindmap.Topic', label: 'ShownH', parent: 'hid1' },
+      { id: 'hid1', type: 'mindmap.Topic', label: 'Hid1', parent: 'shownH' },
+      { id: 'shownH2', type: 'mindmap.Topic', label: 'ShownH2', parent: 'hidA' },
+      { id: 'hidA', type: 'mindmap.Topic', label: 'HidA', parent: 'hidB' },
+      { id: 'hidB', type: 'mindmap.Topic', label: 'HidB', parent: 'hidA' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 'self', 'c1', 'c2', 'shownH', 'shownH2'] }],
+  });
+  assert.match(mixed, /^ {2}r\[Root\]\n/m, mixed);
+  for (const id of ['self', 'c1', 'c2', 'shownH', 'shownH2']) {
+    assert.match(mixed, new RegExp(`%% not written: ${id}: in a cycle of parents, so no root holds it`), mixed);
+    assert.doesNotMatch(mixed, new RegExp(`%% not written: ${id}: a further root`), mixed);
+  }
+});
+
+test('audit 89 [17]: writeMermaidMindmap escapes %% after Unicode whitespace in markdown topics, so they read back whole', () => {
+  const labels = {
+    nbsp_end: 'line1\n\u00a0%% comment', emsp_end: 'line1\n\u2003%% comment', ideo_end: 'line1\n\u3000%% comment',
+    ls_end: 'line1\n\u2028%% comment', nbsp_middle: 'line1\n\u00a0%% mid\nline3', mixed_ws: 'a\n \u00a0\t\ufeff%% x\nb',
+  };
+  const ids = Object.keys(labels);
+  const m = {
+    schemaVersion: 2,
+    nodes: [{ id: 'root', type: 'mindmap.Topic', label: 'Root' }, ...ids.map(id => ({ id, type: 'mindmap.Topic', parent: 'root', label: labels[id], ext: { mermaid: { markdown: true } } }))],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', ...ids] }],
+  };
+  const out = write(m);
+  assert.doesNotMatch(out, /\n\s*%%(?! id:| not written:)/, out);
+  const back = read(out);
+  assert.deepEqual(back.report, [{ line: 4, status: 'approximated', message: 'a Markdown string is kept, drawn as plain text' }], out);
+  const byId = Object.fromEntries(back.model.nodes.map(n => [n.id, n.label]));
+  for (const id of ids) assert.equal(byId[id], labels[id], id);
+});
+
+test('audit 90 [17, 18]: writeMermaidMindmap isolates stealth Proxy ext.mermaid, markdown, and classes without discarding valid sibling topics', () => {
+  const stealth = (hidden, valFn) => new Proxy({}, {
+    ownKeys: () => [],
+    getOwnPropertyDescriptor: () => undefined,
+    get: (t, k, r) => (typeof k === 'string' && hidden.includes(k) ? valFn(k) : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['throwing', k => { throw new Error(`boom-${k}`); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', k => Symbol(`sym-${k}`)],
+    ['nullProto', () => Object.create(null)],
+  ];
+  for (const [vn, vf] of vals) {
+    for (const [where, mkExt] of [
+      ['ext.mermaid', () => stealth(['mermaid'], vf)],
+      ['ext.mermaid.markdown', () => ({ mermaid: stealth(['markdown'], vf) })],
+      ['ext.mermaid.classes', () => ({ mermaid: stealth(['classes'], vf) })],
+    ]) {
+      for (const onRoot of [true, false]) {
+        const m = {
+          schemaVersion: 2,
+          nodes: [
+            { id: 'Root', type: 'mindmap.Topic', label: 'Root', ...(onRoot ? { ext: mkExt() } : {}) },
+            { id: 'Sibling', type: 'mindmap.Topic', label: 'Sibling', parent: 'Root' },
+            ...(onRoot ? [] : [{ id: 'Child', type: 'mindmap.Topic', label: 'Child', parent: 'Root', ext: mkExt() }]),
+          ],
+          edges: [],
+          views: [{ id: 'v', diagram: 'mindmap', nodeIds: onRoot ? ['Root', 'Sibling'] : ['Root', 'Sibling', 'Child'] }],
+        };
+        const out = write(m, 'v');
+        assert.match(out, /\bRoot\b/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+        assert.match(out, /\bSibling\b/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+        assert.doesNotMatch(out, /%% not written: the model/, `${vn} ${where} onRoot=${onRoot}:\n${out}`);
+      }
+    }
+  }
+});
+
+test('audit 90 [20]: writeMermaidMindmap quotes non-text shape objects with jsonText in %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'roota', type: 'mindmap.Topic', label: 'RootA', ext: { mermaid: { shape: o } } },
+    { id: 'c1', type: 'mindmap.Topic', label: 'c1', parent: 'roota', ext: { mermaid: { shape: ['cloud'] } } },
+    { id: 'c2', type: 'mindmap.Topic', label: 'c2', parent: 'roota', ext: { mermaid: { shape: 42 } } },
+    { id: 'c3', type: 'mindmap.Topic', label: 'c3', parent: 'roota', ext: { mermaid: { shape: 'star' } } }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['roota', 'c1', 'c2', 'c3'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    "roota: shape {\"a\":1}, which Mermaid's mindmap does not have",
+    "c1: shape [\"cloud\"], which Mermaid's mindmap does not have",
+    "c2: shape 42, which Mermaid's mindmap does not have",
+    "c3: shape star, which Mermaid's mindmap does not have",
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a mindmap one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

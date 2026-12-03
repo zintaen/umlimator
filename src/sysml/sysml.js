@@ -1,9 +1,10 @@
-import { elName, labelOr, propTextProblems, isGone } from '../core/model.js';
+import { elName, jsonText, labelOr, propTextProblems, isGone } from '../core/model.js';
 import { esc } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { ENDS } from '../typed/draw.js';
 import { frameTag } from '../uml/frame.js';
 import { LEGEND_ENDS, legendOf, paramTextProblems } from '../uml/class.js';
+import { defOwner, ownerChoices } from '../uml/owners.js';
 import { STY_FREE, UML_META_AS, styKey } from '../uml/stereotypes.js';
 import { csProblems } from '../uml/composite.js';
 import { idTable } from '../core/registry.js';
@@ -264,4 +265,49 @@ function SYS_DRESS(g, model, view, names) {
     families: [...(card ? [{ id: sid, x: card.x, y: card.y, w: card.w, h: card.h, nodeIds: [], ...frame }] : []), ...SYS_ARR(g.families).map(f => (f.id === sid ? { ...f, ...frame } : f))] };
 }
 
-export { SYS_TABLE, SYS_KIND, SYS_HEAD, SYS_FRAME, SYS_FRAME_RENAME, SYS_FRAME_EMPTY, SYS_AS_UML, SYS_LINES, SYS_BACK, SYS_ROLES, SYS_CLASH, SYS_FIELD, SYS_PARTS, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_PORT_GONE, SYS_OTHER_KEYS };
+/* ---- owner & owners shared by ibd and par: stereotypes/metaclasses keep their profile, malformed parents clear to null, and
+   nothing reparents into the view subject frame, boxed members, or other nodes (matching csOwner / csOwners) ---- */
+function SYS_OWNERS(model, x) {
+  if (!SYS_OBJ(x) || x.from != null) return null;
+  if (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') return ownerChoices(model, x);
+  return x.parent != null ? [] : null;
+}
+function SYS_OWNER(model, view, id, parent, { diagram, nameOf, memberWord, subjectCopy, viewCopy }) {
+  const vs = SYS_ARR(model && model.views).filter(SYS_OBJ);
+  const at = new Map(), mem = new Map(), edges = new Set();
+  const putNode = n => {
+    if (!SYS_OBJ(n) || typeof n.id !== 'string' || at.has(n.id)) return;
+    at.set(n.id, n);
+    SYS_ARR(n.members).forEach(m => { if (SYS_OBJ(m) && typeof m.id === 'string' && !at.has(m.id) && !mem.has(m.id)) mem.set(m.id, { m, owner: n }); });
+  };
+  SYS_ARR(model && model.nodes).forEach(putNode);
+  const V = SYS_OBJ(view) ? view
+    : typeof view === 'string' ? vs.find(v => v.id === view) || {}
+    : vs.find(v => v.diagram === diagram && (v.subject === id || SYS_ARR(v.nodeIds).includes(id) || (mem.get(id) || {}).owner?.id === v.subject))
+      || vs.find(v => v.diagram === diagram) || {};
+  const extraNodes = SYS_ARR(V.nodes).filter(n => SYS_OBJ(n) && typeof n.id === 'string' && !at.has(n.id));
+  extraNodes.forEach(putNode);
+  SYS_ARR(model && model.edges).forEach(e => { if (SYS_OBJ(e) && typeof e.id === 'string') edges.add(e.id); });
+  SYS_ARR(V.edges).forEach(e => { if (SYS_OBJ(e) && typeof e.id === 'string') edges.add(e.id); });
+  const x = at.get(id);
+  if (!x) {
+    if (mem.has(id) || String(id).includes('->')) return { error: `${JSON.stringify(String(id))} is a member or ${memberWord}: move it to another owner with move` };
+    if (edges.has(id) && parent != null) return { error: `${JSON.stringify(String(id))} is a line: a line has no owner` };
+    return null;
+  }
+  const mFull = extraNodes.length ? { ...model, nodes: [...SYS_ARR(model && model.nodes), ...extraNodes] } : model;
+  const d = defOwner(mFull, V, id, parent); if (d) return d;
+  if ((x.parent ?? null) === (parent ?? null)) return null;
+  if (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') return null;
+  if (parent == null) return null;
+  const q = n => JSON.stringify(nameOf(n));
+  const p = at.get(parent);
+  if (!p) {
+    const s = String(parent), k = s.lastIndexOf('->'), pm = mem.get(parent) || (k >= 0 ? mem.get(s.slice(k + 2)) : null);
+    return pm ? { error: `${q(x)} cannot be owned by ${q(pm.m)}: ${viewCopy}` } : { error: `No owner ${jsonText(parent)}` };
+  }
+  if (parent === V.subject) return { error: `${q(x)} cannot be owned by ${q(p)}: ${subjectCopy}` };
+  return { error: `${q(x)} cannot be owned by ${q(p)}: ${viewCopy}` };
+}
+
+export { SYS_TABLE, SYS_KIND, SYS_HEAD, SYS_FRAME, SYS_FRAME_RENAME, SYS_FRAME_EMPTY, SYS_AS_UML, SYS_LINES, SYS_BACK, SYS_ROLES, SYS_CLASH, SYS_FIELD, SYS_PARTS, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_PORT_GONE, SYS_OTHER_KEYS, SYS_OWNERS, SYS_OWNER };

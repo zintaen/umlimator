@@ -1012,3 +1012,252 @@ test('audit 85 #6: describe on uml.class scales near-linearly with classifiers, 
   console.log(`# class describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
   assert.ok(ratio < 6, `expected near-linear uml.class describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
 });
+
+test('audit 86 [4]: uml.class, uml.package, and sysml.block-definition refuse duplicate uml.Profile names on rename, Name field, add, and owner moves', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'profA', type: 'uml.Profile', label: 'ProfA' },
+      { id: 'pkg1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Pkg2' },
+      { id: 'sub1', type: 'uml.Package', label: 'Sub1', parent: 'pkg1' },
+      { id: 'profB1', type: 'uml.Profile', label: 'ProfB', parent: 'pkg1' },
+      { id: 'profC', type: 'uml.Profile', label: 'ProfC', parent: 'pkg2' },
+      { id: 'profSpare', type: 'uml.Profile', label: 'ProfSpare', parent: 'pkg2' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+      { id: 'vb', diagram: 'sysml.block-definition', nodeIds: ['profA', 'pkg1', 'pkg2', 'sub1', 'profB1', 'profC', 'profSpare'] },
+    ],
+  };
+
+  for (const v of m.views) {
+    const T = diagramOf(v);
+    // Global profile clashes: cross-owner rename/field and root/nested add
+    assert.deepEqual(T.edits.rename(m, v, 'profB1', 'ProfC'), { error: 'The model has a profile named ProfC already' }, v.diagram);
+    assert.deepEqual(T.edits.rename(m, v, 'profB1', 'ProfA'), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.field(m, v, 'profB1', 'label', 'ProfC'), { error: 'The model has a profile named ProfC already' }, v.diagram);
+    assert.deepEqual(T.edits.field(m, v, 'profB1', ['label'], 'ProfA'), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfA', {}), { error: 'The model has a profile named ProfA already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfB', {}), { error: 'The model has a profile named ProfB already' }, v.diagram);
+    assert.deepEqual(T.edits.add(m, v, { type: 'uml.Profile' }, 'Sub1', { box: 'pkg1' }), { error: 'Pkg1 has a package named Sub1 already' }, v.diagram);
+
+    // Allowed edits on profiles: unchanged trimmed label, unique name, or moving inside clean box
+    assert.equal(T.edits.rename(m, v, 'profB1', '  ProfB  '), null, v.diagram);
+    assert.equal(T.edits.rename(m, v, 'profB1', 'ProfUnique'), null, v.diagram);
+    assert.equal(T.edits.field(m, v, 'profB1', 'label', 'ProfUnique'), null, v.diagram);
+    assert.equal(T.edits.add(m, v, { type: 'uml.Profile' }, 'ProfUnique', { box: 'pkg1' }), null, v.diagram);
+  }
+
+  // Same-owner duplicate profile refusal on owner/owners while still permitting moves out to a clean owner
+  const dup = structuredClone(m);
+  dup.nodes.push({ id: 'profBRoot', type: 'uml.Profile', label: 'ProfB' });
+  dup.views.forEach(v => v.nodeIds.push('profBRoot'));
+  const profBRoot = dup.nodes.find(n => n.id === 'profBRoot');
+  for (const v of dup.views) {
+    const T = diagramOf(v);
+    assert.deepEqual(T.edits.owner(dup, v, 'profBRoot', 'pkg1'), { error: 'Pkg1 has a profile named ProfB already' }, v.diagram);
+    assert.equal(T.edits.owner(dup, v, 'profBRoot', 'pkg2'), null, v.diagram);
+    const choiceIds = T.owners(dup, profBRoot, v).map(o => o.id);
+    assert.ok(!choiceIds.includes('pkg1'), `${v.diagram}: owners should exclude pkg1`);
+    assert.ok(choiceIds.includes('pkg2'), `${v.diagram}: owners should keep clean pkg2`);
+  }
+
+  // Also test root collision for owner move when profB1 moves up to root alongside profBRoot
+  const mvDup = structuredClone(dup);
+  mvDup.nodes.push({ id: 'profB2', type: 'uml.Profile', label: 'ProfB', parent: 'pkg2' });
+  mvDup.views.forEach(v => v.nodeIds.push('profB2'));
+  const profB2 = mvDup.nodes.find(n => n.id === 'profB2');
+  for (const v of mvDup.views) {
+    const T = diagramOf(v);
+    assert.deepEqual(T.edits.owner(mvDup, v, 'profB2', null), { error: 'The model has a profile named ProfB already' }, v.diagram);
+    assert.ok(!T.owners(mvDup, profB2, v).some(o => o.id == null), `${v.diagram}: owners should exclude root`);
+  }
+
+  // umlimator_edit.mjs end-to-end across uml.class, uml.package, and sysml.block-definition
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  for (const v of dup.views) {
+    assert.match(edit(dup, { tool: 'rename', view: v.id, id: 'profB1', label: 'ProfC' }).error, /The model has a profile named ProfC already/, v.diagram);
+    assert.match(edit(dup, { tool: 'set_field', view: v.id, id: 'profB1', path: 'label', value: 'ProfA' }).error, /The model has a profile named ProfA already/, v.diagram);
+    assert.match(edit(dup, { tool: 'move_to_box', view: v.id, id: 'profBRoot', box: 'pkg1' }).error, /Pkg1 has a profile named ProfB already/, v.diagram);
+    assert.equal(edit(dup, { tool: 'move_to_box', view: v.id, id: 'profBRoot', box: 'pkg2' }).error, undefined, v.diagram);
+  }
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Package', label: 'ProfA' }).error, /The model has a package named ProfA already/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Package', label: 'ProfB', box: 'pkg1' }).error, /Pkg1 has a package named ProfB already/);
+  const okRen = edit(m, { tool: 'rename', view: 'vc', id: 'profB1', label: 'ProfFresh' });
+  assert.equal(okRen.error, undefined);
+  assert.equal(validate(okRen.model).filter(p => p.rule === 'stereotype-names' || p.rule === 'package-names').length, 0);
+});
+
+test('audit 87: treeHolds answers strict ancestry in O(1) across deep trees and cycle-safe inputs', async () => {
+  const { treeHolds } = await import('../src/uml/class.js');
+  const empty = treeHolds(new Map());
+  assert.equal(empty('a', 'b'), false);
+  assert.equal(empty(null, 'a'), false);
+
+  const deep = new Map();
+  for (let i = 0; i < 3500; i++) deep.set('n' + i, { id: 'n' + i, ...(i ? { parent: 'n' + (i - 1) } : {}) });
+  deep.set('other', { id: 'other' });
+  const holdsDeep = treeHolds(deep);
+  assert.equal(holdsDeep('n0', 'n3499'), true);
+  assert.equal(holdsDeep('n100', 'n2500'), true);
+  assert.equal(holdsDeep('n3499', 'n0'), false);
+  assert.equal(holdsDeep('n100', 'n100'), false);
+  assert.equal(holdsDeep('n50', 'other'), false);
+  assert.equal(holdsDeep('n50', 'missing'), false);
+
+  const cyc = new Map([
+    ['c1', { id: 'c1', parent: 'c2' }],
+    ['c2', { id: 'c2', parent: 'c1' }],
+    ['leaf', { id: 'leaf', parent: 'c2' }],
+    ['self', { id: 'self', parent: 'self' }],
+    ['underSelf', { id: 'underSelf', parent: 'self' }],
+    ['root', { id: 'root' }],
+  ]);
+  const holdsCyc = treeHolds(cyc);
+  assert.equal(holdsCyc('c1', 'leaf'), true);
+  assert.equal(holdsCyc('c2', 'c1'), true);
+  assert.equal(holdsCyc('c1', 'c1'), false);
+  assert.equal(holdsCyc('root', 'leaf'), false);
+  assert.equal(holdsCyc('self', 'underSelf'), true);
+  assert.equal(holdsCyc('self', 'self'), false);
+});
+
+test('audit 88 [4, 7]: classRename/classNameField guard member-names; classOwner refuses non-package owners and classOwners handles untyped nodes', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { classOwner, classOwners } = await import('../src/uml/class.js');
+  await import('../src/uml/profile.js');
+  await import('../src/uml/object.js');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'cls', type: 'uml.Class', label: 'Order', members: [
+        { id: 'cls.a', type: 'uml.Property', label: 'total' },
+        { id: 'cls.b', type: 'uml.Property', label: 'tax' },
+        { id: 'cls.op1', type: 'uml.Operation', label: 'pay', props: { parameters: [{ name: 'n', valueType: 'Int' }] } },
+        { id: 'cls.op2', type: 'uml.Operation', label: 'refund', props: { parameters: [{ name: 'n', valueType: 'Int' }] } },
+        { id: 'cls.op3', type: 'uml.Operation', label: 'refundStr', props: { parameters: [{ name: 's', valueType: 'String' }] } },
+      ] },
+      { id: 'iface', type: 'uml.Interface', label: 'Payable' },
+      { id: 'en', type: 'uml.Enumeration', label: 'State', members: [
+        { id: 'en.l1', type: 'uml.EnumerationLiteral', label: 'OPEN' },
+        { id: 'en.l2', type: 'uml.EnumerationLiteral', label: 'CLOSED' },
+      ] },
+      { id: 'dt', type: 'uml.DataType', label: 'Money' },
+      { id: 'prim', type: 'uml.PrimitiveType', label: 'Decimal' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+      { id: 'inst', type: 'uml.InstanceSpecification', label: 'inst1' },
+      { id: 'raw', label: 'Plain' },
+      { id: 'st', type: 'uml.Stereotype', label: 'entity', parent: 'prof', members: [
+        { id: 'st.t1', type: 'uml.Property', label: 'table' },
+        { id: 'st.t2', type: 'uml.Property', label: 'schema' },
+      ] },
+      { id: 'meta', type: 'uml.MetaclassReference', label: 'Class', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'prof', 'cls', 'iface', 'en', 'dt', 'prim', 'cmt', 'inst', 'raw', 'st', 'meta'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['pkg', 'prof', 'cls', 'iface', 'cmt', 'raw'] },
+      { id: 'vf', diagram: 'uml.profile', nodeIds: ['pkg', 'prof', 'cls', 'en', 'st', 'meta', 'cmt', 'raw'] },
+      { id: 'vo', diagram: 'uml.object', nodeIds: ['pkg', 'prof', 'cls', 'cmt', 'inst', 'raw'] },
+    ],
+  };
+
+  // Sibling [4]: member-names enforced on rename & field across class, package, profile views
+  for (const v of [m.views[0], m.views[1], m.views[2]]) {
+    const T = diagramOf(v);
+    assert.match(T.edits.rename(m, v, 'cls.b', 'total').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.field(m, v, 'cls.b', 'label', 'total').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.rename(m, v, 'cls.op2', 'pay').error, /^member-names:/, v.diagram);
+    assert.match(T.edits.field(m, v, 'cls.op2', 'label', 'pay').error, /^member-names:/, v.diagram);
+    assert.equal(T.edits.rename(m, v, 'cls.op3', 'pay'), null, `${v.diagram}: overload allowed`);
+    assert.equal(T.edits.field(m, v, 'cls.op3', 'label', 'pay'), null);
+    assert.match(T.edits.rename(m, v, 'en.l2', 'OPEN').error, /^member-names:/, v.diagram);
+  }
+  assert.match(diagramOf(m.views[2]).edits.rename(m, m.views[2], 'st.t2', 'table').error, /^member-names:/);
+  assert.match(edit(m, { tool: 'set_field', view: 'vc', id: 'cls.b', path: 'label', value: 'total' }).error, /^set_field: member-names:/);
+
+  // Finding [7]: classOwner refuses non-package/profile owners across OWNED, Comment, untyped
+  const children = ['cls', 'iface', 'en', 'dt', 'prim', 'pkg', 'prof', 'cmt', 'inst', 'raw'];
+  const badOwners = ['cls', 'iface', 'en', 'dt', 'cmt', 'inst', 'raw', 'st', 'meta'];
+  for (const v of m.views) {
+    const T = diagramOf(v);
+    for (const id of children) {
+      for (const bad of badOwners) {
+        if (id === bad) continue;
+        assert.match(T.edits.owner(m, v, id, bad).error, /^owner-kinds: .*: not a package$/, `${v.diagram}: ${id} -> ${bad}`);
+        assert.match(classOwner(m, v, id, bad).error, /^owner-kinds: .*: not a package$/, `direct ${v.diagram}: ${id} -> ${bad}`);
+      }
+      assert.match(T.edits.owner(m, v, id, 'missing').error, /^No owner /, `${v.diagram}: ${id} -> missing`);
+      if (id !== 'pkg') assert.equal(T.edits.owner(m, v, id, 'pkg'), null, `${v.diagram}: ${id} -> pkg`);
+      if (id !== 'prof') assert.equal(T.edits.owner(m, v, id, 'prof'), null, `${v.diagram}: ${id} -> prof`);
+      assert.equal(T.edits.owner(m, v, id, null), null, `${v.diagram}: ${id} -> null`);
+    }
+    // End-to-end CLI move_to_box refuses non-package owners too
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'cls', box: 'iface' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'cmt', box: 'cls' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+    assert.match(edit(m, { tool: 'move_to_box', view: v.id, id: 'raw', box: 'cls' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+  }
+
+  // Repairing malformed nested node with null remains allowed, while stereotypes/metaclasses still require a profile directly
+  const badModel = structuredClone(m);
+  badModel.nodes.find(n => n.id === 'cls').parent = 'iface';
+  badModel.nodes.find(n => n.id === 'cmt').parent = 'cls';
+  assert.equal(classOwner(badModel, m.views[0], 'cls', null), null);
+  assert.equal(classOwner(badModel, m.views[0], 'cmt', null), null);
+  assert.match(classOwner(m, m.views[0], 'st', 'pkg').error, /profile/);
+  assert.match(classOwner(m, m.views[0], 'st', null).error, /profile/);
+  assert.match(classOwner(m, m.views[0], 'meta', 'cls').error, /profile/);
+
+  // classOwners resolves untyped nodes via view's drawnKind when called directly with view
+  const rawNode = m.nodes.find(n => n.id === 'raw');
+  assert.deepEqual(classOwners(m, rawNode, m.views[0]).map(o => o.id), ['pkg', 'prof']);
+  assert.deepEqual(classOwners(m, rawNode, m.views[3]).map(o => o.id), ['pkg', 'prof']);
+});
+
+test('Finding [4]: classClash checks effective fallback name when clearing label on classes, packages, profiles, and stereotypes', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order' },
+      { id: 'Order', type: 'uml.Class', label: 'OrderV2' },
+      { id: 'cUnique', type: 'uml.Class', label: 'OrderTwo' },
+      { id: 'p1', type: 'uml.Package', label: 'Billing' },
+      { id: 'Billing', type: 'uml.Package', label: 'BillingV2' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'P', type: 'uml.Profile', label: 'P2' },
+      { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'prof' },
+      { id: 'entity', type: 'uml.Stereotype', label: 'EntityV2', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['c1', 'Order', 'cUnique'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'Billing'] },
+      { id: 'vpr', diagram: 'uml.profile', nodeIds: ['prof', 'P', 's1', 'entity'] },
+    ],
+  };
+  const clsT = diagramOf({ diagram: 'uml.class' });
+  const pkgT = diagramOf({ diagram: 'uml.package' });
+  const profT = diagramOf({ diagram: 'uml.profile' });
+  for (const blank of ['', '   ', undefined, null]) {
+    assert.match(clsT.edits.field(m, m.views[0], 'Order', 'label', blank)?.error || '', /The model has a classifier named Order already/);
+    assert.match(pkgT.edits.field(m, m.views[1], 'Billing', 'label', blank)?.error || '', /The model has a package named Billing already/);
+    assert.match(profT.edits.field(m, m.views[2], 'P', 'label', blank)?.error || '', /The model has a profile named P already/);
+    assert.match(profT.edits.field(m, m.views[2], 'entity', 'label', blank)?.error || '', /has a stereotype entity already/i);
+  }
+  assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', ''), null);
+  assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', undefined), null);
+});

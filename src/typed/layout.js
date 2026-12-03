@@ -283,11 +283,12 @@ function spreadPorts({ n, side, ends }, turned, placed, plain) {
     g.L = g.port == null ? 2 : Math.max(g.need, ...g.ends.map(least)); });
   let lo = a0 + 8, hi = a0 + len - 8, lo0 = lo;
   if (n.box) { const across = turned ? !v : v; // as layoutPass spreads a box's ends: below the title on a side, off the title and corners elsewhere
-    const past = (hd, deco) => (across ? a0 + 40 : Math.max(a0 + 20, turned && side === 'L' ? n.y + hd + 16 : -Infinity, ...(side === 'T' ? deco : []).map(([x, w]) => x + w + 8)));
+    const [rL, rR, rT, rB] = n.ring || [0, 0, 0, 0], r0 = v ? rT : rL, r1 = v ? rB : rR;
+    const past = (hd, deco) => (across ? a0 + r0 + 40 + (n.headOff || 0) : Math.max(a0 + r0 + 20, turned && side === 'L' ? n.y + r0 + hd + 16 : -Infinity, ...(side === 'T' ? deco : []).map(([x, w]) => x + w + 8)));
     lo = past(n.hd, n.decoT); lo0 = n.decoFit ? past(n.hdFit, n.decoFit) : lo;
     // the side across from the title, of a box grown past its far end for its ports on its title's side: its ports centred on
     // the side as it was, in line with what the box holds (audit 76)
-    hi = a0 + len - (across ? 16 : 20) - (n.grew > 0 && side === (turned ? 'R' : 'B') ? n.grew : 0); }
+    hi = a0 + len - r1 - (across ? 16 : 20) - (n.grew > 0 && side === (turned ? 'R' : 'B') ? n.grew : 0); }
   // a box with a fit (layoutPass's boxEnd): its ports centred past the title it was sized for, as before, unless that puts them
   // under the title as drawn; then past that (audit 76)
   const sum = groups.reduce((a, g) => a + g.L, 0), k = groups.length - 1, spread = a => (k ? Math.max(4, Math.min(8, (hi - a - sum) / k)) : 0);

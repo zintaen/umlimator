@@ -90,15 +90,16 @@ const sameOrder = (p, q, cap = LCS) => { let s = 0, e = 0; while (s < p.length &
  *  views that show a change. Cards and lines are matched by id (a line without one by its ends, as a Ref names it). */
 export function diff(before, after, options = {}) {
   before = unreadable(before).model; after = unreadable(after).model; // each read as validate() and mapContext read it (audit 20)
+  const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x) ? x : {};
   // stable: the model before comes back as stableFrom, for render(), layout() and check() to draw the model after with: the cards
   // the change left alone keep their cells (docs/diagrams/notes/layout-flow.md section 8). On by default (the note's section 12,
   // step 14, the maintainer's call); stable: false gives the result without it, each view then drawn fresh
-  const stable = !(options && typeof options === 'object' && options.stable === false), base = stable ? copyOf(before || {}) : null;
+  const stable = !(options && typeof options === 'object' && options.stable === false), base = stable ? copyOf(obj(before)) : null;
   // a model deleted (no after) is drawn as it was, all removed, so it keeps before's own fields as an added one keeps after's:
   // its schemaVersion 2 dropped, its typed views were drawn as a map's cards, and a sequence's interaction use failed (audit 73).
   // Its lists (rules, stories, lenses) stay out, each said removed, as before
   const gone = after == null && before && typeof before === 'object' && !Array.isArray(before) ? (({ nodes, edges, views, rules, stories, lenses, ...rest }) => rest)(before) : null;
-  const arr = arrOf, A = copyOf(before || {}), out = copyOf(gone || after || {}); // a host's function stays as it is (audit 24)
+  const arr = arrOf, A = copyOf(obj(before)), out = copyOf(gone || obj(after)); // a host's function stays as it is (audit 24)
   const how = new Map(), was = new Map(), said = []; // each marked card or line: added, changed or removed; a changed one's [before, after]
   const ours = new WeakSet(), our = y => (ours.add(y), y); // the marks this diff writes
   const card = (x, h) => our({ ...x, change: h });
@@ -124,7 +125,7 @@ export function diff(before, after, options = {}) {
   const E1 = arr(out.edges); // the after model's lines as given, before the removed ones come back
   out.edges = mark(arr(A.edges), arr(out.edges), line, lineKeys); out.edges.forEach(e => unmark(e, true));
   const goneLines = new Map(out.edges.filter(e => how.get(e) === 'removed' && e.id != null).map(e => [String(e.id), String(e.id)]));
-  const keyed = l => { const k = lineKeys(l); return new Map(Array.from(l, (e, i) => [e, k[i]])); }, k1 = new Set(lineKeys(arr(after && after.edges)));
+  const keyed = l => { const k = lineKeys(l); return new Map(Array.from(l, (e, i) => [e, k[i]])); }, k1 = new Set(lineKeys(E1));
   const line0 = new Map([...keyed(arr(A.edges))].filter(([e, k]) => e && typeof e === 'object' && k1.has(k)).map(([e, k]) => [k, e])); // model lines in both, by their Ref name (an id-less one by its ends)
   // a line whose end moved (re-pointed), by its Ref name, as the model after has it: said as changed, and as put in or taken out of
   // a view only when the view drew it on one side alone (audit 58: never where it drew it both times; audit 59: always where not)
@@ -144,10 +145,14 @@ export function diff(before, after, options = {}) {
   const hidIn = [], rmTyped = []; // typed views whose lines to a card they no longer show, or that went, are marked in view.diffMarks
   const listedIn = new Map(); // a view's model lines it still lists to a card taken out of it, drawn removed (view.diffMarks.listed)
   // a line's ends as cards: each end, an end through a part, and the elements that hold them (a port by its card, audit 55: a
-  // listed line between ports was drawn live with its far card taken out of the view). onCard(e, S): an end on a card in S
-  let upOf = null; const onCard = (e, S) => { if (!upOf) { upOf = new Map();
-      const seen = new Set(); [...arr(A.nodes), ...arr(out.nodes)].forEach(n => { for (const s = [[n, null]]; s.length;) { const [y, u] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || seen.has(y)) continue;
-        seen.add(y); if (u != null && !upOf.has(y.id)) upOf.set(y.id, u); arr(y.members).forEach(z => s.push([z, y.id])); } }); }
+  // listed line between ports was drawn live with its far card taken out of the view). onCard(e, S, afterSide): an end on a card in S
+  const buildUp = (nodes, vs, liveOnly) => { const m = new Map(), seen = new Set(), keep = n => !liveOnly || how.get(n) !== 'removed';
+    [...arr(nodes).filter(keep), ...arr(vs).flatMap(v => arr(v && v.nodes).filter(keep))].forEach(n => {
+      for (const s = [[n, null]]; s.length;) { const [y, u] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || seen.has(y)) continue;
+        seen.add(y); if (u != null && !m.has(y.id)) m.set(y.id, u); arr(y.members).forEach(z => s.push([z, y.id])); } });
+    return m; };
+  let upOf0 = null, upOf1 = null;
+  const onCard = (e, S, afterSide = false) => { const upOf = afterSide ? (upOf1 ||= buildUp(out.nodes, out.views, true)) : (upOf0 ||= buildUp(A.nodes, A.views, false));
     const p = (e.props && e.props.ends) || {};
     return [e.from, e.to, (p.from || {}).part, (p.to || {}).part].some(id => { for (const seen = new Set(); id != null && !seen.has(id); id = upOf.get(id)) { if (S.has(id)) return true; seen.add(id); } return false; }); };
   const moved = [], touched = new Set(), viewSaid = []; // cards put into or taken out of a view; views whose cards the diff marks there; what only a view changes
@@ -202,9 +207,11 @@ export function diff(before, after, options = {}) {
     if (canon(o.present) !== canon(v.present) && ((o.present != null && !tb(o.present)) || (v.present != null && !tb(v.present))
       || [...new Set([...Object.keys(P0), ...Object.keys(P1)])].some(k => !ids.includes(k) && !oldIds.includes(k) && canon(P0[k]) !== canon(P1[k])))) vk.push('present');
     if (vk.length) { viewSaid.push(`changes the view ${vn} (${vk.join(', ')})`); touched.add(v.id); }
-    const ob = new Map(arr(o.containers).filter(Boolean).map(c => [c.id, c]));
-    arr(v.containers).forEach(c => { const b = c && ob.get(c.id); if (!b) return; if (bn(b) !== bn(c)) says(`renames the box ${bn(b)} to ${bn(c)}`);
-      const bk = other(b, c, ['id', 'label', 'title', 'nodeIds']); if (bk.length) says(`changes the box ${bn(c)} (${bk.join(', ')})`); });
+    const ob = new Map(arr(o.containers).filter(c => c && typeof c === 'object' && c.id != null).map(c => [c.id, c]));
+    const chBox = new Set();
+    arr(v.containers).forEach(c => { if (!c || typeof c !== 'object' || c.id == null) return; const b = ob.get(c.id); if (!b) return;
+      if (bn(b) !== bn(c)) says(`renames the box ${bn(b)} to ${bn(c)}`);
+      const bk = other(b, c, ['id', 'label', 'title', 'nodeIds']); if (bk.length) { says(`changes the box ${bn(c)} (${bk.join(', ')})`); if (bk.includes('change')) chBox.add(c.id); } });
     ids.filter(id => oldIds.includes(id)).forEach(id => { const a = (o.nodeOverrides || {})[id] || {}, b = (v.nodeOverrides || {})[id] || {}, base = labelOr((at.get(id) || {}).label, id), cardName = l => (l == null ? base : labelOr(l, id)); // an override "" draws the card by its id (audit 35)
       const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(k => canon(a[k]) !== canon(b[k])), b0 = boxOf(o, id), b1 = boxOf(v, id);
       if (canon((o.present || {})[id]) !== canon((v.present || {})[id])) keys.push('present'); // its compartments shown (a typed view's present, by card)
@@ -239,7 +246,7 @@ export function diff(before, after, options = {}) {
     // a line a view lists is drawn only when both its ends are on the view (a card, a box, or one that holds the end): audit 60, a
     // re-pointed line a view still lists, its new end not on the view, read as drawn there, and was neither said nor drawn back removed
     const drew = (m, x) => { const K = keyed(arr(m.edges)), S = new Set([...arr(x.nodeIds), ...arr(x.containers).map(c => c && c.id), ...arr(x.nodes).map(n => n && n.id)]);
-      return new Set(linesOf(m, x).filter(e => !Array.isArray(x.edges) || typedL(v) || onCard({ from: e.from }, S) && onCard({ from: e.to }, S)).map(e => K.get(e))); };
+      return new Set(linesOf(m, x).filter(e => !Array.isArray(x.edges) || typedL(v) || onCard({ from: e.from }, S, m === out) && onCard({ from: e.to }, S, m === out)).map(e => K.get(e))); };
     const d0 = moved1.size ? drew(A, o) : null, d1 = moved1.size ? drew(out, v) : null;
     const s0 = shown(A, o), s1 = shown(out, v), hid = s0.filter(id => moved1.has(id) ? d0.has(id) && !d1.has(id) : !s1.includes(id)), put = s1.filter(id => moved1.has(id) ? d1.has(id) && !d0.has(id) : !s0.includes(id));
     // a line taken out by its ends before, one put in by its ends after (audit 59: a re-pointed line put in read its old ends)
@@ -278,7 +285,7 @@ export function diff(before, after, options = {}) {
       // a model line the view listed to a card it no longer shows (hidden: the line stays in the model) goes with the card,
       // back in its place, removed (audit 51: the card was drawn back, its line was not)
       const leftS = new Set(left); if (Array.isArray(o.edges)) o.edges.forEach(x => { const e = typeof x === 'string' && !now.has(x) && !back.has(x) && !gone1(x) && line0.get(x);
-        if (e && onCard(e, leftS)) back.set(x, line(e, 'removed')); });
+        if (e && onCard(e, leftS, false)) back.set(x, line(e, 'removed')); });
       w.edges = mark(arr(o.edges), v.edges, line, lineKeys, back).map(e => typeof e !== 'string' ? e : put.includes(e) ? line(out.edges.find(x => x && String(x.id) === e), 'added') : ghost.has(e) ? back.get(e) : e);
       w.edges.forEach(e => unmark(e, true)); // a line of its own the diff does not mark: no mark an author wrote, as a model line
       hid.forEach(id => { if (back.has(id) && !w.edges.includes(back.get(id))) w.edges.push(back.get(id)); }); // hidden from a view that listed none: at the end
@@ -290,7 +297,7 @@ export function diff(before, after, options = {}) {
       const outS = new Set(left.filter(id => how.get(at.get(id)) !== 'removed')), inS = new Set(came.filter(id => at.get(id) && how.get(at.get(id)) !== 'added'));
       if (outS.size || inS.size) w.edges = w.edges.map(x => { const own = x && typeof x === 'object' && (how.get(x) === 'changed' || !how.has(x) && x.change == null);
         const e = typeof x === 'string' ? now.has(x) && lineAt.get(x) : own && x, h0 = e && how.get(e);
-        if (!e || h0 === 'added' || h0 === 'removed') return x; const h = onCard(e, outS) ? 'removed' : onCard(e, inS) ? 'added' : null;
+        if (!e || h0 === 'added' || h0 === 'removed') return x; const h = onCard(e, outS, true) ? 'removed' : onCard(e, inS, true) ? 'added' : null;
         if (h === 'removed' && typeof x === 'string') (listedIn.get(w) || listedIn.set(w, []).get(w)).push(x);
         return h ? line(e, h) : x; }); } // said with the card (as audit 51's), not as a line of the model
     else if (Array.isArray(o.edges)) { // a view that dropped its list: its lines listed (to the cards that left too), the ones it puts marked, and the old
@@ -327,9 +334,12 @@ export function diff(before, after, options = {}) {
       // a re-pointed line taken out is drawn by its old ends alone, never also by its new ones to a card that left with it: the view
       // never drew it there
       w.edges = arr(out.edges).flatMap(e => e && ghost.has(K.get(e)) ? [ghost.get(K.get(e))] : now1.has(e) ? [now1.get(e)] : []); }
-    // a box in both an author marked: no mark, as a card (one it gained is added, one it lost comes back removed, above)
-    { const C = w.containers || v.containers, kept = new Set(arr(v.containers).filter(c => c && typeof c === 'object').map(c => c.id)), mine = c => c && typeof c === 'object' && c.change != null && !planned(c.change) && ob.has(c.id) && kept.has(c.id);
-      if (Array.isArray(C) && C.some(mine)) w.containers = C.map(c => mine(c) ? (({ change, ...r }) => r)(c) : c); }
+    // a box in both an author marked: no mark, as a card (one it gained is added, one it lost comes back removed, above);
+    // one whose change mark itself was added, edited or removed is marked changed
+    { const C = w.containers || v.containers, kept = new Set(arr(v.containers).filter(c => c && typeof c === 'object' && c.id != null).map(c => c.id));
+      const edit = c => c && typeof c === 'object' && chBox.has(c.id) && ob.has(c.id) && kept.has(c.id);
+      const drop = c => c && typeof c === 'object' && !chBox.has(c.id) && c.change != null && !planned(c.change) && ob.has(c.id) && kept.has(c.id);
+      if (Array.isArray(C) && (C.some(edit) || C.some(drop))) w.containers = C.map(c => edit(c) ? { ...c, change: 'changed' } : drop(c) ? (({ change, ...r }) => r)(c) : c); }
     return w;
   });
   arr(A.views).forEach(o => { if (!isView(o) || V1.has(o.id)) return; // a removed view comes back with everything in it removed
@@ -361,8 +371,10 @@ export function diff(before, after, options = {}) {
   const at0 = new Map(), have = new Map(), ownIn = (x, to, up, i) => { // id -> [the object, where it sits]
     for (const s = [[x, up, i]]; s.length;) { const [y, u, j] = s.pop(); if (!y || typeof y !== 'object' || y.id == null || to.has(y.id)) continue;
       to.set(y.id, [y, u, j]); arr(y.members).forEach((z, k) => s.push([z, y.id, k])); } };
-  arr(A.nodes).forEach(n => ownIn(n, at0)); arr(A.views).forEach(v => v && arr(v.fragments).forEach((f, i) => ownIn(f, at0, { view: v.id }, i)));
-  out.nodes.forEach(n => ownIn(n, have)); views.forEach(v => v && [...arr(v.nodes), ...arr(v.fragments)].forEach(n => ownIn(n, have)));
+  arr(A.nodes).forEach(n => ownIn(n, at0)); arr(A.views).forEach(v => v && (arr(v.nodes).forEach(n => ownIn(n, at0)), arr(v.fragments).forEach((f, i) => ownIn(f, at0, { view: v.id }, i))));
+  const liveCards = l => l.filter(n => how.get(n) !== 'removed'), goneCards = l => l.filter(n => how.get(n) === 'removed');
+  liveCards(out.nodes).forEach(n => ownIn(n, have)); views.forEach(v => v && [...liveCards(arr(v.nodes)), ...arr(v.fragments)].forEach(n => ownIn(n, have)));
+  goneCards(out.nodes).forEach(n => ownIn(n, have)); views.forEach(v => v && goneCards(arr(v.nodes)).forEach(n => ownIn(n, have)));
   // a member that left an element that stayed: the summary says it went, not that its owner's members changed; one a removed
   // line ends on (a part, a port) comes back, removed, in its place, so the line's ends hold and it is drawn
   const lost = new Map(), need = new Set(), top = id => { let t = id; while (at0.has(t) && typeof at0.get(t)[1] === 'string') t = at0.get(t)[1]; return t; };
@@ -494,7 +506,8 @@ export function diff(before, after, options = {}) {
      type) or own (their owners, up the tree), and to a view they open. Conservative: a change to such an element that the view
      does not draw lists it too */
   const topOf = new Map(), elOf = new Map(), vids = new Set(views.filter(Boolean).map(v => v.id));
-  [...out.nodes, ...views.flatMap(v => arr(v && v.nodes))].forEach(n => { if (!n || typeof n !== 'object' || n.id == null || elOf.has(n.id)) return; elOf.set(n.id, n);
+  const allCards = [...out.nodes, ...views.flatMap(v => arr(v && v.nodes))];
+  [...liveCards(allCards), ...goneCards(allCards)].forEach(n => { if (!n || typeof n !== 'object' || n.id == null || elOf.has(n.id)) return; elOf.set(n.id, n);
     for (const s = [n], seen = new Set(); s.length;) { const x = s.pop(); if (!x || typeof x !== 'object' || seen.has(x)) continue; seen.add(x); if (x.id != null && !topOf.has(x.id)) topOf.set(x.id, n.id); arr(x.members).forEach(y => s.push(y)); } });
   // an element named by its name (a part's valueType, an attribute's type), as it was or is: by the name before a rename too,
   // and every element of that name (audit 53: a second interface block named as a port's type, which leaves it no arrow)
@@ -522,7 +535,8 @@ export function diff(before, after, options = {}) {
      (its type's drawn), a required stereotype's extension, the identifying relationship that makes a shown IDEF1X entity
      dependent (its type's touches), each in the model before and after: listed when one of them is marked */
   // a line a view writes inline is one too (audit 41: an inline identifying relationship makes an IDEF1X entity of another view dependent)
-  const lineHow = new Set([...out.edges, ...views.flatMap(v => arr(v && v.edges))].filter(e => e && typeof e === 'object' && e.id != null && how.has(e)).map(e => String(e.id)));
+  const viewEdgeCh = new Set(views.filter(v => v && (!V0.has(v.id) || !V1.has(v.id))).flatMap(v => arr(v.edges)).filter(e => e && typeof e === 'object' && e.id != null).map(e => String(e.id)));
+  const lineHow = new Set([...[...out.edges, ...views.flatMap(v => arr(v && v.edges))].filter(e => e && typeof e === 'object' && e.id != null && how.has(e)).map(e => String(e.id)), ...viewEdgeCh]);
   // and the lines it draws, compared before and after (audit 41): a DFD level's flows change with its parent view's cards, a C4
   // implied line moves with a hidden element moved to another owner (its type's drawnKeys: each line by its ends, else drawn)
   const byId = m => new Map(arr(m.views).filter(w => w && typeof w === 'object').map(w => [w.id, w])), W0 = byId(B0), W1 = byId(B1);
@@ -570,7 +584,7 @@ export function diff(before, after, options = {}) {
   /* and one moved to another owner (audit 49: a port moved from Service into Engine went from Service's frame with no mark),
      when a shape a listed view drew for it in the model before is drawn no more: a copy, removed, in its old place, under an id
      of its own (the member holds its id where it is now) */
-  const moved2 = [...edited].filter(([, [, , u, , u0]]) => u0 !== u && typeof u0 === 'string' && rooted.has(u0) && have.has(u0));
+  const moved2 = [...edited].filter(([, [, , u, , u0]]) => u0 !== u && typeof u0 === 'string' && rooted.has(u0) && have.has(u0) && how.get(have.get(u0)[0]) !== 'removed');
   if (back2.length || moved2.length) { const drew = new Set(), raw0 = new Set(), raw1 = new Set();
     const shapesOf = (c, v, into, raw) => { try { const [g] = held(() => c().buildGeo(v.id)); ['nodes', 'families', 'lanes', 'groups', 'bands'].forEach(k => arr(g && g[k]).forEach(x => { if (!x || typeof x.id !== 'string') return;
         raw.add(x.id); if (!into) return; into.add(x.id); const j = x.id.lastIndexOf('->'); if (j >= 0) into.add(x.id.slice(j + 2)); })); } catch { /* a view a model cannot lay out: nothing to bring back from it */ } };
@@ -595,18 +609,18 @@ export function diff(before, after, options = {}) {
   if (out.schemaVersion === 2 && B0.schemaVersion === 2 && B1.schemaVersion === 2) {
     const GEO = new Set(['x', 'y', 'w', 'h', 'col', 'row', 'gx', 'gy', 'nx', 'ny', 'tx', 'tw', 'pts', 'p1', 'p2', 'stubs', 'lbl', 's', 't', 'fs', 'ts', 'stack', 'fromSide', 'toSide',
       'fixed', 'portRank', 'tpb', 'fpb', 'portMin', 'how', 'sort', 'cut', 'nameBox', 'points', 'ticks', 'busy', 'head', 'pad', 'depth', 'div', 'down', 'portTop', 'change', 'edited',
-      'reads', 'implied', 'ids', '_id', 'aria']); // and its accessible name, which names what it reads, drawn or not (audit 50)
+      'reads', 'readsIn', 'implied', 'ids', '_id', 'aria']); // and its accessible name, which names what it reads, drawn or not (audit 50)
     const sig = x => canon(Object.keys(x).filter(k => !GEO.has(k)).sort().map(k => [k, x[k]]));
     // a view's whole picture, but for the marks an author wrote (a typed view's own lines are drawn by their geometry, not their ends' objects)
     // and the ids a shape reads or a line stands for, which are never drawn (audit 51: an undrawn relationship to an IDEF1X entity
     // that came or went listed the view, its picture the same), and its accessible name, as sig() leaves it out (audit 59: a C4
     // implied line's name read a relabelled relationship whose label it does not draw, and the view was listed with no mark on it)
     const picture = g => canon([g.legend ?? null, g.bounds ?? null, ...['nodes', 'families', 'edges', 'lanes', 'groups', 'bands'].map(k => arr(g[k]).map(x => x && typeof x === 'object'
-      ? Object.keys(x).filter(q => !['change', 'edited', 's', 't', 'reads', 'implied', 'aria'].includes(q)).sort().map(q => [q, x[q]]) : x))]);
+      ? Object.keys(x).filter(q => !['change', 'edited', 's', 't', 'reads', 'readsIn', 'implied', 'aria'].includes(q)).sort().map(q => [q, x[q]]) : x))]);
     const lay = (i, id) => { try { const c = ctx(i); return c ? held(() => c.buildGeo(id))[0] : null; } catch { return null; } };
     const shapes = g => new Map(['nodes', 'families'].flatMap(k => arr(g && g[k])).filter(x => x && typeof x.id === 'string').map(x => [x.id, x]));
     const linesG = g => new Map(arr(g && g.edges).filter(x => x && typeof (x._id ?? x.id) === 'string').map(x => [String(x._id ?? x.id), x]));
-    const modelLine = new Set([...arr(A.edges), ...arr(after && after.edges), ...arr(A.views).flatMap(w => arr(w && w.edges)), ...arr(after && after.views).flatMap(w => arr(w && w.edges))]
+    const modelLine = new Set([...arr(A.edges), ...arr(E1), ...arr(A.views).flatMap(w => arr(w && w.edges)), ...arr(after && after.views).flatMap(w => arr(w && w.edges))]
       .filter(e => e && typeof e === 'object' && e.id != null).map(e => String(e.id)));
     const elId = id => at0.has(id) || have.has(id);
     // what diff() marks: a "none" only where marks() would put a mark (a shape reading, or an implied line standing for, one of them)
@@ -620,7 +634,8 @@ export function diff(before, after, options = {}) {
       for (const q = [w.edges, w.fragments, ...tl].flatMap(arr); q.length;) { const x = q.pop(); if (!x || typeof x !== 'object') continue; if (x.change != null && x.id != null) s.add(String(x.id)); arr(x.members).forEach(m => q.push(m)); }
       const ov = w.nodeOverrides && typeof w.nodeOverrides === 'object' ? w.nodeOverrides : {}; Object.keys(ov).forEach(k => { if (ov[k] && typeof ov[k] === 'object' && ov[k].change != null) s.add(k); });
       return s; };
-    const hitsAt = (vid, x, k) => { const l = x && x[k]; if (!Array.isArray(l)) return false; const o = ownHit(typeof x.readsIn === 'string' ? x.readsIn : vid); return l.some(r => typeof r === 'string' && (hit.has(r) || o.has(r))); };
+    const readsView = (x, r, vid) => typeof x.readsIn === 'string' ? x.readsIn : x.readsIn && typeof x.readsIn === 'object' && !Array.isArray(x.readsIn) && Object.hasOwn(x.readsIn, r) && typeof x.readsIn[r] === 'string' ? x.readsIn[r] : vid;
+    const hitsAt = (vid, x, k) => { const l = x && x[k]; if (!Array.isArray(l)) return false; return l.some(r => typeof r === 'string' && (hit.has(r) || ownHit(readsView(x, r, vid)).has(r))); };
     // a port on a part, <part>-><port>: both ends elements of the model, before or after
     const onPart = id => { const j = id.lastIndexOf('->'); return j > 0 && elId(id.slice(0, j)) && elId(id.slice(j + 2)) ? id.slice(0, j) : null; };
     const isTie = e => Boolean(e && e.type === 'tie.AssociationClass');
@@ -761,7 +776,7 @@ export function diff(before, after, options = {}) {
 export function drift(model, observed, options = {}) {
   // the model and the traffic: no text String() throws on (audit 20); the match table by name, where a service may be named toString (audit 21)
   const match = nameTable(options && options.match); [model, observed] = [model, observed].map(x => unreadable(x).model);
-  const arr = arrOf, out = copyOf(model || {});
+  const arr = arrOf, out = copyOf(model && typeof model === 'object' && !Array.isArray(model) ? model : {});
   const list = Array.isArray(observed) ? observed : arr(observed && observed.data);
   const cards = [...arr(out.nodes), ...arr(out.views).flatMap(v => arr(v && v.nodes))].filter(n => n && n.id != null);
   const ids = new Set(cards.map(n => String(n.id))), lower = new Map();

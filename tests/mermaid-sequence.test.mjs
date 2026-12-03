@@ -778,3 +778,375 @@ test('audit 85 [25]: readMermaidSequence handles standalone CR and mixed CR/CRLF
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 87 [17]: writeMermaidSequence filters null, undefined, array, and primitive padding in fragment.members consistently', () => {
+  const mkAlt = members => ({
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'B', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [
+      { id: 'c0', type: 'uml.Message', from: 'A', to: 'B', label: 'start', props: { sort: 'call' } },
+      { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'op1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'two', parent: 'op2', props: { sort: 'reply', replyTo: 'm1' } },
+      { id: 'r0', type: 'uml.Message', from: 'B', to: 'A', label: 'end', props: { sort: 'reply', replyTo: 'c0' } },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: ['c0', 'm1', 'm2', 'r0'],
+      fragments: [{
+        id: 'f1',
+        type: 'uml.CombinedFragment',
+        props: { operator: 'alt' },
+        members,
+      }],
+    }],
+  });
+
+  const op1 = { id: 'op1', type: 'uml.InteractionOperand', label: 'cond1' };
+  const op2 = { id: 'op2', type: 'uml.InteractionOperand', label: 'cond2' };
+  for (const [label, members] of [
+    ['leading null + string', [null, op1, 'pad2', op2]],
+    ['leading undefined + trailing null', [undefined, op1, op2, null]],
+    ['primitive + array + middle null', [123, op1, [], null, 'pad2', op2, false]],
+  ]) {
+    const text = write(mkAlt(members));
+    assert.doesNotMatch(text, /%% not written:/, `${label}:\n${text}`);
+    const back = read(text);
+    assert.deepEqual(back.report, [], `${label}:\n${text}`);
+    const v = back.model.views[0];
+    assert.deepEqual(v.fragments[0].members.map(o => [o.id, o.label]), [['op1', 'cond1'], ['op2', 'cond2']], label);
+    assert.equal(v.edges.find(e => e.id === 'm1').parent, 'op1', label);
+    assert.equal(v.edges.find(e => e.id === 'm2').parent, 'op2', label);
+    assert.equal(v.edges.find(e => e.id === 'm2').props.replyTo, 'm1', label);
+    assert.equal(v.edges.find(e => e.id === 'r0').props.replyTo, 'c0', label);
+  }
+
+  // opt fragment with trailing primitive padding emits no bogus 'and' branch
+  const optModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'op1', props: { sort: 'call' } }],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: ['pad1', op1, 'pad2'] }],
+    }],
+  };
+  const optText = write(optModel);
+  assert.doesNotMatch(optText, /%% not written:/, optText);
+  assert.doesNotMatch(optText, /^\s*and\b/m, optText);
+  assert.deepEqual(read(optText).report, [], optText);
+
+  // unplaced cyclic fragment with non-object padding skips cleanly without throwing
+  const cycModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A'],
+      edges: [],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: 'op1', props: { operator: 'opt' }, members: [null, op1, 'pad', []] }],
+    }],
+  };
+  const cycText = write(cycModel);
+  assert.doesNotMatch(cycText, /%% not written: the model/, cycText);
+  assert.match(cycText, /%% not written: f1 \(uml\.CombinedFragment\)/, cycText);
+  assert.match(cycText, /%% not written: op1 \(uml\.InteractionOperand\)/, cycText);
+});
+
+test('audit 87 [18]: writeMermaidSequence handles stealth represents props and second-read scalar values without discarding valid siblings', () => {
+  const stealth = (base, key, valFn) => new Proxy(base, {
+    ownKeys: () => Object.keys(base),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k) => (k === key ? valFn() : Reflect.get(t, k)),
+  });
+  const secondRead = (base, key, valFn) => {
+    let reads = 0;
+    return new Proxy(base, {
+      get(t, k) {
+        if (k === key && ++reads > 1) return valFn();
+        return Reflect.get(t, k);
+      },
+    });
+  };
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('s-sym')],
+    ['nullProto', () => Object.create(null)],
+    ['throwProxy', () => new Proxy({}, { get() { throw new Error('s-proxy'); } })],
+  ]) {
+    const mStealth = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Lifeline', label: 'OK' },
+        { id: 'Bad', type: 'uml.Lifeline', label: 'Bad', props: stealth({}, 'represents', vf) },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['OK', 'Bad'] }],
+    };
+    const out = write(mStealth);
+    assert.match(out, /participant OK/, `${vn} stealth represents`);
+    assert.doesNotMatch(out, /%% not written: the model/, `${vn} stealth represents:\n${out}`);
+  }
+
+  for (const [vn, vf] of [
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('sr-sym')],
+    ['nullProto', () => Object.create(null)],
+  ]) {
+    const mSecond = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'OK', type: 'uml.Lifeline', label: 'OK' },
+        secondRead({ id: 'Bad', type: 'uml.Lifeline', label: 'Bad', props: secondRead({}, 'represents', vf) }, 'label', vf),
+      ],
+      edges: [],
+      views: [{
+        id: 'v',
+        diagram: 'uml.sequence',
+        nodeIds: ['OK', 'Bad'],
+        edges: [
+          { id: 'm1', type: 'uml.Message', from: 'OK', to: 'Bad', label: 'hi', props: secondRead({ sort: 'call' }, 'sort', vf) },
+          { id: 'm2', type: 'uml.Message', from: 'Bad', to: 'OK', label: 're', props: secondRead({ sort: 'reply', replyTo: 'missing' }, 'replyTo', vf) },
+        ],
+      }],
+    };
+    const out2 = write(mSecond);
+    assert.match(out2, /participant OK/, `${vn} secondRead`);
+    assert.doesNotMatch(out2, /%% not written: the model/, `${vn} secondRead:\n${out2}`);
+  }
+});
+
+test('audit 88 [20]: cyclic/missing fragment parents, duplicate operand ids, and invalid delete sorts are reported accurately', () => {
+  const L = id => ({ id, type: 'uml.Lifeline', label: id });
+
+  // (a1) Mutual fragment parent cycle with occurrences cuts a parent and names the cycle
+  const mutual = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'f1.1', props: { sort: 'call' } }],
+      fragments: [
+        { id: 'f1', type: 'uml.CombinedFragment', parent: 'f2.1', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: '1' }] },
+        { id: 'f2', type: 'uml.CombinedFragment', parent: 'f1.1', props: { operator: 'opt' }, members: [{ id: 'f2.1', type: 'uml.InteractionOperand', label: '2' }] },
+      ],
+    }],
+  };
+  const mutualTxt = write(mutual);
+  assert.match(mutualTxt, /%% not written: f2: parent f1\.1, which is in a cycle of parents/, mutualTxt);
+  assert.deepEqual(read(mutualTxt).report, [], mutualTxt);
+
+  // (a2) Multi-operand self-cycle (f1.parent = f1.2) cuts the cycle rather than blaming occurrence run order
+  const selfMulti = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'one', parent: 'f1.1', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'two', parent: 'f1.2', props: { sort: 'async' } },
+      ],
+      fragments: [{
+        id: 'f1',
+        type: 'uml.CombinedFragment',
+        parent: 'f1.2',
+        props: { operator: 'alt' },
+        members: [
+          { id: 'f1.1', type: 'uml.InteractionOperand', label: 'yes' },
+          { id: 'f1.2', type: 'uml.InteractionOperand', label: 'no' },
+        ],
+      }],
+    }],
+  };
+  const selfTxt = write(selfMulti);
+  assert.match(selfTxt, /%% not written: f1: parent f1\.2, which is in a cycle of parents/, selfTxt);
+  assert.doesNotMatch(selfTxt, /not one run/, selfTxt);
+  const selfBack = read(selfTxt);
+  assert.deepEqual(selfBack.report, [], selfTxt);
+  assert.deepEqual(selfBack.model.views[0].edges.map(e => [e.id, e.parent]), [['m1', 'f1.1'], ['m2', 'f1.2']]);
+
+  // (a3) Missing/non-operand non-null parent on message or placed fragment warns clearly
+  const missingParent = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'ghost', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 're', parent: 'f1.1', props: { sort: 'async' } },
+      ],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: 'deadOp', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'x' }] }],
+    }],
+  };
+  const missTxt = write(missingParent);
+  assert.match(missTxt, /%% not written: m1: parent ghost, which is not an operand in this view/, missTxt);
+  assert.match(missTxt, /%% not written: f1: parent deadOp, which is not an operand in this view/, missTxt);
+  assert.deepEqual(read(missTxt).report, [], missTxt);
+
+  // (b) Duplicate InteractionOperand id across fragments keeps first owner, warns, and omits duplicate hint
+  const dupOp = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B'],
+      edges: [
+        { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', parent: 'op1', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'yo', parent: 'op2', props: { sort: 'async' } },
+      ],
+      fragments: [
+        { id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'g1' }] },
+        {
+          id: 'f2',
+          type: 'uml.CombinedFragment',
+          props: { operator: 'alt' },
+          members: [
+            { id: 'op1', type: 'uml.InteractionOperand', label: 'g2' },
+            { id: 'op2', type: 'uml.InteractionOperand', label: 'g3' },
+            { id: 'op2', type: 'uml.InteractionOperand', label: 'g4' },
+          ],
+        },
+      ],
+    }],
+  };
+  const dupTxt = write(dupOp);
+  assert.match(dupTxt, /%% not written: op1: duplicate operand id, written as /, dupTxt);
+  assert.match(dupTxt, /%% not written: op2: duplicate operand id, written as /, dupTxt);
+  assert.equal((dupTxt.match(/%% operand-id: op1\b/g) || []).length, 1, dupTxt);
+  assert.equal((dupTxt.match(/%% id: op2\b/g) || []).length, 1, dupTxt);
+  const dupBack = read(dupTxt);
+  assert.deepEqual(dupBack.report, [], dupTxt);
+  assert.equal(dupBack.model.views[0].edges.find(e => e.id === 'm1').parent, 'op1');
+  assert.equal(dupBack.model.views[0].edges.find(e => e.id === 'm2').parent, 'op2');
+  assert.equal(dupBack.model.views[0].fragments[0].id, 'f1');
+
+  // (c1) Delete before later message and self-delete fall back to async without destroy; apart alt-branch delete stays valid
+  const delModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [L('A'), L('B'), L('C')],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.sequence',
+      nodeIds: ['A', 'B', 'C'],
+      edges: [
+        { id: 'mSelf', type: 'uml.Message', from: 'A', to: 'A', label: 'self', props: { sort: 'delete' } },
+        { id: 'mDelEarly', type: 'uml.Message', from: 'A', to: 'B', label: 'bye', props: { sort: 'delete' } },
+        { id: 'mAfter', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'call' } },
+        { id: 'mDelApart', type: 'uml.Message', from: 'A', to: 'C', label: 'drop', parent: 'alt1.1', props: { sort: 'delete' } },
+        { id: 'mCallApart', type: 'uml.Message', from: 'A', to: 'C', label: 'keep', parent: 'alt1.2', props: { sort: 'call' } },
+      ],
+      fragments: [{
+        id: 'alt1',
+        type: 'uml.CombinedFragment',
+        props: { operator: 'alt' },
+        members: [
+          { id: 'alt1.1', type: 'uml.InteractionOperand', label: 'fail' },
+          { id: 'alt1.2', type: 'uml.InteractionOperand', label: 'ok' },
+        ],
+      }],
+    }],
+  };
+  const delTxt = write(delModel);
+  assert.doesNotMatch(delTxt, /destroy A/, delTxt);
+  assert.doesNotMatch(delTxt, /destroy B/, delTxt);
+  assert.match(delTxt, /destroy C\n\s*%% id: mDelApart/, delTxt);
+  assert.match(delTxt, /%% not written: mSelf: sort delete: a lifeline does not delete itself, written as an async/, delTxt);
+  assert.match(delTxt, /%% not written: mDelEarly: sort delete: a later message reaches B, written as an async/, delTxt);
+  assert.doesNotMatch(delTxt, /%% not written: mDelApart/, delTxt);
+  const delBack = read(delTxt);
+  assert.deepEqual(delBack.report, [], delTxt);
+  assert.deepEqual(
+    delBack.model.views[0].edges.map(e => [e.id, e.props.sort]),
+    [['mSelf', 'async'], ['mDelEarly', 'async'], ['mAfter', 'call'], ['mDelApart', 'delete'], ['mCallApart', 'call']],
+  );
+  assert.deepEqual(validate(delBack.model), []);
+});
+
+test('audit 89 [18]: writeMermaidSequence writes no [object Object]: a label, guard or represents that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'uml.Lifeline', label: o, props: { represents: o } },
+    { id: 'B', type: 'uml.Lifeline', label: 'B', props: { represents: ['x'] } },
+    { id: 'C', type: 'uml.Lifeline', label: 7 }],
+    edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: o, parent: 'f1.1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 5, parent: 'f2.1', props: { sort: 'async' } },
+      { id: 'm3', type: 'uml.Message', from: 'B', to: 'A', label: 'x', parent: 'f2.2', props: { sort: 'async' } },
+      { id: 'u1', type: 'uml.InteractionUse', label: o, props: { covers: ['A', 'B'] } }],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B', 'C'], edges: ['m1', 'm2', 'm3', 'u1'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: o }] },
+        { id: 'f2', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [{ id: 'f2.1', type: 'uml.InteractionOperand', label: ['g'] }, { id: 'f2.2', type: 'uml.InteractionOperand', label: 'ok' }] }] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|^ *alt ./m, out);
+  for (const line of ['m1: label {"a":1}, which is not text', 'u1: label {"a":1}, which is not text', 'f1.1: guard {"a":1}, which is not text',
+    'f2.1: guard ["g"], which is not text', 'A: represents {"a":1}, which is not text', 'A: label {"a":1}, which is not text, read as its name',
+    'B: represents ["x"], which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.match(out, /^ {2}participant C as 7$/m, out);
+  assert.match(out, /^ {4}B-\)A: 5$/m, out);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});
+
+test('audit 90 [20]: writeMermaidSequence quotes non-text objects with jsonText across replyTo and sibling %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'uml.Lifeline', label: 'A', props: { stereotypes: [o, 'extra'] } },
+    { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'm0', type: 'uml.Message', from: 'B', to: 'A', label: 'call0', props: { sort: 'call' } },
+      { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'reply', replyTo: o } },
+      { id: 'c0', type: 'uml.Message', from: 'A', to: 'B', label: 'call1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 're', parent: o, props: { sort: 'reply', replyTo: ['c'] } },
+      { id: 'm3', type: 'uml.Message', from: 'A', to: 'B', label: 's1', props: { sort: o } },
+      { id: 'm4', type: 'uml.Message', from: 'A', to: 'B', label: 's2', props: { sort: 'bogus' } },
+      { id: 'u1', type: 'uml.InteractionUse', label: 'use', props: { covers: ['A', 'B'], refersTo: o } }],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m0', 'm1', 'c0', 'm2', 'm3', 'm4', 'u1'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: o, props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'ok' }] }] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'A: stereotype {"a":1}',
+    'A: stereotype extra',
+    'm1: replyTo {"a":1}, which is not an earlier call the reply goes back along',
+    'm2: parent {"a":1}, which is not an operand in this view',
+    'm2: replyTo ["c"], which is not an earlier call the reply goes back along',
+    'm3: sort {"a":1}, written as a call',
+    'm4: sort bogus, written as a call',
+    'u1: refersTo {"a":1}',
+    'f1: parent {"a":1}, which is not an operand in this view',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.sequence one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

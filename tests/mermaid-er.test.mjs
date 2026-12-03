@@ -607,3 +607,64 @@ test('audit 85 [25]: readMermaidEr handles standalone CR and mixed CR/CRLF/LF li
     assert.deepEqual(got.report, base.report);
   }
 });
+
+test('audit 86 [15]: writeMermaidEr survives Proxy models, prototype getters, and unprobed Proxy traps', () => {
+  const proxyBomb = new Proxy({}, { get() { throw new Error('proxy boom'); } });
+  class BadNode { get id() { throw new Error('node id boom'); } }
+  class BadView { constructor(d) { this._d = d; } get diagram() { return this._d; } get id() { throw new Error('view id boom'); } }
+  const idProxy = new Proxy({}, { get(t, k) { if (k === 'id') throw new Error('id proxy boom'); return t[k]; } });
+  const unprobedView = new Proxy({ id: 'v', diagram: 'er', nodeIds: ['OK'] }, {
+    get(t, k) { if (k === 'notation') throw new Error('notation boom'); return t[k]; },
+  });
+  let reads = 0;
+  const secondReadProxy = new Proxy({ id: 'A', type: 'er.Entity', label: 'A' }, {
+    get(t, k) { if (k === 'label' && ++reads > 1) throw new Error('second read boom'); return t[k]; },
+  });
+
+  assert.equal(typeof write(proxyBomb), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [new BadNode()], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: [] }] }), 'string');
+  assert.equal(typeof write({ schemaVersion: 2, nodes: [], edges: [], views: [new BadView('er')] }), 'string');
+
+  for (const hostile of [new BadNode(), idProxy]) {
+    const out = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }, hostile], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['OK'] }] });
+    assert.match(out, /\bOK\b/);
+  }
+  const scrubbed = write({ schemaVersion: 2, nodes: [{ id: 'OK', type: 'er.Entity', label: 'OK' }], edges: [], views: [unprobedView] });
+  assert.match(scrubbed, /\bOK\b/);
+  const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['A'] }] });
+  assert.match(caught, /^%% not written: the model \(second read boom\)/);
+});
+
+test('audit 90 [20]: writeMermaidEr quotes non-text objects with jsonText across all %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'er.Entity', label: 'A', members: [
+      { id: 'A.id', type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: o, foreignKey: ['x'], unique: 42, nullable: null, references: o } },
+      { id: 'A.ref', type: 'er.Column', label: 'ref', props: { dataType: 'int', references: ' padded ' } }] },
+    { id: 'B', type: 'er.Entity', label: 'B' }],
+    edges: [
+      { id: 'r1', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel', props: { identifying: o, ends: { from: { multiplicity: o }, to: { multiplicity: ['1'] } } } },
+      { id: 'r2', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel2', props: { ends: { from: { multiplicity: '2..5' }, to: {} } } }],
+    views: [{ id: 'v', diagram: 'er', notation: o, nodeIds: ['A', 'B'], edges: ['r1', 'r2'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    "v: notation {\"a\":1}: Mermaid draws crow's foot",
+    'A.id: primaryKey {"a":1}, read as absent',
+    'A.id: foreignKey ["x"], read as absent',
+    'A.id: unique 42, read as absent',
+    'A.id: nullable null, read as absent',
+    'A.id: references {"a":1}, which the reader would not keep',
+    'A.ref: references  padded , which the reader would not keep',
+    'r1: multiplicity {"a":1} at its from end, written as 1',
+    'r1: multiplicity ["1"] at its to end, written as 1',
+    'r1: identifying {"a":1}, written as non-identifying',
+    'r2: multiplicity 2..5 at its from end, written as 1..*',
+    'r2: multiplicity none at its to end, written as 1',
+    'r2: identifying unset, written as non-identifying',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not an er one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

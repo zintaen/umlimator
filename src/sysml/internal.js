@@ -5,7 +5,7 @@ import { r2 } from '../draw/shapes.js';
 import { SN_SAY } from '../uml/structure.js';
 import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
 import { bdField, bdTypeGuard } from './blocks.js';
-import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE } from './sysml.js';
+import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE, SYS_OWNERS, SYS_OWNER } from './sysml.js';
 
 /* ---------- SysML's internal block diagram, sysml.internal-block (work package M3.4, notes/milestone-3.md §8, §13) ----------
    The view's subject, a block, is drawn as the composite structure type draws a class (src/uml/composite.js), through M3.1's
@@ -293,7 +293,7 @@ const SYS_IB_KIND = (r, f) => SYS_IB_MAP(r, cs => cs.map(c => (SYS_IB_OBJ(c) && 
 // reference or a value is not called a part (audit 40), as the parametric view says a property (SYS_PAR_RESAY)
 // and 'This view has no subject to add a part to' (audit 41)
 const SYS_IB_SAYAS = (r, t) => (SYS_IB_OBJ(r) && typeof r.error === 'string' && (t === 'sysml.ReferenceProperty' || t === 'sysml.ValueProperty')
-  ? { ...r, error: r.error.replace(/^A part is /, t === 'sysml.ValueProperty' ? 'A value is ' : 'A reference is ').replace(/ to add a part to$/, t === 'sysml.ValueProperty' ? ' to add a value to' : ' to add a reference to') } : r);
+  ? { ...r, error: r.error.replace(/^A part is /, t === 'sysml.ValueProperty' ? 'A value is ' : 'A reference is ').replace(/^Parts belong in /, t === 'sysml.ValueProperty' ? 'Values belong in ' : 'References belong in ').replace(/ to add a part to$/, t === 'sysml.ValueProperty' ? ' to add a value to' : ' to add a reference to') } : r);
 // the composite's refusals of a port in SysML's words, as validate() says its problems (SYS_SAY): this view has blocks and
 // parts, no class or component (audit 41)
 const SYS_IB_SAY_ADD = [[/, a part, a class or a component /g, ' or a part '], [/class or component/g, 'block']];
@@ -349,6 +349,14 @@ function SYS_IB_LINE_TEXT(model, view, id) {
   return `${f.item}, ${at(a)} to ${at(b)}`;
 }
 
+const SYS_IB_OWNER = (model, view, id, parent) => SYS_OWNER(model, view, id, parent, {
+  diagram: 'sysml.internal-block',
+  nameOf: SYS_IB_NAME,
+  memberWord: 'port',
+  subjectCopy: 'the subject draws its properties and ports inside it, nothing else',
+  viewCopy: 'an internal block diagram only nests properties inside its subject',
+});
+
 const SYS_IB_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const SYS_IB_PART = [{ key: 'valueType', label: 'Type', kind: 'text' }, { key: 'multiplicity', label: 'Multiplicity', kind: 'text' }, SYS_IB_STEREO];
 const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
@@ -363,6 +371,8 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   },
   refs: { 'sysml.Connector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } }, // a deleted part takes its connectors
   layout: Object.assign(SYS_IB_GEO, { rank: false }), // the composite type ranks the parts itself: the host passes the pins alone
+  boxIds: (model, view) => { const I = SYS_IB_INDEX(model, view), P = SYS_IB_PROJ(model, view, I), C = csPic(P.model, P.view); return [...new Set([...(C.S ? [C.sid] : []), ...C.boxed])]; },
+  owners: SYS_OWNERS,
   draw: SYS_IB_DRAW,
   member: SYS_IB_MEMBERS,
   validate: (model, view) => [...SYS_IB_PROBLEMS(model, view), ...SYS_TEXT_PROBLEMS(model)], // and the props drawn as text (audit 40)
@@ -372,7 +382,7 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   rows: SYS_IB_ROWS,
   text: SYS_IB_LINE_TEXT,
   edits: { connect: (model, view, from, to, at, line) => SYS_IB_ON(csConnect)(model, view, from, to, at, SYS_IB_ENTRY(line)), moveTo: SYS_IB_ON(csMoveTo), add: SYS_IB_ADD,
-    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: bdField },
+    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: bdField, owner: SYS_IB_OWNER },
 });
 
 export { SYS_IB_TYPE_DEF, SYS_IB_GEO, SYS_IB_PROBLEMS, SYS_IB_FLOW, SYS_IB_SPOT };

@@ -375,3 +375,139 @@ test('storyFromFlow with view.nodes scales near-linearly and matches model.nodes
     assert.deepEqual(U.storyFromFlow(mk(true), 'v').steps, U.storyFromFlow(mk(false), 'v').steps);
   }
 });
+
+test('audit 87 [13]: storyFromFlow walks C4 implied relationships and matches drawn mainLine across stress views', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'shopper', type: 'c4.Person', label: 'Shopper', props: { description: 'Buyer' } },
+      { id: 'web', type: 'c4.SoftwareSystem', label: 'Web', props: { description: 'Web storefront' } },
+      { id: 'web_fe', type: 'c4.Container', parent: 'web', label: 'Frontend', props: { description: 'UI', technology: 'React' } },
+      { id: 'orders', type: 'c4.SoftwareSystem', label: 'Orders', props: { description: 'Order management' } },
+      { id: 'orders_api', type: 'c4.Container', parent: 'orders', label: 'Order API', props: { description: 'API', technology: 'Node' } },
+      { id: 'billing', type: 'c4.SoftwareSystem', label: 'Billing', props: { description: 'Payment ledger' } },
+      { id: 'billing_db', type: 'c4.Container', parent: 'billing', label: 'Ledger', props: { description: 'PG', technology: 'PG' } },
+      { id: 'notify', type: 'c4.SoftwareSystem', label: 'Notify', external: true, props: { description: 'Emailer' } },
+      { id: 'notify_mail', type: 'c4.Container', parent: 'notify', label: 'Mailer', props: { description: 'SMTP', technology: 'SMTP' } },
+      { id: 'audit', type: 'c4.SoftwareSystem', label: 'Audit', props: { description: 'Audit sink' } },
+      { id: 'audit_log', type: 'c4.Container', parent: 'audit', label: 'Audit Log', props: { description: 'Log', technology: 'S3' } },
+    ],
+    edges: [
+      { id: 'r1', type: 'c4.Relationship', from: 'shopper', to: 'web_fe', label: 'Visits' },
+      { id: 'r2', type: 'c4.Relationship', from: 'web_fe', to: 'orders_api', label: 'Calls' },
+      { id: 'r3', type: 'c4.Relationship', from: 'orders_api', to: 'billing_db', label: 'Charges' },
+      { id: 'r4', type: 'c4.Relationship', from: 'orders_api', to: 'notify_mail', label: 'Sends' },
+      { id: 'r5', type: 'c4.Relationship', from: 'orders_api', to: 'audit_log', label: 'Logs', flow: 'dep' },
+    ],
+    views: [
+      { id: 'land', title: 'Landscape', diagram: 'c4.landscape', direction: 'right', nodeIds: ['shopper', 'web', 'orders', 'billing', 'notify', 'audit'] },
+      { id: 'ctx', title: 'Context', diagram: 'c4.context', subject: 'web', direction: 'down', arrange: 'flow', nodeIds: ['shopper', 'web', 'orders', 'billing', 'notify', 'audit'] },
+    ],
+  };
+
+  for (const vid of ['land', 'ctx']) {
+    const s = U.storyFromFlow(m, vid);
+    assert.deepEqual(storyProblems(m, s), []);
+    assert.deepEqual(s.steps.map(x => x.select), ['shopper', 'web', 'orders', 'billing']);
+    const drawn = drawnPairs(m, vid);
+    const tours = s.steps.filter(x => x.tour);
+    assert.equal(tours.length, 3);
+    tours.forEach(t => assert.ok(drawn.has(t.tour.join('>')), `${vid}: ${t.tour} joined by drawn implied edge`));
+    assert.match(s.steps[2].caption, /Audit/i, `${vid}: dep implied relationship named on orders step`);
+    assert.equal(s.chapters.length, 1);
+    assert.deepEqual(s.chapters[0].steps.map(x => x.select), ['notify']);
+  }
+
+  const ctxMain = U.layout(m, 'ctx').edges.filter(e => e.mainLine).map(e => `${e.from}>${e.to}`).sort();
+  assert.deepEqual(ctxMain, ['orders>billing', 'shopper>web', 'web>orders']);
+
+  const stress = read('./c4-stress.json');
+  for (const [vid, expected] of [
+    ['ec-landscape', ['ec-user', 'ec-sys', 'ec-other']],
+    ['edge-cases', ['ec-user', 'ec-c0', 'ec-c1', 'ec-c2', 'ec-c3', 'ec-other']],
+  ]) {
+    const s = U.storyFromFlow(stress, vid);
+    assert.deepEqual(storyProblems(stress, s), []);
+    assert.deepEqual(s.steps.map(x => x.select), expected);
+
+    const arranged = { ...stress, views: stress.views.map(v => v.id === vid ? { ...v, arrange: 'flow' } : v) };
+    const sa = U.storyFromFlow(arranged, vid);
+    assert.deepEqual(sa.steps.map(x => x.select), expected);
+    const drawnMain = U.layout(arranged, vid).edges.filter(e => e.mainLine).map(e => [e.from, e.to]);
+    assert.deepEqual(sa.steps.filter(x => x.tour).map(x => x.tour), drawnMain);
+  }
+});
+
+test('audit 88 [1]: storyFromFlow walks drawn map container boxes and container-attached branches (core and all)', async () => {
+  const core = await import('../lib/umlimator.js');
+  const mFlow = {
+    version: 1, title: 'flow',
+    families: [{ id: 'f', label: 'F', order: 0 }],
+    nodes: [
+      { id: 'a', label: 'A', family: 'f' },
+      { id: 'b', label: 'B', family: 'f' },
+      { id: 'x', label: 'X', family: 'f' },
+      { id: 'd', label: 'D', family: 'f' },
+      { id: 'side', label: 'Side', family: 'f' },
+    ],
+    views: [{
+      id: 'v', label: 'V', arrange: 'flow',
+      nodeIds: ['a', 'b', 'x', 'd', 'side'],
+      containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['x'] }],
+      edges: [
+        { id: 'e1', from: 'a', to: 'b' },
+        { id: 'e2', from: 'b', to: 'box1' },
+        { id: 'e3', from: 'box1', to: 'd' },
+        { id: 'eb', from: 'box1', to: 'side', label: 'branches' },
+      ],
+    }],
+  };
+
+  for (const [tag, M] of [['all', U], ['core', core]]) {
+    const s = M.storyFromFlow(mFlow, 'v');
+    assert.deepEqual(s.steps.map(st => st.select), ['a', 'b', 'box1', 'd'], `${tag}: main flow steps`);
+    assert.deepEqual(s.steps[2].highlight, ['box1', 'e2'], `${tag}: box1 highlight`);
+    assert.deepEqual(s.steps[2].tour, ['b', 'box1'], `${tag}: tour into box1`);
+    assert.deepEqual(s.steps[3].tour, ['box1', 'd'], `${tag}: tour out of box1`);
+    assert.equal(s.steps[2].caption, '3. Box 1: B leads to Box 1.', `${tag}: box1 caption`);
+    assert.equal(s.chapters.length, 1, `${tag}: branch leaving box1`);
+    assert.equal(s.chapters[0].at, 2);
+    assert.deepEqual(s.chapters[0].steps[0].tour, ['box1', 'side']);
+    assert.deepEqual(storyProblems(mFlow, s), [], `${tag}: validate clean`);
+
+    // Minimal a -> box1 flow and box-to-box loop
+    const min = {
+      version: 1,
+      nodes: [{ id: 'a', label: 'A' }, { id: 'x', label: 'X' }],
+      views: [{ id: 'v', nodeIds: ['a', 'x'], containers: [{ id: 'box1', label: 'Box 1', nodeIds: ['x'] }], edges: [{ id: 'e1', from: 'a', to: 'box1' }] }],
+    };
+    const sMin = M.storyFromFlow(min, 'v');
+    assert.deepEqual(sMin.steps.map(st => st.select), ['a', 'box1'], `${tag}: minimal box flow`);
+    assert.deepEqual(storyProblems(min, sMin), []);
+
+    const loopBoxes = {
+      version: 1,
+      nodes: [{ id: 'x1', label: 'X1' }, { id: 'x2', label: 'X2' }],
+      views: [{
+        id: 'v', nodeIds: ['x1', 'x2'],
+        containers: [{ id: 'b1', label: 'B1', nodeIds: ['x1'] }, { id: 'b2', label: 'B2', nodeIds: ['x2'] }],
+        edges: [{ id: 'e1', from: 'b1', to: 'b2' }, { id: 'e2', from: 'b2', to: 'b1' }],
+      }],
+    };
+    const sLoop = M.storyFromFlow(loopBoxes, 'v');
+    assert.deepEqual(sLoop.steps.map(st => st.select), ['b1', 'b2'], `${tag}: box loop broken cleanly`);
+    assert.deepEqual(storyProblems(loopBoxes, sLoop), []);
+
+    // Fixture map view with containers and container-attached edges: atlas-overview.json machines
+    const atlas = read('./fixtures/atlas-overview.json');
+    const sAtlasRaw = M.storyFromFlow(atlas, 'machines');
+    assert.deepEqual(storyProblems(atlas, sAtlasRaw), [], `${tag}: atlas machines validate clean`);
+    const atlasBox = structuredClone(atlas);
+    const vMach = atlasBox.views.find(x => x.id === 'machines');
+    vMach.edges = vMach.edges.filter(e => ['c1', 'c2', 'c6'].includes(e.id));
+    const sAtlas = M.storyFromFlow(atlasBox, 'machines');
+    const allIds = [...sAtlas.steps, ...sAtlas.chapters.flatMap(c => c.steps)].flatMap(st => [st.select, ...(st.highlight || [])]);
+    assert.ok(allIds.includes('handle') && allIds.includes('c1') && allIds.includes('c6'), `${tag}: atlas machines includes handle and container edges`);
+    assert.deepEqual(storyProblems(atlasBox, sAtlas), [], `${tag}: atlas machines box subgraph validate clean`);
+  }
+});

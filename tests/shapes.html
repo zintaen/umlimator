@@ -231,6 +231,40 @@ try {
   check('a class view\'s minimap draws its cards as boxes and a ring on a class is a box', !sr.querySelector('.minimap path') && sr.querySelectorAll('.minimap rect:not(.vp)').length > 0
     && sr.querySelector('.um-rings rect.um-ring') && !sr.querySelector('.um-rings path.um-ring'), [sr.querySelectorAll('.minimap path').length, !!sr.querySelector('.um-rings path.um-ring')]);
 
+  // CJK/emoji overlay badges on shape cards + toSVG() role="img" preservation
+  { const elCjk = document.createElement('div');
+    elCjk.style.cssText = 'width:900px;height:600px;position:relative;--um-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace';
+    document.body.appendChild(elCjk);
+    const mShapeCjk = { title: 'Shapes CJK',
+      nodes: [
+        { id: 'r', label: 'Runner', shape: 'robot' },
+        { id: 'p', label: 'Operator', shape: 'person', badges: [{ text: '核心' }] },
+        { id: 'f', label: 'Store', shape: 'folder' },
+      ],
+      edges: [{ id: 'e1', from: 'r', to: 'p' }],
+      views: [{ id: 'v', title: 'V', nodeIds: ['r', 'p', 'f'],
+        containers: [{ id: 'bx', label: '核心业务身份认证权限管理系统平台服务核心业务身份认证', nodeIds: ['r', 'p'] }],
+        layout: { r: [0, 0], p: [1, 0], f: [2, 0] } }] };
+    const hc = render(elCjk, mShapeCjk);
+    hc.overlay('s', {
+      nodes: { r: { badge: { text: '核心模块', tone: 'amber' } }, p: { badge: { text: '🔴重要', tone: 'rose' } } },
+      edges: { e1: { label: 'LATENCY-SPIKE-120MS', tone: 'rose' } },
+    });
+    await wait(40);
+    const srC = elCjk.querySelector('.umlimator').shadowRoot;
+    const tabs = [...srC.querySelectorAll('.um-tab')].map(g => {
+      const rb = g.querySelector('rect').getBoundingClientRect(), tb = g.querySelector('text').getBoundingClientRect();
+      return { text: g.querySelector('text').textContent, rb: +rb.width.toFixed(2), tb: +tb.width.toFixed(2) };
+    });
+    check('shape overlay CJK and emoji .um-tab pills fit inside their pill rect', tabs.length === 2 && tabs.every(t => t.tb <= t.rb + 0.5), tabs);
+    const ftS = srC.querySelector('.family-title')?.getBoundingClientRect(), labS = srC.querySelector('.um-lab')?.getBoundingClientRect();
+    check('shape overlay .um-lab avoids long CJK .family-title', !(ftS && labS && ftS.left < labS.right && labS.left < ftS.right && ftS.top < labS.bottom && labS.top < ftS.bottom), [ftS, labS]);
+    const docS = new DOMParser().parseFromString(hc.toSVG(), 'image/svg+xml');
+    const badAria = [...docS.querySelectorAll('[aria-label]')].filter(el => el.getAttribute('role') !== 'img').length;
+    const straysS = [...docS.querySelectorAll('[tabindex], [aria-pressed]')].length;
+    check('shape toSVG() keeps role="img" on [aria-label] nodes and strips tabindex/aria-pressed', !badAria && !straysS, [badAria, straysS]);
+    hc.destroy(); elCjk.remove(); }
+
   check('no errors on the way', !errors.length, errors);
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 if (h) h.destroy();

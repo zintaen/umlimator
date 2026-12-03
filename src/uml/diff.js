@@ -57,12 +57,34 @@ TYPED.order = (A, out, views, V0, said, touched, name) => {
     // marked removed, so its lane is drawn as it was and the constraints on them with it (audit 51). A change taken out of a
     // lifeline that stays is not: drawn back, it would change the steps the lane draws
     const S0 = UD_OBJ(o.timeline) ? UD_ARR(o.timeline.changes) : [], S1 = UD_OBJ(v.timeline) ? UD_ARR(v.timeline.changes) : null;
+    const S0By = new Map(S0.filter(c => UD_OBJ(c) && typeof c.id === 'string').map(c => [c.id, c]));
+    const chVal = c => { const r = {}; Object.keys(c).forEach(k => { if (k !== 'change' && k !== 'edited' && c[k] !== undefined) r[k] = c[k]; }); return r; };
+    const udSame = (a, b) => {
+      if (Object.is(a, b)) return true;
+      if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+      if (Array.isArray(a) !== Array.isArray(b)) return false;
+      if (Array.isArray(a)) return a.length === b.length && a.every((v, i) => udSame(v, b[i]));
+      const ka = Object.keys(a), kb = Object.keys(b);
+      return ka.length === kb.length && ka.every(k => Object.hasOwn(b, k) && udSame(a[k], b[k]));
+    };
     const ov = UD_OBJ(v.nodeOverrides) ? v.nodeOverrides : {}, N1 = new Map([...UD_ARR(out.nodes), ...UD_ARR(v.nodes)].filter(UD_OBJ).map(n => [n.id, n]));
     const gone = l => typeof l === 'string' && ((Object.hasOwn(ov, l) && UD_OBJ(ov[l]) && ov[l].change === 'removed') || (N1.get(l) || {}).change === 'removed');
-    if (S1 && S0.some(c => UD_OBJ(c) && typeof c.id === 'string' && gone(c.lifeline))) { const ids = new Set(S1.filter(UD_OBJ).map(c => c.id)), res = [...S1]; let at = 0, put = false;
-      S0.forEach(c => { if (!UD_OBJ(c) || typeof c.id !== 'string') return; if (ids.has(c.id)) { at = res.findIndex(x => UD_OBJ(x) && x.id === c.id) + 1; return; }
+    if (S1) {
+      let marked = false;
+      const res = S1.map(c => {
+        if (!UD_OBJ(c) || typeof c.id !== 'string') return c;
+        const p = S0By.get(c.id), next = !p ? 'added' : !udSame(chVal(p), chVal(c)) ? 'changed' : c.change === 'planned' ? 'planned' : null;
+        if (!next) { if (c.change == null) return c; marked = true; const { change: _drop, ...clean } = c; return clean; }
+        if (c.change === next) return c;
+        marked = true;
+        return { ...c, change: next };
+      });
+      const ids = new Set(res.filter(UD_OBJ).map(c => c.id)); let at = 0, put = false;
+      if (S0.some(c => UD_OBJ(c) && typeof c.id === 'string' && gone(c.lifeline))) S0.forEach(c => {
+        if (!UD_OBJ(c) || typeof c.id !== 'string') return;
+        if (ids.has(c.id)) { at = res.findIndex(x => UD_OBJ(x) && x.id === c.id) + 1; return; }
         if (gone(c.lifeline)) { res.splice(at++, 0, { ...c, change: 'removed' }); put = true; } });
-      if (put) { v.timeline = { ...v.timeline, changes: res }; touched.add(v.id); } }
+      if (marked || put) { v.timeline = { ...v.timeline, changes: res }; touched.add(v.id); } }
     // a timing view's time and duration constraints (timeline.constraints), drawn by their own ids: marked added or changed, and
     // one removed back in its place, marked removed, as a sequence view's own messages are (audit 49). The view says "(timeline)"
     const T0 = UD_OBJ(o.timeline) ? UD_ARR(o.timeline.constraints) : [], T1 = UD_OBJ(v.timeline) ? UD_ARR(v.timeline.constraints) : null;

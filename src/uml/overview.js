@@ -218,12 +218,17 @@ const OV_RULES = {
   'comment-link': 'a comment link has a comment at one end',
   'inline-size': `an inline interaction's view has at most ${OV_MAX.heads} lifelines and ${OV_MAX.messages} messages, else it is drawn as its frame only`,
 };
+const OV_EXT_CMT = ['uml.Package', 'uml.Profile', 'sysml.Requirement'];
+const OV_EXT_PKG = ['uml.Package', 'uml.Profile'];
 function ovProblems(model, view) {
   if (!OV_OBJ(view)) return [];
   const I = ovIndex(model, view), out = [...flowProblems(model, view, OV_ENDS)], vi = OV_ARR(model.views).indexOf(view);
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
   I.ids.forEach(id => { const [x, path] = I.N.get(id), nm = `${ovWordOf(x.type).toLowerCase()} ${id}${OV_HAS(x.label) ? ` ("${x.label}")` : ''}`;
     if (!OV_NODES.includes(x.type)) say('warning', 'overview-kinds', `views[${vi}].nodeIds[${OV_ARR(view.nodeIds).indexOf(id)}]`, [id], `view ${view.id} shows ${nm}, which an interaction overview does not draw: drawn as an action`);
+    const p = x.parent != null ? (I.N.get(x.parent) || [])[0] : null;
+    const okExt = p && !I.shown.has(x.parent) && ((x.type === 'uml.Comment' && OV_EXT_CMT.includes(p.type)) || (x.type === 'uml.Package' && OV_EXT_PKG.includes(p.type)));
+    if (x.parent != null && !okExt) say('error', 'overview-kinds', `${path}.parent`, [id, x.parent], `${nm} has parent ${jsonText(x.parent)}: an interaction overview diagram has no owner boxes`);
     if (x.type !== 'uml.InteractionUse' && x.type !== 'uml.Interaction') return;
     const v = I.V.get(x.opensView);
     if (!v || v.diagram !== 'uml.sequence') return say('error', 'opens-sequence', `${path}.opensView`, [id], `${nm} opens ${x.opensView == null ? 'no view' : !v ? `${jsonText(x.opensView)}, which is not a view of the model` : `view ${v.id}, a ${v.diagram || 'map'}, not a sequence`}`);
@@ -231,6 +236,7 @@ function ovProblems(model, view) {
     if (sd && !sd.small) say('warning', 'inline-size', `${path}.opensView`, [id, v.id], `${nm} shows view ${v.id}, of ${ovPlural(sd.heads, 'lifeline')} and ${ovPlural(sd.messages, 'message')}: over ${OV_MAX.heads} lifelines or ${OV_MAX.messages} messages it is drawn as its frame only`); });
   const eIdx = e => OV_ARR(view.edges).findIndex(x => x === e || x === e.id), ePath = e => (Array.isArray(view.edges) ? `views[${vi}].edges[${eIdx(e)}]` : `edges[${OV_ARR(model.edges).indexOf(e)}]`);
   I.stray.forEach(e => say('warning', 'overview-kinds', ePath(e), [e.id], `view ${view.id} shows ${ovWordOf(e.type).toLowerCase()} ${e.id}, a line an interaction overview does not draw: not drawn`));
+  I.lines.forEach(e => { if (e.parent != null) say('error', 'overview-kinds', ePath(e) + '.parent', [e.id, e.parent], `${e.id} has parent ${jsonText(e.parent)}: an interaction overview diagram has no owner boxes`); });
   I.lines.filter(e => e.type === 'uml.CommentLink' && ![e.from, e.to].some(id => I.el(id).type === 'uml.Comment'))
     .forEach(e => say('warning', 'comment-link', ePath(e), [e.id, e.from, e.to], `${e.id} joins ${ovNm(I, e.from)} and ${ovNm(I, e.to)}, neither a comment`));
   return out;
@@ -298,6 +304,18 @@ function ovRename(model, view, id, text) {
   return flowRename(e, text);
 }
 
+/* owner(model, view, id, parent): overview diagrams have no container owners; allow null to clear malformed parents */
+function ovOwner(model, view, id, parent) {
+  const V = OV_OBJ(view) ? view : OV_ARR(model && model.views).find(v => OV_OBJ(v) && v.id === view);
+  const find = (xs, ys) => [...OV_ARR(xs), ...OV_ARR(ys)].find(x => OV_OBJ(x) && x.id === id);
+  const node = find(V && V.nodes, model && model.nodes), edge = !node ? find(V && V.edges, model && model.edges) : null;
+  const x = node || edge;
+  if (!x) return null;
+  if ((x.parent ?? null) === (parent ?? null)) return [];
+  if (parent == null) return null;
+  return { error: `overview-kinds: ${node ? `${ovWordOf(node.type)} ${elName(node)}` : edge.id} has no owner in an interaction overview diagram` };
+}
+
 /* ---- the type ---- */
 const OV_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const ovWordIdx = umlModelMemo(model => {
@@ -328,7 +346,7 @@ const OVERVIEW_TYPE = registerDiagramType('uml.interaction-overview', {
   describe: ovDescribe,
   // the PDF's Kind of an element of no type: "Element", as its accessible name (audit 28); null: the type's word
   word: (model, id) => { const x = ovWordIdx(model).get(id); return x && !x.type ? ovWordOf(x.type) : null; }, // no type (or ""): "Element" (audit 29)
-  edits: { add: ovAdd, rename: ovRename, connect: ovConnect }, // a comment link (audit 46), a flow guarded (audit 48)
+  edits: { add: ovAdd, rename: ovRename, connect: ovConnect, owner: ovOwner }, // a comment link (audit 46), a flow guarded (audit 48)
 });
 
 export { OVERVIEW_TYPE, OV_RULES, ovGeo, ovProblems, ovDescribe, ovAdd, ovRename };

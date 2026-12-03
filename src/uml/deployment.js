@@ -3,8 +3,8 @@ import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
-import { commentConnect, commentLinkProblems, lineItem, lineRename, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
-import { lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
+import { commentConnect, commentLinkProblems, lineItem, lineRename, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
+import { defOwner, lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
 import { SN_SAY, STRUCT_RULES, snKindName, snKindWord, structProblems } from './structure.js'; // SHAPE.artifact and SHAPE.component too
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
@@ -83,7 +83,7 @@ function dpIndex(model, view) {
   const deployed = (id, live) => [...new Set([...ownedBy(id).filter(n => !(live && gone(n))).map(n => n.id),
     ...into('uml.Deployment', id).filter(e => !(live && gone(e))).map(e => e.from).filter(x => at.has(x) && DP_ARTIFACTS.includes(at.get(x).type) && !(live && gone(at.get(x))))])];
   // does a hold b, at any depth
-  const holds = (a, b) => { for (let p = (at.get(b) || {}).parent, seen = new Set(); p != null && !seen.has(p); p = (at.get(p) || {}).parent) { if (p === a) return true; seen.add(p); } return false; };
+  const holds = treeHolds(at);
   return { at, E, into, outOf, deployed, holds };
 }
 // the view's boxes, each titled with its keyword and stereotypes and named as §10.3 says
@@ -102,7 +102,7 @@ function dpListed(view, pic) {
   return list.filter(e => DP_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to));
 }
 const dpLines = (model, view, pic) => dpListed(view, pic).filter(e => !dpInside(pic, e));
-const dpInside = (pic, e) => [[e.from, e.to], [e.to, e.from]].some(([b, x]) => pic.open.has(b) && (b === x || pic.chain(x).includes(b)));
+const dpInside = (pic, e) => [[e.from, e.to], [e.to, e.from]].some(([b, x]) => pic.open.has(b) && (b === x || pic.I.holds(b, x)));
 const DP_KEYWORD = { __proto__: null, 'uml.Deployment': '«deploy»', 'uml.Manifestation': '«manifest»' };
 const dpLineLabel = e => [DP_KEYWORD[e.type], ...dpStereo(e).map(t => `«${t}»`), e.label].filter(DP_HAS).join(' ');
 const DP_LINE_LOOK = { 'uml.Deployment': { from: 'none', to: 'open', dashed: true }, 'uml.Manifestation': { from: 'none', to: 'open', dashed: true },
@@ -251,10 +251,22 @@ function dpBlocks(model, id) {
 // owner: the Owner field's choice, and a drop into a box (src/typed/edit.js), refused where a line would join a node and what
 // it holds, in connect's words; else the default reparent (audit 76, as cloud's line-inside, audit 19)
 function dpOwner(model, view, id, parent) {
+  const d = defOwner(model, view, id, parent); if (d) return d;
   const I = dpIndex(model), x = I.at.get(id), p = parent != null ? I.at.get(parent) : null;
-  if (x && DP_TARGETS.includes(x.type) && p && !DP_TARGETS.includes(p.type)) {
-    const w = y => aWord(dpWord(y).toLowerCase());
-    return { error: `nest-kinds: ${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+  if (parent != null && x) {
+    if (!p) return { error: `No owner ${jsonText(parent)}` };
+    if (!((x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') && p.type === 'uml.Profile')) {
+      const w = y => aWord(dpWord(y).toLowerCase());
+      if (DP_TARGETS.includes(x.type) && !DP_TARGETS.includes(p.type)) {
+        return { error: `nest-kinds: ${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+      }
+      if (DP_ARTIFACTS.includes(x.type) && !DP_TARGETS.includes(p.type)) {
+        return { error: `${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: its owner is a node, a device or an execution environment` };
+      }
+      if (!DP_TARGETS.includes(x.type) && !DP_ARTIFACTS.includes(x.type)) {
+        return { error: `${w(x).replace(/^./, c => c.toUpperCase())} cannot be owned by ${w(p)}: only nodes, devices, execution environments, artifacts and deployment specifications have owners here` };
+      }
+    }
   }
   const e = dpBlocks(model, id)(parent);
   return e ? { error: `A ${(DP_LINE_WORD[e.type] || 'line').toLowerCase()} cannot join a node and what it holds` } : null;

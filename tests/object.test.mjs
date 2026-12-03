@@ -593,3 +593,80 @@ test('audit 85 #5 & #6: tablesOf and describe on uml.object scale near-linearly 
   console.log(`# obj describe 500=${dq.toFixed(1)}ms 2000=${df.toFixed(1)}ms (${dRatio.toFixed(2)}x)`);
   assert.ok(dRatio < 6, `expected near-linear uml.object describe (< 6x for 4x), got ${dRatio.toFixed(2)}x (${dq.toFixed(1)}ms -> ${df.toFixed(1)}ms)`);
 });
+
+test('audit 88 [4]: uml.object obRename and edits.field enforce classifier-names, package-names, stereotype-names, and member-names while keeping instance/link stripping', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.equal(typeof T.edits.field, 'function', 'uml.object registers edits.field');
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg1', type: 'uml.Package', label: 'Pkg1' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Pkg2' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'st1', type: 'uml.Stereotype', label: 'entity', parent: 'prof' },
+      { id: 'st2', type: 'uml.Stereotype', label: 'tag', parent: 'prof' },
+      { id: 'c1', type: 'uml.Class', label: 'Order', parent: 'pkg1', members: [
+        { id: 'c1.a', type: 'uml.Property', label: 'total' },
+        { id: 'c1.b', type: 'uml.Property', label: 'tax' },
+        { id: 'c1.op1', type: 'uml.Operation', label: 'calc', props: { parameters: [{ name: 'n', valueType: 'Int' }] } },
+        { id: 'c1.op2', type: 'uml.Operation', label: 'other', props: { parameters: [{ name: 's', valueType: 'String' }] } },
+      ] },
+      { id: 'c2', type: 'uml.Class', label: 'Line', parent: 'pkg1' },
+      { id: 'o1', type: 'uml.InstanceSpecification', label: 'o1', props: { classifier: 'Order' }, members: [
+        { id: 'o1.s1', type: 'uml.Slot', label: 'status', props: { value: 'new' } },
+        { id: 'o1.s2', type: 'uml.Slot', label: 'total', props: { value: '10' } },
+      ] },
+      { id: 'u1', label: 'raw', members: [
+        { id: 'u1.s1', type: 'uml.Slot', label: 'alpha', props: { value: '1' } },
+        { id: 'u1.s2', type: 'uml.Slot', label: 'beta', props: { value: '2' } },
+      ] },
+    ],
+    edges: [
+      { id: 'lk', type: 'uml.Link', from: 'o1', to: 'u1', label: 'items', props: { stereotypes: ['trace'], association: 'OrderItems' } },
+    ],
+    views: [
+      { id: 'v', diagram: 'uml.object', nodeIds: ['pkg1', 'pkg2', 'prof', 'st1', 'st2', 'c1', 'c2', 'o1', 'u1'] },
+    ],
+  };
+  const v = m.views[0];
+
+  // Duplicate classifier, package, profile, and stereotype names refused on rename, field, and CLI steps
+  assert.match(T.edits.rename(m, v, 'c2', 'Order').error, /Pkg1 has a classifier named Order already/);
+  assert.match(T.edits.field(m, v, 'c2', 'label', 'Order').error, /Pkg1 has a classifier named Order already/);
+  assert.match(T.edits.field(m, v, 'c2', ['label'], '  Order  ').error, /Pkg1 has a classifier named Order already/);
+  assert.match(edit(m, { tool: 'rename', view: 'v', id: 'c2', label: 'Order' }).error, /classifier named Order already/);
+  assert.match(edit(m, { tool: 'set_field', view: 'v', id: 'c2', path: 'label', value: 'Order' }).error, /classifier named Order already/);
+
+  assert.match(T.edits.rename(m, v, 'pkg2', 'Pkg1').error, /The model has a package named Pkg1 already/);
+  assert.match(T.edits.field(m, v, 'pkg2', 'label', 'Pkg1').error, /The model has a package named Pkg1 already/);
+  assert.match(T.edits.rename(m, v, 'pkg2', 'Prof').error, /The model has a package named Prof already/);
+  assert.match(T.edits.rename(m, v, 'st2', 'Entity').error, /Prof has a stereotype entity already/);
+  assert.match(T.edits.field(m, v, 'st2', 'label', 'Entity').error, /Prof has a stereotype entity already/);
+  assert.match(edit(m, { tool: 'set_field', view: 'v', id: 'pkg2', path: 'label', value: 'Pkg1' }).error, /package named Pkg1 already/);
+
+  // Duplicate slots on typed and untyped instances and duplicate classifier members refused on rename & field
+  assert.match(T.edits.rename(m, v, 'o1.s2', 'status').error, /^member-names:/);
+  assert.match(T.edits.field(m, v, 'o1.s2', 'label', 'status').error, /^member-names:/);
+  assert.match(T.edits.rename(m, v, 'u1.s2', 'alpha').error, /^member-names:/);
+  assert.match(T.edits.field(m, v, 'u1.s2', 'label', 'alpha').error, /^member-names:/);
+  assert.match(T.edits.rename(m, v, 'c1.b', 'total').error, /^member-names:/);
+  assert.match(T.edits.field(m, v, 'c1.b', 'label', 'total').error, /^member-names:/);
+  assert.match(edit(m, { tool: 'rename', view: 'v', id: 'o1.s2', label: 'status' }).error, /^rename: member-names:/);
+  assert.match(edit(m, { tool: 'set_field', view: 'v', id: 'o1.s2', path: 'label', value: 'status' }).error, /^set_field: member-names:/);
+
+  // Valid edits still work: instance & link label stripping, non-label fields, distinct names, operation overloads
+  assert.deepEqual(T.edits.rename(m, v, 'o1', 'o2 : Order'), [{ op: 'set', id: 'o1', path: 'label', value: 'o2' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'u1', 'raw2'), [{ op: 'set', id: 'u1', path: 'label', value: 'raw2' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'lk', '«trace» lines'), [{ op: 'set', id: 'lk', path: 'label', value: 'lines' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'lk', 'OrderItems'), [{ op: 'set', id: 'lk', path: 'label', value: undefined }]);
+  assert.equal(T.edits.rename(m, v, 'c1.op2', 'calc'), null, 'distinct parameter signature overload allowed');
+  assert.equal(T.edits.field(m, v, 'c1.op2', 'label', 'calc'), null);
+  assert.equal(T.edits.field(m, v, 'o1.s2', 'label', 'amount'), null);
+  assert.equal(T.edits.field(m, v, 'o1', 'props.classifier', 'Order'), null);
+  assert.equal(T.edits.field(m, v, 'c2', 'label', 'Item'), null);
+});
