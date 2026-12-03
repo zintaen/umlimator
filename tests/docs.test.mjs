@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import markdownIt, { attrs } from '../lib/umlimator-markdown-it.js';
 import remark from '../lib/umlimator-remark.js';
 import { UmlimatorMap } from '../lib/umlimator-element.js';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 
 const md = { renderer: { rules: { fence: () => '<pre>the host\'s</pre>' } } };
 markdownIt(md);
@@ -593,7 +593,7 @@ test('audit 86 [21, 22]: docs/use/mcp.md tour row documents box stops and matche
   assert.match(tourRow, /card or box/);
 
   // Verify umlimator_mcp.py tool metadata, RIDES/rides() docs, and execution on BPMN SubProcess & map container box stops
-  const pyBin = '/Users/stephencheng/.local/bin/python3.12';
+  const pyBin = existsSync('/Users/stephencheng/.local/bin/python3.12') ? '/Users/stephencheng/.local/bin/python3.12' : 'python3';
   const pyCheck = JSON.parse(execFileSync(pyBin, ['-c', `
 import json, sys, tempfile, inspect
 from pathlib import Path

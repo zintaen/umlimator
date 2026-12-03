@@ -1,4 +1,4 @@
-import { unreadable, jsonText } from '../core/model.js';
+import { unreadable } from '../core/model.js';
 import { trimDash } from '../core/text.js';
 import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid requirementDiagram: a reader and a writer (notes/milestone-3.md §12, M3.6; risks.md R1 to R4, R7) ----------
