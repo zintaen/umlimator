@@ -43,7 +43,7 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4})
 
 
 def ok(name, cond, info=""):
@@ -3305,5 +3305,197 @@ if part("audit 87 fix87-cli-page"):
         ok("render --docs · rejects protocol-relative hosts, C0/DEL control bytes and empty-host http(s) URLs while keeping relative and http(s) links (audit 87)",
            not bad_res and "is not a web address" in nul_err and not (t / "nul-docs.html").exists() and not good_res,
            (bad_res, nul_err, good_res))
+if part("audit 88 fix88b-cli"):
+    import argparse
+    # audit 88 [27]: sketch() and diff --base include map container boxes and container-endpoint edges
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        g = t / "g"; g.mkdir()
+        sh = lambda *x: subprocess.run(["git", "-C", str(g), "-c", "user.name=t", "-c", "user.email=t@t", *x], capture_output=True, text=True)
+        base_c = {
+            "title": "Shop",
+            "nodes": [{"id": "host", "label": "Hosting"}, {"id": "api", "label": "API", "members": [{"id": "api.p", "label": "p"}]}, {"id": "db", "label": "DB"}],
+            "edges": [],
+            "views": [{"id": "v1", "title": "V1", "nodeIds": ["host", "api", "db"],
+                       "containers": [{"id": "box1", "label": "Bookshop", "nodeIds": ["api"]}]}],
+        }
+        head_c = json.loads(json.dumps(base_c))
+        head_c["edges"] = [{"id": "e1", "from": "host", "to": "box1", "label": "runs"}]
+        (g / "box.json").write_text(json.dumps(base_c), encoding="utf-8")
+        sh("init", "-q"); sh("add", "."); sh("commit", "-qm", "base")
+        (g / "box.json").write_text(json.dumps(head_c), encoding="utf-8")
+        r = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import umlimator as u; u.CHROMES[:] = ['/no-chrome']; "
+                            "sys.argv = ['umlimator.py', 'diff', '--base', 'HEAD', '--out', 'out']; u.main()", str(ROOT)],
+                           cwd=g, capture_output=True, text=True)
+        md = (g / "out" / "summary.md").read_text(encoding="utf-8") if (g / "out" / "summary.md").is_file() else ""
+        sk_edge = u.sketch(u.js("diff", base_c, head_c)["model"], after=head_c, before=base_c)
+        ok("diff --base · summary.md and sketch() include container-endpoint edges (audit 88 [27])",
+           r.returncode == 0 and "- adds a line from Hosting to Bookshop (runs)" in md and "```mermaid" in md
+           and '["Hosting"]' in md and '["Bookshop"]' in md and '-->|"runs"|' in md
+           and any('["Bookshop"]' in x for x in sk_edge) and any('-->|"runs"|' in x for x in sk_edge),
+           (r.returncode, r.stderr[-300:], md, sk_edge))
+
+        # Container box add, remove, rename, tone change, numeric/empty/special labels, member-to-container, container-to-container, multi-view, removed view
+        m_add = json.loads(json.dumps(base_c))
+        m_add["views"][0]["containers"].append({"id": "box2", "label": 0, "nodeIds": ["db"]})
+        m_add["edges"] = [{"id": "e2", "from": "api.p", "to": "box2", "label": "reads"},
+                          {"id": "e3", "from": "box1", "to": "box2", "label": "owns"}]
+        sk_add = u.sketch(u.js("diff", base_c, m_add)["model"], after=m_add, before=base_c)
+        m_rm = json.loads(json.dumps(base_c))
+        m_rm["views"][0]["containers"] = []
+        sk_rm = u.sketch(u.js("diff", base_c, m_rm)["model"], after=m_rm, before=base_c)
+        m_ren = json.loads(json.dumps(base_c))
+        m_ren["views"][0]["containers"][0]["label"] = 'Shop "Core" #1 <b>'
+        sk_ren = u.sketch(u.js("diff", base_c, m_ren)["model"], after=m_ren, before=base_c)
+        m_tone = json.loads(json.dumps(base_c))
+        m_tone["views"][0]["containers"][0]["tone"] = "blue"
+        sk_tone = u.sketch(u.js("diff", base_c, m_tone)["model"], after=m_tone, before=base_c)
+        m_empty_lab = json.loads(json.dumps(base_c))
+        m_empty_lab["views"][0]["containers"].append({"id": "box_empty", "label": "", "nodeIds": ["db"]})
+        sk_empty_lab = u.sketch(u.js("diff", base_c, m_empty_lab)["model"], after=m_empty_lab, before=base_c)
+        sk_del = u.sketch(u.js("diff", base_c, None)["model"], after={}, before=base_c)
+        (g / "box.json").write_text(json.dumps(base_c), encoding="utf-8")
+        sh("add", "."); sh("commit", "-qm", "base2")
+        (g / "box.json").write_text(json.dumps(m_ren), encoding="utf-8")
+        r_ren = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import umlimator as u; u.CHROMES[:] = ['/no-chrome']; "
+                                "sys.argv = ['umlimator.py', 'diff', '--base', 'HEAD', '--out', 'out_ren']; u.main()", str(ROOT)],
+                               cwd=g, capture_output=True, text=True)
+        md_ren = (g / "out_ren" / "summary.md").read_text(encoding="utf-8") if (g / "out_ren" / "summary.md").is_file() else ""
+        ok("diff --base · sketch() draws added, removed, renamed, tone-edited, member-to-box, and box-to-box container graphs (audit 88 [27])",
+           any('["0"]:::added' in x for x in sk_add) and any('-->|"reads"|' in x for x in sk_add) and any('-->|"owns"|' in x for x in sk_add)
+           and any('["Bookshop"]:::removed' in x for x in sk_rm)
+           and any('["Shop #quot;Core#quot; #35;1 #lt;b#gt;"]:::changed' in x for x in sk_ren)
+           and any('["Bookshop"]:::changed' in x for x in sk_tone)
+           and any('["box_empty"]:::added' in x for x in sk_empty_lab)
+           and any('["Bookshop"]:::removed' in x for x in sk_del)
+           and r_ren.returncode == 0 and "```mermaid" in md_ren and ":::changed" in md_ren,
+           (sk_add, sk_rm, sk_ren, sk_tone, sk_empty_lab, sk_del, md_ren))
+
+        # Multi-view shared container, removed view sharing container vs removed view with own container, and fixtures
+        b_mv = {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "eb", "from": "a", "to": "box1", "label": "uses"}],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+                {"id": "v2", "title": "V2", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+                {"id": "v3", "title": "V3", "nodeIds": ["a", "b"], "containers": [{"id": "box3", "label": "V3 Box", "nodeIds": ["b"]}],
+                 "edges": [{"id": "eown", "from": "a", "to": "box3", "label": "own"}]},
+            ],
+        }
+        a_mv_keep = {**b_mv, "views": b_mv["views"][:1]}  # removes v2 (shared box1) and v3 (own box3 & own edge eown)
+        sk_mv_rm_shared = u.sketch(u.js("diff", b_mv, {**b_mv, "views": [b_mv["views"][0], b_mv["views"][2]]})["model"],
+                                   after={**b_mv, "views": [b_mv["views"][0], b_mv["views"][2]]}, before=b_mv)
+        sk_mv_rm_own = u.sketch(u.js("diff", {**b_mv, "views": [b_mv["views"][0], b_mv["views"][2]]}, a_mv_keep)["model"],
+                                after=a_mv_keep, before={**b_mv, "views": [b_mv["views"][0], b_mv["views"][2]]})
+        a_mv_two = {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b"], "containers": []},
+                {"id": "v2", "title": "V2", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+            ],
+        }
+        b_mv_two = {
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+                {"id": "v2", "title": "V2", "nodeIds": ["a", "b"], "containers": []},
+            ],
+        }
+        sk_mv_flip = u.sketch(u.js("diff", b_mv_two, a_mv_two)["model"], after=a_mv_two, before=b_mv_two)
+        b_mv_one = {"nodes": b_mv["nodes"], "edges": b_mv["edges"], "views": b_mv["views"][:1]}
+        a_mv_add_own = {"nodes": b_mv["nodes"], "edges": b_mv["edges"], "views": [
+            *b_mv["views"][:1],
+            {"id": "v4", "title": "V4", "nodeIds": ["a", "b"],
+             "containers": [{"id": "box_new", "label": "Box New", "nodeIds": ["b"]}, {"id": "box_solo", "label": "Box Solo", "nodeIds": ["a"]}],
+             "edges": [{"id": "enew", "from": "a", "to": "box_new", "label": "added-to"}]},
+        ]}
+        sk_mv_add_own = u.sketch(u.js("diff", b_mv_one, a_mv_add_own)["model"], after=a_mv_add_own, before=b_mv_one)
+        a_mv_add_shared = {"nodes": b_mv["nodes"], "edges": b_mv["edges"], "views": [
+            *b_mv["views"][:1],
+            {"id": "v5", "title": "V5", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+        ]}
+        sk_mv_add_shared = u.sketch(u.js("diff", b_mv_one, a_mv_add_shared)["model"], after=a_mv_add_shared, before=b_mv_one)
+        a_mv_move_new = {"nodes": b_mv["nodes"], "edges": [], "views": [
+            {"id": "v1", "title": "V1", "nodeIds": ["a", "b"], "containers": []},
+            {"id": "v_new", "title": "V New", "nodeIds": ["a", "b"], "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["b"]}]},
+        ]}
+        sk_mv_move_new = u.sketch(u.js("diff", b_mv_two, a_mv_move_new)["model"], after=a_mv_move_new, before=b_mv_two)
+        sk_full_add = u.sketch(u.js("diff", {}, b_mv_one)["model"], after=b_mv_one, before={})
+
+        at_b = json.loads((ROOT / "tests" / "fixtures" / "atlas-overview.json").read_text(encoding="utf-8"))
+        at_a = json.loads(json.dumps(at_b))
+        next(e for e in next(v for v in at_a["views"] if v["id"] == "machines")["edges"] if e["id"] == "c1")["label"] = "keys now"
+        sk_at = u.sketch(u.js("diff", at_b, at_a)["model"], after=at_a, before=at_b)
+        ig_b = json.loads((ROOT / "tests" / "fixtures" / "integration.json").read_text(encoding="utf-8"))
+        ig_a = json.loads(json.dumps(ig_b))
+        next(e for e in ig_a["edges"] if e["id"] == "s16")["label"] = "polls metrics"
+        sk_ig = u.sketch(u.js("diff", ig_b, ig_a)["model"], after=ig_a, before=ig_b)
+        ok("diff --base · sketch() handles shared vs own removed-view boxes, multi-view box swaps, and fixture container edges (audit 88 [27])",
+           sk_mv_rm_shared == []
+           and any('["V3 Box"]:::removed' in x for x in sk_mv_rm_own) and any('-.->|"own"|' in x for x in sk_mv_rm_own)
+           and any('["Box 1"]:::changed' in x for x in sk_mv_flip)
+           and any('["Box New"]:::added' in x for x in sk_mv_add_own) and any('["Box Solo"]:::added' in x for x in sk_mv_add_own)
+           and any('-->|"added-to"|' in x for x in sk_mv_add_own)
+           and sk_mv_add_shared == []
+           and any('["Box 1"]:::changed' in x for x in sk_mv_move_new)
+           and any('["Box 1"]:::added' in x for x in sk_full_add) and any('-->|"uses"|' in x for x in sk_full_add)
+           and any('render()' in x for x in sk_at) and any('-->|"keys now"|' in x for x in sk_at)
+           and any('["Rides"]' in x for x in sk_ig) and any('-->|"polls metrics"|' in x for x in sk_ig),
+           (sk_mv_rm_shared, sk_mv_rm_own, sk_mv_flip, sk_mv_add_own, sk_mv_add_shared, sk_mv_move_new, sk_full_add, sk_at, sk_ig))
+
+        # audit 88 [28]: export rejects non-v2 (schemaVersion 1, omitted, null, "2", 0, 1.5, True) and schemaVersion > 2 BPMN views
+        mod_dir = t / "node_modules" / "bpmn-moddle"; mod_dir.mkdir(parents=True)
+        (mod_dir / "package.json").write_text('{"name":"bpmn-moddle","type":"module","main":"index.js"}', encoding="utf-8")
+        (mod_dir / "index.js").write_text(
+            "export function BpmnModdle() {\n"
+            "  return {\n"
+            "    create(t, p = {}) { return { $type: t, $attrs: {}, $descriptor: { properties: [{ name: 'categoryValueRef' }] }, ...p }; },\n"
+            "    async toXML(defs) { return { xml: JSON.stringify(defs.diagrams[0].plane.planeElement.map(e => ({ id: e.id, bounds: e.bounds || null }))) }; }\n"
+            "  };\n"
+            "}\n", encoding="utf-8")
+        bp_base = json.loads((ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json").read_text(encoding="utf-8"))
+        v2_file = t / "bp-v2.json"; v2_out = t / "bp-v2.bpmn"
+        v2_file.write_text(json.dumps(bp_base), encoding="utf-8")
+        r_v2 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "export", str(v2_file), "--out", str(v2_out), "--moddle", str(t)],
+                              capture_output=True, text=True)
+        elems_v2 = {x["id"]: x for x in json.loads(v2_out.read_text(encoding="utf-8"))} if r_v2.returncode == 0 and v2_out.is_file() else {}
+        v2f_file = t / "bp-v2f.json"; v2f_out = t / "bp-v2f.bpmn"
+        v2f_file.write_text(json.dumps({**bp_base, "schemaVersion": 2.0}), encoding="utf-8")
+        r_v2f = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "export", str(v2f_file), "--out", str(v2f_out), "--moddle", str(t)],
+                               capture_output=True, text=True)
+        bad_vers = {}
+        for idx, sv in enumerate(("omit", 1, None, "2", 0, 1.5, True)):
+            m_bad = json.loads(json.dumps(bp_base))
+            if sv == "omit":
+                m_bad.pop("schemaVersion", None)
+            else:
+                m_bad["schemaVersion"] = sv
+            mf = t / f"bp-bad-{idx}.json"
+            mf.write_text(json.dumps(m_bad), encoding="utf-8")
+            for e_idx, extra in enumerate(([], ["--view", "order-to-shipment"], ["--view", "nowhere"])):
+                bf = t / f"bp-bad-{idx}-{e_idx}.bpmn"
+                rb = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "export", str(mf), "--out", str(bf), "--moddle", str(t), *extra],
+                                    capture_output=True, text=True)
+                if rb.returncode != 1 or bf.exists() or "has no bpmn view" not in rb.stderr or "Traceback" in rb.stderr:
+                    bad_vers[(sv, tuple(extra))] = (rb.returncode, bf.exists(), rb.stderr.strip())
+        m_v3 = {**bp_base, "schemaVersion": 3}
+        f_v3 = t / "bp-v3.json"; o_v3 = t / "bp-v3.bpmn"
+        f_v3.write_text(json.dumps(m_v3), encoding="utf-8")
+        r_v3 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "export", str(f_v3), "--out", str(o_v3), "--moddle", str(t)],
+                              capture_output=True, text=True)
+        try:
+            u.bpmn("writeBpmnXml", argparse.Namespace(cmd="export", moddle=str(t)), {**bp_base, "schemaVersion": 1}, "order-to-shipment", None)
+            direct_err = ""
+        except SystemExit as e:
+            direct_err = str(e.code)
+        ok("export · rejects schemaVersion != 2 BPMN views (writing nothing) and preserves schemaVersion 2 export (audit 88 [28])",
+           r_v2.returncode == 0 and r_v2f.returncode == 0 and v2f_out.is_file() and "bp-bookshop_di" in elems_v2
+           and elems_v2["bp-bookshop_di"]["bounds"]["width"] > elems_v2["bp-take-payment_di"]["bounds"]["width"]
+           and not bad_vers
+           and r_v3.returncode == 1 and not o_v3.exists() and "newer than this release reads (2)" in r_v3.stderr
+           and "schemaVersion 2" in direct_err,
+           (r_v2.returncode, r_v2.stderr, r_v2f.returncode, r_v2f.stderr, bad_vers, r_v3.returncode, r_v3.stderr, direct_err))
 part.done()
 sys.exit(1 if failed else 0)

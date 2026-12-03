@@ -932,6 +932,7 @@ def bpmn(fn, a, *args):
             # export with no geometry given: the type's layout of the view (lib/umlimator-all.js), a pool's or lane's its band,
             # an expanded sub-process its frame, every other node its box, a line its points (notes/milestone-4b.md §12.3, 4b.5)
             f"if ({json.dumps(fn)} === 'writeBpmnXml' && a[2] == null) {{ const g = (await import({json.dumps((HERE / 'lib' / 'umlimator-all.js').as_uri())})).layout(a[0], a[1]), at = new Map();"
+            "if (g.map) throw new Error('export: view is a map, not BPMN (schemaVersion 2 required)');"
             "for (const n of [...g.nodes, ...(g.families || []), ...(g.bands || [])]) if (typeof n.id === 'string' && !n.id.startsWith('\\u0000')) at.set(n.id, { id: n.id, x: n.x, y: n.y, w: n.w, h: n.h });"
             "a[2] = { nodes: [...at.values()], edges: g.edges.filter(e => e.id).map(e => ({ id: e.id, pts: e.pts })) }; }"
             f"process.stdout.write(JSON.stringify(await u[{json.dumps(fn)}](...a, BpmnModdle())));")
@@ -1376,13 +1377,33 @@ def sketch(m, most=60, after=None, before=None):
     job summary, so the picture needs no hosting. The map's own pictures are the stills. after: the model after the
     change, whose views tell the ones the diff removed; before: the model before it, whose lines a removed view's copies are."""
     lst = lambda x: x if isinstance(x, list) else []
-    views = [v for v in m.get("views") or [] if isinstance(v, dict)]
+    views = [v for v in lst(m.get("views")) if isinstance(v, dict)]
     # a view the diff removed comes back with its cards marked removed there and copies of its model lines marked removed
     # (so the diff page draws it gone): its cards and those lines stay in the model, so they mark nothing here; what was
     # its own (its cards, its lines) went with it (audit 56: a removed view drew its shared cards and lines as removed)
     kept = None if not isinstance(after, dict) else {v.get("id") for v in lst(after.get("views")) if isinstance(v, dict)}
     gone = lambda v: kept is not None and v.get("id") not in kept
-    cards = {n["id"]: n for n in [*(m.get("nodes") or []), *(n for v in views for n in v.get("nodes") or [])] if isinstance(n, dict) and "id" in n}
+    # a change the sketch draws: a mark, as a string; a list or object an author wrote is no mark and is left out, as the
+    # module's own pictures leave it (audit 54: `[1] in MARKS` raised TypeError and the diff Action wrote no summary)
+    mark = lambda x: x["change"] if isinstance(x, dict) and isinstance(x.get("change"), str) and x["change"] in MARKS else None
+    is_typed = lambda v, model=m: isinstance(model, dict) and model.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map")
+    nodes = {n["id"]: n for n in [*lst(m.get("nodes")), *(n for v in views for n in lst(v.get("nodes")))]
+             if isinstance(n, dict) and isinstance(n.get("id"), (str, int, float)) and not isinstance(n.get("id"), bool)}
+    # map container boxes (views[*].containers): edges may end on a box (audit 88 [27]), and diff() only marks added/removed
+    # boxes, leaving renamed or field-edited boxes unmarked, so those are checked against before/after for kept map views
+    boxes, boxes_rank, live_boxes = {}, {}, set()
+    for v in views:
+        if not is_typed(v):
+            for c in lst(v.get("containers")):
+                if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"]:
+                    cid = c["id"]
+                    live = not gone(v) and mark(c) != "removed"
+                    if live:
+                        live_boxes.add(cid)
+                    rank = (0 if gone(v) else 2) + (0 if mark(c) == "removed" else 1)
+                    if rank > boxes_rank.get(cid, -1):
+                        boxes[cid], boxes_rank[cid] = c, rank
+    cards = {**nodes, **{cid: c for cid, c in boxes.items() if cid not in nodes}}
     owner, todo = {}, [(x, i) for i, n in cards.items() for x in lst(n.get("members"))]
     while todo:  # a member (a port, a part) at any depth stands for the card it is on, as the stills draw it (audit 34); a stack, not recursion
         x, i = todo.pop()
@@ -1393,7 +1414,7 @@ def sketch(m, most=60, after=None, before=None):
     at = lambda r: r if isinstance(r, str) and r in cards else owner.get(r) if isinstance(r, str) else None
     # lifted: an end was a member, drawn on its card; a line from a card to itself (a self-transition, a reflexive call) is not
     lines = [({**e, "from": at(e.get("from")), "to": at(e.get("to")), "lifted": e.get("from") not in cards or e.get("to") not in cards}, w, e)
-             for w, es in enumerate([m.get("edges") or [], *(v.get("edges") or [] for v in views)]) for e in es if isinstance(e, dict) and at(e.get("from")) and at(e.get("to"))]
+             for w, es in enumerate([lst(m.get("edges")), *(lst(v.get("edges")) for v in views)]) for e in es if isinstance(e, dict) and at(e.get("from")) and at(e.get("to"))]
     # a removed view's copies are the model lines as they were before the change: matched against those as well as the
     # model's, and a line with an id by its id alone (audit 57: a line re-pointed, or one with no id edited, while a view
     # that showed it was removed was sketched removed too)
@@ -1401,9 +1422,6 @@ def sketch(m, most=60, after=None, before=None):
         json.dumps({k: v for k, v in e.items() if k not in ("change", "style", "edited")}, sort_keys=True, default=repr)
     model = {whose(e) for e in [*lst(m.get("edges")), *lst((before if isinstance(before, dict) else {}).get("edges"))] if isinstance(e, dict)}
     lines = [x for x in lines if not (x[1] and gone(views[x[1] - 1]) and whose(x[2]) in model)]
-    # a change the sketch draws: a mark, as a string; a list or object an author wrote is no mark and is left out, as the
-    # module's own pictures leave it (audit 54: `[1] in MARKS` raised TypeError and the diff Action wrote no summary)
-    mark = lambda x: x["change"] if isinstance(x, dict) and isinstance(x.get("change"), str) and x["change"] in MARKS else None
     # one line is drawn once (audit 55): diff() writes a copy of a model line, marked or not, into each view that lists lines
     # (a line taken out of a view or put in, a card taken out or put in), so the model's line and a view's copy, or two views'
     # copies, are one line. A line is keyed by its id and ends, or with no id by all it says but its mark, and by how many
@@ -1429,7 +1447,39 @@ def sketch(m, most=60, after=None, before=None):
         for i, o in ov.items():
             if i in cards and mark(o):
                 viewmark[i] = mark(o) if viewmark.get(i) in (None, mark(o)) else "changed"
-    cmark = lambda i: mark(cards[i]) or viewmark.get(i)
+    box_lbl = lambda c: c.get("label") if c.get("label") not in (None, "") else c.get("title")
+    box_rest = lambda c: json.dumps({k: v for k, v in c.items() if k not in ("id", "label", "title", "nodeIds")}, sort_keys=True, default=repr)
+    box_map = lambda model: {} if not isinstance(model, dict) else {
+        (v["id"], c["id"]): c
+        for v in lst(model.get("views")) if isinstance(v, dict) and isinstance(v.get("id"), str) and not is_typed(v, model)
+        for c in lst(v.get("containers")) if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"]
+    }
+    before_boxes, after_boxes = box_map(before), box_map(after)
+    before_box_ids = {cid for (_, cid) in before_boxes}
+    removed_boxes = {c["id"] for v in views if not is_typed(v) and not gone(v)
+                     for c in lst(v.get("containers")) if isinstance(c, dict) and mark(c) == "removed" and isinstance(c.get("id"), str) and c["id"]}
+    for v in views:
+        if is_typed(v):
+            continue
+        vid = v.get("id")
+        for c in lst(v.get("containers")):
+            cid = c.get("id") if isinstance(c, dict) else None
+            if not (isinstance(cid, str) and cid and cid in cards):
+                continue
+            if gone(v) and cid in live_boxes:
+                continue
+            cm = mark(c)
+            if cm is None and not gone(v) and isinstance(vid, str):
+                bc, ac = before_boxes.get((vid, cid)), after_boxes.get((vid, cid))
+                if bc is not None and ac is not None and (
+                    label_of(box_lbl(bc), cid) != label_of(box_lbl(ac), cid) or box_rest(bc) != box_rest(ac)
+                ):
+                    cm = "changed"
+                elif isinstance(before, dict) and bc is None and ac is not None and (cid not in before_box_ids or cid in removed_boxes):
+                    cm = "added"
+            if cm:
+                viewmark[cid] = cm if viewmark.get(cid) in (None, cm) else "changed"
+    cmark = lambda i: (mark(cards[i]) if i in nodes else None) or viewmark.get(i)
     hot = {i for i in cards if cmark(i)}
     lines = [e for e in lines if mark(e) or e["from"] in hot or e["to"] in hot]  # marked lines, and the lines of marked cards
     # a line between two members of one card, or a member and its card: the card, with no line (audit 34); a card's own loop
@@ -1442,7 +1492,7 @@ def sketch(m, most=60, after=None, before=None):
     key = {i: f"n{k}" for k, i in enumerate(i for i in cards if i in near)}
     q = lambda s: re.sub(r"[\r\n]+", " ", str(s)).replace("#", "#35;").replace('"', "#quot;").replace("`", "#96;").replace("<", "#lt;").replace(">", "#gt;")
     out = ["```mermaid", "flowchart LR"]
-    out += [f'  {key[i]}["{q(label_of(cards[i].get("label"), i))}"]' + (f":::{cmark(i)}" if cmark(i) else "") for i in key]
+    out += [f'  {key[i]}["{q(label_of(cards[i].get("label") if i in nodes else box_lbl(cards[i]), i))}"]' + (f":::{cmark(i)}" if cmark(i) else "") for i in key]
     style = []
     for k, e in enumerate(lines):
         out.append(f'  {key[e["from"]]} {"-.->" if mark(e) == "removed" else "-->"}' + (f'|"{q(label_of(e["label"], ""))}"|' if label_of(e.get("label"), "") != "" else "") + f' {key[e["to"]]}')
@@ -2136,10 +2186,20 @@ def cmd_export(a):
     if not Path(a.model).is_file():
         sys.exit(f"no model at {a.model}")
     m = read_model(a.model)
-    views = [v.get("id") for v in m.get("views") or [] if isinstance(v, dict) and v.get("diagram") == "bpmn"]
+    sv = m.get("schemaVersion")
+    int_sv = (isinstance(sv, int) or (isinstance(sv, float) and sv.is_integer())) and not isinstance(sv, bool)
+    if int_sv and sv > 2:
+        sys.exit(f"export: schemaVersion {int(sv)} is newer than this release reads (2): upgrade umlimator to read it")
+    is_v2 = int_sv and sv == 2
+    raw_views = [v.get("id") for v in m.get("views") or [] if isinstance(v, dict) and v.get("diagram") == "bpmn"]
+    views = raw_views if is_v2 else []
     view = a.view or (views[0] if views else None)
     if view not in views:
-        sys.exit(f"export: {a.model} has no bpmn view {view}" if view else f"export: {a.model} has no bpmn view to export")
+        why = "" if is_v2 or not raw_views else (
+            " (it has no schemaVersion 2: every view is a map)" if sv is None
+            else f" (schemaVersion {sv!r} draws every view as a map; schemaVersion 2 required)"
+        )
+        sys.exit((f"export: {a.model} has no bpmn view {view}" if view else f"export: {a.model} has no bpmn view to export") + why)
     r = bpmn("writeBpmnXml", a, m, view, None)
     for x in r["report"]:
         print(f"{a.model}:{x['line']}: {x['message']}" if x["line"] else f"{a.model}: {x['message']}", file=sys.stderr)
