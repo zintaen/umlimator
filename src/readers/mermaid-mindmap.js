@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidCut, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid mindmap: a reader and a writer (notes/milestone-4a.md §8, 4a.5; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's mindmap page (docs/syntax/mindmap.md) and its lexer and database
    (diagrams/mindmap/parser/mindmap.jison, mindmapDb.ts), read on Mermaid's repository 14 Nov 2026. Internal: the CLI
@@ -273,7 +273,7 @@ function mmrWrite(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'mindmap');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no mindmap view\n';
-  if (view.diagram !== 'mindmap') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a mindmap one\n`;
+  if (view.diagram !== 'mindmap') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a mindmap one\n`;
   const out = [], notWritten = [], lose = (id, what) => notWritten.push(`${flat(id)}: ${flat(what)}`);
   // the title as text (a number or true too, audit 23), as it is only when YAML reads it as text: a letter first, and
   // not one of YAML's null or boolean words; a title that is no text is not written
@@ -323,7 +323,7 @@ function mmrWrite(model, viewId) {
     if (!str(lab)) lose(n.id, has(lab) ? 'its label, which is not text' : 'no label, read as an empty one');
     const sh = MMR_OPEN.get(mer.shape), md = mer.markdown === true, side = Object.hasOwn(present, n.id) && isObj(present[n.id]) ? present[n.id].side : undefined;
     if (/\r/.test(label)) lose(n.id, 'a carriage return in its label, written as a line break');
-    if (has(mer.shape) && !sh) lose(n.id, `shape ${mer.shape}, which Mermaid's mindmap does not have`);
+    if (has(mer.shape) && !sh) lose(n.id, `shape ${mermaidSaid(mer.shape)}, which Mermaid's mindmap does not have`);
     if (side === 'left' || side === 'right') out.push(`${pad}%% side: ${side}`);
     if (has(n.opensView)) { if (hintable(n.opensView)) out.push(`${pad}%% opens: ${n.opensView}`); else lose(n.id, 'its opensView, which a comment cannot hold'); }
     if (!sh && !md && bareOk(label) && n.id === mmrSlug(label)) out.push(pad + label);

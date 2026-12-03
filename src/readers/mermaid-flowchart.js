@@ -1,5 +1,5 @@
 import { unreadable } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidComment, mermaidUncomment, MERMAID_IN_STRING } from './mermaid-front.js';
 /* ---------- Mermaid flowchart: a reader and a writer (notes/milestone-2.md §8, §8.2, M2.9; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's flowchart page (docs/syntax/flowchart.md) and its shapes' names and aliases
    (rendering-elements/shapes.ts), both read on Mermaid's repository 14 Nov 2026, and ported from the map
@@ -425,7 +425,7 @@ function mfWrite(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'flowchart');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no flowchart view\n';
-  if (view.diagram !== 'flowchart') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a flowchart one\n`;
+  if (view.diagram !== 'flowchart') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a flowchart one\n`;
   // text, always quoted: Mermaid's own characters as entity codes, a line break as <br>, a space at either end as an
   // entity, which the reader's trim keeps; # first, so no other text reads as a code
   const ent = c => `#${c.codePointAt(0)};`;

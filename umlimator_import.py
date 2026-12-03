@@ -698,6 +698,7 @@ def structurizr(text, name):
             stack.append(push or ("skip", None))
             opened.append((no, s))
     left_open(m, opened, comment and ("/*", comment, len(split_lines(text))))
+    style_shapes = {tag: sh for tag, sh in styles}  # last style per tag wins, indexed once in O(S)
     for cid, e in els.items():
         tags = " ".join(e["tags"]).lower()
         kind = ("user" if "external" in tags else "person") if e["type"] == "person" else "external" if "external" in tags else c4guess([tags, e["tech"], e["name"]])
@@ -705,7 +706,7 @@ def structurizr(text, name):
         # for each tag its styles in the order written; a later shape wins
         shape = None
         for t in dict.fromkeys(["Element", TAG[e["type"]], *e["tags"]]):
-            shape = next((sh for tag, sh in reversed(styles) if tag == t), shape)
+            shape = style_shapes.get(t, shape)
         shape = shape and SZ_SHAPE.get(shape.lower())
         if not shape and (e["type"] in ("softwaresystem", "component") and kind in TOOL_KINDS or kind == "cloud"):
             shape = "box"  # the colour its words give, but a box, as Structurizr draws it: only a container takes a tool's shape

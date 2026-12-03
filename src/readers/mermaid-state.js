@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 import { parseTransition, printTransition, trScan } from '../uml/transition.js';
 /* ---------- Mermaid stateDiagram: a reader and a writer (notes/stage-4.md §13, S12, S22; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's state diagram page (docs/syntax/stateDiagram.md, read 13 Nov 2026) and its lexer, as
@@ -449,7 +449,7 @@ function mtWrite(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.state-machine');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no uml.state-machine view\n';
-  if (view.diagram !== 'uml.state-machine') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a uml.state-machine one\n`;
+  if (view.diagram !== 'uml.state-machine') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a uml.state-machine one\n`;
   // text: Mermaid's own characters as entities, a line break as <br>, a space at either end as an entity, which the
   // reader's trim keeps, and the space after "direction", which Mermaid's lexer takes anywhere in a line
   const ent = c => `#${c.codePointAt(0)};`;
@@ -484,13 +484,13 @@ function mtWrite(model, viewId) {
   const regionsOf = new Map(), regionAt = new Map(); // a state's regions; a region's id -> its state
   for (const st of stateOf.values()) {
     let rs = arr(st.members).filter(x => isObj(x) && x.type === 'uml.Region');
-    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${flat(r.id)}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
+    rs = rs.filter(r => { const bad = !str(r.id) || regionAt.has(r.id) || isNode.has(r.id); if (bad) lose(st.id, `region ${mermaidSaid(r.id)}, whose id the reader cannot carry`); else regionAt.set(r.id, st); return !bad; });
     // a %% region: hint (one region, an id not the reader's own <state>.r<k>, a label) is split at its first space, so only
     // a region that needs one must have an id with no space; one the reader derives is written as a plain -- (audit 31).
     // Each refusal moves the regions after it, so again until none is refused
     for (let again = true; again;) { again = false;
       rs = rs.filter((r, k) => { const hint = rs.length === 1 || r.id !== `${st.id}.r${k + 1}` || has(r.label); if (!hint || (okId(r.id) && !/\s/.test(r.id))) return true;
-        lose(st.id, `region ${flat(r.id)}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
+        lose(st.id, `region ${mermaidSaid(r.id)}, whose id the reader cannot carry`); regionAt.delete(r.id); again = true; return false; }); }
     regionsOf.set(st.id, rs);
   }
   // each node's scope: '' the top, a state's id (no regions), or a region's id; a parent the view does not show is the top
@@ -498,7 +498,7 @@ function mtWrite(model, viewId) {
   for (const n of nodes) {
     let k = n.parent ?? '';
     if (regionAt.has(k)) { /* a region */ } else if (stateOf.has(k) && k !== n.id) { const rs = regionsOf.get(k); if (rs.length) { lose(n.id, `its parent ${k} has regions: written in the first`); k = rs[0].id; } }
-    else { if (k !== '') lose(n.id, `parent ${flat(k)}, not a state in the view: written at the top`); k = ''; }
+    else { if (k !== '') lose(n.id, `parent ${mermaidSaid(k)}, not a state in the view: written at the top`); k = ''; }
     keyOf.set(n.id, k);
   }
   const ownerOf = k => (regionAt.has(k) ? regionAt.get(k) : stateOf.get(k)); // the state a scope is in
@@ -632,7 +632,7 @@ function mtWrite(model, viewId) {
     lostKeys(n, NODE_KEYS);
     const name = names.get(n.id), heads = n.id !== name ? [`%% id: ${n.id}`] : [], kind = n.props?.kind;
     if (n.type === 'uml.Pseudostate' && MT_FORKS.includes(kind)) {
-      if (has(n.label)) lose(n.id, `label ${typeof n.label === 'string' ? n.label : jsonText(n.label)}`); // as validate() quotes it (audit 32)
+      if (has(n.label)) lose(n.id, `label ${mermaidSaid(n.label)}`); // as validate() quotes it (audit 32)
       put(d, ...heads, `state ${name} <<${kind}>>`);
     } else if (plain.has(n.id)) {
       lose(n.id, `it would be ${plain.get(n.id)}: written as a state`);
@@ -665,7 +665,7 @@ function mtWrite(model, viewId) {
       const p = isObj(n.props) ? n.props : {};
       for (const a of MT_ACTS) if (p[a] !== undefined) {
         const v = p[a], line = str(v) && mtLine(`${a} / ${v}`);
-        if (line && line.activity === a && line.value === v) put(d, textLine(n, `${a} / ${v}`)); else lose(n.id, `${a} ${flat(v)}`);
+        if (line && line.activity === a && line.value === v) put(d, textLine(n, `${a} / ${v}`)); else lose(n.id, `${a} ${mermaidSaid(v)}`);
       }
       Object.keys(p).filter(a => !MT_ACTS.includes(a)).forEach(a => lose(n.id, `property ${a}`));
       for (const x of arr(n.members)) {

@@ -1,5 +1,5 @@
 import { unreadable, jsonText } from '../core/model.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub, mermaidOver, mermaidOpen } from './mermaid-front.js';
 /* ---------- Mermaid erDiagram: a reader and a writer (notes/milestone-2.md §8.1, M2.8; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's entity relationship page (docs/syntax/entityRelationshipDiagram.md, read 14 Nov 2026)
    and its lexer (packages/mermaid/src/diagrams/er/parser/erDiagram.jison), as the other readers are against theirs.
@@ -378,7 +378,7 @@ function meWrite(model, viewId) {
   // a model with views is written through its er view; one with none, whole
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (views.length && !view) return '%% not written: the model, which has no er view\n';
-  if (view && view.diagram !== 'er') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not an er one\n`;
+  if (view && view.diagram !== 'er') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not an er one\n`;
   const byId = new Map();
   for (const n of arr(m.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n);
   if (view) for (const n of arr(view.nodes)) if (isObj(n) && !byId.has(n.id)) byId.set(n.id, n); // a card the view alone holds (view.nodes), written as a model one (audit 22)
@@ -403,7 +403,7 @@ function meWrite(model, viewId) {
   if (title) out.push('---', `title: ${yamlText(title)}`, '---');
   if (view && view.id !== ME_VIEW) { if (keeps(view.id)) out.push(`%% id: ${view.id}`); else lose(view.id, "the view's id, which the reader would not keep"); }
   out.push('erDiagram', view && view.direction === 'down' ? '  direction TB' : '  direction LR');
-  if (view && has(view.notation) && view.notation !== 'crowsfoot') lose(view.id, `notation ${view.notation}: Mermaid draws crow's foot`);
+  if (view && has(view.notation) && view.notation !== 'crowsfoot') lose(view.id, `notation ${mermaidSaid(view.notation)}: Mermaid draws crow's foot`);
 
   // entities: a name Mermaid writes as it is or in quotes is the id; another id is an %% id: over a name the writer makes
   const ents = shown.map(id => byId.get(id)).filter(n => {
@@ -457,10 +457,10 @@ function meWrite(model, viewId) {
       labels.add(cl);
       if (!typed) lose(x.id, p.dataType == null || p.dataType === '' ? `no type, written as ${ME_UNTYPED}` : `type ${jsonText(p.dataType)}, which is not text, written as ${ME_UNTYPED}`);
       extra(x, ['id', 'type', 'label', 'ext'], ['dataType', 'primaryKey', 'foreignKey', 'unique', 'nullable', 'references']);
-      for (const f of ['primaryKey', 'foreignKey', 'unique', 'nullable']) if (p[f] !== undefined && p[f] !== true) lose(x.id, `${f} ${p[f]}, read as absent`);
+      for (const f of ['primaryKey', 'foreignKey', 'unique', 'nullable']) if (p[f] !== undefined && p[f] !== true) lose(x.id, `${f} ${mermaidSaid(p[f])}, read as absent`);
       if (Object.keys(ext).some(k => k !== 'mermaid') || Object.keys(me).some(k => k !== 'comment') || (me.comment !== undefined && comment === undefined)) lose(x.id, 'ext, but for ext.mermaid.comment');
       let ref = null;
-      if (p.references !== undefined) { if (keeps(p.references)) ref = p.references; else lose(x.id, `references ${p.references}, which the reader would not keep`); }
+      if (p.references !== undefined) { if (keeps(p.references)) ref = p.references; else lose(x.id, `references ${mermaidSaid(p.references)}, which the reader would not keep`); }
       rows.push([hint, ref, row, x.id]); written.add(x.id);
     }
     if (hinted) out.push(`  %% id: ${n.id}`);
@@ -509,11 +509,11 @@ function meWrite(model, viewId) {
       if (typeof mult === 'string' && ME_SYM[mult]) return ME_SYM[mult][side];
       const b = /^\s*(\d+|\*)\s*(?:\.\.\s*(\d+|\*)\s*)?$/.exec(typeof mult === 'string' ? mult : ''), lo = b && (b[1] === '*' ? 0 : +b[1]), hi = b && (b[2] ?? b[1]);
       const near = !b ? '1' : (lo === 0 ? '0' : '1') + (hi === '*' || +hi > 1 ? '..*' : lo === 0 ? '..1' : '');
-      lose(e.id, `multiplicity ${mult ?? 'none'} at its ${w} end, written as ${near}`);
+      lose(e.id, `multiplicity ${mermaidSaid(mult ?? 'none')} at its ${w} end, written as ${near}`);
       return ME_SYM[near][side];
     };
     const left = mark('from', 0), right = mark('to', 1);
-    if (typeof p.identifying !== 'boolean') lose(e.id, `identifying ${p.identifying ?? 'unset'}, written as non-identifying`);
+    if (typeof p.identifying !== 'boolean') lose(e.id, `identifying ${mermaidSaid(p.identifying ?? 'unset')}, written as non-identifying`);
     const el = mermaidText(e.label);
     if (el === '' || (el != null && typeof el !== 'string')) lose(e.id, el === '' ? 'an empty label, read as none' : `label ${jsonText(el)}, which is not text`);
     const label = typeof el === 'string' ? meEncode(el) : '';

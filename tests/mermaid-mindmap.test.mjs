@@ -672,3 +672,26 @@ test('audit 90 [17, 18]: writeMermaidMindmap isolates stealth Proxy ext.mermaid,
     }
   }
 });
+
+test('audit 90 [20]: writeMermaidMindmap quotes non-text shape objects with jsonText in %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'roota', type: 'mindmap.Topic', label: 'RootA', ext: { mermaid: { shape: o } } },
+    { id: 'c1', type: 'mindmap.Topic', label: 'c1', parent: 'roota', ext: { mermaid: { shape: ['cloud'] } } },
+    { id: 'c2', type: 'mindmap.Topic', label: 'c2', parent: 'roota', ext: { mermaid: { shape: 42 } } },
+    { id: 'c3', type: 'mindmap.Topic', label: 'c3', parent: 'roota', ext: { mermaid: { shape: 'star' } } }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['roota', 'c1', 'c2', 'c3'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    "roota: shape {\"a\":1}, which Mermaid's mindmap does not have",
+    "c1: shape [\"cloud\"], which Mermaid's mindmap does not have",
+    "c2: shape 42, which Mermaid's mindmap does not have",
+    "c3: shape star, which Mermaid's mindmap does not have",
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a mindmap one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

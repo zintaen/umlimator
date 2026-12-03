@@ -1660,4 +1660,63 @@ ok("kubernetes · Ingress rules repeating the same host deduplicate Hosts: text 
    and card(m_k8s_ing, "ing-one").get("what") is None
    and card(m_k8s_ing, "ing-two").get("what") == "Hosts: a.example.com, b.example.com.",
    (m_k8s_ing["nodes"], un_k8s_ing))
+
+# audit 90 #19: structurizr() indexed styles linearly per (element, tag) instead of once in a dict
+st_ord_dsl = (
+    'workspace {\n  model {\n'
+    '    s1 = softwareSystem "Plain"\n'
+    '    s2 = softwareSystem "Boxed" {\n'
+    '      c1 = container "Override" "" "Go" "Element,T1,T2"\n'
+    '      c2 = container "Dup" "" "Go" "dup"\n'
+    '      c3 = container "Unmap" "" "Go" "unmap"\n'
+    '      c4 = container "Empty" "" "Go" "empty"\n'
+    '      c5 = container "Multi" "" "Go" "multi"\n'
+    '      c6 = container "Case" "" "Go" "custom"\n'
+    '    }\n  }\n  views {\n    styles {\n'
+    '      element "Element" {\n        shape RoundedBox\n      }\n'
+    '      element "Container" {\n        shape Window\n      }\n'
+    '      element "T1" {\n        shape Hexagon\n      }\n'
+    '      element "T2" {\n        shape Terminal\n      }\n'
+    '      element "dup" {\n        shape Cylinder\n      }\n'
+    '      element "dup" {\n        shape Robot\n      }\n'
+    '      element "unmap" {\n        shape Cylinder\n      }\n'
+    '      element "unmap" {\n        shape Bucket\n      }\n'
+    '      element "empty" {\n        shape Cylinder\n      }\n'
+    '      element "empty" {\n        shape ""\n      }\n'
+    '      element "multi" {\n        shape Pipe\n        shape Folder\n      }\n'
+    '      element "Custom" {\n        shape Cylinder\n      }\n'
+    '    }\n  }\n}\n'
+)
+m_st_ord, un_st_ord = imp.read("structurizr", st_ord_dsl, "ord")
+ok("structurizr · styles preserve last-style-wins order, empty/unmapped overrides, and tag precedence (audit 90)",
+   [card(m_st_ord, i).get("shape") for i in ("s1", "c1", "c2", "c3", "c4", "c5", "c6")]
+   == ["box", "terminal", "robot", None, None, "folder", "window"]
+   and [msg for _, msg in un_st_ord] == [
+       'element "unmap": shape Bucket has no counterpart, so a card it falls on is drawn as it would be without it',
+       'element "empty": shape  has no counterpart, so a card it falls on is drawn as it would be without it',
+   ]
+   and u.js("validate", m_st_ord) == [],
+   ([card(m_st_ord, i) for i in ("s1", "c1", "c2", "c3", "c4", "c5", "c6")], un_st_ord))
+
+
+def sz_scale_dsl(mult):
+    els = "\n".join(f'    s{i} = softwareSystem "S{i}" "d" "t0,t1,t2,t3,t4,t5,t6,t7"' for i in range(2500 * mult))
+    els += '\n    last = softwareSystem "Last" "d" "t0,lasttag"'
+    sts = "\n".join(f'      element "k{i}" {{\n        shape Box\n      }}' for i in range(2000 * mult))
+    sts += '\n      element "lasttag" {\n        shape Cylinder\n      }\n      element "lasttag" {\n        shape Hexagon\n      }'
+    return f"workspace {{\n  model {{\n{els}\n  }}\n  views {{\n    styles {{\n{sts}\n    }}\n  }}\n}}\n"
+
+
+sz_q_dsl, sz_f_dsl = sz_scale_dsl(1), sz_scale_dsl(4)
+assert len(sz_f_dsl) <= imp.LIMIT
+sz_q_dt = best_of(lambda: imp.read("structurizr", sz_q_dsl, "q"), k=2)
+sz_f_dt = best_of(lambda: imp.read("structurizr", sz_f_dsl, "f"), k=2)
+sz_mq, sz_unq = imp.read("structurizr", sz_q_dsl, "q")
+sz_mf, sz_unf = imp.read("structurizr", sz_f_dsl, "f")
+ok("structurizr · style lookup scales linearly under 1 MiB for 4x elements, tags, and styles (audit 90) (timed)",
+   sz_f_dt < 8 * max(sz_q_dt, 0.01)
+   and len(sz_mq["nodes"]) == 2501 and len(sz_mf["nodes"]) == 10001
+   and card(sz_mf, "last").get("shape") == "hexagon"
+   and sz_unq == [] and sz_unf == [],
+   (round(sz_q_dt, 3), round(sz_f_dt, 3), round(sz_f_dt / max(sz_q_dt, 1e-6), 1), len(sz_mf["nodes"]), card(sz_mf, "last")))
 sys.exit(1 if failed else 0)

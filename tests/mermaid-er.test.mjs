@@ -634,3 +634,37 @@ test('audit 86 [15]: writeMermaidEr survives Proxy models, prototype getters, an
   const caught = write({ schemaVersion: 2, nodes: [secondReadProxy], edges: [], views: [{ id: 'v', diagram: 'er', nodeIds: ['A'] }] });
   assert.match(caught, /^%% not written: the model \(second read boom\)/);
 });
+
+test('audit 90 [20]: writeMermaidEr quotes non-text objects with jsonText across all %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'er.Entity', label: 'A', members: [
+      { id: 'A.id', type: 'er.Column', label: 'id', props: { dataType: 'int', primaryKey: o, foreignKey: ['x'], unique: 42, nullable: null, references: o } },
+      { id: 'A.ref', type: 'er.Column', label: 'ref', props: { dataType: 'int', references: ' padded ' } }] },
+    { id: 'B', type: 'er.Entity', label: 'B' }],
+    edges: [
+      { id: 'r1', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel', props: { identifying: o, ends: { from: { multiplicity: o }, to: { multiplicity: ['1'] } } } },
+      { id: 'r2', type: 'er.Relationship', from: 'A', to: 'B', label: 'rel2', props: { ends: { from: { multiplicity: '2..5' }, to: {} } } }],
+    views: [{ id: 'v', diagram: 'er', notation: o, nodeIds: ['A', 'B'], edges: ['r1', 'r2'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    "v: notation {\"a\":1}: Mermaid draws crow's foot",
+    'A.id: primaryKey {"a":1}, read as absent',
+    'A.id: foreignKey ["x"], read as absent',
+    'A.id: unique 42, read as absent',
+    'A.id: nullable null, read as absent',
+    'A.id: references {"a":1}, which the reader would not keep',
+    'A.ref: references  padded , which the reader would not keep',
+    'r1: multiplicity {"a":1} at its from end, written as 1',
+    'r1: multiplicity ["1"] at its to end, written as 1',
+    'r1: identifying {"a":1}, written as non-identifying',
+    'r2: multiplicity 2..5 at its from end, written as 1..*',
+    'r2: multiplicity none at its to end, written as 1',
+    'r2: identifying unset, written as non-identifying',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not an er one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

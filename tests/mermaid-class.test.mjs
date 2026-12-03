@@ -1476,3 +1476,37 @@ test('audit 89 [18]: writeMermaidClass writes no [object Object]: a label, type,
   assert.match(out, /^ {6}o2\(n : 5\) true$/m, out);
   assert.match(out, /^ {6}p1$/m, out);
 });
+
+test('audit 90 [20]: writeMermaidClass quotes non-text objects with jsonText across all %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'C1', type: 'uml.Class', label: 'C1', props: { associationClass: o, stereotypes: [o, 'a>>b'] }, members: [
+      { id: 'C1.p1', type: 'uml.Property', label: 'p1', props: { visibility: o, stereotypes: [o, 'bad>>s'] } },
+      { id: 'C1.p2', type: 'uml.Property', label: 'p2', props: { visibility: 'bogus' } },
+      { id: 'C1.p3', type: 'uml.Property', label: 'p3', props: { visibility: ['public'] } }] },
+    { id: 'C2', type: 'uml.Class', label: 'C2', parent: o, props: { associationClass: 42 } },
+    { id: 'N1', type: 'uml.Comment', label: 'note', parent: ['pkg'] }],
+    edges: [{ id: 'e1', type: 'uml.Association', from: 'C1', to: 'C2', props: { stereotypes: [o, ' bad '] } }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['C1', 'C2', 'N1'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'C1: association class of {"a":1}, which Mermaid has no notation for: the class and the association are written apart',
+    'C1: stereotype {"a":1}',
+    'C1: stereotype a>>b',
+    'C1.p1: visibility {"a":1}',
+    'C1.p1: stereotype {"a":1}',
+    'C1.p1: stereotype bad>>s',
+    'C1.p2: visibility bogus',
+    'C1.p3: visibility ["public"]',
+    'C2: its parent {"a":1}, which the model does not have',
+    'C2: association class of 42, which Mermaid has no notation for: the class and the association are written apart',
+    'N1: its parent ["pkg"], which the model does not have',
+    'e1: stereotype {"a":1}',
+    'e1: stereotype  bad ',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.class one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

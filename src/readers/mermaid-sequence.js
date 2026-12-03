@@ -1,6 +1,6 @@
 import { unreadable, jsonText } from '../core/model.js';
 import { interactionProblems } from '../uml/interaction.js';
-import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidScrub } from './mermaid-front.js';
+import { mermaidFrontTitle, mermaidClip, mermaidChar, mermaidBadChar, mermaidSay, mermaidSort, mermaidText, mermaidTxt, mermaidSaid, mermaidScrub } from './mermaid-front.js';
 /* ---------- Mermaid sequenceDiagram: a reader and a writer (notes/stage-3.md §8, S10; risks.md R1 to R4, R7) ----------
    Written against Mermaid 12.3.0's sequence diagram page (docs/syntax/sequenceDiagram.md, read 12 Nov 2026), as the class
    reader is against its class page. Internal: the CLI (`umlimator.py import`) imports this file through Node; a host
@@ -408,7 +408,7 @@ function msWrite(model, viewId) {
   const view = viewId != null ? views.find(v => v.id === viewId) : views.find(v => v.diagram === 'uml.sequence');
   if (viewId != null && !view) return `%% not written: view ${flat(viewId)}, which the model does not have\n`;
   if (!view) return '%% not written: the model, which has no uml.sequence view\n';
-  if (view.diagram !== 'uml.sequence') return `%% not written: view ${flat(view.id)}, a ${flat(view.diagram)} view, not a uml.sequence one\n`;
+  if (view.diagram !== 'uml.sequence') return `%% not written: view ${flat(view.id)}, a ${mermaidSaid(view.diagram)} view, not a uml.sequence one\n`;
   // text: Mermaid's own characters as entities, a line break as <br>, and a space at either end as an entity, which the reader's trim keeps
   const enc = s => txt(s).replace(/[#;<>\\\r]/g, c => ({ '#': '#35;', ';': '#59;', '<': '#lt;', '>': '#gt;', '\\': '#92;', '\r': '#13;' })[c]).replace(/\n/g, '<br>')
     .replace(/^\s|\s$/g, c => `#${c.codePointAt(0)};`);
@@ -465,7 +465,7 @@ function msWrite(model, viewId) {
     if (typeof f.id === 'string' && f.id !== '') seenFragIds.add(f.id);
     const ops = arr(f.members).filter(isObj), op = f.props?.operator;
     if (!MS_OPS.includes(op) || !ops.length || (ops.length > 1 && op !== 'alt' && op !== 'par') || badId(f.id) || ops.some(o => badId(o.id))) { skip(f); ops.forEach(skip); continue; }
-    if (has(f.label)) lose(f.id, `label ${typeof f.label === 'string' ? f.label : jsonText(f.label)}`); // as validate() quotes it (audit 32)
+    if (has(f.label)) lose(f.id, `label ${mermaidSaid(f.label)}`); // as validate() quotes it (audit 32)
     frags.push(f); opsOf.set(f, ops); ops.forEach((o, i) => { if (!opOf.has(o.id)) { opOf.set(o.id, { f, i }); ownOps.add(o); } });
     extra(f, ['id', 'type', 'label', 'members', 'parent'], ['operator']); ops.forEach(o => { extra(o, ['id', 'type', 'label']); if (!labs.has(o)) labs.set(o, said(o.id, 'guard', o.label)); });
   }
@@ -479,7 +479,7 @@ function msWrite(model, viewId) {
   for (const x of occ) {
     if (x.type !== 'uml.Message') { arr(x.props.covers).forEach(c => touched.add(c)); continue; }
     let s = x.props?.sort;
-    if (!SORTS.includes(s)) { lose(x.id, has(s) ? `sort ${flat(s)}, written as a call` : 'no sort, written as a call'); s = 'call'; }
+    if (!SORTS.includes(s)) { lose(x.id, has(s) ? `sort ${mermaidSaid(s)}, written as a call` : 'no sort, written as a call'); s = 'call'; }
     if (s === 'create' && (touched.has(x.to) || x.from === x.to)) { lose(x.id, 'sort create: the lifeline is in the diagram before it, written as a call'); s = 'call'; }
     if (s === 'create') created.push(x.to);
     touched.add(x.from); touched.add(x.to); sortOf.set(x, s);
@@ -500,7 +500,7 @@ function msWrite(model, viewId) {
     const p = isObj(n.props) ? n.props : {}, st = arr(p.stereotypes), actor = st[0] === 'actor', rep = has(said(n.id, 'represents', p.represents));
     // a participant's first stereotype that is one of Mermaid's participant types is written as its @{ "type" } (audit 17)
     const type = !actor && MS_TYPES.has(st[0]) ? st[0] : null;
-    st.slice(actor || type ? 1 : 0).forEach(s => lose(n.id, `stereotype ${flat(s)}`));
+    st.slice(actor || type ? 1 : 0).forEach(s => lose(n.id, `stereotype ${mermaidSaid(s)}`));
     // the reader takes the alias as the label, and splits it at its first colon only under a %% represents: comment
     const lab = said(n.id, 'label', n.label, ', read as its name'), label = has(lab) ? txt(lab) : name, alias = label !== name || rep ? encA(label) + (rep ? ' : ' + encA(p.represents) : '') : '';
     if (!has(n.label)) lose(n.id, 'no label, read as its name');
@@ -520,7 +520,7 @@ function msWrite(model, viewId) {
   const begin = f => {
     const op = f.props.operator, n = (count.get(op) || 0) + 1, o = opsOf.get(f)[0], fh = idOf(f.id, `${op}-${n}`), oh = opHint(o, `${f.id}.1`);
     count.set(op, n); empty(o, 'guard');
-    if (has(f.parent) && !opOf.has(f.parent) && !badParent.has(f)) { badParent.add(f); lose(f.id, `parent ${flat(f.parent)}, which is not an operand in this view`); }
+    if (has(f.parent) && !opOf.has(f.parent) && !badParent.has(f)) { badParent.add(f); lose(f.id, `parent ${mermaidSaid(f.parent)}, which is not an operand in this view`); }
     put(stack.length, ...(fh ? [`%% id: ${fh}`] : []), ...(oh ? [`%% operand-id: ${oh}`] : []), op + guard(o));
     parentOf.set(f, top()); on.set(f, stack.length); stack.push({ f, i: 0, k: 0 }); done.add(f);
   };
@@ -544,14 +544,14 @@ function msWrite(model, viewId) {
   // costs its size; one whose fragments are not one run (named below) can cost its depth per occurrence
   for (const x of occ) {
     const path = [], seenF = new Set(); // the operands to open, innermost first
-    if (has(x.parent) && !opOf.has(x.parent) && !badParent.has(x)) { badParent.add(x); lose(x.id, `parent ${flat(x.parent)}, which is not an operand in this view`); }
+    if (has(x.parent) && !opOf.has(x.parent) && !badParent.has(x)) { badParent.add(x); lose(x.id, `parent ${mermaidSaid(x.parent)}, which is not an operand in this view`); }
     let p = x.parent, keep = 0, later = false;
     while (opOf.has(p)) {
       const o = opOf.get(p), s = on.get(o.f);
       if (s !== undefined) { keep = s; if (o.i === stack[s].i) keep++; else { later = o.i > stack[s].i; path.push(o); } break; }
       if (seenF.has(o.f)) {
         const cyc = path.at(-1).f;
-        if (!done.has(cyc) && !cycled.has(cyc)) { cycled.add(cyc); lose(cyc.id, `parent ${flat(cyc.parent)}, which is in a cycle of parents`); }
+        if (!done.has(cyc) && !cycled.has(cyc)) { cycled.add(cyc); lose(cyc.id, `parent ${mermaidSaid(cyc.parent)}, which is in a cycle of parents`); }
         break;
       }
       seenF.add(o.f); path.push(o); p = o.f.parent;
@@ -570,7 +570,7 @@ function msWrite(model, viewId) {
       if (cov.length !== hi - lo + 1 || written.slice(lo, hi + 1).some((n, j) => n.id !== cov[j])) lose(x.id, `covers ${cov.join(', ')}, which are not lifelines next to each other in order`);
       idOf(x.id, x.id); empty(x, 'label');
       const rawRef = x.props.refersTo, ref = has(rawRef) && typeof rawRef === 'string' && rawRef.trim() === rawRef ? rawRef : null;
-      if (has(rawRef) && !ref) lose(x.id, `refersTo ${flat(rawRef)}`);
+      if (has(rawRef) && !ref) lose(x.id, `refersTo ${mermaidSaid(rawRef)}`);
       const ends2 = lo === hi ? names.get(written[lo].id) : `${names.get(written[lo].id)},${names.get(written[hi].id)}`;
       if (x.id.includes(' refersTo=')) {
         put(d, `%% id: ${x.id}`, ...(ref ? [`%% refers-to: ${ref}`] : []), '%% use:', `Note over ${ends2}: ref${has(labs.get(x)) ? ' ' + enc(labs.get(x)) : ''}`);
@@ -613,7 +613,7 @@ function msWrite(model, viewId) {
   for (const x of msgs) {
     const s = sortOf.get(x), { line, pad, h } = msgAt.get(x), plus = s === 'call' && lastReply.has(x) ? '+' : '', minus = s === 'reply' && lastReply.get(callOf.get(x)) === x ? '-' : '';
     if (s === 'reply' && (callOf.get(x)?.id ?? undefined) !== (x.props?.replyTo ?? undefined)) {
-      lost.push(`${flat(x.id)}: ${flat(has(x.props?.replyTo) ? `replyTo ${flat(x.props.replyTo)}, which is not an earlier call the reply goes back along` : 'no replyTo, though the reader finds a call')}`);
+      lost.push(`${flat(x.id)}: ${flat(has(x.props?.replyTo) ? `replyTo ${mermaidSaid(x.props.replyTo)}, which is not an earlier call the reply goes back along` : 'no replyTo, though the reader finds a call')}`);
     }
     out[line] = [...(s === 'delete' ? [`destroy ${names.get(x.to)}`] : []), ...(h ? [`%% id: ${h}`] : []), ...(forced.has(x) ? [`%% reply-to: ${callOf.get(x).id}`] : []),
       `${names.get(x.from)}${arrows[s]}${plus}${minus}${names.get(x.to)}:${has(labs.get(x)) ? ' ' + enc(labs.get(x)) : ''}`].map(l => pad + l).join('\n');

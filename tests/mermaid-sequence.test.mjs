@@ -1116,3 +1116,37 @@ test('audit 89 [18]: writeMermaidSequence writes no [object Object]: a label, gu
   assert.deepEqual(back.report, []);
   assert.ok(!JSON.stringify(back.model).includes('object Object'));
 });
+
+test('audit 90 [20]: writeMermaidSequence quotes non-text objects with jsonText across replyTo and sibling %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'uml.Lifeline', label: 'A', props: { stereotypes: [o, 'extra'] } },
+    { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'm0', type: 'uml.Message', from: 'B', to: 'A', label: 'call0', props: { sort: 'call' } },
+      { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'hi', props: { sort: 'reply', replyTo: o } },
+      { id: 'c0', type: 'uml.Message', from: 'A', to: 'B', label: 'call1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 're', parent: o, props: { sort: 'reply', replyTo: ['c'] } },
+      { id: 'm3', type: 'uml.Message', from: 'A', to: 'B', label: 's1', props: { sort: o } },
+      { id: 'm4', type: 'uml.Message', from: 'A', to: 'B', label: 's2', props: { sort: 'bogus' } },
+      { id: 'u1', type: 'uml.InteractionUse', label: 'use', props: { covers: ['A', 'B'], refersTo: o } }],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m0', 'm1', 'c0', 'm2', 'm3', 'm4', 'u1'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', parent: o, props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: 'ok' }] }] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    'A: stereotype {"a":1}',
+    'A: stereotype extra',
+    'm1: replyTo {"a":1}, which is not an earlier call the reply goes back along',
+    'm2: parent {"a":1}, which is not an operand in this view',
+    'm2: replyTo ["c"], which is not an earlier call the reply goes back along',
+    'm3: sort {"a":1}, written as a call',
+    'm4: sort bogus, written as a call',
+    'u1: refersTo {"a":1}',
+    'f1: parent {"a":1}, which is not an operand in this view',
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a uml.sequence one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

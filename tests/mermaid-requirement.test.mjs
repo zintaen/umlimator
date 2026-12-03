@@ -676,3 +676,25 @@ test('audit 88 [21]: readMermaidRequirement preserves trailing spaces and tabs b
   assert.deepEqual(unclosed.report, []);
   assert.deepEqual(unclosed.model.nodes[0].props, { text: '"open', risk: 'high' });
 });
+
+test('audit 90 [20]: writeMermaidRequirement quotes non-text objects with jsonText across direction and sibling %% not written: diagnostics', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, title: o, root: ['r'],
+    nodes: [{ id: 'A', type: 'sysml.Requirement', label: 'A', props: { reqId: '1', text: 'one', risk: 'low', verifyMethod: 'test' } }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'sysml.requirement', title: 'View', direction: o, nodeIds: ['A'] }] };
+  const out = write(m, 'v');
+  assert.doesNotMatch(out, /\[object Object\]/, out);
+  for (const line of [
+    "the model's title {\"a\":1}, read back as the view's",
+    "the model's root [\"r\"], read back as the view's id",
+    "v: direction {\"a\":1}: written as Mermaid's LR, as it is drawn",
+  ]) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  const arrDir = write({ schemaVersion: 2, nodes: [{ id: 'A', type: 'sysml.Requirement', label: 'A' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', direction: ['down'], nodeIds: ['A'] }] }, 'v');
+  assert.ok(arrDir.includes("%% not written: v: direction [\"down\"]: written as Mermaid's LR, as it is drawn\n"), arrDir);
+  assert.equal(write({ views: [{ id: 'v', diagram: o }] }, 'v'), '%% not written: view v, a {"a":1} view, not a sysml.requirement one\n');
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});
