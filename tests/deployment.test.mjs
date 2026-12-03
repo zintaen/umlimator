@@ -7,6 +7,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
+import { routeAudit } from '../src/layout/audit.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -396,6 +398,29 @@ test('audit 15: an interface or actor in a deployment view is drawn with its key
   const g = layout(m, 'v'), n = id => g.nodes.find(x => x.id === id);
   assert.deepEqual(['i', 'a', 'c'].map(id => [n(id).shape, n(id).stereotypes, n(id).aria]),
     [['classifier', ['interface'], 'Interface Orders'], ['classifier', ['actor'], 'Actor Clerk'], ['classifier', [], 'Class Order']]);
+});
+
+test('audit 89 [5]: routeAudit(..., only) ignores unrelated families and deployment open-box chain scales sub-cubically (timed)', () => {
+  const f1 = { id: 'f1', label: 'F1', x: 0, y: 0, w: 100, h: 100, nodeIds: ['a'] };
+  const f2 = { id: 'f2', label: 'F2', x: 50, y: 0, w: 100, h: 100, nodeIds: ['b'] };
+  const aNode = { id: 'a', x: 10, y: 40, w: 20, h: 20 }, bNode = { id: 'b', x: 110, y: 40, w: 20, h: 20 };
+  const e0 = { id: 'e0', from: 'a', to: 'b', pts: [[10, 50], [110, 50]], s: aNode, t: bNode };
+  const e1 = { id: 'e1', from: 'a', to: 'b', pts: [[10, 10], [80, 10]], s: aNode, t: bNode };
+  assert.deepEqual(routeAudit({ edges: [e0, e1], families: [f1, f2], byId: { a: aNode, b: bNode } }, 'v', new Set([e0]), []), []);
+
+  const chain = k => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < k; i++) {
+      nodes.push(N('p' + i, 'Node', 'Box ' + i), N('c' + i, 'Artifact', 'Art ' + i, 'p' + i));
+      nodeIds.push('p' + i, 'c' + i);
+      if (i > 0) edges.push(L('e' + i, 'CommunicationPath', 'p' + (i - 1), 'p' + i));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.deployment', nodeIds }] };
+  };
+  layout(chain(20), 'v');
+  const best = fn => { let lo = Infinity; for (let i = 0; i < 2; i++) { const t0 = performance.now(); fn(); lo = Math.min(lo, performance.now() - t0); } return lo; };
+  const t100 = best(() => layout(chain(100), 'v')), t400 = best(() => layout(chain(400), 'v'));
+  assert.ok(t400 < 16 * Math.max(t100, 5), `deployment 100->400 took ${(t400 / Math.max(t100, 5)).toFixed(2)}x (${t100.toFixed(1)}ms -> ${t400.toFixed(1)}ms)`);
 });
 
 test('audit 20: a manifestation from anything but an artifact, not drawn from a component to an artifact, is refused (manifest-ends); every pair the tool accepts passes the rule', () => {

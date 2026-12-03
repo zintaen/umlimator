@@ -949,3 +949,35 @@ test('audit 86 [3]: uml.profile add, rename, and Name field refuse duplicate sib
   assert.equal(okStep.error, undefined);
   assert.equal(validate(okStep.model).filter(p => p.rule === 'package-names').length, 0);
 });
+
+test('audit 89 [6]: uml.profile PDF rows and stereotyped member rows omit default in parameter directions via rowMember', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'P', type: 'uml.Profile', label: 'P' },
+      { id: 'S', type: 'uml.Stereotype', label: 'audit', parent: 'P', members: [
+        { id: 'S.op', type: 'uml.Property', label: 'tag', props: { valueType: 'String' } },
+      ] },
+      { id: 'MC', type: 'uml.MetaclassReference', label: 'Operation', parent: 'P' },
+      { id: 'pk', type: 'uml.Package', label: 'App' },
+      { id: 'C', type: 'uml.Class', label: 'Svc', parent: 'pk', members: [
+        { id: 'C.op1', type: 'uml.Operation', label: 'run', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'a', valueType: 'Int' }, { direction: 'out', name: 'b', valueType: 'Str' }], returnType: 'Bool', stereotypes: ['audit'] } },
+        { id: 'C.op2', type: 'uml.Operation', label: 'ping', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'x', valueType: 'Str' }], returnType: 'Void' } },
+      ] },
+      { id: 'E', type: 'uml.Enumeration', label: 'Mode', parent: 'pk', members: [
+        { id: 'E.lit', type: 'uml.EnumerationLiteral', label: 'FAST' },
+        { id: 'E.op', type: 'uml.Operation', label: 'ping', props: { visibility: 'public', parameters: [{ direction: 'in', name: 'x', valueType: 'Str' }], returnType: 'Void' } },
+      ] },
+    ],
+    edges: [
+      { id: 'ext', type: 'uml.Extension', from: 'S', to: 'MC' },
+      { id: 'app', type: 'uml.ProfileApplication', from: 'pk', to: 'P' },
+    ],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['P', 'S', 'MC', 'pk', 'C', 'E'] }],
+  };
+  const rows = T.rows(m, m.views[0], 'C'), eRows = T.rows(m, m.views[0], 'E');
+  assert.ok(rows.includes('+ run(a: Int, out b: Str): Bool: «audit» tag = ?'), JSON.stringify(rows));
+  assert.ok(eRows.includes('+ ping(x: Str): Void'), JSON.stringify(eRows));
+  assert.ok(!rows.concat(eRows).some(r => /\bin (?:a: Int|x: Str)/.test(r)), JSON.stringify([rows, eRows]));
+  assert.equal(layout(m, 'vp').byId.C.compartments.at(-1).members[0].label, '«audit» + run(a: Int, out b: Str): Bool {tag = ?}');
+});

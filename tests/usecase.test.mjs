@@ -881,4 +881,22 @@ test('audit 87 [12]: ucProblems validates use-case-owner on uml.Comment and uml.
     ],
   };
   assert.deepEqual(ucProblems(multi, multi.views[0]).filter(p => p.rule === 'use-case-owner'), []);
+
+  // Audit 89 [7]: shared uml.Comment shown on uml.use-case with off-view uml.Profile or sysml.Requirement owner passes cleanly
+  for (const ownerNode of [
+    { id: 'prof', type: 'uml.Profile', label: 'SecurityProfile' },
+    { id: 'req', type: 'sysml.Requirement', label: 'Audit', props: { reqId: 'REQ-1', text: 'Log all.' } },
+  ]) {
+    const ext = {
+      schemaVersion: 2,
+      nodes: [ownerNode, { id: 'cmt', type: 'uml.Comment', label: 'Shared policy', parent: ownerNode.id }, { id: 'a1', type: 'uml.Actor', label: 'Auditor' }],
+      edges: [],
+      views: [
+        { id: 'ext', diagram: ownerNode.type === 'uml.Profile' ? 'uml.profile' : 'sysml.requirement', nodeIds: [ownerNode.id, 'cmt'] },
+        { id: 'uc', diagram: 'uml.use-case', nodeIds: ['cmt', 'a1'] },
+      ],
+    };
+    assert.deepEqual(validate(ext).filter(p => p.rule === 'use-case-owner'), []);
+    assert.deepEqual(ucProblems(ext, ext.views[1]).filter(p => p.rule === 'use-case-owner'), []);
+  }
 });

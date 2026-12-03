@@ -428,14 +428,22 @@ function stAdd(model, view, entry, label, at) {
 }
 // the commands that give an element of `e`'s the parts `text` reads as, one set per part that changed (undefined clears one)
 const stSetParts = (x, r) => ['trigger', 'guard', 'effect'].filter(k => (ST_PROPS(x)[k] ?? undefined) !== r[k]).map(k => ({ op: 'set', id: x.id, path: 'props.' + k, value: r[k] }));
-// rename: F2 on a transition parses its text (§7.2)
+// rename: F2 on a transition or internal transition parses its text (§7.2, audit 89 [8])
 function stRename(model, view, id, text) {
   // the view's own transition too (audit 20, as flowOf since audit 19)
-  const e = [...ST_ARR(view && view.edges), ...ST_ARR(model && model.edges)].find(x => ST_OBJ(x) && x.id === id); if (!e || e.type !== 'uml.Transition') return null;
-  if (printTransition(ST_PROPS(e)) == null) return { error: `${id}'s text does not read back: edit its trigger, guard and effect in the properties panel` };
+  const e = [...ST_ARR(view && view.edges), ...ST_ARR(model && model.edges)].find(x => ST_OBJ(x) && x.id === id);
+  const m = (!e || e.type !== 'uml.Transition')
+    && (stIndex(model).M.get(id)?.x || ST_ARR(view && view.nodes).flatMap(n => ST_OBJ(n) ? ST_ARR(n.members) : []).find(x => ST_OBJ(x) && x.id === id));
+  const target = e && e.type === 'uml.Transition' ? e : m && m.type === 'uml.InternalTransition' ? m : null;
+  if (!target) return null;
+  if (printTransition(ST_PROPS(target)) == null) return { error: `${id}'s text does not read back: edit its trigger, guard and effect in the properties panel` };
   // the text F2 opens is the drawn label, its «stereotypes» first: they are not parts
-  const pre = stStereo(e).map(t => `«${t}»`).join(' '), t = String(text ?? '').trimStart(), r = parseTransition(pre && t.startsWith(pre) ? t.slice(pre.length) : t);
-  return r.error ? r : stGuard(model, view, stSetParts(e, r));
+  const pre = stStereo(target).map(t => `«${t}»`).join(' '), t = String(text ?? '').trimStart();
+  const raw = pre && t.startsWith(pre) ? t.slice(pre.length) : t;
+  const r = target === e ? parseTransition(raw) : parseTransition(raw, 'an internal transition is trigger [guard] / effect');
+  if (r.error) return r;
+  if (target === m && ST_ACTS.includes(r.trigger)) return { error: `${r.trigger} / … is the state's ${r.trigger} activity` };
+  return stGuard(model, view, stSetParts(target, r));
 }
 // a compartment row typed on a state: `entry / …`, `do / …` and `exit / …` set that activity (a second one replaces the
 // first, said); null for any other row, which is an internal transition or a region (member below). member: the row's id

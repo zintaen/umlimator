@@ -1471,3 +1471,26 @@ test('audit 87 [11]: stHide excludes view.subject and its member-holders on from
   assert.match(rSub.say, /kept A, the view's subject/);
   assert.deepEqual(apply(mSubSubj, rSub.commands).views[0].nodeIds, ['a', 'c']);
 });
+
+test('audit 89 [8]: ST_TYPE.edits.rename edits uml.InternalTransition members via props.* without writing dead .label', () => {
+  const newText = 'address changed / update billing address';
+  const cmds = T.edits.rename(SM, V, 'placed.address', newText);
+  assert.deepEqual(cmds, [{ op: 'set', id: 'placed.address', path: 'props.effect', value: 'update billing address' }]);
+  const cli = runEditCliState(SM, [{ tool: 'rename', id: 'placed.address', label: newText }]);
+  assert.equal(cli.error, undefined, cli.error);
+  assert.deepEqual(cli.problems, []);
+  const mem = node(cli.model, 'placed').members.find(m => m.id === 'placed.address');
+  assert.equal(mem.label, undefined);
+  assert.deepEqual(mem.props, { trigger: 'address changed', effect: 'update billing address' });
+  assert.equal(layout(cli.model, 'order-life').byId.placed.acts.at(-1), newText);
+
+  const stM = structuredClone(SM);
+  node(stM, 'placed').members[0].props.stereotypes = ['signal'];
+  assert.deepEqual(T.edits.rename(stM, stM.views[0], 'placed.address', '«signal» address changed [paid] / ship it'), [
+    { op: 'set', id: 'placed.address', path: 'props.guard', value: 'paid' },
+    { op: 'set', id: 'placed.address', path: 'props.effect', value: 'ship it' },
+  ]);
+  assert.match(T.edits.rename(SM, V, 'placed.address', 'entry / reserve books').error ?? '', /entry activity/);
+  const bad = structuredClone(SM); node(bad, 'placed').members[0].props.trigger = 'bad [x';
+  assert.match(T.edits.rename(bad, bad.views[0], 'placed.address', 'ok / done').error ?? '', /properties panel/);
+});

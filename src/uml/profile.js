@@ -1,7 +1,7 @@
 import { kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
-import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, printMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
+import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, rowMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
 import { OWN_BOXES, OWNER_RULES, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, viewLines, modelLines } from './owners.js';
 import { STY_RULES, UML_META, appliedOf, metaKnown, styKey } from './stereotypes.js';
 import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
@@ -105,17 +105,17 @@ const prSay = e => { const t = prTags(e); return `«${e.key}»${e.required ? ' r
 // (audit 17): appliedOf leaves those out
 const prBare = (model, m) => { const P = PR_OBJ(m.props) ? m.props : {}, A = appliedOf(model, m.id), k = s => styKey(String(s).split('::').pop());
   const st = PR_ARR(P.stereotypes).filter(s => !A.some(e => e.key === s || k(elName(e.stereotype)) === k(s)));
-  return printMember({ ...m, props: { ...P, stereotypes: st.length ? st : undefined } }); };
+  return rowMember({ ...m, props: { ...P, stereotypes: st.length ? st : undefined } }); };
 function prRows(model, x, I = prIndex(model)) {
   const nm = id => prName(I.at.get(id)), from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))), to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from)));
   if (x.type === 'uml.Profile') return [...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
     ...to('uml.ProfileApplication', x.id).map(e => `applied to ${nm(e.from)}`)];
   if (x.type === 'uml.Stereotype') return [...from('uml.Extension', x.id).map(e => `extends ${nm(e.to)}${PR_OBJ(e.props) && e.props.isRequired === true ? ' {required}' : ''}`),
-    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property').map(printMember)];
+    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property').map(rowMember)];
   if (x.type === 'uml.MetaclassReference') return to('uml.Extension', x.id).map(e => `extended by «${nm(e.from)}»`);
   // any other element: its stereotypes, then its members as prNode draws them: a stereotyped one with its stereotypes; an
   // enumeration's compartments as drawn under its tag compartments, the literals first, no member it does not draw (audit 27, 32)
-  const said = m => (appliedOf(model, m.id).length ? `${prBare(model, m)}: ${appliedOf(model, m.id).map(prSay).join('; ')}` : printMember(m));
+  const said = m => (appliedOf(model, m.id).length ? `${prBare(model, m)}: ${appliedOf(model, m.id).map(prSay).join('; ')}` : rowMember(m));
   const ms = x.type === 'uml.Enumeration' ? compartmentsOf(x).flatMap(c => c.members) : PR_ARR(x.members).filter(m => PR_OBJ(m) && appliedOf(model, m.id).length);
   return [...appliedOf(model, x.id).map(prSay), ...ms.map(said)];
 }

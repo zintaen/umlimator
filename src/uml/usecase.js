@@ -360,8 +360,9 @@ function ucProblems(model, view) {
     if (UC_KINDS.includes(n.type) && (!UC_HAS(n.label) || !String(n.label).trim())) say('error', 'named', `nodes[${i}]`, [n.id], `${n.type === 'uml.Actor' ? 'actor' : 'use case'} ${n.id} has no name`);
     if (Object.hasOwn(UC_OWNER, n.type)) {
       const p = n.parent != null && at.get(n.parent), [ok, why] = UC_OWNER[n.type];
+      const extOwner = n.type === 'uml.Comment' && p && (p.type === 'uml.Profile' || p.type === 'sysml.Requirement') && (!shown || !shown.has(p.id));
       const relevant = !shown || UC_SPECIFIC.includes(n.type) || shown.has(n.id) || (p && UC_SPECIFIC.includes(p.type));
-      if (relevant && p && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}`); }
+      if (relevant && p && !extOwner && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}`); }
     if (n.type !== 'uml.UseCase') return;
     const seen = new Map(); UC_ARR(n.members).forEach((m, j) => { if (!UC_OBJ(m) || m.type !== 'uml.ExtensionPoint') return; const k = ucName(m), was = seen.get(k);
       if (was) say('warning', 'point-names', `nodes[${i}].members[${j}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); }); });
