@@ -1178,3 +1178,226 @@ test('audit 89 [19]: rename, remove and set_field without view use the typed vie
   const plain = { nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] };
   assert.equal(runEdit(plain, [{ tool: 'rename', id: 'a', label: 'B' }]).model.nodes[0].label, 'B');
 });
+
+test('Findings [3, 4]: umlimator_edit.mjs set_field refuses cleared-label collisions and typedEditor renders inherited enum tag select', async () => {
+  const clashModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order' },
+      { id: 'Order', type: 'uml.Class', label: 'OrderV2' },
+      { id: 'p1', type: 'uml.Package', label: 'Billing' },
+      { id: 'Billing', type: 'uml.Package', label: 'BillingV2' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'prof' },
+      { id: 'Entity', type: 'uml.Stereotype', label: 'EntityV2', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['c1', 'Order'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'Billing'] },
+      { id: 'vpr', diagram: 'uml.profile', nodeIds: ['prof', 's1', 'Entity'] },
+    ],
+  };
+  for (const [view, id, value, pat] of [
+    ['vc', 'Order', '', /classifier named Order already/],
+    ['vc', 'Order', undefined, /classifier named Order already/],
+    ['vp', 'Billing', '', /package named Billing already/],
+    ['vpr', 'Entity', '', /stereotype entity already/],
+  ]) {
+    const res = runEdit(clashModel, [{ tool: 'set_field', view, id, path: 'label', ...(value !== undefined ? { value } : {}) }]);
+    assert.match(res.error || '', pat, `${view} ${id}`);
+  }
+  const okM = {
+    schemaVersion: 2,
+    nodes: [{ id: 'UniqueId', type: 'uml.Class', label: 'TempLabel' }],
+    edges: [],
+    views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['UniqueId'] }],
+  };
+  const cleared = runEdit(okM, [{ tool: 'set_field', view: 'vc', id: 'UniqueId', path: 'label', value: '' }]);
+  assert.equal(cleared.error, undefined);
+
+  await import('../lib/umlimator-all.js');
+  await import('../src/map/typed.js');
+  await import('../src/typed/edit.js');
+  await import('../src/uml/profile.js');
+  const { layout } = await import('../src/map/api.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Profile', label: 'BaseProf' },
+      { id: 'en', type: 'uml.Enumeration', label: 'Tier', parent: 'p1', members: [{ id: 'l1', type: 'uml.EnumerationLiteral', label: 'GOLD' }, { id: 'l2', type: 'uml.EnumerationLiteral', label: 'SILVER' }] },
+      { id: 's1', type: 'uml.Stereotype', label: 'Base', parent: 'p1', members: [{ id: 't1', type: 'uml.Property', label: 'tier', props: { valueType: 'Tier', multiplicity: '0..1' } }] },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'p1' },
+      { id: 'p2', type: 'uml.Profile', label: 'AppProf' },
+      { id: 's2', type: 'uml.Stereotype', label: 'Sub', parent: 'p2' },
+      { id: 'pkg', type: 'uml.Package', label: 'App' },
+      { id: 'c', type: 'uml.Class', label: 'Svc', parent: 'pkg', props: { stereotypes: ['Sub'], tags: { Sub: { tier: 'GOLD' } } } },
+    ],
+    edges: [
+      { id: 'ex', type: 'uml.Extension', from: 's1', to: 'mc' },
+      { id: 'g', type: 'uml.Generalization', from: 's2', to: 's1' },
+      { id: 'pa', type: 'uml.ProfileApplication', from: 'pkg', to: 'p2' },
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['p1', 'en', 's1', 'mc', 'p2', 's2', 'pkg', 'c'] }],
+  };
+  const mk = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(x) { this.children.push(x); return x; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = mk('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: mk };
+  try {
+    const host = mk('div'), st = mk('div'); host.appendChild(st);
+    typedEditor({
+      root: host, stage: st, can: () => true, model: () => m, view: () => 'v',
+      sel: () => ({ type: 'node', id: 'c', view: 'v' }), picked: () => [{ type: 'node', id: 'c', view: 'v' }],
+      geo: () => layout(m, 'v'), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+    }).mount();
+    const html = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+    assert.match(html, /<select[^>]*data-key="p:Sub:tier"[^>]*>.*<option value="GOLD" selected>GOLD<\/option><option value="SILVER">SILVER<\/option><\/select>/);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('Finding [24]: typedEditor put() preserves focus across removed member rows, show buttons, last member deletion, empty sections, and mock DOMs', async () => {
+  await import('../lib/umlimator-all.js');
+  await import('../src/map/typed.js');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  // Parse serialized HTML fragments generated by typedEditor sections into a lightweight DOM tree with closest/contains/focus tracking
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  function createMockDom() {
+    const root = { activeElement: null, children: [], appendChild(c) { c.parentNode = root; root.children.push(c); return c; }, addEventListener() {} };
+    const mkNode = (tagName, attrs = {}) => {
+      const n = {
+        tagName: tagName.toUpperCase(), parentNode: null, children: [], style: {}, dataset: {},
+        hidden: Object.hasOwn(attrs, 'hidden'), disabled: Object.hasOwn(attrs, 'disabled'),
+        type: attrs.type || '', value: attrs.value ?? '', checked: Object.hasOwn(attrs, 'checked'),
+        className: attrs.class || '', _html: '',
+        setAttribute(k, v) { if (k === 'class') n.className = v; else if (k.startsWith('data-')) n.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = v; },
+        removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+        appendChild(c) { c.parentNode = n; n.children.push(c); return c; },
+        remove() { if (n.parentNode) n.parentNode.children = n.parentNode.children.filter(c => c !== n); n.parentNode = null; },
+        contains(x) { for (let p = x; p; p = p.parentNode) if (p === n) return true; return false; },
+        closest(s) {
+          const wantHidden = s === '[hidden]';
+          for (let p = n; p; p = p.parentNode) {
+            if (wantHidden && p.hidden) return p;
+            if (!wantHidden && s.toUpperCase() === p.tagName) return p;
+          }
+          return null;
+        },
+        focus() { root.activeElement = n; },
+        querySelectorAll(sel) {
+          const out = [], walk = cur => {
+            for (const c of cur.children) {
+              const cls = (c.className || '').split(/\s+/);
+              const ok = sel === '[data-f]' ? c.dataset && c.dataset.f != null
+                : sel === 'ul' ? c.tagName === 'UL'
+                : sel === 'li' ? c.tagName === 'LI'
+                : sel.startsWith('.') ? cls.includes(sel.slice(1)) : false;
+              if (ok) out.push(c);
+              walk(c);
+            }
+          };
+          walk(n); return out;
+        },
+        querySelector(sel) { return n.querySelectorAll(sel)[0] || null; },
+        set innerHTML(h) {
+          n._html = h; n.children = [];
+          const stack = [n];
+          const re = /<(\/?)(section|ul|li|label|button|input|select|option|textarea|h3|p|div|dl|dt|dd|small)\b([^>]*)>/gi;
+          for (const m of String(h).matchAll(re)) {
+            const [, close, t, raw] = m;
+            if (close) { if (stack.length > 1) stack.pop(); continue; }
+            const a = {};
+            for (const am of raw.matchAll(/([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g)) a[am[1]] = am[2] !== undefined ? unesc(am[2]) : '';
+            const c = mkNode(t, a);
+            for (const [k, v] of Object.entries(a)) if (k.startsWith('data-')) c.dataset[k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = v;
+            stack.at(-1).appendChild(c);
+            if (!['input'].includes(t.toLowerCase())) stack.push(c);
+          }
+        },
+        get innerHTML() { return n._html; },
+      };
+      return n;
+    };
+    return { root, createElement: mkNode };
+  }
+
+  let m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order', members: [
+        { id: 'c1.a', type: 'uml.Property', label: 'a' },
+        { id: 'c1.b', type: 'uml.Property', label: 'b' },
+      ] },
+      { id: 'hid1', type: 'uml.Class', label: 'Catalog' },
+      { id: 'hid2', type: 'uml.Class', label: 'Audit' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1'] }],
+  };
+  let curSel = { type: 'node', id: 'c1', view: 'v' }, canOps = new Set(['add', 'rename', 'delete', 'reorder', 'move']), focusHits = 0;
+  const dom = createMockDom(), stage = dom.createElement('div'); dom.root.appendChild(stage);
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: dom.createElement };
+  try {
+    const I = typedEditor({
+      root: dom.root, stage, can: op => canOps.has(op), model: () => m, view: () => 'v',
+      sel: () => curSel, picked: () => (curSel ? [curSel] : []), geo: () => ({ nodes: [], edges: [], byId: {} }),
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+      emit() {}, status() {}, say() {}, drawn: id => m.views[0].nodeIds.includes(id), touch() {}, selectId: () => true,
+      focus() { focusHits++; },
+    });
+    I.mount();
+    const panel = dom.root.children.find(c => c.className === 'um-editor');
+    const findF = f => panel.querySelectorAll('[data-f]').find(x => x.dataset.f === f);
+
+    // 1. Removing first member moves focus to next member row's mx button; removing last member moves focus to [data-f="new"]
+    findF('mx:c1.a').focus();
+    m = { ...m, nodes: m.nodes.map(n => (n.id === 'c1' ? { ...n, members: n.members.slice(1) } : n)) };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'mx:c1.b');
+
+    m = { ...m, nodes: m.nodes.map(n => (n.id === 'c1' ? { ...n, members: [] } : n)) };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'new');
+
+    // 2. Showing element from outline moves to safe go:<id> (not destructive x:<id>) when not filtered, or next show:<id> when orphans=true
+    findF('show:hid1').focus();
+    m = { ...m, views: [{ ...m.views[0], nodeIds: [...m.views[0].nodeIds, 'hid1'] }] };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'go:hid1');
+
+    // 3. Clearing selection (hide) leaves .um-props without focusable controls -> moves focus to another visible section rather than body
+    findF('hide').focus();
+    curSel = null;
+    I.refresh();
+    assert.ok(dom.root.activeElement && dom.root.activeElement.dataset?.f, 'focus landed on a visible control in panel');
+
+    // 4. Deleting an element in outline moves to next row's x:<id>; hiding palette falls back to live controls or api.focus() when none are visible
+    findF('x:hid1').focus();
+    m = { ...m, nodes: m.nodes.filter(n => n.id !== 'hid1'), views: [{ ...m.views[0], nodeIds: m.views[0].nodeIds.filter(id => id !== 'hid1') }] };
+    I.refresh();
+    assert.equal(dom.root.activeElement?.dataset?.f, 'x:hid2');
+
+    m = { ...m, nodes: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [] }] };
+    I.refresh();
+    findF('add:0').focus();
+    panel.querySelector('.um-els').hidden = true;
+    canOps = new Set();
+    I.refresh();
+    assert.equal(focusHits, 1);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});

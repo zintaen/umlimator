@@ -384,3 +384,41 @@ test('audit 57: validate() on a model whose nodes, edges or a view\'s lists hold
   const st = structuredClone(cm); st.nodes.unshift(undefined); delete st.nodes[0]; st.nodes[1].props = { ...st.nodes[1].props, stereotypes: ['«entity»'] };
   assert.deepEqual(stereoProblems(st).filter(p => p.rule === 'stereotype-text').map(p => p.path), ['nodes[1].props.stereotypes[0]']);
 });
+
+test('Finding [3]: inherited enum tags preserve defining profile defProf for tagFields() across profiles', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Profile', 'BaseProf'),
+      N('en', 'Enumeration', 'Tier', 'p1', { members: [N('l1', 'EnumerationLiteral', 'GOLD'), N('l2', 'EnumerationLiteral', 'SILVER')] }),
+      N('s1', 'Stereotype', 'Base', 'p1', { members: [P('t1', 'tier', 'Tier', { multiplicity: '0..1' })] }),
+      N('mc', 'MetaclassReference', 'Class', 'p1'),
+      N('p2', 'Profile', 'AppProf'),
+      N('en2', 'Enumeration', 'Scope', 'p2', { members: [N('l3', 'EnumerationLiteral', 'PUBLIC'), N('l4', 'EnumerationLiteral', 'INTERNAL')] }),
+      N('s2', 'Stereotype', 'Sub', 'p2', { members: [P('t2', 'scope', 'Scope', { multiplicity: '0..1' })] }),
+      N('p3', 'Profile', 'LeafProf'),
+      N('s3', 'Stereotype', 'Leaf', 'p3'),
+      N('pkg', 'Package', 'App'),
+      N('c', 'Class', 'Svc', 'pkg', { props: { stereotypes: ['Leaf'], tags: { Leaf: { tier: 'GOLD', scope: 'PUBLIC' } } } }),
+    ],
+    edges: [
+      E('ex', 'Extension', 's1', 'mc'),
+      E('g1', 'Generalization', 's2', 's1'),
+      E('g2', 'Generalization', 's3', 's2'),
+      E('pa', 'ProfileApplication', 'pkg', 'p3'),
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['p1', 'en', 's1', 'mc', 'p2', 'en2', 's2', 'p3', 's3', 'pkg', 'c'] }],
+  };
+  assert.deepEqual(validate(m), []);
+  const cls = by(m, 'c');
+  const app = appliedOf(m, 'c');
+  assert.equal(app[0].tags.find(t => t.name === 'tier')?.defProf, 'p1');
+  assert.equal(app[0].tags.find(t => t.name === 'scope')?.defProf, 'p2');
+  const fields = tagFields(m, cls);
+  assert.deepEqual(fields.find(f => f.key === 'p:Leaf:tier'), {
+    key: 'p:Leaf:tier', path: ['tags', 'Leaf', 'tier'], label: '«Leaf» tier', kind: 'enum', options: ['GOLD', 'SILVER'],
+  });
+  assert.deepEqual(fields.find(f => f.key === 'p:Leaf:scope'), {
+    key: 'p:Leaf:scope', path: ['tags', 'Leaf', 'scope'], label: '«Leaf» scope', kind: 'enum', options: ['PUBLIC', 'INTERNAL'],
+  });
+});
