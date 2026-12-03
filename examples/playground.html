@@ -62,24 +62,32 @@ import { withIcons } from './icons.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-let map = null, model = null, problems = [], timer = 0;
+const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const idOf = x => obj(x) && typeof x.id === 'string' && x.id ? x.id : null;
+const byId = (list, id) => Array.isArray(list) ? list.find(x => obj(x) && x.id === id) || null : null;
+let map = null, model = null, draft = null, problems = [], timer = 0, runSeq = 0;
 
 // check() lays a view out again: measured in the font render() uses (the map's --um-sans), it finds what the map shows
 const ctx = document.createElement('canvas').getContext('2d');
 const measure = (s, px) => { ctx.font = `600 ${px}px ${getComputedStyle($('map')).getPropertyValue('--um-sans').trim() || 'sans-serif'}`; return ctx.measureText(s).width; };
 
 async function run() {
+  const seq = ++runSeq;
   let m;
-  try { m = JSON.parse($('src').value); } catch (e) { problems = [{ level: 'error', path: '', message: `JSON: ${e.message}` }]; return show(); }
+  try { m = JSON.parse($('src').value); } catch (e) { draft = null; problems = [{ level: 'error', path: '', message: `JSON: ${e.message}` }]; return show(); }
+  draft = m;
   problems = validate(m);
   if (problems.some(p => p.level === 'error')) return show();   // the last good map stays
-  model = m;
   try {
     const left = [], drawn = await withIcons(m, undefined, left); // what of the model's own icons the page leaves out, said (audit 44)
+    if (seq !== runSeq) return;
     problems.push(...left);
     if (!map) map = render($('map'), drawn, { stableLayout: false, on: { viewchange: () => { views(); show(); } } });
-    else { map.update(drawn); if (!m.views.some(v => v.id === map.view)) await map.setView(m.root || m.views[0].id); }
+    else map.update(drawn);
+    model = m;
     window.map = map;   // for the console, and for tests/embed.py
+    if (!m.views.some(v => v.id === map.view)) await map.setView(m.root || m.views[0].id);
+    if (seq !== runSeq) return;
   } catch (e) { problems.push({ level: 'error', path: '', message: `render(): ${e.message}` }); }
   views(); show();
 }
@@ -98,14 +106,35 @@ function show() {
   const errors = problems.filter(p => p.level === 'error').length;
   $('problems').innerHTML = `<p>${errors ? `${errors} ${errors > 1 ? 'errors' : 'error'} in the model: the map shows the last model without any`
     : items.length ? `${problems.length} in the model, ${issues.length} in this view's rules and layout` : 'No problems: the model is valid, and this view keeps its rules and its layout check is clean.'}</p><ul>${items.join('')}</ul>`;
-  $('problems').onclick = e => {
-    const b = e.target.closest('button'); if (!b || !map) return;
-    if (b.dataset.c != null) { const t = issues[+b.dataset.c].targets[0]; if (t) map.select(t); return; }
-    const path = problems[+b.dataset.p].path, at = (re, list) => { const k = path.match(re); return k ? list[+k[1]] : null; };
-    const node = at(/^nodes\[(\d+)\]/, model.nodes || []), edge = at(/^edges\[(\d+)\]/, model.edges || []), view = at(/^views\[(\d+)\]/, model.views);
-    if (node) map.select({ type: 'node', id: node.id, view: map.view });
-    else if (edge && edge.id) map.select({ type: 'edge', ids: [edge.id], view: map.view });
-    else if (view) map.setView(view.id);
+  $('problems').onclick = async e => {
+    const b = e.target.closest('button'); if (!b || !map || !model) return;
+    if (b.dataset.c != null) { const t = issues[+b.dataset.c]?.targets[0]; if (t) map.select(t); return; }
+    const p = problems[+b.dataset.p]; if (!p) return;
+    const path = String(p.path || ''), src = draft;
+    const at = (re, list) => { const k = Array.isArray(list) ? path.match(re) : null; return k ? list[+k[1]] : null; };
+    const hasNode = id => !!byId(model.nodes, id) || (Array.isArray(model.views) && model.views.some(v => obj(v) && byId(v.nodes, id)));
+    const hasEdge = id => !!byId(model.edges, id) || (Array.isArray(model.views) && model.views.some(v => obj(v) && byId(v.edges, id)));
+    const selectNode = (id, view = map.view) => {
+      map.select({ type: 'node', id, view });
+      if (map.selection?.type !== 'node' || map.selection?.id !== id) map.select({ type: 'container', id, view });
+    };
+    const node = at(/^nodes\[(\d+)\](?:\.|$)/, src?.nodes), edge = at(/^edges\[(\d+)\](?:\.|$)/, src?.edges), view = at(/^views\[(\d+)\](?:\.|$)/, src?.views);
+    const nid = idOf(node), eid = idOf(edge), vid = idOf(view);
+    if (nid) { if (hasNode(nid)) selectNode(nid); return; }
+    if (eid) { if (hasEdge(eid)) map.select({ type: 'edge', ids: [eid], view: map.view }); return; }
+    if (!vid) return;
+    const liveView = byId(model.views, vid);
+    if (!liveView) return;
+    const targetModel = model;
+    if (map.view !== liveView.id && !(await map.setView(liveView.id) && model === targetModel && map.view === liveView.id)) return;
+    const vnode = at(/^views\[\d+\]\.nodes\[(\d+)\](?:\.|$)/, view.nodes);
+    const vedge = at(/^views\[\d+\]\.edges\[(\d+)\](?:\.|$)/, view.edges);
+    const vbox = at(/^views\[\d+\]\.containers\[(\d+)\](?:\.|$)/, view.containers);
+    const vnid = idOf(vnode), veid = typeof vedge === 'string' && vedge ? vedge : idOf(vedge), vbid = idOf(vbox);
+    if (vnid && (byId(liveView.nodes, vnid) || byId(model.nodes, vnid))) selectNode(vnid, liveView.id);
+    else if (veid && (byId(liveView.edges, veid) || (Array.isArray(liveView.edges) ? liveView.edges.includes(veid) : true) && byId(model.edges, veid)))
+      map.select({ type: 'edge', ids: [veid], view: liveView.id });
+    else if (vbid && byId(liveView.containers, vbid)) map.select({ type: 'container', id: vbid, view: liveView.id });
   };
 }
 
