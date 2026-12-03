@@ -2162,6 +2162,52 @@ try:
            want_box28 == "box-s" and len(errs28) == 2 and all(isinstance(x, str) for x in errs28)
            and "NOPE" in errs28[0] and "box1" in errs28[1] and want_comp28 == "part-s",
            (want_box28, errs28, want_comp28))
+
+        # audit 88 [11, 17]: MCP add_card schema allows omitted/blank label on name:false / InteractionUse / ContainerInstance and preserves explicit labels on Region & BPMN events/gateways
+        req88 = mcp.TOOL["add_card"]["inputSchema"]["required"]
+        def mcp_add(model_data, fname, **args):
+            p = d85p / fname
+            p.write_text(json.dumps(model_data), encoding="utf-8")
+            mcp.MODEL = p
+            return mcp.result("tools/call", {"name": "add_card", "arguments": args}), json.loads(p.read_text(encoding="utf-8"))
+
+        sm_m88 = json.loads((ROOT / "tests" / "fixtures" / "order-states.json").read_text(encoding="utf-8"))
+        res_sm_fork, after_sm_fork = mcp_add(sm_m88, "sm88_fork.json", view="order-life", type="Fork")
+        res_sm_reg, after_sm_reg = mcp_add(sm_m88, "sm88_reg.json", view="order-life", type="Region", box="fulfilling", label="Customs")
+        ov_m88 = json.loads((ROOT / "tests" / "fixtures" / "buy-book-overview.json").read_text(encoding="utf-8"))
+        res_ov_init, after_ov_init = mcp_add(ov_m88, "ov88_init.json", view="buy-book", type="Initial", label="")
+        res_ov_use, after_ov_use = mcp_add(ov_m88, "ov88_use.json", view="buy-book", type="Interaction use", choose=0)
+        act_m88 = json.loads((ROOT / "tests" / "fixtures" / "fulfil-activity.json").read_text(encoding="utf-8"))
+        res_act_fork, after_act_fork = mcp_add(act_m88, "act88_fork.json", view="fulfil", type="Fork")
+        c4_m88 = json.loads((ROOT / "tests" / "fixtures" / "bookshop-c4.json").read_text(encoding="utf-8"))
+        res_dep, after_dep = mcp_add(c4_m88, "dep88.json", view="c4-deployment", type="Container instance", choose=0)
+        bz_m88 = json.loads((ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json").read_text(encoding="utf-8"))
+        res_bz_gw, after_bz_gw = mcp_add(bz_m88, "bz88_gw.json", view="order-to-shipment", type="bpmn.ExclusiveGateway", label="In stock?", box="bp-sales")
+        res_bz_be, after_bz_be = mcp_add(bz_m88, "bz88_be.json", view="order-to-shipment", type="bpmn.BoundaryEvent", label="No answer in 2 minutes", box="cancel-order")
+        res_bz_st, after_bz_st = mcp_add(bz_m88, "bz88_st.json", view="order-to-shipment", type="Start")
+        cls_m88 = json.loads((ROOT / "tests" / "fixtures" / "mcp-class.json").read_text(encoding="utf-8"))
+        res_cls_bad, _ = mcp_add(cls_m88, "cls88_bad.json", view="sales")
+
+        ful88 = next(n for n in after_sm_reg["nodes"] if n["id"] == "fulfilling")
+        gw88 = json.loads(res_bz_gw["content"][0]["text"])
+        be88 = json.loads(res_bz_be["content"][0]["text"])
+        st88 = json.loads(res_bz_st["content"][0]["text"])
+        use88 = json.loads(res_ov_use["content"][0]["text"])
+        dep88 = json.loads(res_dep["content"][0]["text"])
+        ok("audit 88 [11, 17] · MCP add_card accepts omitted/blank labels on name:false/sequence-view elements and preserves explicit Region and BPMN event/gateway labels",
+           req88 == ["view"]
+           and not any(r["isError"] for r in (res_sm_fork, res_sm_reg, res_ov_init, res_ov_use, res_act_fork, res_dep, res_bz_gw, res_bz_be, res_bz_st))
+           and next(n for n in after_sm_fork["nodes"] if n["id"] == json.loads(res_sm_fork["content"][0]["text"])["added"][0]).get("label") is None
+           and any(m.get("type") == "uml.Region" and m.get("label") == "Customs" for m in ful88.get("members") or [])
+           and next(n for n in after_ov_init["nodes"] if n["id"] == json.loads(res_ov_init["content"][0]["text"])["added"][0]).get("label") is None
+           and next(n for n in after_ov_use["nodes"] if n["id"] == use88["added"][0]).get("label") == "Find a book"
+           and next(n for n in after_act_fork["nodes"] if n["id"] == json.loads(res_act_fork["content"][0]["text"])["added"][0]).get("label") is None
+           and isinstance(next(n for n in after_dep["nodes"] if n["id"] == dep88["added"][0]).get("label"), str)
+           and gw88["added"] == ["in-stock"] and next(n for n in after_bz_gw["nodes"] if n["id"] == "in-stock").get("label") == "In stock?"
+           and be88["added"] == ["no-answer-in-2-minutes"] and next(n for n in after_bz_be["nodes"] if n["id"] == "no-answer-in-2-minutes").get("label") == "No answer in 2 minutes"
+           and next(n for n in after_bz_st["nodes"] if n["id"] == st88["added"][0]).get("label") is None
+           and res_cls_bad["isError"] and "a card needs a label" in res_cls_bad["content"][0]["text"],
+           (req88, res_cls_bad, gw88, be88, st88, use88))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])

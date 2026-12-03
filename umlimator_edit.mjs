@@ -251,19 +251,23 @@ function entry(ts, want, what) {
 const STEPS = {
   async add_card(m, a) {
     const v = viewOf(m, a.view);
-    if (typeof a.label !== 'string' || !a.label.trim()) throw new Refused('add_card: a card needs a label');
+    if (a.label != null && typeof a.label !== 'string') throw new Refused('add_card: a card needs a label');
+    const raw = typeof a.label === 'string' ? a.label.trim() : '';
     let out;
     if (typedView(m, v)) {
       if (a.kind != null) throw new Refused(`add_card: kind is a map card's; on view ${text(v.id)} (${v.diagram}) give type`);
-      if (a.box != null && !elements(m).has(a.box)) throw new Refused(`move_to_box: ${text(a.box)} is not an element`);
       const T = u.diagramOf(v) || {}, ts = arr(T.elements).filter(t => isObj(t) && typeof t.type === 'string');
       const i = a.type == null ? 0 : entry(ts, a.type, `add_card: view ${text(v.id)} (${v.diagram}) adds`);
-      const ed = editorOn(m, v.id, { sel: a.box != null ? { type: 'node', id: a.box, view: v.id } : null, box: a.box }); ed.I.addNode(i); ed.type(a.label.trim()); await chosen(ed, a.choose, 'add_card');
+      const t = ts[i];
+      if (!raw && !(t && (t.name === false || t.opens === 'uml.sequence'))) throw new Refused('add_card: a card needs a label');
+      if (a.box != null && !elements(m).has(a.box)) throw new Refused(`move_to_box: ${text(a.box)} is not an element`);
+      const ed = editorOn(m, v.id, { sel: a.box != null ? { type: 'node', id: a.box, view: v.id } : null, box: a.box }); ed.I.addNode(i, raw); await chosen(ed, a.choose, 'add_card');
       out = gave(ed, 'add_card');
     } else {
+      if (!raw) throw new Refused('add_card: a card needs a label');
       if (a.type != null) throw new Refused(`add_card: type is a typed view's; on map view ${text(v.id)} give kind`);
       const id = newId(m, a.kind || 'card');
-      out = { commands: [{ op: 'add', element: { id, label: a.label.trim(), ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
+      out = { commands: [{ op: 'add', element: { id, label: raw, ...(a.kind != null ? { kind: a.kind } : {}) }, view: v.id }], said: [] };
     }
     const id = added(m, out.commands).map(e => e.id).filter(x => typeof x === 'string').at(-1);
     out.commands = renamed(m, out.commands, id, a.id); if (id != null) out.id = a.id ?? id;

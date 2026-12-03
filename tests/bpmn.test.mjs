@@ -26,6 +26,7 @@ import { svgOf } from '../src/draw/svg.js';
 import { storyFromFlow } from '../src/map/stories.js';
 import { diff } from '../src/map/diff.js';
 import { tablesOf } from '../src/page/print.js';
+import { linesW } from '../src/core/text.js';
 import { BZ_RULES, bzProblems, bzConnect, bzMoveTo, bzAdd, bzRemove, bzKey, bzOwners, bzOwner } from '../src/bpmn/process.js';
 
 const EX = JSON.parse(readFileSync(new URL('../examples/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
@@ -1592,4 +1593,138 @@ test('audit 87 [15]: bzIndex and bzRemove preserve view-owned Pool lane children
   const rMixed = bzRemove(mixed, mixed.views[0], ['ol1'], false);
   const afterMixed = apply(mixed, rMixed.commands);
   assert.equal(afterMixed.nodes[0].parent, undefined);
+});
+
+test('audit 88 [13]: expanded SubProcess reserves BoundaryEvent sizes, corners, and header clearance across sides and directions', () => {
+  const mk = (bes, edges, opts = {}) => {
+    const title = opts.title ?? 'Sub-process Title';
+    const nodes = [
+      N('p1', 'Participant', 'P1', { members: [N('l1', 'Lane', 'L1')] }),
+      N('sub', 'SubProcess', title, { parent: 'l1' }),
+      N('w', 'Task', 'Work', { parent: 'sub' }),
+      ...bes.map(([id, , label = id]) => N(id, 'BoundaryEvent', label, { parent: 'l1', props: { attachedTo: 'sub', definition: 'timer' } })),
+      ...(opts.outs || []).map(id => N(id, 'Task', id, { parent: 'l1' })),
+    ];
+    return {
+      schemaVersion: 2,
+      title: 'SubProcess BE Bounds',
+      nodes,
+      edges: edges.map(([id, from, to]) => F(id, from, to)),
+      views: [{
+        id: 'v1',
+        diagram: 'bpmn',
+        title: 'V1',
+        ...(opts.direction ? { direction: opts.direction } : {}),
+        nodeIds: nodes.map(n => n.id),
+        present: Object.fromEntries(bes.map(([id, side]) => [id, { side }])),
+      }],
+    };
+  };
+  const portFitWarnings = (m) => check(m, 'v1').filter(p => /ports on the .* side of "sub" do not fit/.test(p.message));
+
+  // Case 1: two top lined BEs with wide SubProcess title, in right and down directions
+  for (const direction of ['right', 'down']) {
+    const m1 = mk([['be1', 'top', 'E1'], ['be2', 'top', 'E2']], [['e1', 'be1', 'o1'], ['e2', 'be2', 'o2']], { outs: ['o1', 'o2'], direction });
+    assert.deepEqual(validate(m1).filter(p => p.level === 'error'), []);
+    assert.deepEqual(portFitWarnings(m1), [], `2 top lined BEs (${direction})`);
+    const g1 = layout(m1, 'v1'), sub = g1.families.find(f => f.id === 'sub');
+    const b1 = g1.byId.be1, b2 = g1.byId.be2;
+    assert.ok(b2.x - (b1.x + b1.w) >= 8, `top gap >= 8 px (${direction}): got ${b2.x - (b1.x + b1.w)}`);
+    const titleRight = sub.x + 12 + linesW('Sub-process Title', 12);
+    assert.ok(b1.x > titleRight, `be1 (${b1.x}) clears title right (${titleRight}) in ${direction}`);
+    assert.ok(b2.x + b2.w <= sub.x + sub.w - 4, `be2 fits within sub right (${sub.x + sub.w}) in ${direction}`);
+    assert.ok(svgOf(g1).includes('class="family-title"'));
+  }
+
+  // Case 2: unlined top BE clears SubProcess title; multi-line title clears unlined left/right BEs; 2 unlined top BEs do not overlap
+  const m2 = mk([['be1', 'top', 'E1']], []);
+  const g2 = layout(m2, 'v1'), sub2 = g2.families.find(f => f.id === 'sub'), u1 = g2.byId.be1;
+  assert.equal(u1.over, undefined);
+  assert.ok(u1.x > sub2.x + 12 + linesW('Sub-process Title', 12), `unlined top BE x=${u1.x} clears title`);
+  assert.ok(u1.x + u1.w <= sub2.x + sub2.w - 4);
+
+  const m2pair = mk([['be1', 'top', 'E1'], ['be2', 'top', 'E2']], []);
+  const g2p = layout(m2pair, 'v1'), sub2p = g2p.families.find(f => f.id === 'sub'), p1 = g2p.byId.be1, p2 = g2p.byId.be2;
+  assert.equal(p1.over, undefined);
+  assert.equal(p2.over, undefined);
+  assert.ok(p1.x > sub2p.x + 12 + linesW('Sub-process Title', 12));
+  assert.ok(p2.x - (p1.x + p1.w) >= 8);
+  assert.ok(p2.x + p2.w <= sub2p.x + sub2p.w - 4);
+
+  const mSides = mk([['beL', 'left', 'L'], ['beR', 'right', 'R']], [], { title: 'Long Header\nSecond Line' });
+  const gS = layout(mSides, 'v1'), subS = gS.families.find(f => f.id === 'sub');
+  const headerBottom = subS.y + 24 + (subS.head || 0);
+  assert.ok(gS.byId.beL.y >= headerBottom, `left BE y=${gS.byId.beL.y} clears multi-line headerBottom=${headerBottom}`);
+  assert.ok(gS.byId.beR.y >= headerBottom, `right BE y=${gS.byId.beR.y} clears multi-line headerBottom=${headerBottom}`);
+
+  // Case 3: eight bottom lined BEs fit without port-fit warning or corner overflow in right and down directions
+  const bes8 = Array.from({ length: 8 }, (_, i) => [`be${i + 1}`, 'bottom', `B${i + 1}`]);
+  const outs8 = Array.from({ length: 8 }, (_, i) => `t${i + 1}`);
+  const edges8 = Array.from({ length: 8 }, (_, i) => [`e${i + 1}`, `be${i + 1}`, `t${i + 1}`]);
+  for (const direction of ['right', 'down']) {
+    const m3 = mk(bes8, edges8, { outs: outs8, title: 'Sub', direction });
+    assert.deepEqual(portFitWarnings(m3), [], `8 bottom BEs (${direction})`);
+    const g3 = layout(m3, 'v1'), sub3 = g3.families.find(f => f.id === 'sub');
+    const xs = Array.from({ length: 8 }, (_, i) => g3.byId[`be${i + 1}`]).sort((a, b) => a.x - b.x);
+    assert.ok(xs[0].x >= sub3.x + 4, `be1 inside left corner (${xs[0].x} >= ${sub3.x + 4}) in ${direction}`);
+    assert.ok(xs[7].x + xs[7].w <= sub3.x + sub3.w - 4, `be8 inside right corner (${xs[7].x + xs[7].w} <= ${sub3.x + sub3.w - 4}) in ${direction}`);
+    for (let i = 1; i < xs.length; i++) assert.ok(xs[i].x - (xs[i - 1].x + xs[i - 1].w) >= 4, `gap between BE ${i} and ${i + 1}`);
+  }
+
+  // Case 4: combined 2 top + 8 bottom lined BEs keep full bottom span (byPorts deduction)
+  const besMixed = [['top1', 'top', 'T1'], ['top2', 'top', 'T2'], ...bes8];
+  const outsMixed = ['ot1', 'ot2', ...outs8];
+  const edgesMixed = [['et1', 'top1', 'ot1'], ['et2', 'top2', 'ot2'], ...edges8];
+  const mMix = mk(besMixed, edgesMixed, { outs: outsMixed });
+  assert.deepEqual(portFitWarnings(mMix), []);
+  const gMix = layout(mMix, 'v1'), subMix = gMix.families.find(f => f.id === 'sub');
+  const topXs = [gMix.byId.top1, gMix.byId.top2].sort((a, b) => a.x - b.x);
+  const botXs = Array.from({ length: 8 }, (_, i) => gMix.byId[`be${i + 1}`]).sort((a, b) => a.x - b.x);
+  assert.ok(topXs[0].x > subMix.x + 12 + linesW('Sub-process Title', 12));
+  assert.ok(botXs[0].x >= subMix.x + 4 && botXs[7].x + botXs[7].w <= subMix.x + subMix.w - 4);
+});
+
+test('audit 88 [16]: bzKey A on BoundaryEvent only offers pool activities listed in view.nodeIds', () => {
+  const m = {
+    schemaVersion: 2,
+    title: 'Key A Shown Filter',
+    nodes: [
+      N('p1', 'Participant', 'P1', { members: [N('l1', 'Lane', 'L1')] }),
+      N('t_shown', 'Task', 'ShownTask', { parent: 'l1' }),
+      N('t_hidden', 'Task', 'HiddenTask', { parent: 'l1' }),
+      N('sub1', 'SubProcess', 'Sub1', { parent: 'l1' }),
+      N('sub_in1', 'Task', 'SubIn1', { parent: 'sub1' }),
+      N('sub_in2', 'Task', 'SubIn2', { parent: 'sub1' }),
+      N('be1', 'BoundaryEvent', 'BE1', { parent: 'l1', props: { attachedTo: 't_shown', definition: 'timer' } }),
+      N('sub_be', 'BoundaryEvent', 'SubBE', { parent: 'sub1', props: { attachedTo: 'sub_in1', definition: 'timer' } }),
+      N('esc', 'Task', 'Esc', { parent: 'l1' }),
+    ],
+    edges: [
+      F('e1', 'be1', 'esc'),
+    ],
+    views: [
+      { id: 'v1', diagram: 'bpmn', title: 'Main', nodeIds: ['p1', 't_shown', 'be1', 'esc', 'sub1'], present: { be1: { side: 'bottom' } } },
+      { id: 'vsub', diagram: 'bpmn', title: 'Sub View', subject: 'sub1', nodeIds: ['sub_in1', 'sub_be', 'sub_in2'] },
+      { id: 'v_alone', diagram: 'bpmn', title: 'Alone', nodeIds: ['p1', 't_shown', 'be1'] },
+    ],
+  };
+
+  for (const k of ['a', 'A']) {
+    // Main view excludes unshown lane tasks (HiddenTask) and collapsed SubProcess inner tasks (SubIn1/SubIn2), while allowing shown Esc & collapsed Sub1
+    const rMain = bzKey(m, V(m, 'v1'), ['be1'], k);
+    assert.deepEqual(rMain.pick, ['Sub1', 'Esc']);
+    const afterEsc = apply(m, rMain.then(rMain.pick.indexOf('Esc')));
+    assert.deepEqual(validate(afterEsc).filter(p => p.level === 'error'), []);
+    const gEsc = layout(afterEsc, 'v1');
+    assert.equal(gEsc.byId.be1.shape, 'bpmn-event');
+    assert.equal(gEsc.byId.be1.owner, 'esc');
+
+    // SubProcess view excludes outer pool activities (ShownTask, HiddenTask, Esc)
+    const rSub = bzKey(m, V(m, 'vsub'), ['sub_be'], k);
+    assert.deepEqual(rSub.pick, ['SubIn2']);
+
+    // No other shown pool activity -> empty picker, never detaching onto hidden tasks
+    const rAlone = bzKey(m, V(m, 'v_alone'), ['be1'], k);
+    assert.deepEqual(rAlone.pick, []);
+  }
 });

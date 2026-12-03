@@ -2,7 +2,7 @@ import { apply } from '../core/apply.js';
 import { copyOf, usedIds, jsonText, labelOr, propTextProblems, isGone } from '../core/model.js';
 import { goneIn } from '../typed/draw.js';
 import { everyOwn, heldBy, registerDiagramType } from '../core/registry.js';
-import { esc, trimDash } from '../core/text.js';
+import { esc, linesW, trimDash } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { routeAudit } from '../layout/audit.js';
 import { laneBands, laneOrder } from '../layout/lanes.js';
@@ -419,7 +419,18 @@ function bzGeo({ model, view, pos: pins, memo }) {
     // a message flow between activities leaves and enters on the sides toward the other pool (§7.3)
     else if (e.type === BZ_MSG && P.lanes.length && I.poolOf(l.f.at) !== I.poolOf(l.t.at)) { const dn = toward(l.f, l.t); if (!l.f.port) o.fromSide = dn ? 'top' : 'bottom'; if (!l.t.port) o.toSide = dn ? 'bottom' : 'top'; }
     return o; });
-  const boxes = P.boxes.map(b => (grown.has(b.id) ? { ...b, pad: 28 } : b));
+  const boxes = P.boxes.map(b => {
+    const G = grown.get(b.id);
+    if (!G) return b;
+    const ring = { L: G.has('L') ? BZ.ring : 0, R: G.has('R') ? BZ.ring : 0, T: G.has('T') ? BZ.ring : 0, B: G.has('B') ? BZ.ring : 0 };
+    const need = s => onSide(b.id, s).reduce((a, id) => a + (lined.has(id) ? 40 : 64), 0);
+    const tw = linesW(b.title || b.label || b.id, 12), tClr = tw ? tw + 36 : 20;
+    const wNeed = Math.max(need('T') ? tClr + need('T') + 20 : 0, need('B') ? 40 + need('B') : 0);
+    const hNeed = need('L') || need('R') ? 40 + (b.head || 0) + Math.max(need('L'), need('R')) + 16 : 0;
+    const minW = wNeed ? Math.ceil(ring.L + ring.R + wNeed) : 0;
+    const minH = hNeed ? Math.ceil(ring.T + ring.B + hNeed) : 0;
+    return { ...b, pad: 28, titlePx: 12, ring, ...(minW ? { minW } : {}), ...(minH ? { minH } : {}) };
+  });
   const dg = { nodes, edges, ...(boxes.length ? { containers: boxes } : {}), direction: down ? 'down' : 'right', gap: BZ.gap, rgap: BZ.rgap, repair: false, reroute: false };
   let g = layoutTyped(dg, memo), E = edges; // E: the lines g was laid out with
   // a loop back (a sequence flow to an earlier column: a rework loop) that crosses another line leaves its source and comes into
@@ -491,7 +502,7 @@ function bzFinish(P, g, { runs, anchors, grown, side, down }) {
         [b, b.head].forEach(r => { if (Math.abs(b0 - lo) < .5) { r[A] -= Math.max(0, g0); r[S] += Math.max(0, g0); } if (Math.abs(b1 - hi) < .5) r[S] += Math.max(0, g1); }); }); }); }
   const band = new Map(bands.map(b => [b.id, b]));
   // each activity grown for its boundary events drawn at its own size, a box's frame 16 px in on each side that holds one
-  const shrink = n => { if (!grown.has(n.id)) return n; const c = { ...n }; grown.get(n.id).forEach(s => { if (s === 'R' || s === 'L') c.w -= BZ.ring; else c.h -= BZ.ring; if (s === 'L') c.x += BZ.ring; if (s === 'T') c.y += BZ.ring; }); return c; };
+  const shrink = n => { if (!grown.has(n.id)) return n; const c = { ...n }; grown.get(n.id).forEach(s => { if (s === 'R' || s === 'L') c.w -= BZ.ring; else c.h -= BZ.ring; if (s === 'L') c.x += BZ.ring; if (s === 'T') c.y += BZ.ring; }); delete c.ring; delete c.minW; delete c.minH; delete c.titlePx; return c; };
   const laid = g.nodes.filter(n => !anchors.has(n.id)).map(shrink), families = (g.families || []).map(shrink), byId = Object.assign(Object.create(null), Object.fromEntries(laid.map(n => [n.id, n])));
   const famById = new Map(families.map(f => [f.id, f])), host = id => byId[id] || famById.get(id);
   // each boundary event a 32 px circle centred on its activity's border: 16 px in from its port's box (§6.2)
@@ -504,7 +515,10 @@ function bzFinish(P, g, { runs, anchors, grown, side, down }) {
     if (e.fromPort == null) { let a = edgeEnds.get(e.from); if (!a) edgeEnds.set(e.from, a = []); a.push([e.fs, e.pts[0]]); }
     if (e.toPort == null) { let a = edgeEnds.get(e.to); if (!a) edgeEnds.set(e.to, a = []); a.push([e.ts, e.pts.at(-1)]); } }
   // one with no line: on its side's free span, 8 px clear of the others, in its order among its activity's
-  P.be.forEach((h, b) => { if (centre.has(b) || !host(h)) return; const n = host(h), s = side.get(b), v = s === 'L' || s === 'R', a0 = (v ? n.y : n.x) + 32, a1 = (v ? n.y + n.h : n.x + n.w) - 32;
+  P.be.forEach((h, b) => { if (centre.has(b) || !host(h)) return; const n = host(h), s = side.get(b), v = s === 'L' || s === 'R', box = P.open.has(h);
+    const tw = box && s === 'T' ? linesW(n.title || n.label || n.id, 12) : 0;
+    const a0 = box ? (v ? n.y + 56 + (n.head || 0) : n.x + (tw ? tw + 36 : 36)) : (v ? n.y : n.x) + 32;
+    const a1 = (v ? n.y + n.h : n.x + n.w) - (box ? 36 : 32);
     // clear of the circles with lines (40 px centre to centre) and of the other lines' ends on that side (24 px)
     const taken = [...P.beOf(h).filter(o => centre.has(o) && side.get(o) === s).map(o => [centre.get(o)[v ? 1 : 0], 40]),
       ...(edgeEnds.get(h) || BZ_EMPTY).filter(([es]) => es === s).map(([, pt]) => [pt[v ? 1 : 0], 24])];
@@ -900,11 +914,11 @@ function bzRemove(model, view, ids, fromModel) {
 function bzKey(model, view, ids, key) {
   if (!BZ_OBJ(view)) return null;
   const I = bzIndex(model, view), id = ids[ids.length - 1], x = I.el(id); if (!x) return null;
-  if ((key === 'a' || key === 'A') && x.type === BZ_BE) { const p = I.poolOf(id), to = n => [{ op: 'set', id, path: 'props.attachedTo', value: n.id }, ...bzOwnerTo(I, id, n.parent)];
-    // its pool's activities it can move to with its lines: the event goes to the activity's owner, and bzGuard keeps those that bring no problem
+  if ((key === 'a' || key === 'A') && x.type === BZ_BE) { const p = I.poolOf(id), shown = new Set(BZ_ARR(view.nodeIds)), to = n => [{ op: 'set', id, path: 'props.attachedTo', value: n.id }, ...bzOwnerTo(I, id, n.parent)];
+    // its pool's shown activities it can move to with its lines: the event goes to the activity's owner, and bzGuard keeps those that bring no problem
     // a model event is not offered an activity the view alone holds (registry.js ownGuard, audit 58)
     const own = new Set(BZ_ARR(view.nodes).filter(BZ_OBJ).map(n => n.id)), mineOnly = n => own.has(n.id) && !own.has(id);
-    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
+    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && shown.has(n.id) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
     return { pick: acts.map(n => bzLabel(n)), then: i => to(acts[i]) }; }
   if ((key === 'x' || key === 'X') && x.type === BZ_SUB) { const now = BZ_ARR(view.nodeIds), inside = n => I.chain(n).includes(id);
     const shownIn = now.filter(n => inside(n) || (I.ty(n) === BZ_BE && inside(bzProps(I.el(n)).attachedTo)));
