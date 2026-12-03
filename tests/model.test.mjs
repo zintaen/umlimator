@@ -1733,3 +1733,60 @@ test('audit 90 [17, 18]: unreadable() probes itemFlow.item, ext.mermaid/bpmn key
   assert.doesNotThrow(() => describeAll(mNullProto, 'v'));
   assert.ok(!validateFull(mNullProto).some(p => p.path === ''));
 });
+
+test('audit 90 [11]: validate() checks view.parent and view.browserOrder on schemaVersion 2 typed views', async () => {
+  const { validate: validateSrc } = await import('../src/map/validate.js');
+  const c4 = read('./fixtures/bookshop-c4.json');
+  assert.deepEqual(validateAll(c4), []);
+
+  const c4Bad = structuredClone(c4);
+  c4Bad.views[1].parent = 'ghost';
+  c4Bad.views[1].browserOrder = ['ghost-child'];
+  for (const [tag, fn] of [['core', validate], ['all', validateAll], ['src', validateSrc]]) {
+    const probs = fn(c4Bad).filter(p => p.path === 'views[1].parent' || p.path.startsWith('views[1].browserOrder'));
+    assert.deepEqual(
+      probs.map(p => [p.level, p.path, p.message]),
+      [
+        ['error', 'views[1].parent', 'parent "ghost" is not a view'],
+        ['error', 'views[1].browserOrder[0]', '"ghost-child" is not a view'],
+      ],
+      `${tag} c4 fixture`,
+    );
+  }
+
+  // Every typed diagram family (and unknown diagram names) enforces view.parent and view.browserOrder, while accepting valid view/card parents & null
+  const kinds = ['er', 'flowchart', 'dfd', 'uml.class', 'uml.sequence', 'uml.information-flow', 'c4.container', 'bpmn', 'mindmap', 'future.diagram'];
+  for (const diagram of kinds) {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [{ id: 'card', label: 'Card' }],
+      edges: [],
+      views: [
+        { id: 'root', diagram, nodeIds: [] },
+        { id: 'child', diagram, parent: 'ghost', browserOrder: ['ghost-child', 'root'], nodeIds: [] },
+      ],
+    };
+    for (const [tag, fn] of [['core', validate], ['all', validateAll]]) {
+      const hits = fn(bad).filter(p => p.path === 'views[1].parent' || p.path.startsWith('views[1].browserOrder'));
+      assert.deepEqual(
+        hits.map(p => [p.level, p.path]),
+        [['error', 'views[1].parent'], ['error', 'views[1].browserOrder[0]']],
+        `${tag} ${diagram} bad refs`,
+      );
+    }
+    const ok = {
+      schemaVersion: 2,
+      nodes: [{ id: 'card', label: 'Card' }],
+      edges: [],
+      views: [
+        { id: 'toString', diagram, parent: null, browserOrder: ['child'], nodeIds: [] },
+        { id: 'child', diagram, parent: 'toString', nodeIds: [] },
+        { id: 'byCard', diagram, parent: 'card', nodeIds: [] },
+      ],
+    };
+    for (const [tag, fn] of [['core', validate], ['all', validateAll]]) {
+      const hits = fn(ok).filter(p => /\.parent$|\.browserOrder/.test(p.path));
+      assert.deepEqual(hits, [], `${tag} ${diagram} valid refs`);
+    }
+  }
+});
