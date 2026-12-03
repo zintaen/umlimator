@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
+import { typedEditor } from '../src/canvas/edit.js';
 import { textW } from '../src/core/text.js';
 import '../src/map/typed.js';
 import { layout } from '../src/map/api.js';
@@ -964,4 +965,165 @@ test('audit 89 [16]: mmKeyMove and mmDrop refuse reparenting that would close a 
   assert.equal(btwRes.error, 'A topic cannot go under one of its own subtopics');
 
   assert.equal(MM_TYPE.edits.owner(m, view, 'c', 'a').error, 'A topic cannot go under one of its own subtopics');
+});
+
+test('audit 90 [15]: mmField handles undefined, null, and numeric label edits via mmRename with branch-side pinning', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSyncForTest(model, steps));
+  function execFileSyncForTest(model, steps) {
+    const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.status, 0, r.stderr || r.error?.message);
+    return r.stdout;
+  }
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'root', type: T, label: 'Root' },
+      { id: 'b1', type: T, label: 'Long Topic One That Wraps Across Four Lines Here For Branch Height', parent: 'root' },
+      { id: 'b2', type: T, label: 'Topic Two', parent: 'root' },
+      { id: 'b3', type: T, label: 'Topic Three', parent: 'root' },
+    ],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'root', nodeIds: ['root', 'b1', 'b2', 'b3'] }],
+  };
+  assert.equal(layout(m, 'v').byId.b3.side, 'left');
+
+  for (const path of ['label', ['label']]) {
+    for (const val of [undefined, null, '', '   ']) {
+      assert.deepEqual(MM_TYPE.edits.field(m, V(m), 'b1', path, val), { error: 'a topic needs its text' }, `${JSON.stringify(path)} ${String(val)}`);
+    }
+  }
+
+  let cur = m;
+  const statuses = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say() {}, status: s => statuses.push(s), emit: cs => { cur = apply(cur, cs); return true; },
+    view: () => 'v', model: () => cur, picked: () => [], sel: () => null, geo: () => layout(cur, 'v'),
+    cam: () => null, focus() {}, touch() {},
+  });
+  assert.equal(ed.field('b1', 'label', undefined, () => { cur = apply(cur, [{ op: 'set', id: 'b1', path: 'label', value: undefined }]); return true; }), false);
+  assert.equal(statuses.at(-1), 'a topic needs its text');
+  assert.equal(cur.nodes[1].label, m.nodes[1].label);
+  assert.equal(layout(cur, 'v').byId.b3.side, 'left');
+
+  assert.match(runEdit(m, [{ tool: 'set_field', view: 'v', id: 'b1', path: 'label' }]).error, /^set_field: a topic needs its text/);
+  assert.match(runEdit(m, [{ tool: 'set_field', view: 'v', id: 'b1', path: 'label', value: null }]).error, /^set_field: a topic needs its text/);
+
+  // Valid string and numeric 0 labels pin first-level branches so b3 stays on left
+  const renamed = apply(m, MM_TYPE.edits.field(m, V(m), 'b1', ['label'], 'Short'));
+  assert.equal(node(renamed, 'b1').label, 'Short');
+  assert.equal(layout(renamed, 'v').byId.b3.side, 'left');
+
+  const zeroed = apply(m, MM_TYPE.edits.field(m, V(m), 'b1', 'label', 0));
+  assert.equal(node(zeroed, 'b1').label, 0);
+  assert.deepEqual(errors(zeroed), []);
+  assert.equal(layout(zeroed, 'v').byId.b3.side, 'left');
+
+  // Non-label paths and non-topics still fall back to null
+  assert.equal(MM_TYPE.edits.field(m, V(m), 'b1', 'props.note', null), null);
+  const withNote = structuredClone(m);
+  withNote.nodes.push({ id: 'n1', type: 'uml.Comment', label: 'Note' });
+  withNote.views[0].nodeIds.push('n1');
+  assert.equal(MM_TYPE.edits.field(withNote, V(withNote), 'n1', 'label', undefined), null);
+});
+
+test('audit 90 [16]: mmRemove(fromModel=true) preserves cycle representatives across cycles and mixed view-own topics', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => {
+    const r = spawnSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.status, 0, r.stderr || r.error?.message);
+    return JSON.parse(r.stdout);
+  };
+  const topic = (id, label, parent) => ({ id, type: T, label, ...(parent != null ? { parent } : {}) });
+
+  // 1) 2-node cycle + child: ['a', 'b'], ['a', 'b', 'c'], ['c', 'b', 'a'], ['root', 'a', 'b']
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Root'), topic('a', 'A', 'b'), topic('b', 'B', 'a'), topic('c', 'C', 'a')],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'root', nodeIds: ['root', 'a', 'b', 'c'] }],
+  };
+  for (const sel of [['a', 'b'], ['a', 'b', 'c'], ['c', 'b', 'a']]) {
+    for (const fn of [mmRemove, MM_TYPE.edits.remove]) {
+      const r = fn(m2, V(m2), sel, true);
+      const delIds = r.commands.filter(c => c.op === 'delete').map(c => c.id);
+      assert.equal(delIds.length, 1, JSON.stringify(r));
+      assert.ok(r.commands.every(c => c.op === 'delete'), 'no stray present.*.side sets on deleted cycle nodes');
+      assert.match(r.say, /^Deleted [AB] and its 2 subtopics$/);
+      const out = apply(m2, r.commands);
+      assert.deepEqual(out.nodes.map(n => n.id), ['root']);
+      assert.deepEqual(V(out).nodeIds, ['root']);
+    }
+  }
+  const cli2 = runEdit(m2, [{ tool: 'remove', view: 'v', ids: ['a', 'b'], from_model: true }]);
+  assert.equal(cli2.error, undefined, cli2.error);
+  assert.deepEqual(cli2.model.nodes.map(n => n.id), ['root']);
+
+  const withRoot = mmRemove(m2, V(m2), ['root', 'a', 'b'], true);
+  assert.deepEqual(withRoot.commands, [{ op: 'delete', id: 'root' }, { op: 'delete', id: 'a' }]);
+  assert.equal(withRoot.say, 'Deleted Root, A and their 2 subtopics');
+  assert.deepEqual(apply(m2, withRoot.commands).nodes, []);
+
+  // 2) Already-pinned cycle nodes do not emit empty commands
+  const pinned2 = structuredClone(m2);
+  pinned2.views[0].present = { b: { side: 'right' }, c: { side: 'left' } };
+  const pRes = MM_TYPE.edits.remove(pinned2, V(pinned2), ['a', 'b'], true);
+  assert.deepEqual(pRes.commands, [{ op: 'delete', id: 'a' }]);
+  const pCli = runEdit(pinned2, [{ tool: 'remove', view: 'v', ids: ['a', 'b'], from_model: true }]);
+  assert.equal(pCli.error, undefined, pCli.error);
+  assert.deepEqual(pCli.model.nodes.map(n => n.id), ['root']);
+
+  // 3) 3-node cycle selecting 2 cycle members
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Root'), topic('a', 'A', 'c'), topic('b', 'B', 'a'), topic('c', 'C', 'b')],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'a', 'b', 'c'] }],
+  };
+  const r3 = mmRemove(m3, V(m3), ['b', 'c'], true);
+  assert.deepEqual(r3.commands, [{ op: 'delete', id: 'b' }]);
+  assert.equal(r3.say, 'Deleted B and its 2 subtopics');
+  assert.deepEqual(apply(m3, r3.commands).nodes.map(n => n.id), ['root']);
+
+  // 4) Tail into cycle (x -> a <-> b): selecting ['x', 'b'] picks 'b', selecting ['x'] deletes only 'x'
+  const mTail = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Root'), topic('a', 'A', 'b'), topic('b', 'B', 'a'), topic('x', 'X', 'a')],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'a', 'b', 'x'] }],
+  };
+  const rTail = mmRemove(mTail, V(mTail), ['x', 'b'], true);
+  assert.deepEqual(rTail.commands, [{ op: 'delete', id: 'b' }]);
+  assert.deepEqual(apply(mTail, rTail.commands).nodes.map(n => n.id), ['root']);
+  assert.deepEqual(apply(mTail, mmRemove(mTail, V(mTail), ['x'], true).commands).nodes.map(n => n.id), ['root', 'a', 'b']);
+
+  // 5) Two disconnected cycles selected together
+  const mTwo = {
+    schemaVersion: 2,
+    nodes: [topic('a', 'A', 'b'), topic('b', 'B', 'a'), topic('c', 'C', 'd'), topic('d', 'D', 'c')],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['a', 'b', 'c', 'd'] }],
+  };
+  const rTwo = mmRemove(mTwo, V(mTwo), ['a', 'b', 'c', 'd'], true);
+  assert.deepEqual(rTwo.commands, [{ op: 'delete', id: 'a' }, { op: 'delete', id: 'c' }]);
+  assert.deepEqual(apply(mTwo, rTwo.commands).nodes, []);
+
+  // 6) Mixed model + view-own cycle: keeps model topic (even when view-own precedes it) so apply() never lifts model topic
+  const mMix = {
+    schemaVersion: 2,
+    nodes: [topic('root', 'Root'), topic('a', 'A', 'b'), topic('p1', 'P1', 'root'), topic('p2', 'P2', 'root')],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'a', 'b', 'p1', 'p2'], nodes: [topic('b', 'B', 'a')] }],
+  };
+  const rMix = mmRemove(mMix, V(mMix), ['b', 'a'], true);
+  assert.ok(rMix.commands.some(c => c.op === 'delete' && c.id === 'a'));
+  assert.ok(!rMix.commands.some(c => c.op === 'delete' && c.id === 'b'));
+  assert.equal(rMix.say, 'Deleted A and its 1 subtopic');
+  const afterMix = apply(mMix, rMix.commands);
+  assert.deepEqual(afterMix.nodes.map(n => n.id), ['root', 'p1', 'p2']);
+  assert.deepEqual(V(afterMix).nodes, []);
+
+  const mMixKid = structuredClone(mMix);
+  mMixKid.nodes.push(topic('c', 'C', 'b'));
+  mMixKid.views[0].nodeIds.push('c');
+  const rMixKid = mmRemove(mMixKid, V(mMixKid), ['b', 'a', 'c'], true);
+  assert.deepEqual(rMixKid.commands.filter(c => c.op === 'delete').map(c => c.id), ['a', 'c']);
+  const afterMixKid = apply(mMixKid, rMixKid.commands);
+  assert.deepEqual(afterMixKid.nodes.map(n => n.id), ['root', 'p1', 'p2']);
+  assert.deepEqual(V(afterMixKid).nodes, []);
 });
