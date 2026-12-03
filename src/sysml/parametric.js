@@ -5,7 +5,7 @@ import { SHAPE, r2 } from '../draw/shapes.js';
 import { tdBoxGrid } from '../typed/draw.js';
 import { SN_SAY } from '../uml/structure.js';
 import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
-import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE } from './sysml.js';
+import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE, SYS_OWNERS, SYS_OWNER } from './sysml.js';
 import { bdField, bdProblems, bdTypeGuard } from './blocks.js';
 import { modelLines } from '../uml/owners.js';
 
@@ -298,7 +298,7 @@ const SYS_PAR_AS = { 'sysml.ConstraintProperty': 'uml.Property', 'sysml.ValuePro
 const SYS_PAR_ENTRY = x => (SYS_PAR_OBJ(x) && Object.hasOwn(SYS_PAR_AS, x.type) ? { ...x, type: SYS_PAR_AS[x.type] } : x);
 const SYS_PAR_MAP = (r, f) => (Array.isArray(r) ? f(r) : !SYS_PAR_OBJ(r) ? r : Array.isArray(r.commands) ? { ...r, commands: f(r.commands) } : r);
 // what a hook says or refuses, in SysML's words: a connector is a binding, a port a parameter, a part a (constraint) property
-const SYS_PAR_WORDS = [[/\bconnectors?\b/g, w => w.replace('connector', 'binding')], [/\bport name\b/g, 'param name'], [/\bport\b/g, 'parameter'],
+const SYS_PAR_WORDS = [[/^Parts belong in /, 'Properties belong in '], [/\bconnectors?\b/g, w => w.replace('connector', 'binding')], [/\bport name\b/g, 'param name'], [/\bport\b/g, 'parameter'],
   [/\bevery part\b/g, 'every constraint property'], [/\bparts\b/g, 'properties'], [/\bpart\b/g, 'property']];
 // the model's names holding those words are kept as written: each swapped out for a mark first, put back after (a name equal to
 // a word the hook says keeps that word too: ponytail, a hook saying its words apart from the names would need its own table)
@@ -336,14 +336,29 @@ function SYS_PAR_MEMBER(model, view, owner, id, text) {
 // (audit 20: it kept the kind, typed by the other's type)
 function SYS_PAR_KEEP(model, was, r) {
   const cs = Array.isArray(r) ? r : SYS_PAR_OBJ(r) && Array.isArray(r.commands) ? r.commands : [];
-  const to = was && Object.hasOwn(SYS_PAR_PROP, was.type) && cs.find(c => SYS_PAR_OBJ(c) && c.op === 'set' && c.id === was.id && String(c.path) === 'props.valueType');
+  const pathOf = p => (Array.isArray(p) ? p.join('.') : String(p));
+  const to = was && Object.hasOwn(SYS_PAR_PROP, was.type) && cs.find(c => SYS_PAR_OBJ(c) && c.op === 'set' && c.id === was.id
+    && (pathOf(c.path) === 'props.valueType' || (pathOf(c.path) === 'props' && SYS_PAR_OBJ(c.value))));
   if (!to) return r;
-  const cb = SYS_PAR_HAS(to.value) && SYS_PAR_ARR(model.nodes).some(n => SYS_PAR_OBJ(n) && n.type === 'sysml.ConstraintBlock' && elName(n) === to.value);
+  const vt = pathOf(to.path) === 'props' ? to.value.valueType : to.value;
+  const cb = SYS_PAR_HAS(vt) && SYS_PAR_ARR(model.nodes).some(n => SYS_PAR_OBJ(n) && n.type === 'sysml.ConstraintBlock' && elName(n) === vt);
   if (cb === (was.type === 'sysml.ConstraintProperty')) return r;
   return { error: `A row keeps its member's kind: ${cb ? `value ${SYS_PAR_NAME(was)} is typed by no constraint block; delete it and add a constraint property row`
     : `constraint property ${SYS_PAR_NAME(was)} is typed by a constraint block; delete it and add a value row`}` };
 }
 const SYS_PAR_RENAME = (model, view, id, ...a) => SYS_PAR_KEEP(model, SYS_PAR_INDEX(model, view).el(id), SYS_PAR_ON(csRename)(model, view, id, ...a));
+function SYS_PAR_FIELD(model, view, id, path, value) {
+  const keep = SYS_PAR_KEEP(model, SYS_PAR_INDEX(model, view).el(id), [{ op: 'set', id, path, value }]);
+  if (keep && keep.error) return keep;
+  return bdField(model, view, id, path, value);
+}
+const SYS_PAR_OWNER = (model, view, id, parent) => SYS_OWNER(model, view, id, parent, {
+  diagram: 'sysml.parametric',
+  nameOf: SYS_PAR_NAME,
+  memberWord: 'parameter',
+  subjectCopy: 'the subject draws its properties and parameters inside it, nothing else',
+  viewCopy: 'a parametric diagram only nests properties inside its subject',
+});
 const SYS_PAR_MEMBERS = {
   print: m => (m.type === 'sysml.ConstraintParameter' ? `param ${m.label ?? ''}${SYS_PAR_HAS(SYS_PAR_PROPS(m).valueType) ? ' : ' + SYS_PAR_PROPS(m).valueType : ''}`
     : `${m.label ?? ''}${SYS_PAR_HAS(SYS_PAR_PROPS(m).valueType) ? ' : ' + SYS_PAR_PROPS(m).valueType : ''}${SYS_PAR_HAS(SYS_PAR_PROPS(m).multiplicity) ? ` [${SYS_PAR_PROPS(m).multiplicity}]` : ''}`),
@@ -395,6 +410,7 @@ const SYS_PAR_TYPE = registerDiagramType('sysml.parametric', {
   refs: { 'sysml.BindingConnector': { 'props.ends.from.part': 'cascade', 'props.ends.to.part': 'cascade' } }, // a deleted constraint property takes its bindings
   layout: Object.assign(SYS_PAR_GEO, { rank: false }), // the composite type ranks the properties itself: the host passes the pins alone
   boxIds: (model, view) => { const P = SYS_AS_UML(model, view), C = csPic(P.model, P.view); return [...new Set([...(C.S ? [C.sid] : []), ...C.boxed])]; },
+  owners: SYS_OWNERS,
   member: SYS_PAR_MEMBERS,
   validate: (model, view) => [...SYS_PAR_PROBLEMS(model, view), ...SYS_TEXT_PROBLEMS(model)], // and the props drawn as text (audit 40)
   rules: SYS_PAR_RULES,
@@ -402,7 +418,7 @@ const SYS_PAR_TYPE = registerDiagramType('sysml.parametric', {
   word: SYS_PAR_WORD,
   rows: SYS_PAR_ROWS,
   text: SYS_PAR_LINE_TEXT,
-  edits: { connect: SYS_PAR_CONNECT, moveTo: SYS_PAR_ON(csMoveTo), add: SYS_PAR_ADD, remove: SYS_PAR_ON(csRemove), rename: SYS_PAR_RENAME, member: SYS_PAR_MEMBER, field: bdField },
+  edits: { connect: SYS_PAR_CONNECT, moveTo: SYS_PAR_ON(csMoveTo), add: SYS_PAR_ADD, remove: SYS_PAR_ON(csRemove), rename: SYS_PAR_RENAME, member: SYS_PAR_MEMBER, field: SYS_PAR_FIELD, owner: SYS_PAR_OWNER },
 });
 
 export { SYS_PAR_TYPE, SYS_PAR_GEO, SYS_PAR_PROBLEMS };
