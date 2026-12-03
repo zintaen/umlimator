@@ -717,3 +717,58 @@ test('audit 87 [7]: uml.deployment validate() and describe() scale near-linearly
   bad.edges.push({ id: 'bad', type: 'uml.CommunicationPath', from: 'a0', to: 'a19' });
   assert.deepEqual(validate(bad).filter(p => p.rule === 'path-ends').map(p => p.ids), [['bad', 'a0', 'a19']]);
 });
+
+test('audit 88 [6]: dpOwner refuses artifacts in non-targets and non-target/non-artifact elements in any owner, keeping null repair and profile-owns', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { dpOwner } = await import('../src/uml/deployment.js');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  const m = model([
+    N('n1', 'Node', 'Host'),
+    N('d1', 'Device', 'Phone'),
+    N('e1', 'ExecutionEnvironment', 'JVM'),
+    N('art1', 'Artifact', 'api.jar'),
+    N('art2', 'Artifact', 'worker.jar'),
+    N('spec', 'DeploymentSpecification', 'app.yaml'),
+    N('comp', 'Component', 'API'),
+    N('pkg', 'Package', 'Infra'),
+    N('cmt', 'Comment', 'Note'),
+    N('cls', 'Class', 'Cfg'),
+    { id: 'raw', label: 'Plain' },
+    N('prof', 'Profile', 'Prof'),
+    { id: 'st', type: 'uml.Stereotype', label: 'cloud', parent: 'prof' },
+  ], []);
+  const v = m.views[0];
+
+  // Artifacts and DeploymentSpecifications require DP_TARGETS owners
+  for (const id of ['art1', 'spec']) {
+    for (const bad of ['art2', 'comp', 'pkg', 'cmt', 'cls', 'raw', 'prof']) {
+      const r = dpOwner(m, v, id, bad);
+      assert.ok(r && /its owner is a node, a device or an execution environment$/.test(r.error), `${id} -> ${bad}: ${JSON.stringify(r)}`);
+      assert.match(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, /its owner is a node, a device or an execution environment$/);
+    }
+    for (const ok of ['n1', 'd1', 'e1']) assert.equal(dpOwner(m, v, id, ok), null, `${id} -> ${ok}`);
+    assert.equal(dpOwner(m, v, id, null), null, `${id} -> null`);
+  }
+
+  // Non-target / non-artifact elements (Component, Comment, Class, Package, untyped) have no owner in uml.deployment
+  for (const id of ['comp', 'pkg', 'cmt', 'cls', 'raw']) {
+    for (const bad of ['n1', 'd1', 'e1', 'art1', 'comp', 'cmt']) {
+      if (id === bad) continue;
+      const r = dpOwner(m, v, id, bad);
+      assert.ok(r && r.error, `${id} -> ${bad} refused`);
+      assert.ok(edit(m, { tool: 'move_to_box', view: 'v', id, box: bad }).error, `${id} -> ${bad} CLI refused`);
+    }
+    assert.equal(dpOwner(m, v, id, null), null, `${id} -> null repair allowed`);
+  }
+
+  // Missing owner & stereotype/profile preservation
+  assert.match(dpOwner(m, v, 'art1', 'missing').error, /^No owner /);
+  assert.equal(dpOwner(m, v, 'st', 'prof'), null);
+  assert.match(dpOwner(m, v, 'st', 'n1').error, /profile/);
+  assert.match(dpOwner(m, v, 'st', null).error, /profile/);
+});

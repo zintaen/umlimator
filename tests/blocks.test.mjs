@@ -918,3 +918,48 @@ test('audit 84 #22: tablesOf() and BD_TYPE word/rows/text scale near-linearly on
   console.log(`# bdd word+rows+text 1500=${lq.toFixed(1)}ms 6000=${lf.toFixed(1)}ms (${lRatio.toFixed(2)}x)`);
   assert.ok(lRatio < 8, `expected near-linear word+rows+text (< 8x for 4x), got ${lRatio.toFixed(2)}x (${lq.toFixed(1)}ms -> ${lf.toFixed(1)}ms)`);
 });
+
+test('audit 88 [7]: sysml.block-definition edits.owner enforces package/profile owners and allows null repair', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const edit = (model, step) => JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }).stdout);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'b1', type: 'sysml.Block', label: 'Drive' },
+      { id: 'b2', type: 'sysml.Block', label: 'Motor' },
+      { id: 'ib', type: 'sysml.InterfaceBlock', label: 'PowerIF' },
+      { id: 'cb', type: 'sysml.ConstraintBlock', label: 'Eq' },
+      { id: 'vt', type: 'sysml.ValueType', label: 'Watt' },
+      { id: 'cmt', type: 'uml.Comment', label: 'Note' },
+      { id: 'raw', label: 'Plain' },
+      { id: 'st', type: 'uml.Stereotype', label: 'custom', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'sysml.block-definition', nodeIds: ['pkg', 'prof', 'b1', 'b2', 'ib', 'cb', 'vt', 'cmt', 'raw', 'st'] },
+    ],
+  };
+  const v = m.views[0];
+
+  for (const id of ['b1', 'ib', 'cb', 'vt', 'pkg', 'cmt', 'raw']) {
+    for (const bad of ['b2', 'ib', 'cmt', 'raw']) {
+      if (id === bad) continue;
+      assert.match(T.edits.owner(m, v, id, bad).error, /^owner-kinds: .*: not a package$/, `${id} -> ${bad}`);
+    }
+    assert.match(T.edits.owner(m, v, id, 'missing').error, /^No owner /, `${id} -> missing`);
+    if (id !== 'pkg') assert.equal(T.edits.owner(m, v, id, 'pkg'), null, `${id} -> pkg`);
+    assert.equal(T.edits.owner(m, v, id, 'prof'), null, `${id} -> prof`);
+    assert.equal(T.edits.owner(m, v, id, null), null, `${id} -> null`);
+  }
+  assert.match(edit(m, { tool: 'move_to_box', view: 'v', id: 'b1', box: 'b2' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+  assert.match(edit(m, { tool: 'move_to_box', view: 'v', id: 'cmt', box: 'b2' }).error, /^move_to_box: owner-kinds: .*: not a package$/);
+  assert.equal(edit(m, { tool: 'move_to_box', view: 'v', id: 'b1', box: 'pkg' }).error, undefined);
+  assert.match(T.edits.owner(m, v, 'st', 'b2').error, /profile/);
+  assert.match(T.edits.owner(m, v, 'st', null).error, /profile/);
+});

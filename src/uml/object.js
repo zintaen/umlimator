@@ -4,7 +4,7 @@ import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { RULES, classOwner, classOwners, classProblems, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
+import { RULES, classIndex, classNameField, classOwner, classOwners, classProblems, classRename, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
 import { OWN_BOXES, OWNER_RULES, holdsLine, modelLines, ownerProblems, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 
 /* ---------- the object diagram, uml.object (work package 2.3, notes/stage-2.md §9) ----------
@@ -199,9 +199,14 @@ function objectDescribe(model, viewId) {
 }
 
 /* rename (F2): an instance's name alone (an element of no UML kind is one, audit 29), so a drawn ` : Classifier` (an anonymous one opens with `: Classifier`) is taken off;
-   a link's label alone, so its drawn «stereotypes» are, and its association it draws with no label. Anything else: null */
+   a link's label alone, so its drawn «stereotypes» are, and its association it draws with no label. Other nodes, slots and classifier members enforce class/member name rules */
+function obSlotClash(model, id, text) {
+  const nm = text == null ? '' : String(text).trim();
+  const r = nm ? classIndex(OB_OBJ(model) ? model : {}).get(id) : null;
+  return r && r.kind === 'member' && isInstance(r.owner) ? memberClash(r.owner, r.x, { ...r.x, label: nm }, OB_SLOTS_ONCE) : null;
+}
 function obRename(model, view, id, text) {
-  const node = OB_ARR(model.nodes).find(y => OB_OBJ(y) && y.id === id), x = node || lineIn(model, view, id), c = x && OB_PROPS(x).classifier;
+  const node = OB_ARR(model && model.nodes).find(y => OB_OBJ(y) && y.id === id), x = node || lineIn(model, view, id), c = x && OB_PROPS(x).classifier;
   let t = String(text ?? '').trim();
   if (node && isInstance(node)) { if (OB_HAS(c) && (t === ': ' + c || t.endsWith(' : ' + c))) t = t.slice(0, -String(c).length - 2).trim(); }
   else if (x && x.type === 'uml.Link') {
@@ -209,8 +214,12 @@ function obRename(model, view, id, text) {
     if (st && (t === st || t.startsWith(st + ' '))) t = t.slice(st.length).trim();
     if (OB_HAS(as) && t === String(as).trim()) t = '';
   }
-  else return null;
+  else return obSlotClash(model, id, text) ?? classRename(model, view, id, text);
   return t === String(x.label ?? '') ? [] : [{ op: 'set', id, path: 'label', value: t || undefined }];
+}
+function obField(model, view, id, path, value) {
+  if ((Array.isArray(path) ? path.join('.') : String(path)) !== 'label') return null;
+  return obSlotClash(model, id, value) ?? classNameField(model, view, id, path, value);
 }
 
 /* connect: a link joins two instances (an element of no UML kind is one, as drawn and as link-ends judges it); else refused on
@@ -261,7 +270,7 @@ const OBJECT_TYPE = registerDiagramType('uml.object', {
     return isInstance(x) ? slotsOf(x).map(printSlot) : classifierBoxes(x).flatMap(c => c.members.map(rowMember)); },
   // a link's text as drawn, for the PDF's Lines table: its «stereotypes» and its name, else its association's (audit 21)
   text: (model, view, id) => { const e = obEdgeIdx(model, view).get(id); return e && e.type === 'uml.Link' ? linkText(e) || null : null; },
-  edits: { rename: obRename, connect: obConnect, owner: classOwner },
+  edits: { rename: obRename, connect: obConnect, field: obField, owner: classOwner },
 });
 
-export { OBJECT_TYPE, OBJECT_RULES, obRename, obConnect, parseSlot, printSlot, slotEdit, objectProblems, objectDescribe };
+export { OBJECT_TYPE, OBJECT_RULES, obRename, obConnect, obField, parseSlot, printSlot, slotEdit, objectProblems, objectDescribe };
