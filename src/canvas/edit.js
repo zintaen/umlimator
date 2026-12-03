@@ -179,13 +179,59 @@ function typedEditor(api) {
   }
 
   /* the panels: palette, properties, problems, and the outline of elements (risks.md M5) */
-  function put(sel, html) { // a section drawn again only when it changed; the field that had the focus keeps it, and its text (E1)
+  function put(sel, html) { // a section drawn again only when it changed; the field that had focus keeps it (or moves to a neighbor) and its text (E1)
     if (last[sel] === html) return; last[sel] = html;
-    const el = panel.querySelector(sel); el.hidden = !html; // a palette with nothing to add is not there
-    const a = root.activeElement, f = a && el.contains(a) ? a.dataset.f : null, text = f && a.type !== 'checkbox' ? a.value : null;
+    const el = panel.querySelector(sel); if (!el) return; el.hidden = !html; // a palette with nothing to add is not there
+    const fn = (o, m) => !!o && typeof o[m] === 'function';
+    const all = (n, q) => (fn(n, 'querySelectorAll') ? [...n.querySelectorAll(q)] : []);
+    const live = x => !!x && !x.disabled && !x.hidden && !(fn(x, 'closest') && x.closest('[hidden]')) && fn(x, 'focus');
+    const a = root ? root.activeElement : null, had = !!a && (a === el || (fn(el, 'contains') && el.contains(a)));
+    let f = null, text = null, prefix = null, isShow = false, allIdx = -1, ulIdx = -1, rowIdx = -1, rowCtrlIdx = -1;
+    if (had) {
+      f = a.dataset && a.dataset.f != null ? String(a.dataset.f) : null;
+      text = f != null && a.type !== 'checkbox' && a.type !== 'radio' && a.tagName !== 'SELECT' ? a.value : null;
+      const k = f && f.indexOf(':');
+      prefix = f && k > 0 ? f.slice(0, k) : null;
+      isShow = !!(a.dataset && a.dataset.show != null || prefix === 'show');
+      allIdx = all(el, '[data-f]').indexOf(a);
+      const li = fn(a, 'closest') ? a.closest('li') : null, ul = li && fn(li, 'closest') ? li.closest('ul') : null;
+      if (ul) {
+        ulIdx = all(el, 'ul').indexOf(ul);
+        rowIdx = (Array.isArray(ul.children) || ul.children ? [...ul.children].filter(c => c.tagName === 'LI') : all(ul, 'li')).indexOf(li);
+        rowCtrlIdx = all(li, '[data-f]').indexOf(a);
+      }
+    }
     el.innerHTML = html;
-    const b = f && [...el.querySelectorAll('[data-f]')].find(x => x.dataset.f === f);
-    if (b) { if (text != null && (b.tagName === 'INPUT' || b.tagName === 'TEXTAREA')) b.value = text; b.focus(); }
+    if (!had) return;
+    const ctrls = all(el, '[data-f]').filter(live);
+    let b = f != null ? ctrls.find(x => x.dataset && x.dataset.f === f) || null : null;
+    if (b) { if (text != null && (b.tagName === 'INPUT' || b.tagName === 'TEXTAREA')) b.value = text; b.focus(); return; }
+    if (rowIdx >= 0) {
+      const nextUl = (ulIdx >= 0 ? all(el, 'ul')[ulIdx] : null) || (fn(el, 'querySelector') ? el.querySelector('ul') : null);
+      const rows = nextUl ? (nextUl.children ? [...nextUl.children].filter(c => c.tagName === 'LI') : all(nextUl, 'li')) : [];
+      if (rows.length) {
+        const row = rows[Math.min(rowIdx, rows.length - 1)], rCtrls = all(row, '[data-f]').filter(live);
+        if (rCtrls.length) {
+          if (isShow) b = rCtrls.find(x => x.dataset && (x.dataset.show != null || String(x.dataset.f).startsWith('show:')))
+            || rCtrls.find(x => x.dataset && (x.dataset.go != null || String(x.dataset.f).startsWith('go:')))
+            || rCtrls.find(x => !x.dataset || (x.dataset.del == null && !String(x.dataset.f).startsWith('x:'))) || rCtrls[0];
+          else b = (prefix && rCtrls.find(x => x.dataset && String(x.dataset.f).startsWith(prefix + ':')))
+            || rCtrls[Math.min(Math.max(rowCtrlIdx, 0), rCtrls.length - 1)];
+        }
+      } else {
+        b = ctrls.find(x => x.dataset && x.dataset.f === 'new') || null;
+      }
+    }
+    if (!b && ctrls.length) b = ctrls[Math.min(Math.max(allIdx, 0), ctrls.length - 1)];
+    if (b) { b.focus(); return; }
+    const secs = ['.um-pal', '.um-props', '.um-probs', '.um-els'], at = secs.indexOf(sel);
+    for (const s of (at >= 0 ? [...secs.slice(at + 1), ...secs.slice(0, at)] : secs)) {
+      const sec = fn(panel, 'querySelector') ? panel.querySelector(s) : null;
+      if (!sec || sec.hidden) continue;
+      const t = all(sec, '[data-f]').find(live);
+      if (t) { t.focus(); return; }
+    }
+    if (fn(api, 'focus')) api.focus();
   }
   const nameOf = x => String(labelOr(x.label, x.from != null ? `${x.from} → ${x.to}` : x.id));
   function palette() { // with `add` only

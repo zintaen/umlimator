@@ -1227,3 +1227,37 @@ test('audit 88 [4, 7]: classRename/classNameField guard member-names; classOwner
   assert.deepEqual(classOwners(m, rawNode, m.views[0]).map(o => o.id), ['pkg', 'prof']);
   assert.deepEqual(classOwners(m, rawNode, m.views[3]).map(o => o.id), ['pkg', 'prof']);
 });
+
+test('Finding [4]: classClash checks effective fallback name when clearing label on classes, packages, profiles, and stereotypes', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order' },
+      { id: 'Order', type: 'uml.Class', label: 'OrderV2' },
+      { id: 'cUnique', type: 'uml.Class', label: 'OrderTwo' },
+      { id: 'p1', type: 'uml.Package', label: 'Billing' },
+      { id: 'Billing', type: 'uml.Package', label: 'BillingV2' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'P', type: 'uml.Profile', label: 'P2' },
+      { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'prof' },
+      { id: 'entity', type: 'uml.Stereotype', label: 'EntityV2', parent: 'prof' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['c1', 'Order', 'cUnique'] },
+      { id: 'vp', diagram: 'uml.package', nodeIds: ['p1', 'Billing'] },
+      { id: 'vpr', diagram: 'uml.profile', nodeIds: ['prof', 'P', 's1', 'entity'] },
+    ],
+  };
+  const clsT = diagramOf({ diagram: 'uml.class' });
+  const pkgT = diagramOf({ diagram: 'uml.package' });
+  const profT = diagramOf({ diagram: 'uml.profile' });
+  for (const blank of ['', '   ', undefined, null]) {
+    assert.match(clsT.edits.field(m, m.views[0], 'Order', 'label', blank)?.error || '', /The model has a classifier named Order already/);
+    assert.match(pkgT.edits.field(m, m.views[1], 'Billing', 'label', blank)?.error || '', /The model has a package named Billing already/);
+    assert.match(profT.edits.field(m, m.views[2], 'P', 'label', blank)?.error || '', /The model has a profile named P already/);
+    assert.match(profT.edits.field(m, m.views[2], 'entity', 'label', blank)?.error || '', /has a stereotype entity already/i);
+  }
+  assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', ''), null);
+  assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', undefined), null);
+});

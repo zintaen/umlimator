@@ -135,7 +135,7 @@ export function render(container, model, options = {}) {
     const lk = a.closest('.line-key'), k = a.closest('[data-node]'), g = a.closest('.node');
     return lk && geo.edges[+lk.dataset.i] ? edgeRef(geo.edges[+lk.dataset.i]) : k ? nodeRef(k.dataset.node) : g ? nodeRef(g.dataset.id) : {}; };
   const refocus = ref => { if (!ref) return; if ((ref.type === 'node' || ref.type === 'edge') && exists(ref)) focusMap(ref, false); else stage.focus({ preventScroll: true }); };
-  function mount(vid) { // vid: a view of the model, checked first (one it lacks changes nothing: false), or null for a model with no views
+  function mount(vid, keepSel) { // vid: a view of the model, checked first (one it lacks changes nothing: false), or null for a model with no views
     const v = vid == null ? null : ctx.V[vid]; if (vid != null && !v) return false;
     const back = focusOf();
     cancelGesture(!!v && vid === cur); // a new picture: a drag or a line under way stops; a name field stays over its card if the view draws it still
@@ -157,7 +157,9 @@ export function render(container, model, options = {}) {
     const ub = q('[data-z="up"]'); if (ub) ub.disabled = !upOf();
     if (options.minimap) buildMini();
     if (v && !geo.hub && geo.nodes.length && !(expanded[vid] || []).length && geo.nodes.every(n => Number.isFinite(n.col) && Number.isFinite(n.row))) placed[vid] = O(Object.fromEntries(geo.nodes.map(n => [n.id, [n.col, n.row]]))); // unfolded: the places folded stay
-    sel = null; more = []; sub = null; tabKeys(); paint(); // no select event here: the caller reports, once, what became of the selection
+    sel = keepSel && keepSel.sel && exists(keepSel.sel) ? keepSel.sel : null;
+    more = sel && Array.isArray(keepSel.more) ? keepSel.more.filter(exists) : [];
+    sub = null; tabKeys(); paint(); // no select event here: the caller reports, once, what became of the selection
     endTrip(); relens(); drawMarks(); // a new picture: a tour or replay on the old one ends; the host's marks and the lens go on again (#63, #94)
     if (naming) { if (naming.ref && !exists(naming.ref)) naming.close(false); else naming.place(); }
     refocus(back);
@@ -906,7 +908,7 @@ export function render(container, model, options = {}) {
       const from = cur; mount(ctx.rootId ?? null); cam.set(startView()); cam.touched = false; emitSel(); if (cur) emit('viewchange', { view: cur, from }); return; }
     if (ctx.geoCache[cur] && keys[cur] === ctx.viewKey(cur)) { syncSpeed(lensId == null, true); if (lensId != null) { relens(); drawMarks(); } if (pc) pc.chrome(); if (P.onMount) P.onMount(inner); return; } // this view's picture did not change (its lens or the views may have; the page reads the new model, issue 133)
     const keep = sel, keepMore = more, touched = cam.touched, prev = [geo, svg];
-    mount(cur);
+    mount(cur, { sel: keep, more: keepMore });
     if (touched) cam.set({}); else cam.set(startView());
     cam.touched = touched;
     // ponytail: the models' JSON, kept for 20 moves; a hash of them if models grow large enough for that to weigh
@@ -914,8 +916,7 @@ export function render(container, model, options = {}) {
     const box = brought.find(nid => (expanded[cur] || []).includes(nid));
     if (box) unfolded(box, true); // a card asked to unfold earlier: its box is selected
     else if (wantNew && use && p.op === 'add' && geo.byId[card]) select(nodeRef(card), { reveal: false }); // the card added, as the reader named it
-    else { // the selection that is still drawn stays, and a select event comes only if it changed (unfolding: the caller says)
-      if (keep && exists(keep)) { sel = keep; more = keepMore.filter(exists); paint(); }
+    else { // the selection that is still drawn stayed in mount(), and a select event comes only if it changed (unfolding: the caller says)
       if (!unfolding) emitSel(); }
     if (!relayout) easeIn(...prev); // a font that came in late moves nothing on purpose: no ease
     syncSpeed();

@@ -476,6 +476,45 @@ try {
     check('…the panel reads the props: the cycle written [cycle], the BigInt 10n', !threw.length && !!dl && dl.textContent.includes('[cycle]') && dl.textContent.includes('10n'), [threw, dl && dl.textContent]);
     window.removeEventListener('error', onErr); h.destroy(); }
 
+  // ---- Finding [24]: preserve focus across surviving properties edits (render.js update) and removed panel controls (edit.js put)
+  {
+    let LIVE = structuredClone(MODEL);
+    h = mount({ editable: true, on: { edit: e => { ed.push(e); const next = apply(LIVE, e.commands); if (next) { LIVE = next; h.update(LIVE); } }, change: c => ch.push(c) } }, LIVE);
+    const liveF = s => panel(`.um-props [data-f="${s}"]`);
+    card('a'); await new Promise(r => setTimeout(r, 20));
+    liveF('label').focus(); liveF('label').value = 'Alpha 2'; key('Enter', {}, liveF('label'));
+    await new Promise(r => setTimeout(r, 20));
+    check('Finding [24]: render.js update() keeps focus and text on surviving label field in .um-props',
+      sr.activeElement === liveF('label') && liveF('label').value === 'Alpha 2' && node(LIVE, 'a').label === 'Alpha 2',
+      [sr.activeElement?.dataset?.f, liveF('label')?.value]);
+
+    // Deleting member rows keeps focus on next row, and deleting the last member lands on [data-f="new"]
+    liveF('mx:a1').focus(); liveF('mx:a1').click(); await new Promise(r => setTimeout(r, 20));
+    check('Finding [24]: deleting member row moves focus to next member mx button',
+      sr.activeElement && sr.activeElement.dataset && sr.activeElement.dataset.f === 'mx:a2',
+      sr.activeElement?.dataset?.f);
+    liveF('mx:a2').click(); await new Promise(r => setTimeout(r, 20));
+    liveF('mx:a3').click(); await new Promise(r => setTimeout(r, 20));
+    check('Finding [24]: deleting last member row moves focus to [data-f="new"]',
+      sr.activeElement && sr.activeElement.dataset && sr.activeElement.dataset.f === 'new',
+      sr.activeElement?.dataset?.f);
+
+    // Show button in .um-els (orphans=false) lands on safe go:<id>, never destructive x:<id>
+    const showZ = panel('.um-els [data-f="show:z"]');
+    showZ.focus(); showZ.click(); await new Promise(r => setTimeout(r, 20));
+    check('Finding [24]: activating show:z in outline moves focus to go:z rather than x:z',
+      sr.activeElement && sr.activeElement.dataset && sr.activeElement.dataset.f === 'go:z',
+      sr.activeElement?.dataset?.f);
+
+    // Clicking Remove from view moves focus out of emptied .um-props into a live section control
+    card('a'); await new Promise(r => setTimeout(r, 20));
+    liveF('hide').focus(); liveF('hide').click(); await new Promise(r => setTimeout(r, 20));
+    check('Finding [24]: Remove from view preserves focus inside .um-editor instead of dropping to body',
+      !!sr.activeElement && !!pick(`.um-editor [data-f="${sr.activeElement.dataset?.f}"]`) && document.activeElement !== document.body,
+      [sr.activeElement?.tagName, sr.activeElement?.dataset?.f, document.activeElement?.tagName]);
+    h.destroy();
+  }
+
   // ---- a large model: an editable update() costs about what a read-only one does (risks.md P1)
   const BIG = { schemaVersion: 2, nodes: Array.from({ length: 2000 }, (_, i) => ({ id: 'n' + i, type: 'Bad', label: 'Node ' + i })), edges: [],
     views: [{ id: 'v', diagram: 'test.box', nodeIds: Array.from({ length: 40 }, (_, i) => 'n' + i) }] };

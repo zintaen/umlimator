@@ -860,10 +860,12 @@ function clashes(model, view, id) {
   return parent => ((x.parent ?? null) === (parent ?? null) ? null : fn(parent));
 }
 function classClash(model, view, id, label) {
-  const nm = label == null ? '' : String(label).trim(); if (!nm) return null;
-  const at = classAt(model), x = at.get(id); if (!x || nameOfEl(x) === nm) return null;
+  const nm = label == null ? '' : String(label).trim();
+  const at = classAt(model), x = at.get(id); if (!x) return null;
+  const eff = nm || elName({ ...x, label: undefined });
+  if (!eff || nameOfEl(x) === eff) return null;
   const shown = classShown(view), tx = !x.type && shown.has(x.id) ? 'uml.Class' : x.type;
-  const msg = siblingClashes(at, view, x, tx, nm, tx === 'uml.Stereotype' && styKey(nameOfEl(x)) === styKey(nm), true)(x.parent ?? null);
+  const msg = siblingClashes(at, view, x, tx, eff, tx === 'uml.Stereotype' && styKey(nameOfEl(x)) === styKey(eff), true)(x.parent ?? null);
   return msg ? { error: msg } : null;
 }
 function classAdd(model, view, entry, label, at) {

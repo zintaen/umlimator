@@ -981,3 +981,33 @@ test('audit 89 [6]: uml.profile PDF rows and stereotyped member rows omit defaul
   assert.ok(!rows.concat(eRows).some(r => /\bin (?:a: Int|x: Str)/.test(r)), JSON.stringify([rows, eRows]));
   assert.equal(layout(m, 'vp').byId.C.compartments.at(-1).members[0].label, '«audit» + run(a: Int, out b: Str): Bool {tag = ?}');
 });
+
+test('Finding [2]: uml.Profile with applied stereotypes includes stereotype and tag rows in prRows, tablesOf, aria, and describe', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('meta', 'Profile', 'Meta'),
+      N('dom', 'Stereotype', 'domain', 'meta', { members: [P('dt', 'team', 'String', { multiplicity: '0..1' })] }),
+      N('mcP', 'MetaclassReference', 'Profile', 'meta'),
+      N('pkg', 'Package', 'Org'),
+      N('subP', 'Profile', 'Web', 'pkg', { props: { stereotypes: ['domain'], tags: { domain: { team: 'core' } } } }),
+      N('subSt', 'Stereotype', 'route', 'subP'),
+    ],
+    edges: [
+      L('e1', 'Extension', 'dom', 'mcP'),
+      L('pa', 'ProfileApplication', 'pkg', 'meta'),
+    ],
+    views: [
+      { id: 'vOpen', diagram: 'uml.profile', nodeIds: ['meta', 'dom', 'mcP', 'pkg', 'subP', 'subSt'] },
+      { id: 'vClosed', diagram: 'uml.profile', nodeIds: ['meta', 'dom', 'mcP', 'pkg', 'subP'] },
+    ],
+  };
+  assert.deepEqual(validate(m), []);
+  assert.deepEqual(T.rows(m, m.views[0], 'subP'), ['«domain» team = core', '«route»']);
+  const gOpen = layout(m, 'vOpen'), gClosed = layout(m, 'vClosed'), ctx = mapContext(m);
+  const webRow = tablesOf(ctx, ctx.V.vOpen, gOpen)[0].rows.find(r => r.includes('<b>Web</b>'));
+  assert.equal(webRow, '<tr><td><b>Web</b></td><td>Profile</td><td><p>«domain» team = core</p><p>«route»</p></td></tr>');
+  assert.deepEqual(gClosed.byId.subP.stereotypes, ['profile', 'domain']);
+  assert.equal(gClosed.byId.subP.aria, 'Profile Web (closed), «domain» team = core, «route»');
+  assert.ok(describe(m, 'vClosed').includes('Profile Web (closed), «domain» team = core, «route».'));
+});
