@@ -1,4 +1,4 @@
-import { CHG } from '../layout/layered.js';
+import { CHG, chgW } from '../layout/layered.js';
 import { mapNodeW, mapTabs } from '../map/cards.js';
 import { KIND, NOTED, hasKey } from '../map/kinds.js';
 
@@ -137,7 +137,7 @@ function cardLook(n, byKind, hint, ports) {
   tabs.forEach(t => { spans.push([tx, tx + t.w]); tx += t.w + 4; });
   L.tabEnd = tabs.length ? tx - 2 : 0;
   const right = []; if (hint) right.push([n.x + n.w - 44, n.x + n.w - 8]);
-  const ch = typeof n.change === 'string' && CHG[n.change.toLowerCase()]; if (ch) { const bw = ch[1].length * 6 + 12, bx = n.x + n.w - bw - 8 - (hint ? 40 : 0); right.push([bx, bx + bw]); }
+  const bw = chgW(n); if (bw) { const bx = n.x + n.w - bw - 8 - (hint ? 40 : 0); right.push([bx, bx + bw]); }
   L.chromeEnd = Math.min(n.x + n.w - 10, ...right.map(s => s[0] - 6));
   const half = (S.head || 0) + 4;
   if (S.head) { // a head in the middle, unless a tab or a badge is there: then in the widest gap they leave
@@ -159,6 +159,16 @@ function tabAfter(n, L, w) {
   const x0 = mapTabs(n).reduce((a, t) => a + t.w + 4, n.x + 12); if (!L) return x0;
   const max = n.x + n.w - 2 - w, over = x => L.busy.reduce((s, [a, b]) => s + Math.max(0, Math.min(x + w, b + 2) - Math.max(x, a - 2)), 0);
   return [x0, ...L.busy.map(b => b[1] + 4), max].filter(x => x >= x0 && x <= max).reduce((b, x) => over(x) < over(b) ? x : b, x0);
+}
+// where a tab w wide goes on a box's top border (an overlay's or a lens's badge): the box's own tabs and change badge sit at
+// its right (layered.js framesNow), so at its left corner where that is 4 px clear of them, else just left of them; one too
+// wide for the room left of them goes after them, out past the box's right (audit 89: it went after tabs counted from the
+// left, onto the right-aligned ones)
+function boxTabAt(n, w) {
+  const cw = chgW(n), x0 = n.x + 12, busy = [...(n.tabs || []).map(t => [t.x, t.x + t.w]), ...(cw ? [[n.x + n.w - cw - 12, n.x + n.w - 8]] : [])];
+  if (!busy.length) return x0;
+  const lo = Math.min(...busy.map(r => r[0])), hi = Math.max(...busy.map(r => r[1]));
+  return x0 + w + 4 <= lo ? x0 : hi + 4;
 }
 // the line a card's tabs, ⤢, change badge and step sit on: a shape's top (a person's shoulders), else the box's
 const tabLine = (n, L) => L && L.S.tabY ? L.S.tabY(L) : n.y;
@@ -192,4 +202,4 @@ function markShape(n, out) { const ch = CHG[typeof n.change === 'string' ? n.cha
     .replace(FADE, (m, t, a, c) => / opacity="|\bn-logo\b/.test(a) ? m : `<${t}${a} opacity=".6"${c}>`);
   return !(Number.isFinite(n.x) && Number.isFinite(n.y) && Number.isFinite(n.w)) ? o : o.replace(/<\/g>\s*$/, `<g class="change-tab" aria-hidden="true"><rect x="${r2(bx)}" y="${r2(n.y - 8)}" width="${bw}" height="16" rx="8" fill="var(--um-mask)" stroke="var(--um-${ch[0]})" stroke-dasharray="none"/><text x="${r2(bx + bw / 2)}" y="${r2(n.y + 3)}" text-anchor="middle" class="badge-tx" fill="var(--um-${ch[0]})" text-decoration="none">${ch[1]}</text></g></g>`); }
 
-export { markShape, num, r2, boxOut, portsOn, sidePorts, SHAPE, SHAPE_NAMES, shapeOf, cardLook, tabAfter, tabLine, drawnPts };
+export { markShape, num, r2, boxOut, portsOn, sidePorts, SHAPE, SHAPE_NAMES, shapeOf, cardLook, tabAfter, boxTabAt, tabLine, drawnPts };

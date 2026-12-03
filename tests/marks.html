@@ -208,6 +208,26 @@ try {
     const hitR = !!(ftR && labR && ftR.left < labR.right && labR.left < ftR.right && ftR.top < labR.bottom && labR.top < ftR.bottom);
     check('drawMarks() keeps .um-lab off long CJK .family-title even when --um-mono is unset', !hitR, [ftR, labR]);
     hRaw.destroy(); elRaw.remove(); }
+
+  // audit 89: a box's own tabs (badges, ⤡) and its change badge sit at its top right; the change badge keeps clear of the
+  // badges, and an overlay's badge (drawMarks() .um-tab) of any width keeps clear of both, inside the box where it fits there
+  // (one wider than the room left of them goes after them, out past the box's right)
+  { const el9 = document.createElement('div'); el9.style.cssText = 'width:1200px;height:700px;position:relative'; document.body.appendChild(el9);
+    const box = (r, p = 0) => { const b = r.getBBox(); return { x: b.x - p, y: b.y, r: b.x + b.width + p, b: b.y + b.height }; };
+    const meets = (a, b) => a.x < b.r && b.x < a.r && a.y < b.b && b.y < a.b;
+    for (const [badges, change, ov] of [[['PCI'], 'added', 'OV1'], [['PCI', 'SOX', 'PII', 'GDPR'], null, 'OV1'], [['PCI', 'SOX', 'PII', 'GDPR'], 'removed', 'OV1'],
+      [['COMPLIANCE-1', 'COMPLIANCE-2'], null, 'OV1'], [['OWNER: PLATFORM-INFRA'], 'planned', 'OV1'], [['PCI', 'SOX'], 'changed', 'VERY-LONG-OVERLAY'], [[], 'added', 'VERY-LONG-OVERLAY-STATUS-BADGE']]) {
+      const m9 = { title: 'Box tabs', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [{ id: 'v', title: 'Main', nodeIds: ['a', 'b'], containers: [{ id: 'G1', label: 'Payments', nodeIds: ['b'], badges, ...(change ? { change } : {}) }] }] };
+      const h9 = render(el9, m9, { view: 'v' }), sr9 = el9.querySelector('.umlimator').shadowRoot, g1 = sr9.querySelector('[data-family="G1"]');
+      h9.overlay('ov', { nodes: { G1: { badge: { text: ov, tone: 'amber' } } } });
+      const fb = box(g1.querySelector('.family-box')), pubs = [...g1.querySelectorAll('.pub-tab rect')].map(r => box(r)), chg = g1.querySelector('.change-tab rect');
+      const cb = chg && box(chg, 2), um = sr9.querySelector('.um-marks .um-tab rect'), ub = um && box(um, 2), info = { badges, change, ov, pubs, cb, ub, fb };
+      check(`audit 89: a box's change badge clears its badges (${badges.join(' ') || 'none'}, ${change})`, !change || (cb && pubs.every(p => !meets(p, cb))), info);
+      check(`audit 89: an overlay's badge on a box clears its badges and change badge, inside it (${badges.join(' ') || 'none'}, ${change}, ${ov})`,
+        !!ub && pubs.every(p => !meets(p, ub)) && !(cb && meets(cb, ub)) && ub.x >= fb.x && (ov.length > 8 || ub.r <= fb.r), info);
+      h9.destroy(); el9.innerHTML = ''; }
+    el9.remove(); }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>
