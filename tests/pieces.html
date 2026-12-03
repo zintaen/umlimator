@@ -555,6 +555,29 @@ try {
     }
     pf.remove();
   }
+  {
+    const M = {
+      nodes: [{ id: 'a', label: 'Alpha' }, { id: 'x', label: 'Inner' }, { id: 'b', label: 'Beta' }, { id: 'z', label: 'Side' }],
+      edges: [{ id: 'e1', from: 'a', to: 'grp', latency: 100 }],
+      views: [{ id: 'v', title: 'Containers', nodeIds: ['a', 'x', 'b', 'z'], containers: [{ id: 'grp', label: 'Grp', nodeIds: ['x', 'b'] }] }],
+    };
+    const [h, sr, q] = make({ details: true, hints: true, view: 'v' }, M), lit = k => q(`.panel [data-lit="${k}"]`), tab = s => [...sr.querySelectorAll('.um-marks text')].some(t => t.textContent === s);
+    h.select({ type: 'node', id: 'a' });
+    lit('out').click();
+    const outOk = sr.querySelector('.stage').classList.contains('um-lit')
+      && sr.querySelector('.node[data-id="x"]').getAttribute('opacity') === '0.85'
+      && sr.querySelector('.family[data-family="grp"]').getAttribute('opacity') === '0.85'
+      && sr.querySelector('.node[data-id="z"]').getAttribute('opacity') === '0.2'
+      && /Alpha leads to 1 card/.test(q('.hint').textContent);
+    lit('latency').click();
+    const slowOk = sr.querySelector('.stage').classList.contains('um-lit')
+      && !sr.querySelector('.node[data-id="x"]').hasAttribute('opacity')
+      && !sr.querySelector('.family[data-family="grp"]').hasAttribute('opacity')
+      && q('.hint').textContent === 'The slowest path: Alpha → Grp, 100 ms'
+      && tab('100 ms');
+    check('audit 89 [10]: insight buttons light container boxes, interior cards, and box labels', outOk && slowOk, { outOk, slowOk, hint: q('.hint').textContent });
+    h.destroy();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

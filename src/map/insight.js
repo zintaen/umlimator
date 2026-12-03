@@ -20,10 +20,21 @@ function lineGraph(model, viewId) {
   const live = liveIn(ctx, v), ids = (v.nodeIds || []).filter(i => ctx.N[i] && live.card(i));
   const M = new Map(arrOf(ctx.D.edges).filter(e => e && typeof e === 'object' && e._id != null).map(e => [e._id, e]));
   arrOf(v.edges).forEach(e => { if (e && typeof e === 'object' && e._id != null) M.set(e._id, e); });
-  if (!viewType(model, viewId)) { const all = ctx.viewEdges(v).filter(e => e.from !== e.to); return { ctx, v, ids, edges: all.filter(live.line), gone: all }; }
-  // a typed view: its lines as drawn (a port's between the cards it is on)
-  const g = ctx.buildGeo(viewId), out = new Set(g.nodes.filter(n => isGone(n) || !live.card(n.id)).map(n => n.id)), ok = id => !out.has(id) && live.card(id);
-  return { ctx, v, ids: [...new Set([...ids, ...g.nodes.map(n => n.id).filter(ok)])], edges: g.edges.flatMap(d => d.from === d.to || isGone(d) || !ok(d.from) || !ok(d.to) ? [] : edgeRefIds(d).map(_id => ({ ...M.get(_id), _id, from: d.from, to: d.to })).filter(e => !isGone(e))) };
+  if (!viewType(model, viewId)) {
+    const cardSet = new Set(ids), cBy = Object.create(null), boxes = new Set();
+    arrOf(v.containers).forEach(c => { if (c && typeof c.id === 'string' && c.id && !Object.hasOwn(cBy, c.id) && !cardSet.has(c.id) && live.box(c)) cBy[c.id] = c; });
+    arrOf(v.containers).forEach(c => { if (!c || typeof c.id !== 'string' || cBy[c.id] !== c) return;
+      if (arrOf(c.nodeIds).some(id => cardSet.has(id))) for (let p = c.id, seen = new Set(); p != null && Object.hasOwn(cBy, p) && !seen.has(p); p = cBy[p].parent) { seen.add(p); boxes.add(p); } });
+    const stops = [...ids, ...boxes], stop = id => cardSet.has(id) || boxes.has(id);
+    const all = ctx.viewEdges(v).filter(e => e.from !== e.to && stop(e.from) && stop(e.to));
+    return { ctx, v, ids, boxes, stops, edges: all.filter(live.line), gone: all };
+  }
+  // a typed view: its lines as drawn (a port's or container box's endpoints included)
+  const g = ctx.buildGeo(viewId), out = new Set(g.nodes.filter(n => isGone(n) || !live.card(n.id)).map(n => n.id)), cardOk = id => !out.has(id) && live.card(id);
+  const drawnIds = [...new Set(g.nodes.map(n => n.id).filter(cardOk))], cardSet = new Set(drawnIds);
+  const boxes = new Set((g.families || []).filter(f => f && typeof f.id === 'string' && f.id && !f.id.includes('->') && !isGone(f) && live.card(f.id) && !cardSet.has(f.id)).map(f => f.id));
+  const stops = [...drawnIds, ...boxes], stop = id => cardSet.has(id) || boxes.has(id);
+  return { ctx, v, ids: drawnIds, boxes, stops, edges: g.edges.flatMap(d => d.from === d.to || isGone(d) || !stop(d.from) || !stop(d.to) ? [] : edgeRefIds(d).map(_id => ({ ...M.get(_id), _id, from: d.from, to: d.to })).filter(e => !isGone(e))) };
 }
 // the model after a diff model stands for, as a type's own describe() reads it: what diff() drew back removed left out (a card,
 // a member, a line or one to what went, a view's card taken out, its own lines, boxes and fragments), every other mark kept
@@ -88,14 +99,14 @@ const bfsWalk = (edges, back, seeds, depth = Infinity) => {
   }
   return { dist, src };
 };
-const reachRefs = (ids, edges, viewId, back, seeds, depth = Infinity, dedup = false) => {
+const reachRefs = (stops, boxes, edges, viewId, back, seeds, depth = Infinity, dedup = false) => {
   const { dist, src } = bfsWalk(edges, back, seeds, depth);
   const by = (a, b) => a[1] - b[1] || a[2] - b[2];
   const nodes = [], seenNode = dedup ? new Set() : null;
-  for (const id of ids) {
+  for (const id of stops) {
     const d = dist.get(id);
     if (d === undefined || (seenNode && (seenNode.has(id) || !seenNode.add(id)))) continue;
-    nodes.push([{ type: 'node', id, view: viewId, distance: d }, d, src.get(id)]);
+    nodes.push([{ type: boxes.has(id) ? 'container' : 'node', id, view: viewId, distance: d }, d, src.get(id)]);
   }
   nodes.sort(by);
   const outEdges = [], edgeAt = dedup ? new Map() : null;
@@ -119,20 +130,20 @@ const reachRefs = (ids, edges, viewId, back, seeds, depth = Infinity, dedup = fa
 export function paths(model, viewId, from, to) {
   model = unreadable(model).model; // read as mapContext reads it: a host's getter that throws is no value (audit 25)
   const T = viewType(model, viewId); if (T && T.paths) return T.paths(model, viewId, from, to); // a type's own walk (a sequence's, in time)
-  const { ids, edges } = lineGraph(model, viewId), idSet = new Set(ids);
-  if (!idSet.has(from) || !idSet.has(to)) return [];
+  const { stops, boxes, edges } = lineGraph(model, viewId), stopSet = new Set(stops);
+  if (!stopSet.has(from) || !stopSet.has(to)) return [];
   const F = bfsWalk(edges, false, [from]).dist, B = bfsWalk(edges, true, [to]).dist, on = id => F.has(id) && B.has(id);
   if (!F.has(to)) return [];
-  return [...ids.filter(on).map(id => ({ type: 'node', id, view: viewId })), ...edges.filter(e => on(e.from) && on(e.to)).map(e => ({ type: 'edge', ids: [e._id], view: viewId }))];
+  return [...stops.filter(on).map(id => ({ type: boxes.has(id) ? 'container' : 'node', id, view: viewId })), ...edges.filter(e => on(e.from) && on(e.to)).map(e => ({ type: 'edge', ids: [e._id], view: viewId }))];
 }
 
 /** Everything a card's lines lead to (forward), or everything that leads to it (`backward`: for calls, who depends on it),
  *  each with its distance in lines; `depth` stops the walk that many lines out. The card itself is first, at 0. */
 export function reach(model, viewId, from, options = {}) {
   model = unreadable(model).model; // as paths() (audit 25)
-  const { ids, edges } = lineGraph(model, viewId), back = !!options.backward, depth = options.depth ?? Infinity;
-  if (!ids.includes(from)) return [];
-  return reachRefs(ids, edges, viewId, back, [from], depth);
+  const { stops, boxes, edges } = lineGraph(model, viewId), back = !!options.backward, depth = options.depth ?? Infinity;
+  if (!stops.includes(from)) return [];
+  return reachRefs(stops, boxes, edges, viewId, back, [from], depth);
 }
 
 // describe()'s sentences are one per line: a line break in a label, a title or any text but an id is a space there, as
@@ -201,12 +212,12 @@ const CRITICAL_STEPS = 2e6;
  *  second, `approximate: true` marks the best path found. */
 export function critical(model, viewId, options = {}) {
   model = unreadable(model).model; // as paths() (audit 25)
-  const { ids, edges } = lineGraph(model, viewId), by = options.by === 'cost' ? 'cost' : 'latency', { from, to } = options, none = { refs: [], total: 0 };
-  if ((from != null && !ids.includes(from)) || (to != null && !ids.includes(to))) return none;
-  const w = e => typeof e[by] === 'number' && e[by] > 0 ? e[by] : 0, outs = new Map(), at = new Set(ids);
+  const { stops, boxes, edges } = lineGraph(model, viewId), by = options.by === 'cost' ? 'cost' : 'latency', { from, to } = options, none = { refs: [], total: 0 };
+  if ((from != null && !stops.includes(from)) || (to != null && !stops.includes(to))) return none;
+  const w = e => typeof e[by] === 'number' && e[by] > 0 ? e[by] : 0, outs = new Map(), at = new Set(stops);
   edges.forEach(e => { if (!outs.has(e.from)) outs.set(e.from, []); outs.get(e.from).push(e); });
   // a path ends at `to` and never goes on from it, and never comes back to the card it starts at: no path starts at `to`
-  const starts = (from != null ? [from] : ids).filter(id => id !== to), next = u => u === to ? [] : outs.get(u) || [];
+  const starts = (from != null ? [from] : stops).filter(id => id !== to), next = u => u === to ? [] : outs.get(u) || [];
   // audit bh1: every path, depth first, was exponential on a ladder of cards (80 cards ran for days, the page's button froze
   // its tab). Where the lines from the start never loop back, a longest-path pass in topological order finds the same path
   // in linear time: the first one depth first meets with the highest total, ending as soon as going on adds nothing
@@ -248,8 +259,8 @@ export function critical(model, viewId, options = {}) {
       if (alt && (!best || alt.total > best.total)) best = alt; }
   }
   if (!best) return cut ? { ...none, approximate: true } : none;
-  const cards = [best.lines[0].from, ...best.lines.map(e => e.to)].filter(id => ids.includes(id));
-  return { refs: [...cards.map(id => ({ type: 'node', id, view: viewId })), ...best.lines.map(e => ({ type: 'edge', ids: [e._id], view: viewId }))],
+  const cards = [best.lines[0].from, ...best.lines.map(e => e.to)].filter(id => at.has(id));
+  return { refs: [...cards.map(id => ({ type: boxes.has(id) ? 'container' : 'node', id, view: viewId })), ...best.lines.map(e => ({ type: 'edge', ids: [e._id], view: viewId }))],
     total: +best.total.toPrecision(12), ...(cut ? { approximate: true } : {}) };
 }
 
@@ -260,9 +271,9 @@ export function whatIf(model, viewId, options = {}) {
   const gone = new Set([].concat(options.remove ?? []).map(String));
   if (!gone.size) return { unreachable: [] };
   model = unreadable(model).model; // as paths() (audit 25)
-  const { ids, edges } = lineGraph(model, viewId), idSet = new Set(ids);
-  const seeds = [...gone].filter(id => idSet.has(id));
-  return { unreachable: seeds.length ? reachRefs(ids, edges, viewId, true, seeds, Infinity, true) : [] };
+  const { stops, boxes, edges } = lineGraph(model, viewId), stopSet = new Set(stops);
+  const seeds = [...gone].filter(id => stopSet.has(id));
+  return { unreachable: seeds.length ? reachRefs(stops, boxes, edges, viewId, true, seeds, Infinity, true) : [] };
 }
 
 /** A trace kept as a numbered view (#96): `model` with a sequence view (`render: "sequence"`) made from `spans` (as

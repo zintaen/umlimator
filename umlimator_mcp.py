@@ -701,15 +701,37 @@ def known(m):
     return cards | set(lines) | boxes | members, cards, lines
 
 
+def view_has_node(nid, vid, v_nodes, drawn_anywhere, owner):
+    return nid in v_nodes[vid] or (nid not in drawn_anywhere and owner.get(nid) in v_nodes[vid])
+
+
+def view_has_edges(m, vs, td, lines, drawn_anywhere, owner, v_nodes, v_boxes, vid, eids, map_edges=None):
+    if not eids:
+        return True
+    if is_typed(m, vs[vid]):
+        if td.get(vid, {}).get("ok"):
+            return eids <= set(td[vid].get("edges") or {})
+        if vid in td:
+            return False
+        ends = {x if x in drawn_anywhere else owner.get(x, x) for i in eids
+                for x in (end(lines.get(i, {}), "from"), end(lines.get(i, {}), "to")) if x} - {None}
+        return all(i in lines for i in eids) and ends <= (v_nodes[vid] | v_boxes[vid])
+    if map_edges is None:
+        map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner)
+    return eids <= map_edges[vid]
+
+
 def refs(m, items, view_id=None):
     """highlight's refs: a validated Ref dict, or a bare card, drawn-box or line id resolved (per view when view_id is given) to its Ref."""
-    _, _, _, _, v_nodes, v_boxes = view_inventory(m)
+    vs, _, _, td, v_nodes, v_boxes = view_inventory(m)
     _, cards, lines = known(m)
-    members = set(member_owners(m))
+    owner = member_owners(m)
+    members = set(owner)
     drawn_nodes = {x for ns in v_nodes.values() for x in ns}
     drawn_boxes = {b for bs in v_boxes.values() for b in bs}
     box_only = drawn_boxes - drawn_nodes
     node_targets = (cards | members | drawn_nodes) - box_only
+    map_edges = None
     if view_id is not None:
         view(m, view_id)
 
@@ -722,6 +744,8 @@ def refs(m, items, view_id=None):
             raise Fail(f"refs[{idx}] {nid!r} is a box, not a card")
         if nid not in node_targets:
             raise Fail(f"refs[{idx}] names {nid!r}: no card, line or box in the model")
+        if tv is not None and not view_has_node(nid, tv, v_nodes, drawn_nodes, owner):
+            raise Fail(f"refs[{idx}] {nid!r} is not drawn on view {tv!r}")
 
     def check_box(bid, tv, idx, what):
         if not isinstance(bid, str) or not bid:
@@ -767,6 +791,11 @@ def refs(m, items, view_id=None):
                     raise Fail(f"refs[{i}] is not a Ref: edge Ref needs a non-empty list of line id strings in ids")
                 if gone := [j for j in eids if j not in lines]:
                     raise Fail(f"refs[{i}] names {', '.join(map(repr, gone))}: no card, line or box in the model")
+                if tv is not None:
+                    if not is_typed(m, vs[tv]) and map_edges is None:
+                        map_edges = map_edges_by_view(m, vs, drawn_nodes, owner)
+                    if off := [j for j in eids if not view_has_edges(m, vs, td, lines, drawn_nodes, owner, v_nodes, v_boxes, tv, {j}, map_edges)]:
+                        raise Fail(f"refs[{i}] {', '.join(map(repr, off))} is not drawn on view {tv!r}")
             elif t == "chip":
                 if any(k in x for k in ("id", "container", "ids")):
                     raise Fail(f"refs[{i}] is not a Ref: chip Ref uses node, not id, container or ids")
@@ -1128,15 +1157,23 @@ def call(name, a):
         boxes = [f"{c['id']} ({cli.label_of(c.get('label'), c['id'])})" for c in (v.get("containers") or [])
                  if isinstance(c, dict) and c.get("id") in drawn_boxes]
         return node("describe", m, v["id"]) + "\nCard ids: " + cards + ("\nBox ids: " + ", ".join(boxes) if boxes else "")
+    def _insight_extra(v, need):
+        listed = set(v.get("nodeIds") or [])
+        if all(x in listed for x in need):
+            return ()
+        extra = list(drawn_members(m, [v["id"]]).get(v["id"], ())) if is_typed(m, v) else []
+        for b in sorted(view_inventory(m)[5].get(v["id"], ())):
+            if b not in extra:
+                extra.append(b)
+        return extra
+
     if name == "paths":
         v = view(m, a["view"])
-        listed = set(v.get("nodeIds") or [])
-        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and (a["from"] not in listed or a["to"] not in listed) else ()
+        extra = _insight_extra(v, (a["from"], a["to"]))
         return node("paths", m, v["id"], on(v, a["from"], extra), on(v, a["to"], extra))
     if name == "reach":
         v = view(m, a["view"])
-        listed = set(v.get("nodeIds") or [])
-        extra = drawn_members(m, [v["id"]]).get(v["id"], []) if is_typed(m, v) and a["card"] not in listed else ()
+        extra = _insight_extra(v, (a["card"],))
         return node("reach", m, v["id"], on(v, a["card"], extra), {"backward": bool(a.get("backward")), "depth": a.get("depth")})
     if name == "story_from_flow":  # the module's own storyFromFlow(), nothing written
         v, o = view(m, a["view"]), {k: a[k] for k in ("id", "title", "chapters", "audience") if k in a}
@@ -1339,10 +1376,8 @@ def view_for(m, lit, current, every_view=False):
     there, never on a view where it would dim every card. every_view: each view that would do, in that order (a list)."""
     lit = refs(m, lit)
     named = [r["view"] for r in lit if isinstance(r, dict) and isinstance(r.get("view"), str)]
-    if named:
-        if len(set(named)) > 1:
-            return [] if every_view else None
-        return named[:1] if every_view else named[0]
+    if len(set(named)) > 1:
+        return [] if every_view else None
     vs, _, _, td, v_nodes, v_boxes = view_inventory(m)
     lines = known(m)[2]  # local/derived typed edges and "<from>-><to>#<n>" too
     drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
@@ -1351,29 +1386,22 @@ def view_for(m, lit, current, every_view=False):
     allboxes = {b for bs in v_boxes.values() for b in bs}
     node_need = {r["id"] for r in lit if r.get("type") == "node"} | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and "node" in r}
     node_need = {x if x in drawn_anywhere else owner.get(x, x) for x in node_need} - {None}
-    raw_edge_ends = {x for r in lit if r.get("type") == "edge" for i in r.get("ids") or []
-                     for x in (lines.get(i, {}).get("from"), lines.get(i, {}).get("to")) if x} - {None}
-    typed_edge_ends = {x if x in drawn_anywhere else owner.get(x, x) for r in lit if r.get("type") == "edge"
-                       for i in r.get("ids") or [] for x in map(lambda k: end(lines.get(i, {}), k), ("from", "to")) if x} - {None}
     boxes = ({r["id"] for r in lit if r.get("type") == "container"}
              | {r["container"] for r in lit if r.get("type") == "badge" and "container" in r}) | {
         x for x in node_need if x in allboxes and x not in raw_cards and x not in drawn_anywhere}
     node_need -= boxes
     req_edges = {i for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] if isinstance(i, str)}
-    map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner)
+    candidates = [named[0]] if named else list(dict.fromkeys([current, *vs]))
+    map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner) if req_edges and any(v in vs and not is_typed(m, vs[v]) for v in candidates) else None
 
-    def ok_edges(vid):
-        if not req_edges:
-            return True
-        if is_typed(m, vs[vid]):
-            if td.get(vid, {}).get("ok"):
-                return req_edges <= set(td[vid].get("edges") or {})
-            if vid in td:
-                return False
-            return all(i in lines for i in req_edges) and typed_edge_ends <= (v_nodes[vid] | v_boxes[vid])
-        return req_edges <= map_edges[vid] and raw_edge_ends <= (v_nodes[vid] | v_boxes[vid])
-
-    fit = [v for v in dict.fromkeys([current, *vs]) if v in vs and node_need <= v_nodes[v] and boxes <= v_boxes[v] and ok_edges(v)]
+    fit = [
+        v
+        for v in candidates
+        if v in vs
+        and node_need <= v_nodes[v]
+        and boxes <= v_boxes[v]
+        and view_has_edges(m, vs, td, lines, drawn_anywhere, owner, v_nodes, v_boxes, v, req_edges, map_edges)
+    ]
     return fit if every_view else next(iter(fit), None)
 
 

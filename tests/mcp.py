@@ -2470,6 +2470,56 @@ try:
            and not res_sm_box88["isError"] and next(n for n in after_sm_box88["nodes"] if n.get("label") == "AuditCheck").get("parent") == "fulfilling.parcel"
            and "bdd->frame" not in d_syn88 and "\nBox ids: " not in d_syn88,
            (d_sm88[-250:], d_bz88[-250:], d_bz_exp88[-250:], d_bdd88[-250:], d_map88[-200:], d_comm88[-250:], ren_comm88, res_sm_box88, d_syn88))
+
+        # audit 89 [1] & [20]: MCP paths/reach support drawn containers, and refs()/view_for()/highlight() validate explicit Ref.view on drawn items
+        c4_mcp_reach = call_on(c4_88, "reach", {"view": "c4-containers", "card": "c4-bookshop"})
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "bookshop-c4.json"
+        mcp.want.update(view="c4-containers", highlight=None, tour=None, story=None)
+        mcp.call("highlight", {"refs": c4_mcp_reach, "view": "c4-containers"})
+        hl_c4_reach = dict(mcp.want.get("highlight") or {})
+
+        m_89 = {
+            "nodes": [
+                {"id": "a", "label": "A"}, {"id": "b", "label": "B"},
+                {"id": "c", "label": "C"}, {"id": "d", "label": "D"},
+            ],
+            "edges": [{"id": "e1", "from": "a", "to": "g1"}, {"id": "e2", "from": "c", "to": "d"}],
+            "views": [
+                {"id": "v1", "title": "V1", "nodeIds": ["a", "b"], "containers": [{"id": "g1", "label": "Box 1", "nodeIds": ["b"]}]},
+                {"id": "v2", "title": "V2", "nodeIds": ["c", "d"], "containers": [{"id": "box2", "label": "Box 2", "nodeIds": ["d"]}]},
+            ],
+        }
+        r_89_box = call_on(m_89, "reach", {"view": "v1", "card": "g1", "backward": True})
+        p_89_box = call_on(m_89, "paths", {"view": "v1", "from": "a", "to": "g1"})
+        mcp.MODEL = ROOT / "tests" / "fixtures" / "integration.json"
+        bad_view_refs89 = [
+            {"type": "node", "id": "c", "view": "v1"},
+            {"type": "edge", "ids": ["e2"], "view": "v1"},
+            {"type": "chip", "node": "c", "value": "hot", "view": "v1"},
+            {"type": "badge", "node": "c", "value": "1", "view": "v1"},
+            {"type": "container", "id": "box2", "view": "v1"},
+        ]
+        bad_view_errs89 = []
+        for r89 in bad_view_refs89:
+            try:
+                mcp.refs(m_89, [r89]); bad_view_errs89.append(None)
+            except mcp.Fail as e:
+                bad_view_errs89.append(str(e))
+        try:
+            mcp.refs(m_89, [{"type": "node"}]); shape_err89 = None
+        except mcp.Fail as e:
+            shape_err89 = str(e)
+        mixed_node_v89 = mcp.view_for(m_89, [{"type": "node", "id": "a", "view": "v1"}, "c"], "v2")
+        mixed_box_v89 = mcp.view_for(m_89, [{"type": "container", "id": "g1", "view": "v1"}, "box2"], "v2")
+        ok("audit 89 [1] & [20] · MCP reach/paths support container Refs, refs() validates explicit Ref.view membership, and view_for() checks un-viewed siblings",
+           c4_mcp_reach == [{"type": "container", "id": "c4-bookshop", "view": "c4-containers", "distance": 0}]
+           and hl_c4_reach == {"refs": c4_mcp_reach, "view": "c4-containers"}
+           and r_89_box[0] == {"type": "container", "id": "g1", "view": "v1", "distance": 0}
+           and {"type": "container", "id": "g1", "view": "v1"} in p_89_box
+           and all(isinstance(err, str) and "v1" in err for err in bad_view_errs89)
+           and isinstance(shape_err89, str) and shape_err89.startswith("refs[0] is not a Ref: ")
+           and mixed_node_v89 is None and mixed_box_v89 is None,
+           (c4_mcp_reach, hl_c4_reach, r_89_box, p_89_box, bad_view_errs89, shape_err89, mixed_node_v89, mixed_box_v89))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])

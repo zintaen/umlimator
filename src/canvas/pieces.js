@@ -4,6 +4,7 @@ import { idTable } from '../core/registry.js';
 import { SHAPE, SHAPE_NAMES, shapeOf } from '../draw/shapes.js';
 import { WIRES, badgesOf } from '../map/cards.js';
 import { critical, msText, paths, reach, whatIf } from '../map/insight.js';
+import { edgeRefIds } from '../map/api.js';
 import { KIND, SIGIL, kindOf } from '../map/kinds.js';
 import { arrOf, runSteps } from '../map/validate.js';
 import { elementCount } from '../map/context.js';
@@ -211,7 +212,8 @@ function pieces(X, el, o) {
 
   /* paths and reach (#64): lit on the map from the details panel or by key, and said in the hint line (a live region); a
      new selection or view clears them, and the same key again does */
-  const cardName = id => X().ctx().nodeIn(id, X().view()).label || id, nCards = n => `${n} card${n === 1 ? '' : 's'}`;
+  const cardName = id => { const vid = X().view(), fam = ((X().geo() || {}).families || []).find(f => f && f.id === id), box = ((X().ctx().V[vid] || {}).containers || []).find(c => c && c.id === id);
+    return X().ctx().nodeIn(id, vid).label || (fam && (fam.label || fam.title)) || (box && box.label) || id; }, nCards = n => `${n} card${n === 1 ? '' : 's'}`;
   // the slowest and the costliest path (#95), offered where the view's lines have latency or cost
   const BY = { latency: ['⏱', 'slowest'], cost: ['¤', 'costliest'] }, budgets = () => Object.keys(BY).filter(k => X().ctx().viewEdges(X().ctx().V[X().view()]).some(e => typeof e[k] === 'number'));
   const litOn = k => !!lit && lit.split(' ')[0] === k; // the button whose light is on says so (aria-pressed)
@@ -221,9 +223,24 @@ function pieces(X, el, o) {
     + `<button class="ibtn" data-lit="down" title="What if this goes down?" aria-label="What if this goes down?" aria-pressed="${litOn('down')}">⊘</button>`;
   /* what is lit is the pieces' own layer, 'lit' (0.14.0): it never takes a host's highlight() or a story's away, nor they it */
   const lv = r => Math.min(1, Math.max(0, +(r.level ?? (r.distance > 0 ? Math.max(.45, 1 - .15 * r.distance) : 1)) || 0)); // as highlight() fades a Ref
-  function litLayer(refs, marks) { // the cards and lines lit, the rest dimmed, with the marks that go with them (a path's total, the card that is down)
+  const isStopRef = r => r.type === 'node' || r.type === 'container';
+  const boxTree = (vid, id) => { const ctx = X().ctx(), v = ctx.V[vid]; if (!v) return [new Set(), new Set()];
+    const g = vid === X().view() ? X().geo() : X().geoOf(vid), bs = [...(v.containers || []), ...((g && g.families) || [])].filter(Boolean), ins = new Set(), boxes = new Set();
+    const walk = b => { if (boxes.has(b)) return; const hit = bs.filter(x => x.id === b); if (!hit.length) return; boxes.add(b);
+      hit.forEach(c => (c.nodeIds || []).forEach(i => ins.add(i))); bs.filter(x => x.parent === b).forEach(x => walk(x.id)); };
+    walk(id);
+    if (g && g.nodes) { let more = 1; while (more) { more = 0; g.nodes.forEach(n => {
+      if (n && n.owner != null && (boxes.has(n.owner) || ins.has(n.owner)) && !ins.has(n.id)) { ins.add(n.id); more = 1; } }); } }
+    return [ins, boxes]; };
+  function litLayer(refs, marks) { // the cards, boxes and lines lit, the rest dimmed, with the marks that go with them (a path's total, the card that is down)
     const L = { nodes: idTable(), edges: idTable(), dim: refs.length > 0 }, put = (to, x, r) => { to[x] = { level: Math.max(lv(r), (to[x] || {}).level || 0) }; };
-    refs.forEach(r => { if (r.type === 'node') put(L.nodes, r.id, r); else if (r.type === 'edge') (r.ids || []).forEach(x => put(L.edges, x, r)); });
+    refs.forEach(r => { if (r.type === 'node') put(L.nodes, r.id, r);
+      else if (r.type === 'edge') (r.ids || []).forEach(x => put(L.edges, x, r));
+      else if (r.type === 'container') { const vid = r.view ?? X().view(), ctx = X().ctx(), [ins, boxes] = boxTree(vid, r.id), at = x => ins.has(x) || boxes.has(x);
+        ins.forEach(x => put(L.nodes, x, r)); boxes.forEach(x => put(L.nodes, x, r));
+        if (ctx.V[vid]) { const g = vid === X().view() ? X().geo() : X().geoOf(vid);
+          ctx.viewEdges(ctx.V[vid]).forEach(e => { if (at(e.from) && at(e.to) && e._id) put(L.edges, e._id, r); });
+          ((g && g.edges) || []).forEach(e => { if (at(e.from) && at(e.to)) edgeRefIds(e).forEach(x => put(L.edges, x, r)); }); } } });
     Object.entries((marks || {}).nodes || {}).forEach(([id, m]) => { L.nodes[id] = { ...L.nodes[id], ...m }; });
     return L;
   }
@@ -234,8 +251,8 @@ function pieces(X, el, o) {
     lit = key; X().overlay('lit', refs.length || marks ? litLayer(refs, marks) : null, [X().view()]); pressed(); o.status(said, 3600);
   }
   function lightReach(back) {
-    if (!sel || !X().geo().byId[sel]) return;
-    const refs = reach(X().ctx().D, X().view(), sel, { backward: back }), n = refs.filter(r => r.type === 'node').length - 1, s = cardName(sel);
+    if (!sel || (!X().geo().byId[sel] && !X().boxHere(sel))) return;
+    const refs = reach(X().ctx().D, X().view(), sel, { backward: back }), n = refs.filter(isStopRef).length - 1, s = cardName(sel);
     light((back ? 'in ' : 'out ') + sel, n ? refs : [], !n ? (back ? `Nothing leads to ${s} here` : `${s} leads nowhere here`)
       : back ? `${nCards(n)} ${n === 1 ? 'leads' : 'lead'} to ${s}: lit on the map` : `${s} leads to ${nCards(n)}: lit on the map`);
   }
@@ -244,20 +261,20 @@ function pieces(X, el, o) {
     const D = X().ctx().D, cur = X().view();
     let refs = paths(D, cur, a, b), [x, y] = [a, b];
     if (!refs.length) { refs = paths(D, cur, b, a); [x, y] = [b, a]; } // the two cards in either order
-    const n = refs.filter(r => r.type === 'node').length;
+    const n = refs.filter(isStopRef).length;
     light(`paths ${a} ${b}`, refs, n ? `Every path from ${cardName(x)} to ${cardName(y)}: ${nCards(n)}, lit on the map` : `No path joins ${cardName(a)} and ${cardName(b)} here`);
   }
   function lightCritical(by) { // the slowest or costliest path from the selected card, or between the two selected, its total on its last card (#95)
     if (!sel) return;
     const D = X().ctx().D, cur = X().view(), [a, b] = picked.length > 1 ? picked.slice(-2) : [sel], run = (from, to) => critical(D, cur, { from, to, by });
     let r = run(a, b); if (b && !r.refs.length) r = run(b, a); // the two cards in either order
-    const cs = r.refs.filter(x => x.type === 'node').map(x => x.id), sum = by === 'latency' ? msText(r.total) : `cost ${r.total}`, word = BY[by][1];
+    const cs = r.refs.filter(isStopRef).map(x => x.id), sum = by === 'latency' ? msText(r.total) : `cost ${r.total}`, word = BY[by][1];
     light(`${by} ${a} ${b || ''}`, r.refs, !cs.length ? (b ? `No path joins ${cardName(a)} and ${cardName(b)} here` : `${cardName(a)} leads nowhere here`)
       : `The ${word} path${r.approximate ? ' found (too many ways between the cards to try them all)' : ''}: ${cs.map(cardName).join(' → ')}, ${sum}`, cs.length ? { nodes: { [cs[cs.length - 1]]: { badge: { text: sum, tone: 'amber' } } } } : null);
   }
   function lightDown() { // what if the selected card goes down (#95): what loses its way to it
     if (!sel) return;
-    const r = whatIf(X().ctx().D, X().view(), { remove: [sel] }), n = r.unreachable.filter(x => x.type === 'node').length - 1;
+    const r = whatIf(X().ctx().D, X().view(), { remove: [sel] }), n = r.unreachable.filter(isStopRef).length - 1;
     light('down ' + sel, r.unreachable, `If ${cardName(sel)} goes down: ${n ? `${nCards(n)} lose${n === 1 ? 's its' : ' their'} way to it` : 'nothing here leads to it'}`,
       { nodes: { [sel]: { tone: 'rose', badge: { text: 'down', tone: 'rose' } } } });
   }
