@@ -470,7 +470,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   // A typed view's boxes (notes/stage-2.md §3.2) take the same code as a map's: their title is the type's (`title`), and a box
   // grows to hold it; laid out turned (direction down), the 24 px header room goes left, the side that becomes the top
   const familyDefs = dg.containers || [], tagged = n => map && (n.author || n.k === 'm-ext'), TB = !map && dg.turned; // tagged: a name tag hangs under the card
-  const headW = f => (map ? boxTitleW(String(f.label || f.id), 6.6) : linesW(f.title || f.label || f.id, f.head ? 12 : 11)) + 16; // a box's title, as the audit measures it (two lines: at 12 px); a broken one by its widest line (audit 24)
+  const headW = f => (map ? boxTitleW(String(f.label || f.id), 6.6) : linesW(f.title || f.label || f.id, f.titlePx || (f.head ? 12 : 11))) + 16; // a box's title, as the audit measures it (two lines: at 12 px); a broken one by its widest line (audit 24)
   // a typed box's fit: the text it grows to hold, where that is not its title (a type that draws a longer header, cut to the box,
   // than the box need hold: the lines keep clear of the header as drawn, audit 76); none, its title
   const fitW = f => (!map && typeof f.fit === 'string' ? headW({ ...f, title: f.fit }) : headW(f));
@@ -482,13 +482,15 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
     const s = EDGE_SIDE[e[k + 'Side']];
     if (e[k] != null && e[k + 'Port'] != null && s && (e.inner === k ? opp[s] : s) === headSide) {
       let by = headEdgeMap.get(e[k]); if (!by) headEdgeMap.set(e[k], by = new Map());
-      by.set(e[k + 'Port'], (by.get(e[k + 'Port']) || 0) + 1);
+      const p = e[k + 'Port'], cur = by.get(p) || { k: 0, min: 0 };
+      const pm = Array.isArray(e.portMin) ? e.portMin[k === 'from' ? 0 : 1] : e.portMin;
+      cur.k++; if (Number.isFinite(pm) && pm > cur.min) cur.min = pm; by.set(p, cur);
     }
   }));
   const headPorts = f => { const by = headEdgeMap.get(f.id);
     // and its ports there with no line (bareHead, a count: 12 px each, audit 78)
     const n = (by ? by.size : 0) + (Number.isInteger(f.bareHead) && f.bareHead > 0 ? f.bareHead : 0);
-    if (!n) return 0; let t = 8 * (n - 1) + 12 * (n - (by ? by.size : 0)); if (by) for (const k of by.values()) t += 2 + 10 * k; return t; };
+    if (!n) return 0; let t = 8 * (n - 1) + 12 * (n - (by ? by.size : 0)); if (by) for (const { k, min } of by.values()) t += Math.max(min, 2 + 10 * k); return t; };
   const kids = new Map(), held = new Set(familyDefs.flatMap(f => f.nodeIds || [])); // a box's boxes; the cards in a box
   familyDefs.forEach(f => { kids.has(f.parent) || kids.set(f.parent, []); kids.get(f.parent).push(f); });
   // a card in a box (a port: on its owner's border) is in what it lies within; a card in none is in none, though a deep box's padding covers it
@@ -639,7 +641,15 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
         b.w = Math.max(b.w, boxTitleW(String(b.label || b.id)) + 32 + (tabs.length ? all + 8 : 0));
         let tx = b.x + b.w - 12 - all; b.tabs = tabs.map(t => { const o = { ...t, x: tx }; tx += t.w + 4; return o; });
       }
-      return cache[f.id] = dg.typed ? TYPED.frame(b, TB) : b;
+      const res = dg.typed ? TYPED.frame(b, TB) : b;
+      if (!map) {
+        const wKey = TB ? 'h' : 'w', hKey = TB ? 'w' : 'h', prevW = res[wKey];
+        if (Number.isFinite(f.minW) && f.minW > res[wKey]) res[wKey] = f.minW;
+        if (Number.isFinite(f.minH) && f.minH > res[hKey]) res[hKey] = f.minH;
+        const extra = res[wKey] - prevW;
+        if (extra > 0 && byPorts.has(f.id)) { const rem = byPorts.get(f.id) - extra; if (rem > 0) byPorts.set(f.id, rem); else byPorts.delete(f.id); }
+      }
+      return cache[f.id] = res;
     };
     // a box's frame holds its children's: a stack, not recursion, so boxes nest to any depth; a box already on it closes a parent cycle
     const frameOf = f => { const st = [[f, 0, []]], on = new Set([f.id]); let r = cache[f.id];
@@ -782,14 +792,17 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
      route exists; earlier labels are obstacles, so later routes keep clear of them. */
   // an end may be a container: the line ends on its box's border, whose title the ports keep clear of (not a box and
   // something inside it: that has no line, but a typed view's inner line)
-  const headOf = f => Math.min((TB ? f.h : f.w) - 16, headW(f)); // the length of a box's title along its header
+  const ringW = f => (!map && f.ring ? (f.ring.L || 0) + (f.ring.R || 0) : 0);
+  const ringOf = f => { const r = !map && f.ring; if (!r) return null; const L = r.L || 0, R = r.R || 0, T = r.T || 0, B = r.B || 0; return TB ? [T, B, L, R] : [L, R, T, B]; };
+  const headOf = f => Math.min((TB ? f.h : f.w) - ringW(f) - 16, headW(f)); // the length of a box's title along its header
   // (a box with a fit, its title cut to it: hdFit and decoFit, the title it was sized for, by which placePorts centres its ports as
   // before, those clear of the title as drawn, audit 76)
-  const headFit = f => Math.min((TB ? f.h : f.w) - 16, fitW(f)), fitted = f => !map && typeof f.fit === 'string';
-  const boxEnd = Object.fromEntries(families.map(f => [f.id, { id: f.id, label: f.label || f.id, box: true, x: f.x, y: f.y, w: f.w, h: f.h, hd: TB ? headOf(f) : 0,
-    decoT: TB ? [] : [[f.x + 8, headOf(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])], decoB: [],
-    ...(fitted(f) ? { hdFit: TB ? headFit(f) : 0, decoFit: TB ? [] : [[f.x + 8, headFit(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])] } : {}),
-    ...(byPorts.has(f.id) ? { grew: byPorts.get(f.id) } : {}) }]));
+  const headFit = f => Math.min((TB ? f.h : f.w) - ringW(f) - 16, fitW(f)), fitted = f => !map && typeof f.fit === 'string';
+  const boxEnd = Object.fromEntries(families.map(f => { const ring = ringOf(f), dx = ring ? ring[0] : 0; return [f.id, { id: f.id, label: f.label || f.id, box: true, x: f.x, y: f.y, w: f.w, h: f.h, hd: TB ? headOf(f) : 0,
+    decoT: TB ? [] : [[f.x + dx + 8, headOf(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])], decoB: [],
+    ...(fitted(f) ? { hdFit: TB ? headFit(f) : 0, decoFit: TB ? [] : [[f.x + dx + 8, headFit(f)], ...(f.tabs || []).map(t => [t.x - 6, t.w + 12])] } : {}),
+    ...(byPorts.has(f.id) ? { grew: byPorts.get(f.id) } : {}),
+    ...(ring ? { ring } : {}), ...(ring && f.head > 0 ? { headOff: f.head } : {}) }]; }));
   const endOf = Object.assign(Object.create(null), boxEnd, byId), end = id => endOf[id], holds = (b, n) => b.box && n !== b && n.x >= b.x && n.y >= b.y && n.x + n.w <= b.x + b.w && n.y + n.h <= b.y + b.h;
   // a line between a box and something inside it is no line: inside by what the box holds (its cards, its boxes and theirs), not by
   // where it lies, as viewEdges decides it for a map; a box grown over a card it does not hold dropped that card's line to the box

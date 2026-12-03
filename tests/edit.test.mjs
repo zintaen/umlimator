@@ -897,3 +897,175 @@ test('audit 87 [23]: connect() on map views accepts container box endpoints in v
   assert.match(runEdit(cls, [{ tool: 'connect', view: 'sales', from: 'customer', to: 'payments', type: 'Dependency' }]).error,
     /is not drawn as a card on view "sales" but as a box that holds cards/);
 });
+
+test('audit 88 [11]: add_card allows blank or omitted label on name:false and sequence-view-titled entries and keeps explicit Region labels', async () => {
+  const { diagramOf, typedEditor } = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf, typedEditor };\n',
+  ).toString('base64'));
+  const { layout, validate, describe } = await import('../lib/umlimator-all.js');
+  const { svgOf } = await import('../src/draw/svg.js');
+  await import('../src/uml/state.js');
+
+  // 1. Blank and omitted labels succeed on uml.activity, uml.interaction-overview, uml.state-machine, and c4.deployment name:false entries
+  const act = fixture('fulfil-activity.json');
+  for (const labelProp of [{ label: '' }, {}]) {
+    for (const [type, expectedType] of [
+      ['Fork', 'uml.ForkNode'],
+      ['Initial', 'uml.InitialNode'],
+      ['Activity final', 'uml.ActivityFinalNode'],
+      ['Flow final', 'uml.FlowFinalNode'],
+      ['Join', 'uml.JoinNode'],
+    ]) {
+      const r = runEdit(act, [{ tool: 'add_card', view: 'fulfil', type, ...labelProp }]);
+      assert.equal(r.error, undefined, `activity ${type} ${JSON.stringify(labelProp)}: ${r.error}`);
+      const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+      assert.equal(el?.type, expectedType);
+      assert.equal(el?.label, undefined);
+      assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), []);
+    }
+  }
+
+  const ov = fixture('buy-book-overview.json');
+  // Omitted type defaults to first entry (Initial, name: false) and blank/omitted InteractionUse/Interaction default label from sequence view title
+  for (const step of [
+    { tool: 'add_card', view: 'buy-book', type: 'Initial', label: '' },
+    { tool: 'add_card', view: 'buy-book' },
+    { tool: 'add_card', view: 'buy-book', type: 'Merge', label: '' },
+    { tool: 'add_card', view: 'buy-book', type: 'Fork' },
+    { tool: 'add_card', view: 'buy-book', type: 'Join', label: '   ' },
+  ]) {
+    const r = runEdit(ov, [step]);
+    assert.equal(r.error, undefined, `overview ${JSON.stringify(step)}: ${r.error}`);
+    assert.equal(r.model.nodes.find(n => n.id === r.steps[0].id)?.label, undefined);
+  }
+  for (const type of ['Interaction use', 'Inline interaction']) {
+    for (const labelProp of [{ label: '' }, {}]) {
+      const r = runEdit(ov, [{ tool: 'add_card', view: 'buy-book', type, choose: 0, ...labelProp }]);
+      assert.equal(r.error, undefined, `overview ${type} ${JSON.stringify(labelProp)}: ${r.error}`);
+      const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+      assert.equal(el?.label, 'Find a book');
+      assert.equal(el?.opensView, 'find-book');
+    }
+  }
+  // Explicit Merge label is preserved when given
+  const ovMergeNamed = runEdit(ov, [{ tool: 'add_card', view: 'buy-book', type: 'Merge', label: 'Converge' }]);
+  assert.equal(ovMergeNamed.error, undefined);
+  assert.equal(ovMergeNamed.model.nodes.find(n => n.id === ovMergeNamed.steps[0].id)?.label, 'Converge');
+
+  const sm = fixture('order-states.json');
+  const smEmpty = {
+    schemaVersion: 2,
+    nodes: [{ id: 's1', type: 'uml.State', label: 'Empty' }],
+    edges: [],
+    views: [{ id: 'sm', diagram: 'uml.state-machine', nodeIds: ['s1'] }],
+  };
+  for (const [modelData, viewId, extra, type, expectedType, expectedKind] of [
+    [smEmpty, 'sm', {}, 'Initial', 'uml.Pseudostate', 'initial'],
+    [smEmpty, 'sm', { box: 's1' }, 'Shallow history', 'uml.Pseudostate', 'shallowHistory'],
+    [smEmpty, 'sm', { box: 's1' }, 'Deep history', 'uml.Pseudostate', 'deepHistory'],
+    [sm, 'order-life', {}, 'Fork', 'uml.Pseudostate', 'fork'],
+    [sm, 'order-life', {}, 'Join', 'uml.Pseudostate', 'join'],
+    [sm, 'order-life', {}, 'Choice', 'uml.Pseudostate', 'choice'],
+    [sm, 'order-life', {}, 'Junction', 'uml.Pseudostate', 'junction'],
+    [sm, 'order-life', {}, 'Terminate', 'uml.Pseudostate', 'terminate'],
+    [sm, 'order-life', {}, 'Final state', 'uml.FinalState', undefined],
+  ]) {
+    const r = runEdit(modelData, [{ tool: 'add_card', view: viewId, type, label: '', ...extra }]);
+    assert.equal(r.error, undefined, `state-machine ${type}: ${r.error}`);
+    const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+    assert.equal(el?.type, expectedType);
+    if (expectedKind) assert.equal(el?.props?.kind, expectedKind);
+    assert.equal(el?.label, undefined);
+  }
+
+  // Empty/omitted label on c4.deployment Container instance falls back to deployed container name
+  const c4 = fixture('bookshop-c4.json');
+  const depBlank = runEdit(c4, [{ tool: 'add_card', view: 'c4-deployment', type: 'Container instance', label: '', choose: 0 }]);
+  assert.equal(depBlank.error, undefined, depBlank.error);
+  const depEl = depBlank.model.nodes.find(n => n.id === depBlank.steps[0].id);
+  assert.equal(depEl?.type, 'c4.ContainerInstance');
+  assert.ok(typeof depEl?.label === 'string' && depEl.label.length > 0);
+
+  // 2. Explicit label on uml.Region is preserved in model, layout rname, describe(), and rendered SVG
+  const smCustoms = runEdit(sm, [
+    { tool: 'add_card', view: 'order-life', type: 'Region', box: 'fulfilling', label: 'Customs' },
+  ]);
+  assert.equal(smCustoms.error, undefined, smCustoms.error);
+  const addedRegion = smCustoms.model.nodes.find(n => n.id === 'fulfilling').members.find(m => m.id === smCustoms.steps[0].id);
+  assert.equal(addedRegion?.label, 'Customs');
+  const smWithSub = runEdit(smCustoms.model, [{ tool: 'add_card', view: 'order-life', type: 'State', box: addedRegion.id, label: 'Duty check' }]);
+  assert.equal(smWithSub.error, undefined, smWithSub.error);
+  const smGeo = layout(smWithSub.model, 'order-life');
+  assert.equal(smGeo.families.find(f => f.id === addedRegion.id)?.rname, 'Customs');
+  assert.match(svgOf(smGeo), /<text class="family-title"[^>]*>Customs<\/text>/);
+  assert.match(describe(smWithSub.model, 'order-life'), /Customs/);
+  assert.deepEqual(validate(smWithSub.model).filter(p => p.level === 'error'), []);
+
+  // Omitted label on uml.Region still creates an unnamed region
+  const smAnonReg = runEdit(sm, [{ tool: 'add_card', view: 'order-life', type: 'Region', box: 'fulfilling' }]);
+  assert.equal(smAnonReg.error, undefined, smAnonReg.error);
+  const anonRegion = smAnonReg.model.nodes.find(n => n.id === 'fulfilling').members.find(m => m.id === smAnonReg.steps[0].id);
+  assert.equal(anonRegion?.label, undefined);
+
+  // 3. Named cards and map cards still refuse blank or omitted labels
+  assert.equal(runEdit(act, [{ tool: 'add_card', view: 'fulfil', type: 'Action', label: '' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit(act, [{ tool: 'add_card', view: 'fulfil', type: 'Call behaviour' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit(fixture('mcp-class.json'), [{ tool: 'add_card', view: 'sales', label: ' ' }]).error, 'add_card: a card needs a label');
+  assert.equal(runEdit({ nodes: [{ id: 'a', label: 'A' }], edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }, [{ tool: 'add_card', view: 'v', label: '' }]).error, 'add_card: a card needs a label');
+
+  // 4. Browser 1-arg typedEditor.I.addNode(i) still skips opening the inline prompt for name:false entries
+  let promptOpened = 0;
+  const cmds = [];
+  const bzTypes = diagramOf(fixture('bookshop-order-to-shipment.json').views[0]).elements;
+  const startIdx = bzTypes.findIndex(t => t.type === 'bpmn.StartEvent' && t.label === 'Start');
+  const I = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    editor: () => { promptOpened++; }, picked: () => [], emit: c => cmds.push(...c),
+    view: () => 'order-to-shipment', model: () => fixture('bookshop-order-to-shipment.json'),
+    geo: () => ({ nodes: [], edges: [], byId: {}, slots: [{ after: 'bp-take-payment', parent: 'bp-sales', x: 0, y: 0 }] }),
+    cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [800, 600], toWorld: (x, y) => [x, y] }),
+    sel: () => null, drawn: () => false, rename() {}, focus() {},
+  });
+  I.addNode(startIdx);
+  assert.equal(promptOpened, 0);
+  assert.equal(cmds[0]?.element?.type, 'bpmn.StartEvent');
+  assert.equal(cmds[0]?.element?.label, undefined);
+});
+
+test('audit 88 [17]: add_card on BPMN events and gateways preserves label, id slug, drawn label, and describe() text', async () => {
+  const { layout, validate, describe } = await import('../lib/umlimator-all.js');
+  const bz = fixture('bookshop-order-to-shipment.json');
+
+  for (const [step, expectedId, expectedType, extraCheck] of [
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.ExclusiveGateway', label: 'In stock?', box: 'bp-sales' }, 'in-stock', 'bpmn.ExclusiveGateway'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Parallel gateway', label: 'Split work', box: 'bp-sales' }, 'split-work', 'bpmn.ParallelGateway'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'bpmn.BoundaryEvent', label: 'No answer in 2 minutes', box: 'cancel-order' }, 'no-answer-in-2-minutes', 'bpmn.BoundaryEvent', n => n.props?.attachedTo === 'cancel-order'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Start', label: 'Order submitted', box: 'bp-sales' }, 'order-submitted', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Message start', label: 'Webhook received', box: 'bp-sales' }, 'webhook-received', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Timer start', label: 'Every morning', box: 'bp-sales' }, 'every-morning', 'bpmn.StartEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Intermediate catch', label: 'Invoice paid', box: 'bp-sales' }, 'invoice-paid', 'bpmn.IntermediateCatchEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Intermediate throw', label: 'Receipt sent', box: 'bp-sales' }, 'receipt-sent', 'bpmn.IntermediateThrowEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'End', label: 'All done', box: 'bp-sales' }, 'all-done', 'bpmn.EndEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Message end', label: 'Reply sent', box: 'bp-sales' }, 'reply-sent', 'bpmn.EndEvent'],
+    [{ tool: 'add_card', view: 'order-to-shipment', type: 'Terminate end', label: 'Abort run', box: 'bp-sales' }, 'abort-run', 'bpmn.EndEvent'],
+  ]) {
+    const r = runEdit(bz, [step]);
+    assert.equal(r.error, undefined, `${step.type}: ${r.error}`);
+    const el = r.model.nodes.find(n => n.id === r.steps[0].id);
+    assert.equal(el?.id, expectedId, `${step.type} id`);
+    assert.equal(el?.type, expectedType, `${step.type} type`);
+    assert.equal(el?.label, step.label, `${step.type} label`);
+    if (extraCheck) assert.ok(extraCheck(el), `${step.type} extraCheck`);
+    assert.deepEqual(validate(r.model).filter(p => p.level === 'error'), [], `${step.type} validate`);
+    const g = layout(r.model, 'order-to-shipment');
+    assert.equal(g.labels?.find(l => l.id === el.id)?.lines.join(' '), step.label, `${step.type} external label drawn`);
+    assert.ok(describe(r.model, 'order-to-shipment').includes(step.label), `${step.type} describe`);
+  }
+
+  // Omitted or blank label on BPMN event/gateway keeps unnamed palette behavior cleanly
+  const unnamedGw = runEdit(bz, [{ tool: 'add_card', view: 'order-to-shipment', type: 'Exclusive gateway', box: 'bp-sales' }]);
+  assert.equal(unnamedGw.error, undefined, unnamedGw.error);
+  const gwNode = unnamedGw.model.nodes.find(n => n.id === unnamedGw.steps[0].id);
+  assert.equal(gwNode?.type, 'bpmn.ExclusiveGateway');
+  assert.equal(gwNode?.label, undefined);
+});

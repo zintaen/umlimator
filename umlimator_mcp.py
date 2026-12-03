@@ -94,11 +94,13 @@ CHOOSE = {"anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}],
 ANY = {"description": "any JSON value"}
 EDITS = [
     tool("add_card", "Adds a card (an element) to a view, as the page's palette and N do: on a typed view, of `type` (the view's "
-         "first kind when none is given), by the type's own rules; on a map view, a card of `kind`. box: the box to put it in "
-         "(move_to_box's box). id: its id, else one made as the page makes it (class1)." + WRITES,
+         "first kind when none is given), by the type's own rules; on a map view, a card of `kind`. label: its name (optional "
+         "for an unnamed element such as a gateway, event, initial, fork, region, container instance, or a sequence-view use "
+         "named from its view). box: the box to put it in (move_to_box's box). id: its id, else one made as the page makes it "
+         "(class1)." + WRITES,
          {"view": VIEW, "label": {"type": "string"}, "type": {"type": "string", "description": "a typed view's element type (uml.Class) or its name in the palette (User task)"},
           "kind": {"type": "string", "description": "a map card's kind (database, service ...)"}, "box": {"type": "string"},
-          "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view", "label"),
+          "id": {"type": "string"}, "choose": CHOOSE, "dry_run": DRY}, "view"),
     tool("connect", "Draws a line from one element to another on a view, as the page's L does: on a typed view, of `type` (needed "
          "when the view draws more than one kind), by the type's own rules (a reply pairs with its call, a flow into a gateway); "
          "on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property "

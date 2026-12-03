@@ -36,7 +36,7 @@ An assistant changes the model with the same gestures you make on the page. Each
 
 | Tool | The page's gesture |
 |---|---|
-| `add_card(view, label, type?, kind?, box?, id?)` | the palette, or N, then a name typed. `type` is the element type (`uml.Class`) or its name in the palette (`User task`); a map card takes `kind` instead |
+| `add_card(view, label?, type?, kind?, box?, id?)` | the palette, or N, then a name typed (`label` optional for unnamed glyphs, regions, container instances, and sequence-view uses named from their view). `type` is the element type (`uml.Class`) or its name in the palette (`User task`); a map card takes `kind` instead |
 | `connect(view, from, to, type?, label?, kind?, id?, choose?)` | L on a card, then the other card and the kind of line (on a map view, either end may be a card or a box). `type` is needed when the view draws more than one kind (`Dependency`, `Reply`); on internal block, parametric and composite structure views, a port on a part or a parameter on a constraint property is `<part>-><port>` (or the member id when unique on the view) |
 | `rename(id, label, view?)` | F2, or a box's name on a map view |
 | `move_to_box(view, id, box)` | the Owner field: a package, a pool, a lane, a subject. `box: null` takes it out of every box |
