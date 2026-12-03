@@ -1013,3 +1013,29 @@ test('audit 88 [21]: readMermaidState preserves trailing whitespace before newli
   assert.equal(back.model.nodes.find(n => n.id === 'S1').label, 'line 1  \n    line 2');
   assert.equal(back.model.nodes.find(n => n.id === 'S2').label, 'tab\t\n    next');
 });
+
+test('audit 89 [18]: writeMermaidState writes no [object Object]: a state, region, note or pseudostate label that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'S1', type: 'uml.State', label: o, members: [{ id: 'r1', type: 'uml.Region', label: o }, { id: 'r2', type: 'uml.Region', label: 'two' }] },
+    { id: 'S3', type: 'uml.State', label: 'S3', parent: 'r1' },
+    { id: 'S4', type: 'uml.State', label: 'S4', parent: 'r2' },
+    { id: 'S2', type: 'uml.State', label: ['a'] },
+    { id: 'S5', type: 'uml.State', label: 5 },
+    { id: 'F1', type: 'uml.FinalState', label: o },
+    { id: 'J1', type: 'uml.Pseudostate', label: o, props: { kind: 'junction' } },
+    { id: 'H1', type: 'uml.Pseudostate', label: o, props: { kind: 'shallowHistory' } },
+    { id: 'K', type: 'uml.Comment', label: o }],
+    edges: [{ id: 'l1', type: 'uml.CommentLink', from: 'K', to: 'S2' }, { id: 't1', type: 'uml.Transition', from: 'S2', to: 'F1' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['S1', 'S3', 'S4', 'S2', 'S5', 'F1', 'J1', 'H1', 'K'] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|"a"\]? as/, out);
+  for (const line of ['S1: label {"a":1}, which is not text, read as its name', 'r1: label {"a":1}, which is not text',
+    'S2: label ["a"], which is not text, read as its name', 'K: label {"a":1}, which is not text', 'F1: label {"a":1}, which is not text, read as none',
+    'J1: label {"a":1}, which is not text, read as none', 'H1: label {"a":1}, which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.match(out, /^ {4}%% region: r1$/m, out);
+  assert.match(out, /^ {2}state "5" as S5$/m, out);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});

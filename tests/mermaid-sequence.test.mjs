@@ -1091,3 +1091,28 @@ test('audit 88 [20]: cyclic/missing fragment parents, duplicate operand ids, and
   );
   assert.deepEqual(validate(delBack.model), []);
 });
+
+test('audit 89 [18]: writeMermaidSequence writes no [object Object]: a label, guard or represents that is not text is said', () => {
+  const o = { a: 1 };
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'A', type: 'uml.Lifeline', label: o, props: { represents: o } },
+    { id: 'B', type: 'uml.Lifeline', label: 'B', props: { represents: ['x'] } },
+    { id: 'C', type: 'uml.Lifeline', label: 7 }],
+    edges: [{ id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: o, parent: 'f1.1', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 5, parent: 'f2.1', props: { sort: 'async' } },
+      { id: 'm3', type: 'uml.Message', from: 'B', to: 'A', label: 'x', parent: 'f2.2', props: { sort: 'async' } },
+      { id: 'u1', type: 'uml.InteractionUse', label: o, props: { covers: ['A', 'B'] } }],
+    views: [{ id: 'v', diagram: 'uml.sequence', nodeIds: ['A', 'B', 'C'], edges: ['m1', 'm2', 'm3', 'u1'],
+      fragments: [{ id: 'f1', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'f1.1', type: 'uml.InteractionOperand', label: o }] },
+        { id: 'f2', type: 'uml.CombinedFragment', props: { operator: 'alt' }, members: [{ id: 'f2.1', type: 'uml.InteractionOperand', label: ['g'] }, { id: 'f2.2', type: 'uml.InteractionOperand', label: 'ok' }] }] }] };
+  const out = write(m);
+  assert.doesNotMatch(out, /object Object|^ *alt ./m, out);
+  for (const line of ['m1: label {"a":1}, which is not text', 'u1: label {"a":1}, which is not text', 'f1.1: guard {"a":1}, which is not text',
+    'f2.1: guard ["g"], which is not text', 'A: represents {"a":1}, which is not text', 'A: label {"a":1}, which is not text, read as its name',
+    'B: represents ["x"], which is not text']) assert.ok(out.includes(`%% not written: ${line}\n`), `${line}\n${out}`);
+  assert.match(out, /^ {2}participant C as 7$/m, out);
+  assert.match(out, /^ {4}B-\)A: 5$/m, out);
+  const back = read(out);
+  assert.deepEqual(back.report, []);
+  assert.ok(!JSON.stringify(back.model).includes('object Object'));
+});
