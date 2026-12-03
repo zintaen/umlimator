@@ -522,22 +522,100 @@ function commAdd(model, view, entry, label, at) {
    does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
 function commRemove(model, view, ids, fromModel) {
   if (!CM_OBJ(view)) return null;
-  const I = cmIx(model, view), out = [], seen = new Set(), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
+  const I = cmIx(model, view), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
   const views = fromModel ? CM_ARR(model && model.views).filter(v => CM_OBJ(v) && v.diagram === 'uml.communication') : [view];
   // a line or lifeline in the view's own lists lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
-  const own = new Map([...CM_ARR(view.nodes), ...CM_ARR(view.edges)].filter(x => CM_OBJ(x) && typeof x.id === 'string').map(x => [x.id, x])), el = id => I.E.get(id) || own.get(id);
-  const hid = new Set(), carried = (w, m) => { const L = cmIx(model, { ...w, edges: CM_ARR(w.edges).filter(x => !seen.has(idOf(x))) }); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
-  const go = id => { if (seen.has(id)) return; seen.add(id);
-    out.push(fromModel || own.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id });
-    if (el(id) && el(id).type === 'uml.Connector') views.forEach(v => { const on = cmIx(model, v).on.get(id); if (!on) return;
-      const left = cmIx(model, { ...v, edges: CM_ARR(v.edges).filter(x => !seen.has(idOf(x))) });
-      on.forEach(m => { if (!(v === view && !fromModel || !left.carrierOf(m.from, m.to))) return;
-        // Shift + Delete: a message another communication view lists and still carries on its own connector stays in the model,
-        // taken out of this view only (audit 28)
-        if (fromModel && views.some(w => w !== v && carried(w, m))) { const k = v.id + '\u0000' + m.id; if (!hid.has(k)) { hid.add(k); out.push({ op: 'hide', id: m.id, view: v.id }); } }
-        else go(m.id); }); });
-    if (!fromModel) I.messages.filter(m => cmPropsOf(m).replyTo === id).forEach(m => go(m.id)); };
-  CM_ARR(ids).forEach(id => { if (I.shown.has(id) || I.E.has(id) || own.has(id)) go(id); });
+  const own = new Map([...CM_ARR(view.nodes), ...CM_ARR(view.edges)].filter(x => CM_OBJ(x) && typeof x.id === 'string').map(x => [x.id, x]));
+  const start = [...new Set(CM_ARR(ids).filter(id => I.shown.has(id) || I.E.has(id) || own.has(id)))];
+  const allEdges = [], edgeById = new Map();
+  const addE = e => { if (CM_OBJ(e) && typeof e.id === 'string') { allEdges.push(e); if (!edgeById.has(e.id)) edgeById.set(e.id, e); } };
+  own.forEach(x => { if (x.from != null || x.to != null) addE(x); });
+  CM_ARR(model && model.edges).forEach(addE);
+  (fromModel ? CM_ARR(model && model.views) : [view]).forEach(v => { if (v !== view) CM_ARR(v && v.edges).forEach(addE); });
+  const delCmd = new Set(start.filter(id => fromModel || own.has(id))), gone = new Set(delCmd);
+  const expandGone = () => {
+    for (let more = true; more;) {
+      more = false;
+      for (const e of allEdges) {
+        if (gone.has(e.id)) continue;
+        if (gone.has(e.from) || gone.has(e.to) || (e.type === 'uml.Message' && gone.has(cmPropsOf(e).replyTo))) {
+          gone.add(e.id); more = true;
+        }
+      }
+    }
+  };
+  const ixOf = (v, filterGone) => (!filterGone ? cmIx(model, v) : cmIx(model, {
+    ...v,
+    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id)),
+    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || !gone.has(n.id)) } : {}),
+    edges: CM_ARR(v.edges).filter(x => !gone.has(idOf(x))),
+  }));
+  const carried = (w, m) => { const L = ixOf(w, true); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
+  const ownIn = (v, id) => CM_ARR(v.nodes).some(x => CM_OBJ(x) && x.id === id) || CM_ARR(v.edges).some(x => CM_OBJ(x) && x.id === id);
+  const hides = [], hid = new Set();
+  if (fromModel) {
+    for (let more = true; more;) {
+      more = false;
+      expandGone();
+      const addedDel = [];
+      for (const cid of [...gone]) {
+        const ce = edgeById.get(cid);
+        if (!ce || ce.type !== 'uml.Connector') continue;
+        for (const v of views) {
+          const on = ixOf(v, false).on.get(cid); if (!on) continue;
+          const left = ixOf(v, true);
+          for (const m of on) {
+            if (gone.has(m.id) || delCmd.has(m.id) || left.carrierOf(m.from, m.to)) continue;
+            if (ownIn(v, m.id) || !views.some(w => w !== v && carried(w, m))) {
+              delCmd.add(m.id); addedDel.push(m.id); more = true;
+            }
+          }
+        }
+      }
+      for (const id of addedDel) gone.add(id);
+    }
+    for (const cid of gone) {
+      const ce = edgeById.get(cid);
+      if (!ce || ce.type !== 'uml.Connector') continue;
+      for (const v of views) {
+        const on = ixOf(v, false).on.get(cid); if (!on) continue;
+        const left = ixOf(v, true);
+        for (const m of on) {
+          if (gone.has(m.id) || left.carrierOf(m.from, m.to)) continue;
+          // Shift + Delete: a message another communication view lists and still carries on its own connector stays in the model,
+          // taken out of this view only (audit 28)
+          const k = v.id + '\u0000' + m.id;
+          if (!hid.has(k)) { hid.add(k); hides.push({ op: 'hide', id: m.id, view: v.id }); }
+        }
+      }
+    }
+  } else {
+    expandGone();
+    const hideSet = new Set(start.filter(id => !own.has(id) && !gone.has(id)));
+    for (let more = true; more;) {
+      more = false;
+      const addedDel = [];
+      for (const id of [...delCmd, ...hideSet]) {
+        const ce = edgeById.get(id);
+        if (!ce || ce.type !== 'uml.Connector') continue;
+        for (const m of I.on.get(id) || []) {
+          if (gone.has(m.id)) continue;
+          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+        }
+      }
+      for (const id of [...hideSet]) {
+        for (const m of I.messages) {
+          if (cmPropsOf(m).replyTo !== id || gone.has(m.id)) continue;
+          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+        }
+      }
+      if (addedDel.length) { addedDel.forEach(d => gone.add(d)); expandGone(); }
+    }
+    for (const id of hideSet) if (!gone.has(id)) hides.push({ op: 'hide', id, view: view.id });
+  }
+  const out = [...hides, ...[...delCmd].map(id => ({ op: 'delete', id }))];
   return cmSaid(model, view, ids, fromModel, I, fromModel ? cmGuard(model, view, out, true) : out);
 }
 // the messages a connector or a lifeline took (its own, or by apply()'s cascade), said on the hint line: { commands, say }

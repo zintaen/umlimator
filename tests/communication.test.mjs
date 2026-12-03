@@ -490,7 +490,7 @@ test('audit 28: Shift + Delete of a connector keeps in the model a message anoth
       { id: 'm', type: 'uml.Message', from: 'a', to: 'b', label: 'ping()', props: { sort: 'call' } }],
     views: [{ id: 'A', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['c1', 'm'] }, { id: 'B', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['c2', 'm'] }] };
   const T = diagramOf(m.views[0]), r = T.edits.remove(m, m.views[0], ['c1'], true), cmds = r.commands || r;
-  assert.deepEqual(cmds, [{ op: 'delete', id: 'c1' }, { op: 'hide', id: 'm', view: 'A' }], 'm leaves A only');
+  assert.deepEqual(cmds, [{ op: 'hide', id: 'm', view: 'A' }, { op: 'delete', id: 'c1' }], 'm leaves A only');
   const n = apply(m, cmds);
   assert.deepEqual(n.edges.map(e => e.id), ['c2', 'm']);
   assert.match(describe(n, 'B'), /1 connector and 1 message/);
@@ -970,7 +970,7 @@ test('audit 88 [12]: commRemove and cmSaid summarize view-own uml.Connector remo
     }],
   };
   assert.deepEqual(T.edits.remove(modelMsg, modelMsg.views[0], ['c1'], false), {
-    commands: [{ op: 'delete', id: 'c1' }, { op: 'hide', id: 'm1', view: 'v' }],
+    commands: [{ op: 'hide', id: 'm1', view: 'v' }, { op: 'delete', id: 'c1' }],
     say: 'Deleted connector "A–B"; hid 1 message: "hi()"',
   });
   assert.deepEqual(T.edits.remove(modelMsg, modelMsg.views[0], ['c1'], true), {
@@ -1006,4 +1006,119 @@ test('audit 88 [12]: commRemove and cmSaid summarize view-own uml.Connector remo
     assert.deepEqual(cli.steps[0].said, ['Deleted connector "A–B" and its 1 message: "hi()"']);
     assert.deepEqual(errors(cli.model), []);
   }
+});
+
+test('audit 90 [5]: commRemove handles multi-view Shift+Delete carried() closures and hides before deletes', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+
+  // 1. Two views carry model call m1 and transitive replies m2 -> m3 across separate connectors
+  const multi = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'Client' },
+      { id: 'B', type: 'uml.Lifeline', label: 'Server' },
+      { id: 'C', type: 'uml.Lifeline', label: 'DB' },
+    ],
+    edges: [
+      { id: 'm1', type: 'uml.Message', from: 'A', to: 'B', label: 'req', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'B', to: 'A', label: 'res', props: { sort: 'reply', replyTo: 'm1' } },
+      { id: 'm3', type: 'uml.Message', from: 'A', to: 'B', label: 'ack', props: { sort: 'reply', replyTo: 'm2' } },
+      { id: 'mKeep', type: 'uml.Message', from: 'A', to: 'B', label: 'ping', props: { sort: 'async' } },
+    ],
+    views: [
+      { id: 'cv1', diagram: 'uml.communication', nodeIds: ['A', 'B', 'C'], edges: [{ id: 'c1', type: 'uml.Connector', from: 'A', to: 'B' }, 'm1', 'm2', 'm3', 'mKeep'] },
+      { id: 'cv2', diagram: 'uml.communication', nodeIds: ['A', 'B', 'C'], edges: [{ id: 'c2', type: 'uml.Connector', from: 'A', to: 'B' }, { id: 'c23', type: 'uml.Connector', from: 'B', to: 'C' }, 'm1', 'm2', 'm3', 'mKeep'] },
+    ],
+  };
+
+  for (const ids of [['m1', 'c1'], ['c1', 'm1']]) {
+    const res = T.edits.remove(multi, multi.views[0], ids, true);
+    const cmds = res.commands || res;
+    assert.equal(res.error, undefined, `Shift+Delete ${ids.join(',')}`);
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    assert.ok(lastHide !== -1 && lastHide < firstDel, `hide before delete for ${ids.join(',')}: ${JSON.stringify(cmds)}`);
+    assert.deepEqual(cmds.filter(c => c.op === 'hide'), [{ op: 'hide', id: 'mKeep', view: 'cv1' }]);
+    const next = apply(multi, cmds);
+    assert.deepEqual(errors(next), []);
+    assert.deepEqual(next.edges.map(e => e.id), ['mKeep']);
+  }
+
+  // Lifeline + connector selection skips all cascaded messages (no spurious hide) and validates via CLI & typedEditor
+  const rLife = T.edits.remove(multi, multi.views[0], ['A', 'c1'], true);
+  assert.equal(rLife.error, undefined);
+  assert.deepEqual(rLife.commands, [{ op: 'delete', id: 'A' }, { op: 'delete', id: 'c1' }]);
+  assert.deepEqual(errors(apply(multi, rLife.commands)), []);
+
+  // Multi-view lifeline deletion also accounts for sibling view-own node filtering in carried()
+  const multiOwnSib = structuredClone(multi);
+  multiOwnSib.views[1].edges.push({ id: 'mSib', type: 'uml.Message', from: 'A', to: 'B', label: 'sib', props: { sort: 'async' } });
+  const rSib = T.edits.remove(multiOwnSib, multiOwnSib.views[0], ['B', 'c1'], true);
+  assert.equal(rSib.error, undefined);
+  assert.deepEqual(rSib.commands, [{ op: 'delete', id: 'B' }, { op: 'delete', id: 'c1' }]);
+  assert.deepEqual(errors(apply(multiOwnSib, rSib.commands)), []);
+
+  const cliMulti = runEditCliComm(multi, [{ tool: 'remove', view: 'cv1', ids: ['m1', 'c1'], from_model: true }]);
+  assert.equal(cliMulti.error, undefined, cliMulti.error);
+  assert.deepEqual(errors(cliMulti.model), []);
+
+  let edCmds = null;
+  const edMulti = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { edCmds = c; }, view: () => 'cv1', model: () => multi, picked: () => [], sel: () => null,
+    geo: () => layout(multi, 'cv1'), cam: () => null, focus() {}, touch() {},
+  });
+  edMulti.remove(true, ['m1', 'c1']);
+  assert.ok(Array.isArray(edCmds) && edCmds.length);
+  assert.deepEqual(errors(apply(multi, edCmds)), []);
+
+  // 2. Single-view Delete (fromModel=false): inline call with model reply & view-own lifeline with model message + unrelated hide
+  const single = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Lifeline', label: 'A' },
+      { id: 'C', type: 'uml.Lifeline', label: 'C' },
+    ],
+    edges: [
+      { id: 'cAC', type: 'uml.Connector', from: 'A', to: 'C' },
+      { id: 'mKeep', type: 'uml.Message', from: 'A', to: 'C', label: 'keep', props: { sort: 'async' } },
+      { id: 'mRep1', type: 'uml.Message', from: 'vB', to: 'A', label: 'rep1', props: { sort: 'reply', replyTo: 'mCall' } },
+      { id: 'mRep2', type: 'uml.Message', from: 'A', to: 'vB', label: 'rep2', props: { sort: 'reply', replyTo: 'mRep1' } },
+    ],
+    views: [{
+      id: 'cv', diagram: 'uml.communication', nodeIds: ['A', 'vB', 'C'],
+      nodes: [{ id: 'vB', type: 'uml.Lifeline', label: 'vB' }],
+      edges: [
+        { id: 'c1', type: 'uml.Connector', from: 'A', to: 'vB' },
+        'cAC',
+        { id: 'mCall', type: 'uml.Message', from: 'A', to: 'vB', label: 'call', props: { sort: 'call' } },
+        'mRep1', 'mRep2', 'mKeep',
+      ],
+    }],
+  };
+
+  // Deleting inline call cascades mRep1 and mRep2 without emitting hides for them; unrelated mKeep hides before delete
+  const rCallKeep = T.edits.remove(single, single.views[0], ['mCall', 'mKeep'], false);
+  assert.deepEqual(rCallKeep, [{ op: 'hide', id: 'mKeep', view: 'cv' }, { op: 'delete', id: 'mCall' }]);
+  assert.deepEqual(errors(apply(single, rCallKeep)), []);
+
+  // Deleting view-own connector drops mCall and cascades mRep1/mRep2 (never hiding mRep1/mRep2)
+  const rConn = T.edits.remove(single, single.views[0], ['c1', 'mKeep'], false);
+  assert.deepEqual(rConn.commands, [
+    { op: 'hide', id: 'mKeep', view: 'cv' },
+    { op: 'delete', id: 'c1' },
+    { op: 'delete', id: 'mCall' },
+  ]);
+  assert.deepEqual(errors(apply(single, rConn.commands)), []);
+
+  // Deleting view-own lifeline + model message + unrelated model message skips cascaded mRep1/mRep2 and hides mKeep first
+  const rLifeMix = T.edits.remove(single, single.views[0], ['vB', 'mRep1', 'mKeep'], false);
+  assert.equal(rLifeMix.commands[0].op, 'hide');
+  assert.equal(rLifeMix.commands[0].id, 'mKeep');
+  assert.ok(!rLifeMix.commands.some(c => c.op === 'hide' && (c.id === 'mRep1' || c.id === 'mRep2')));
+  assert.deepEqual(errors(apply(single, rLifeMix.commands)), []);
+
+  const cliSingle = runEditCliComm(single, [{ tool: 'remove', view: 'cv', ids: ['vB', 'mRep1'], from_model: false }]);
+  assert.equal(cliSingle.error, undefined, cliSingle.error);
+  assert.deepEqual(errors(cliSingle.model), []);
 });

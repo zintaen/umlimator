@@ -1494,3 +1494,85 @@ test('audit 89 [8]: ST_TYPE.edits.rename edits uml.InternalTransition members vi
   const bad = structuredClone(SM); node(bad, 'placed').members[0].props.trigger = 'bad [x';
   assert.match(T.edits.rename(bad, bad.views[0], 'placed.address', 'ok / done').error ?? '', /properties panel/);
 });
+
+test('audit 90 [8]: stHide and canvas fallback emit hides before deletes and skip cascaded edges', () => {
+  const mkState = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'S1', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1' },
+      { id: 's3', type: 'uml.State', label: 'S3' },
+    ],
+    edges: [
+      { id: 't1', type: 'uml.Transition', from: 's2', to: 'vs2', label: 'go' },
+      { id: 't2', type: 'uml.Transition', from: 's2', to: 's3', label: 'stay' },
+      { id: 'tChild', type: 'uml.Transition', from: 's2', to: 'vsChild', label: 'deep' },
+    ],
+    views: [{
+      id: 'sv', diagram: 'uml.state-machine', nodeIds: ['s1', 's2', 's3', 'vs2', 'vsParent', 'vsChild'],
+      nodes: [
+        { id: 'vs2', type: 'uml.State', label: 'OwnSub', parent: 'r1' },
+        { id: 'vsParent', type: 'uml.State', label: 'OwnComp', parent: 'r1' },
+        { id: 'vsChild', type: 'uml.State', label: 'OwnInner', parent: 'vsParent' },
+      ],
+      edges: ['t1', 't2', 'tChild'],
+    }],
+  });
+  const errorsOf = m => validate(m).filter(p => p.level === 'error');
+
+  // 1. stHide across region/composite/substate/transition orderings
+  for (const ids of [['r1', 'vs2', 't1'], ['s1', 'vs2', 't1'], ['vs2', 't1', 's1'], ['r1', 'vs2', 't1', 't2']]) {
+    const m = mkState();
+    const res = T.edits.remove(m, m.views[0], ids, false);
+    assert.ok(res && Array.isArray(res.commands), `commands for ${ids.join(',')}`);
+    const cmds = res.commands;
+    const firstDel = cmds.findIndex(c => c.op === 'delete');
+    const lastHide = cmds.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, `hide before delete: ${JSON.stringify(cmds)}`);
+    assert.ok(!cmds.some(c => c.op === 'hide' && c.id === 't1'), `cascaded t1 skipped: ${JSON.stringify(cmds)}`);
+    if (ids.includes('t2')) assert.ok(cmds.some(c => c.op === 'hide' && c.id === 't2'));
+    assert.deepEqual(errorsOf(apply(m, cmds)), []);
+  }
+
+  // 2. View-own parent -> view-own child cascade skips incident model edge tChild
+  {
+    const m = mkState();
+    const res = T.edits.remove(m, m.views[0], ['r1', 'vsParent', 'tChild'], false);
+    assert.ok(!res.commands.some(c => c.op === 'hide' && c.id === 'tChild'));
+    assert.deepEqual(errorsOf(apply(m, res.commands)), []);
+  }
+
+  // 3. Omitted view.edges does not emit bogus "every line stays" status when model edge is cascade-deleted by view-own node
+  {
+    const mNoEdges = mkState();
+    delete mNoEdges.views[0].edges;
+    const res = T.edits.remove(mNoEdges, mNoEdges.views[0], ['r1', 'vs2', 't1'], false);
+    assert.doesNotMatch(res.say || '', /every line stays/);
+    assert.deepEqual(errorsOf(apply(mNoEdges, res.commands)), []);
+  }
+
+  // 4. Canvas base.remove() fallback via typedEditor and CLI when no region/composite is selected
+  for (const ids of [['vs2', 't1'], ['vs2', 't1', 't2']]) {
+    const m = mkState();
+    assert.equal(T.edits.remove(m, m.views[0], ids, false), null);
+    let emitted = null;
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: c => { emitted = c; }, view: () => 'sv', model: () => m, picked: () => [], sel: () => null,
+      geo: () => layout(m, 'sv'), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(false, ids);
+    assert.ok(Array.isArray(emitted) && emitted.length);
+    const firstDel = emitted.findIndex(c => c.op === 'delete');
+    const lastHide = emitted.findLastIndex(c => c.op === 'hide');
+    if (lastHide !== -1 && firstDel !== -1) assert.ok(lastHide < firstDel, JSON.stringify(emitted));
+    assert.ok(!emitted.some(c => c.op === 'hide' && c.id === 't1'));
+    assert.deepEqual(errorsOf(apply(m, emitted)), []);
+  }
+
+  for (const ids of [['r1', 'vs2', 't1'], ['vs2', 't1']]) {
+    const cli = runEditCliState(mkState(), [{ tool: 'remove', view: 'sv', ids, from_model: false }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(errorsOf(cli.model), []);
+  }
+});

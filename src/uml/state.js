@@ -558,12 +558,20 @@ function stHide(model, view, ids, I, own) {
   if (!under.length && !underRaw.length && !badMems.length && !subjKept.length) return null;
   const E = new Set(ST_ARR(model.edges).filter(ST_OBJ).map(e => e.id));
   const all = [...new Set([...ids.filter(id => (!I.M.has(id) || own.has(id)) && (!holdsSubj(id) || (keepSubj(id), false))), ...under])];
+  const delSet = new Set(all.filter(id => own.has(id)));
+  const allEdges = [...ST_ARR(model.edges), ...ST_ARR(view.edges)].filter(ST_OBJ);
+  for (let more = true; more;) {
+    more = false;
+    for (const [id, r] of I.M) if (!delSet.has(id) && r.owner && delSet.has(r.owner.id)) { delSet.add(id); more = true; }
+    for (const [id, r] of I.N) if (!delSet.has(id) && own.has(id) && delSet.has(r.x.parent)) { delSet.add(id); more = true; }
+    for (const e of allEdges) if (typeof e.id === 'string' && !delSet.has(e.id) && (delSet.has(e.from) || delSet.has(e.to))) { delSet.add(e.id); more = true; }
+  }
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, said, as the canvas's Delete does
-  const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id));
-  // a view-own line first, deleted: a hide or delete of a state after it takes the lines to it out of the view (audit 22)
+  const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id) && !delSet.has(id));
   const ownLine = id => own.has(id) && !I.N.has(id) && !I.M.has(id);
-  const commands = [...all.filter(ownLine).map(id => ({ op: 'delete', id })),
-    ...all.filter(id => !ownLine(id) && !(kept && E.has(id) && !own.has(id))).map(id => (own.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id }))];
+  const hides = all.filter(id => !own.has(id) && !delSet.has(id) && !(kept && E.has(id))).map(id => ({ op: 'hide', id, view: view.id }));
+  const deletes = [...all.filter(ownLine), ...all.filter(id => own.has(id) && !ownLine(id))].map(id => ({ op: 'delete', id }));
+  const commands = [...hides, ...deletes];
   const labelOf = id => { const r = I.N.get(id) || I.M.get(id); return r && ST_HAS(r.x.label) ? r.x.label : id; };
   const keptSay = subjKept.map(id => {
     const r = I.N.get(id) || I.M.get(id);

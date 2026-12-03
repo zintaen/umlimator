@@ -493,9 +493,16 @@ function actRemove(model, view, ids, fromModel) {
   if (!parts.length) return null;
   const keep = p => { const seen = new Set(); while (p != null && del.has(p) && !seen.has(p)) { seen.add(p); p = (N.get(p) || {}).parent; } return p != null && N.has(p) && !del.has(p) ? p : null; };
   // the rest of a Delete as the canvas's: a model element is hidden, a model line only from a view that lists its lines, the subject never
-  const lines = new Set(AC_ARR(model.edges).filter(AC_OBJ).map(e => e.id)), rest = fromModel ? [] : [...gone].filter(id => !del.has(id) && id !== view.subject && (!lines.has(id) || Array.isArray(view.edges)));
-  return [...[...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) })),
-    ...[...del].map(id => ({ op: 'delete', id })), ...rest.map(id => ({ op: 'hide', id, view: view.id }))];
+  const reparents = [...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) }));
+  const delCascade = new Set(del);
+  const allEdges = [...AC_ARR(model.edges), ...AC_ARR(view.edges)].filter(AC_OBJ);
+  for (let more = true; more;) {
+    more = false;
+    for (const n of AC_ARR(view.nodes)) if (AC_OBJ(n) && typeof n.id === 'string' && !delCascade.has(n.id) && delCascade.has(n.parent) && !partSet.has(n.parent)) { delCascade.add(n.id); more = true; }
+    for (const e of allEdges) if (typeof e.id === 'string' && !delCascade.has(e.id) && (delCascade.has(e.from) || delCascade.has(e.to))) { delCascade.add(e.id); more = true; }
+  }
+  const lines = new Set(AC_ARR(model.edges).filter(AC_OBJ).map(e => e.id)), rest = fromModel ? [] : [...gone].filter(id => !del.has(id) && !delCascade.has(id) && id !== view.subject && (!lines.has(id) || Array.isArray(view.edges)));
+  return [...reparents, ...rest.map(id => ({ op: 'hide', id, view: view.id })), ...[...del].map(id => ({ op: 'delete', id }))];
 }
 // rename: F2 on a flow reads "name [guard]" (§7.2) and sets each part that changed; on anything else, null (set label)
 function actRename(model, view, id, text) {
