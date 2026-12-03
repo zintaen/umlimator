@@ -1127,3 +1127,83 @@ test('audit 87 [13]: C4 implied relationships participate in autoPos, rankFlip, 
   assert.deepEqual(mapContext(mBox).storyFlow('v').main.lineIds, ['e_ca', 'e_cb', 'cb->ext']);
   assert.deepEqual(layout(mBox, 'v').edges.filter(e => e.mainLine).map(e => e.id).sort(), ['cb->ext', 'e_ca', 'e_cb']);
 });
+
+test('audit 89 [12]: a container whose instance a deployment view of its software system lists is never offered nor moved to another software system', async () => {
+  await import('../src/c4/views.js');
+  const T = diagramOf({ diagram: 'c4.container' }), D = diagramOf({ diagram: 'c4.deployment' });
+  const m = { schemaVersion: 2, nodes: [
+    { id: 's1', type: 'c4.SoftwareSystem', label: 'Sys1', props: { description: 'd' } }, { id: 's2', type: 'c4.SoftwareSystem', label: 'Sys2', props: { description: 'd' } },
+    { id: 's3', type: 'c4.SoftwareSystem', label: 'Sys3', props: { description: 'd' } },
+    { id: 'c1', type: 'c4.Container', label: 'App', parent: 's1', props: { technology: 'TS', description: 'd' } },
+    { id: 'c2', type: 'c4.Container', label: 'Jobs', parent: 's1', props: { technology: 'TS', description: 'd' } },
+    { id: 'c3', type: 'c4.Container', label: 'Mail', parent: 's3', props: { technology: 'TS', description: 'd' } },
+    { id: 'dn', type: 'c4.DeploymentNode', label: 'Host', props: { technology: 'Linux' } },
+    { id: 'ci', type: 'c4.ContainerInstance', label: 'App', parent: 'dn', props: { container: 'c1' } },
+    { id: 'cm', type: 'c4.ContainerInstance', label: 'Mail', parent: 'dn', props: { container: 'c3' } }],
+  edges: [], views: [{ id: 'vc', diagram: 'c4.container', title: 'C', subject: 's1', nodeIds: ['s1', 'c1', 'c2'] },
+    { id: 'vp', diagram: 'c4.deployment', title: 'D', subject: 's1', nodeIds: ['dn', 'ci'] },
+    { id: 'va', diagram: 'c4.deployment', title: 'All', nodeIds: ['dn', 'cm'] }] };
+  const errs = x => validate(x).filter(p => p.level === 'error').map(p => p.message);
+  assert.deepEqual(errs(m), []);
+  const c1 = m.nodes.find(n => n.id === 'c1'), c2 = m.nodes.find(n => n.id === 'c2'), c3 = m.nodes.find(n => n.id === 'c3');
+  const said = 'A deployment view of a software system shows instances of its containers: App is listed in view "D" of Sys1';
+  for (const [Def, v] of [[T, m.views[0]], [D, m.views[1]]]) {
+    assert.deepEqual(Def.owners(m, c1, v).map(o => o.id), ['s1'], 'the deployed container: its own system only');
+    assert.deepEqual(Def.edits.owner(m, v, 'c1', 's2'), { error: said });
+    assert.deepEqual(Def.edits.owner(m, v, 'c1', 's3'), { error: said });
+  }
+  assert.ok(errs(apply(m, [{ op: 'reparent', id: 'c1', parent: 's2' }])).some(e => e.startsWith('c4-level')), 'what the hook keeps away');
+  // a container no deployment view of a system lists, or one listed in a view of all, moves as before
+  assert.deepEqual(T.owners(m, c2, m.views[0]).map(o => o.id), ['s1', 's2', 's3']);
+  assert.equal(T.edits.owner(m, m.views[0], 'c2', 's2'), null);
+  assert.deepEqual(T.owners(m, c3, m.views[0]).map(o => o.id), ['s1', 's2', 's3']);
+  assert.equal(T.edits.owner(m, m.views[0], 'c3', 's2'), null);
+  // every owner either view offers, applied: no new error
+  for (const v of m.views) { const Def = diagramOf(v);
+    for (const x of m.nodes.filter(n => n.type === 'c4.Container')) { const os = Def.owners(m, x, v) || [];
+      for (const o of os) { if (o.id === x.parent || Def.edits.owner(m, v, x.id, o.id)) continue;
+        assert.deepEqual(errs(apply(m, [{ op: 'reparent', id: x.id, parent: o.id }])), [], `${v.id}: ${x.id} -> ${o.id}`); } } }
+  // a container already out of the subject (an existing c4-level) is not refused for that
+  const bad = apply(m, [{ op: 'reparent', id: 'c1', parent: 's2' }]);
+  assert.equal(T.edits.owner(bad, bad.views[0], 'c1', 's3'), null);
+});
+
+test('audit 89 [13]: a comment is owned by no C4 element: c4-owner says so, the owner hook refuses it, and the Owner field offers none only', async () => {
+  await import('../src/c4/views.js');
+  const T = diagramOf({ diagram: 'c4.container' }), D = diagramOf({ diagram: 'c4.deployment' });
+  const m = { schemaVersion: 2, nodes: [
+    { id: 'u', type: 'c4.Person', label: 'User', props: { description: 'u' } },
+    { id: 's1', type: 'c4.SoftwareSystem', label: 'Sys1', props: { description: 's1' } },
+    { id: 'c1', type: 'c4.Container', label: 'App', parent: 's1', props: { technology: 'TS', description: 'c1' } },
+    { id: 'k1', type: 'c4.Component', label: 'Comp', parent: 'c1', props: { technology: 'TS', description: 'k1' } },
+    { id: 'dn', type: 'c4.DeploymentNode', label: 'Host', props: { technology: 'Linux' } },
+    { id: 'ci', type: 'c4.ContainerInstance', label: 'App', parent: 'dn', props: { container: 'c1' } },
+    { id: 'pk', type: 'uml.Package', label: 'Notes' },
+    { id: 'n1', type: 'uml.Comment', label: 'Note' }],
+  edges: [{ id: 'r1', type: 'c4.Relationship', from: 'u', to: 'c1', label: 'uses app' }, { id: 'r0', type: 'c4.Relationship', from: 'u', to: 's1', label: 'uses sys' }],
+  views: [{ id: 'vc', diagram: 'c4.container', title: 'C', subject: 's1', nodeIds: ['u', 's1', 'c1', 'n1'], edges: ['r1'] },
+    { id: 'vx', diagram: 'c4.context', title: 'X', subject: 's1', nodeIds: ['u', 's1', 'n1'], edges: ['r0'] },
+    { id: 'vp', diagram: 'c4.deployment', title: 'D', subject: 's1', nodeIds: ['dn', 'ci', 'n1'] }] };
+  const errs = x => validate(x).filter(p => p.level === 'error');
+  assert.deepEqual(errs(m), []);
+  const n1 = m.nodes.find(n => n.id === 'n1');
+  for (const [Def, v] of [[T, m.views[0]], [T, m.views[1]], [D, m.views[2]]]) {
+    for (const box of ['u', 's1', 'c1', 'k1', 'dn', 'ci', 'pk']) assert.deepEqual(Def.edits.owner(m, v, 'n1', box), { error: 'A comment is owned by no C4 element' }, `${v.id} ${box}`);
+    assert.equal(Def.edits.owner(m, v, 'n1', null), null);
+    assert.equal(Def.owners(m, n1, v), null, 'owned by nothing: no Owner field');
+  }
+  for (const box of ['u', 's1', 'c1', 'k1', 'dn', 'ci']) {
+    const bad = apply(m, [{ op: 'reparent', id: 'n1', parent: box }]), e = errs(bad).filter(p => p.rule === 'c4-owner');
+    assert.equal(e.length, 1, `${box}: ${JSON.stringify(errs(bad))}`);
+    assert.equal(e[0].path, 'nodes[7].parent');
+    assert.match(e[0].message, /^c4-owner: "Note", a comment, is owned by "[^"]+", an? [a-z ]+: a comment is owned by no C4 element$/);
+    // the repair: the Owner field offers none, and the hook takes it
+    assert.deepEqual(T.owners(bad, bad.nodes[7], bad.views[0]), []);
+    assert.equal(T.edits.owner(bad, bad.views[0], 'n1', null), null);
+    assert.equal(T.edits.owner(bad, bad.views[0], 'n1', box), null, 'unchanged: no move to refuse');
+  }
+  // an off-view package owning a comment is no C4 element's: not said
+  assert.deepEqual(errs(apply(m, [{ op: 'reparent', id: 'n1', parent: 'pk' }])).filter(p => p.rule === 'c4-owner'), []);
+  // the drawing is unchanged by the refusal: r1 still drawn on the container view
+  assert.deepEqual(layout(m, 'vc').edges.map(e => e.id), ['r1']);
+});
