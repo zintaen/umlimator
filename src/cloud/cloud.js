@@ -57,7 +57,9 @@ const CL_NAMES = { __proto__: null, 'gcp/Pub-Sub': 'Pub/Sub', 'aws/Amazon-VPC_NA
 // else CL_NAMES, else the id with hyphens and underscores as spaces; null with no props.icon
 function clIcon(F, D, n) {
   const id = clProps(n).icon; if (typeof id !== 'string' || !id) return null;
-  const T = CL_OBJ(D && D.icons) ? D.icons : {}, k = F.pack + '/' + id, e = Object.hasOwn(T, k) && CL_OBJ(T[k]) ? T[k] : {};
+  const T = CL_OBJ(D && D.icons) ? D.icons : {}, k = F.pack + '/' + id;
+  let ev; try { ev = Object.hasOwn(T, k) ? T[k] : undefined; } catch {}
+  const e = CL_OBJ(ev) ? ev : {};
   return { id, src: typeof e.src === 'string' && /^data:image\//.test(e.src) ? e.src : null, dark: e.dark === true, name: CL_HAS(e.name) ? String(e.name) : CL_NAMES[k] || id.split(/[-_\s]+/).filter(Boolean).join(' ') };
 }
 // the host gave this family's pack: its legal entry or any icon of it (icon-missing reads only then)

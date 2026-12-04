@@ -27,7 +27,7 @@ import { bpmnGroupFrame, bpmnLabelSvg, bpmnLabels, bpmnName } from './notation.j
    is changed (stage 4 §2.4). Laid out with repair: false and reroute: false (S16). Ships in lib/umlimator-all.js only. */
 
 const BZ_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), BZ_ARR = x => (Array.isArray(x) ? x : []);
-const BZ_HAS = x => x != null && String(x).trim() !== '', BZ_OWN = (o, k) => (BZ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const BZ_HAS = x => x != null && String(x).trim() !== '', BZ_OWN = (o, k) => { try { return BZ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const BZ_EMPTY = Object.freeze([]), BZ_EMPTY_SET = new Set();
 // memoize read-only PDF index/pic helpers per model or (model, view), handling both untouched models and withOwnNodes shallow clones
 function bzModelMemo(make) {

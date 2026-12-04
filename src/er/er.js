@@ -219,7 +219,7 @@ function erLegend(edges, dep) {
 
 /* ---- the view laid out: one geometry for both notations (§4.3): the notation picks the ends and IDEF1X's rounded corners,
    neither in the geometry key, so a switch repaints ---- */
-const erPick = (o, k) => (ER_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const erPick = (o, k) => { try { return ER_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 function erSections(n) {
   const row = c => { const p = erProps(c); return { name: erName(c), type: ER_HAS(p.dataType) ? String(p.dataType) : '', marks: ER_MARK.filter(([k]) => p[k] === true).map(m => m[1]).join(' ') }; };
   const cs = erCols(n), keys = cs.filter(c => erProps(c).primaryKey === true), rest = cs.filter(c => erProps(c).primaryKey !== true);
@@ -250,7 +250,7 @@ function erGeo({ model, view, pos, memo }) {
     if (typeof e.id === 'string') b.list.push([e, vid]);
   }
   const modelIds = idef ? new Set(I.R.map(e => e.id)) : null;
-  const nodes = ids.map(id => { const n = I.at.get(id), pr = ER_OBJ(erPick(view.present, id)) ? view.present[id] : {};
+  const nodes = ids.map(id => { const n = I.at.get(id), pv = erPick(view.present, id), pr = ER_OBJ(pv) ? pv : {};
     const to = idef ? byTo.get(id) : null, dep = !!(to && to.dep);
     const d = n.type === 'uml.Comment' ? { shape: 'note' } : !erTable(n) ? { shape: 'classifier', compartments: [] } : { shape: 'entity', sections: erSections(n), collapsed: ER_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ...(dep ? { dep: true } : {}) };
     // IDEF1X: it reads the relationships to it, which make it dependent or not (audit 46), the ones the view draws too (audit 47:

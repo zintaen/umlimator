@@ -22,6 +22,7 @@ import { usedIds, jsonText, labelOr, elName, oneNamed, propTextProblems, isGone 
    on a copy (portsDrawn, src/uml/structure.js). Ships in lib/umlimator-all.js only. */
 
 const CS_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), CS_ARR = x => (Array.isArray(x) ? x : []);
+const CS_OWN = (o, k) => { try { return CS_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const CS_HAS = x => x != null && x !== '';
 const CS_PROPS = x => (CS_OBJ(x && x.props) ? x.props : {});
 // a part or role with no name is named as drawn, ': Engine [1]', by every port, line and binding that names it (audit 16)
@@ -261,14 +262,14 @@ function csGeo({ model, view, pos: pins, memo, head }) {
   const farByPort = new Map(), addFar = (a, b) => { if (!a.port) return; let arr = farByPort.get(a.port); if (!arr) farByPort.set(a.port, arr = []); arr.push(b); };
   P.lines.forEach(l => { addFar(l.f, l.t); addFar(l.t, l.f); });
   const farOf = gid => farByPort.get(gid) || [];
-  const sides = portSides(P.sPorts.map(q => ({ id: q.id, owner: P.sid, pin: (present[q.id] || {}).side, far: farOf(q.id).map(b => b.node) })), pos, down);
+  const sides = portSides(P.sPorts.map(q => ({ id: q.id, owner: P.sid, pin: CS_OWN(CS_OWN(present, q.id), 'side'), far: farOf(q.id).map(b => b.node) })), pos, down);
   const inS = sBox ? blocks[0][0] : [];
   let minC = Infinity, maxC = -Infinity, minR = Infinity, maxR = -Infinity;
   for (let i = 0; i < inS.length; i++) { const [c, r] = pos[inS[i]]; if (c < minC) minC = c; if (c > maxC) maxC = c; if (r < minR) minR = r; if (r > maxR) maxR = r; }
   const [mc, mr] = pos[P.sid] || [0, 0];
   const past = s => ({ L: [minC - 1, mr], R: [maxC + 1, mr], T: [mc, minR - 1], B: [mc, maxR + 1] })[down ? CS_TURN[s] : s];
   const pos2 = Object.assign(Object.create(null), pos), partPorts = [...P.partPorts].flatMap(([p, qs]) => qs.map(q => ({ id: csPortId(p, q.id), owner: p, q,
-    pin: ((CS_OBJ(present[p]) && CS_OBJ(present[p].ports) ? present[p].ports : {})[q.id] || {}).side,
+    pin: CS_OWN(CS_OWN(CS_OWN(CS_OWN(present, p), 'ports'), q.id), 'side'),
     far: farOf(csPortId(p, q.id)).map(b => { if (b.port == null || b.part != null || !sides[b.port]) return b.node; pos2['#' + b.port] = past(sides[b.port]); return '#' + b.port; }) })));
   Object.assign(sides, portSides(partPorts, pos2, down));
   // the nodes, each as big as its ports need (portFit)
@@ -432,7 +433,7 @@ function csProblems(model, view) {
     !CS_HAS(CS_PROPS(u).collaboration) ? `collaboration use ${q(id)} names no collaboration` // said in words, not "names null" (audit 25)
       : `collaboration use ${q(id)} names ${jsonText(CS_PROPS(u).collaboration)}, not a collaboration of the model`); });
   // a port's side as written, misspelled or in another case: ignored, so said (audit 47)
-  const pr = CS_OBJ(view.present) ? view.present : {}, side = (x, k) => (CS_OBJ(x) && Object.hasOwn(x, k) ? x[k] : undefined);
+  const pr = CS_OBJ(view.present) ? view.present : {}, side = CS_OWN;
   P.sPorts.forEach(p => { const w = sideProblem(side(side(pr, p.id), 'side'), `views[${vi}].present.${p.id}.side`, p.id, q(p.id)); if (w) out.push(w); });
   [...P.partPorts].forEach(([part, qs]) => qs.forEach(p => { const w = sideProblem(side(side(side(side(pr, part), 'ports'), p.id), 'side'), `views[${vi}].present.${part}.ports.${p.id}.side`, p.id, `${q(p.id)} of ${q(part)}`); if (w) out.push(w); }));
   return [...out, ...structProblems(model, view)];

@@ -16,7 +16,7 @@ import { OWN_BOXES, OWNER_RULES, holdsLine, modelLines, ownerProblems, ownersOn,
 
 const OB_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), OB_ARR = x => (Array.isArray(x) ? x : []);
 const OB_HAS = x => x != null && x !== '';
-const OB_OWN = (o, k) => (o != null && Object.hasOwn(o, k) ? o[k] : undefined);
+const OB_OWN = (o, k) => { try { return o != null && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const OB_PROPS = x => (OB_OBJ(x.props) ? x.props : {});
 const OBJECT_LINES = ['uml.Link', 'uml.CommentLink'];
 const OB_CLASSIFIERS = ['uml.Class', 'uml.Interface', 'uml.Enumeration', 'uml.DataType', 'uml.PrimitiveType'];
@@ -84,7 +84,7 @@ const obLegend = edges => [...OB_LEGEND.filter(([t]) => edges.some(e => e.type =
   ...(edges.some(e => e.type !== 'uml.Link' && e.type !== 'uml.CommentLink') ? [lineItem()] : [])];
 function objectGeo({ model, view, pos, memo }) {
   const { at, pic, lines } = drawnLines(model, view, OBJECT_LINES), present = OB_OBJ(view.present) ? view.present : {}, head = id => (isInstance(at.get(id).x) ? headOf(at.get(id).x, pic.name(id)) : pic.name(id));
-  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const n = at.get(id).x, pr = OB_OBJ(OB_OWN(present, id)) ? present[id] : {}, slots = slotsOf(n);
+  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const n = at.get(id).x, pv = OB_OWN(present, id), pr = OB_OBJ(pv) ? pv : {}, slots = slotsOf(n);
     const shape = n.type === 'uml.Comment' ? { shape: 'note' } : OWN_BOXES.includes(n.type) ? { shape: 'package', stereotypes: [...(n.type === 'uml.Profile' ? ['profile'] : []), ...obStereo(n)] }
       : !isInstance(n) ? { shape: 'classifier', stereotypes: [...(OB_OWN(OB_IMPLIED, n.type) ? [OB_IMPLIED[n.type]] : []), ...obStereo(n)], abstract: !!OB_PROPS(n).isAbstract, compartments: classifierBoxes(n),
         collapsed: OB_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}) }

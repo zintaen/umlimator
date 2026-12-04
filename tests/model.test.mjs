@@ -1936,3 +1936,185 @@ test('audit 91 [3]: svgOf() emits unique avatar clipPath IDs when distinct node 
   assert.equal(new Set(dupClipIds).size, dupClipIds.length);
   assert.ok(dupClipIds.length >= 2);
 });
+
+test('audit 92 [10]: unreadable() probes edge.of behind stealth Proxy across C4 views so validate() and describe() never crash', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { describe: describeAll, layout: layoutAll } = await import('../lib/umlimator-all.js');
+  const stealthOf = (edge, valFn) => new Proxy(edge, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k, r) => (k === 'of' ? valFn() : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['throw', () => { throw new Error('BOOM_OF'); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('of-s')],
+    ['nestedBad', () => [{ from: 'u1', to: 'sys', label: { toString: 1 } }]],
+  ];
+  for (const [vn, vf] of vals) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'u1', type: 'c4.Person', label: 'User', props: { description: 'u' } },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 's' } },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'a', technology: 'Node' } },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys', props: { description: 'd', technology: 'PG' } },
+        { id: 'ctrl', type: 'c4.Component', label: 'Ctrl', parent: 'api', props: { description: 'c', technology: 'TS' } },
+        { id: 'svc', type: 'c4.Component', label: 'Svc', parent: 'api', props: { description: 'v', technology: 'TS' } },
+        { id: 'dn1', type: 'c4.DeploymentNode', label: 'AWS', props: { technology: 'Cloud' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'RDS', props: { technology: 'Cloud' } },
+        { id: 'ci1', type: 'c4.ContainerInstance', label: 'API1', parent: 'dn1', props: { container: 'api' } },
+        { id: 'ci2', type: 'c4.ContainerInstance', label: 'DB1', parent: 'dn2', props: { container: 'db' } },
+      ],
+      edges: [
+        stealthOf({ id: 'r_ctx', type: 'c4.Relationship', from: 'u1', to: 'sys', label: 'visits' }, vf),
+        stealthOf({ id: 'r_con', type: 'c4.Relationship', from: 'api', to: 'db', label: 'reads' }, vf),
+        stealthOf({ id: 'r_cmp', type: 'c4.Relationship', from: 'ctrl', to: 'svc', label: 'calls' }, vf),
+        stealthOf({ id: 'r_dep', type: 'c4.Relationship', from: 'ci1', to: 'ci2', label: 'queries' }, vf),
+      ],
+      views: [
+        { id: 'v_land', diagram: 'c4.landscape', title: 'Land', nodeIds: ['u1', 'sys'] },
+        { id: 'v_ctx', diagram: 'c4.context', title: 'Context', subject: 'sys', nodeIds: ['u1', 'sys'] },
+        { id: 'v_con', diagram: 'c4.container', title: 'Container', subject: 'sys', nodeIds: ['api', 'db'] },
+        { id: 'v_cmp', diagram: 'c4.component', title: 'Component', subject: 'api', nodeIds: ['ctrl', 'svc'] },
+        { id: 'v_dyn', diagram: 'c4.dynamic', title: 'Dynamic', subject: 'sys', nodeIds: ['api', 'db'], edges: ['r_con'] },
+        { id: 'v_dep', diagram: 'c4.deployment', title: 'Deploy', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2'] },
+      ],
+    };
+    const u = unreadable(m);
+    assert.equal(u.paths.length, 4, `${vn}: ${u.paths}`);
+    assert.ok(u.paths.every(p => /\.of/.test(p)), `${vn}: ${u.paths}`);
+    const ps = validateAll(m);
+    assert.ok(!ps.some(p => p.path === ''), `${vn}: no catch-all: ${JSON.stringify(ps)}`);
+    assert.ok(ps.some(p => /\.of/.test(p.path)), `${vn}: reports .of path`);
+    for (const v of m.views) {
+      let text;
+      assert.doesNotThrow(() => { text = describeAll(m, v.id); }, `${vn} describe ${v.id}`);
+      assert.equal(typeof text, 'string');
+      assert.doesNotThrow(() => layoutAll(m, v.id), `${vn} layout ${v.id}`);
+    }
+  }
+});
+
+test('audit 92 [19]: unreadable() and copyOf() probe and copy Proxy arrays past index 7 across validate(), describe(), and Mermaid writers', async () => {
+  const { unreadable, copyOf } = await import('../src/core/model.js');
+  const { describe: describeAll } = await import('../lib/umlimator-all.js');
+  const hideFrom = (items, hideAt, extra = []) => {
+    const arr = [...items, ...extra];
+    const hidden = new Set(hideAt.map(String));
+    const keys = [];
+    for (let i = 0; i < arr.length; i++) if (!hidden.has(String(i))) keys.push(String(i));
+    keys.push('length');
+    return new Proxy(arr, {
+      ownKeys: () => keys,
+      getOwnPropertyDescriptor: (t, k) => (hidden.has(k) ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+      get: (t, k, r) => (typeof k === 'string' && typeof t[k] === 'function' && /^\d+$/.test(k) ? t[k]() : Reflect.get(t, k, r)),
+    });
+  };
+  const ok8 = Array.from({ length: 8 }, (_, i) => ({ id: `N${i}`, type: 'uml.Class', label: `N${i}` }));
+  for (const [vn, badFn] of [
+    ['throw', () => () => { throw new Error('ARRAY[8] BOOM'); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('arr8')],
+  ]) {
+    const nodes = hideFrom(ok8, [8, 9], [badFn(), { id: 'N9', type: 'uml.Class', label: { bad: 1 } }]);
+    const m = { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [...ok8.map(n => n.id), 'N9'] }] };
+    const u = unreadable(m);
+    assert.deepEqual(u.paths, ['nodes[8]'], `${vn} paths`);
+    assert.equal(u.model.nodes.length, 9, `${vn} keeps N0..N7 and N9`);
+    assert.equal(u.back('nodes[8].label'), 'nodes[9].label', `${vn} back maps shifted index`);
+    const ps = validateAll(m);
+    assert.ok(ps.some(p => p.path === 'nodes[8]'), `${vn} isolated nodes[8]: ${JSON.stringify(ps)}`);
+    assert.ok(ps.some(p => p.path === 'nodes[9].label'), `${vn} preserves shifted path: ${JSON.stringify(ps)}`);
+    assert.ok(!ps.some(p => p.path === ''), `${vn} no catch-all`);
+    assert.match(describeAll(m, 'v'), /\bN0\b/, `${vn} describe keeps N0`);
+  }
+
+  // Index 15 hidden in nested member array + hidden valid elements 0..7 in copyOf()
+  const hiddenValid = hideFrom(ok8, [0, 1, 2, 3, 4, 5, 6, 7], [{ toString: 1 }]);
+  assert.equal(copyOf(hiddenValid).length, 9);
+  const mHid = { schemaVersion: 2, nodes: hiddenValid, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ok8.map(n => n.id) }] };
+  const uHid = unreadable(mHid);
+  assert.deepEqual(uHid.paths, ['nodes[8]']);
+  assert.equal(uHid.model.nodes.length, 8);
+  assert.deepEqual(validateAll(mHid).map(p => p.path), ['nodes[8]']);
+
+  // All 7 Mermaid writers preserve N0..N7 when index >= 8 is a throwing hidden Proxy element
+  const writers = [
+    ['mermaid-class', 'uml.class', 'uml.Class', {}, /class N0/],
+    ['mermaid-sequence', 'uml.sequence', 'uml.Lifeline', {}, /participant N0/],
+    ['mermaid-state', 'uml.state-machine', 'uml.State', {}, /\bN0\b/],
+    ['mermaid-er', 'er', 'er.Entity', {}, /\bN0\b/],
+    ['mermaid-flowchart', 'flowchart', 'flow.Process', {}, /\bN0\b/],
+    ['mermaid-requirement', 'sysml.requirement', 'sysml.Requirement', { props: { reqId: 'R1', text: 'need' } }, /requirement N0/],
+  ];
+  for (const [file, diagram, nodeType, extra, wantOk] of writers) {
+    const mod = await import(`../src/readers/${file}.js`);
+    const write = Object.values(mod).find(fn => typeof fn === 'function' && /^write/.test(fn.name));
+    const ok = Array.from({ length: 8 }, (_, i) => ({ id: `N${i}`, type: nodeType, label: `N${i}`, ...extra }));
+    const m = { schemaVersion: 2, nodes: hideFrom(ok, [8], [() => { throw new Error('ARRAY[8] BOOM'); }]), edges: [], views: [{ id: 'v', diagram, nodeIds: ok.map(n => n.id) }] };
+    const out = write(m);
+    assert.match(out, wantOk, `${file}:\n${out}`);
+    assert.doesNotMatch(out, /%% not written: the model/, `${file}:\n${out}`);
+  }
+  const { writeMermaidMindmap } = await import('../src/readers/mermaid-mindmap.js');
+  const mmOk = [{ id: 'N0', type: 'mindmap.Topic', label: 'N0' }, ...Array.from({ length: 7 }, (_, i) => ({ id: `N${i + 1}`, type: 'mindmap.Topic', label: `N${i + 1}`, parent: 'N0' }))];
+  const mmOut = writeMermaidMindmap({ schemaVersion: 2, nodes: hideFrom(mmOk, [8], [() => { throw new Error('ARRAY[8] BOOM'); }]), edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: mmOk.map(n => n.id) }] });
+  assert.match(mmOut, /\bN0\b/);
+  assert.doesNotMatch(mmOut, /%% not written: the model/);
+
+  // Guard absurdly huge Proxy array length without hanging
+  const hugeProxy = new Proxy([], { get: (t, k, r) => (k === 'length' ? 0xffffffff : Reflect.get(t, k, r)) });
+  const mHuge = { nodes: hugeProxy, views: [{ id: 'v', nodeIds: [] }] };
+  assert.ok(unreadable(mHuge).paths.includes('nodes'));
+  assert.doesNotThrow(() => validate(mHuge));
+});
+
+test('audit 92 [20]: unreadable() probes stealth Proxy BY_ID maps (present, layout, nodeOverrides, authors, icons, tags) and preserves siblings', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { describe: describeAll } = await import('../lib/umlimator-all.js');
+  const stealthMap = (base, hiddenKey, valFn, throwDesc = true) => new Proxy(base, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => (k === hiddenKey ? (throwDesc ? (() => { throw new Error(`DESC_${k}`); })() : undefined) : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => (k === hiddenKey ? valFn() : Reflect.get(t, k, r)),
+  });
+  for (const [vn, vf] of [
+    ['throw', () => { throw new Error('STEALTH_MAP_BOOM'); }],
+    ['sym', () => Symbol('map-sym')],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      authors: stealthMap({}, 'alice', vf, false),
+      icons: stealthMap({}, 'aws/lambda', vf, false),
+      nodes: [
+        { id: 'root', type: 'mindmap.Topic', label: 'Root', author: 'alice', props: { icon: 'lambda', stereotypes: ['Entity'], tags: stealthMap({}, 'Entity', vf, false) } },
+        { id: 'child1', type: 'mindmap.Topic', label: 'Child 1', parent: 'root' },
+        { id: 'child2', type: 'mindmap.Topic', label: 'Child 2', parent: 'root' },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'root', to: 'child1' }],
+      views: [{
+        id: 'v',
+        diagram: 'mindmap',
+        nodeIds: ['root', 'child1', 'child2'],
+        present: stealthMap({ child2: { side: 'right' } }, 'child1', vf, vn === 'throw'),
+        layout: stealthMap({}, 'root', vf, false),
+        nodeOverrides: stealthMap({}, 'child1', vf, false),
+        diffMarks: { marks: stealthMap({}, 'root->child1', vf, false) },
+      }],
+    };
+    const u = unreadable(m);
+    assert.deepEqual(u.paths.sort(), [
+      'authors.alice',
+      'icons.aws/lambda',
+      'nodes[0].props.tags.Entity',
+      'views[0].diffMarks.marks.root->child1',
+      'views[0].layout.root',
+      'views[0].nodeOverrides.child1',
+      'views[0].present.child1',
+    ], `${vn}: ${u.paths}`);
+    assert.deepEqual(u.model.views[0].present, { child2: { side: 'right' } }, `${vn} keeps enumerable present entry`);
+    const ps = validateAll(m);
+    assert.ok(!ps.some(p => p.path === ''), `${vn} no catch-all: ${JSON.stringify(ps)}`);
+    assert.match(describeAll(m, 'v'), /Child 1/, `${vn} describe succeeds`);
+  }
+});

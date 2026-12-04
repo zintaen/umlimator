@@ -171,6 +171,7 @@ function c4Lift(pic, id, shown = null) {
   const x = pic.I.firstUp(id, hit, true);
   return x == null || pic.open.has(x) ? null : x;
 }
+const C4_IMPLIED = new WeakSet();
 function c4Lines(model, view, pic) {
   const shown = new Set(pic.ids), ends = new Set(pic.ids.filter(id => !pic.open.has(id))), byId = new Map(pic.I.E.map(e => [e.id, e]));
   const listed = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? byId.get(x) : x)))].filter(C4_OBJ) : null;
@@ -189,7 +190,7 @@ function c4Lines(model, view, pic) {
   live.forEach(r => { if (lit.has(r.from) && lit.has(r.to)) return; // shown as itself, or hidden from the view: never lifted
     const a = lift(r.from), b = lift(r.to), k = a + '\n' + b;
     if (a == null || b == null || a === b || joined.has(k)) return;
-    if (!implied.has(k)) { const item = { id: `${a}->${b}`, from: a, to: b, of: [], via: [] }; implied.set(k, item); viaSeen.set(item, new Set()); }
+    if (!implied.has(k)) { const item = { id: `${a}->${b}`, from: a, to: b, of: [], via: [] }; C4_IMPLIED.add(item); implied.set(k, item); viaSeen.set(item, new Set()); }
     // the hidden elements it is lifted through, whose change (a move to another owner) moves it (audit 46)
     const L = implied.get(k), seen = viaSeen.get(L);
     L.of.push(r);
@@ -225,7 +226,7 @@ function c4NodeName(x) {
 // (pic.nameOf: how the view names an element, a deployment view's instance by its container's name, as drawn)
 function c4LineName(e, pic) {
   const nm = id => (pic.nameOf || c4Name)(pic.at.get(id) || { id });
-  if (e.of) { const said = e.of.map(r => `${nm(r.from)} to ${nm(r.to)}${C4_HAS(r.label) ? ', ' + r.label : ''}`);
+  if (C4_IMPLIED.has(e) && Array.isArray(e.of)) { const said = e.of.map(r => `${nm(r.from)} to ${nm(r.to)}${C4_HAS(r.label) ? ', ' + r.label : ''}`);
     return `Implied relationship from ${nm(e.from)} to ${nm(e.to)}, standing for ${c4Plural(e.of.length, 'relationship')}: ${said.join('; ')}. Edit them where their own ends are shown`; }
   if (e.type === 'uml.CommentLink') return `Comment link from ${nm(e.from)} to ${nm(e.to)}`;
   // a listed line of another kind by its own kind, "Association", never "Relationship" (audit 26)

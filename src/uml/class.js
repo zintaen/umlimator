@@ -18,7 +18,7 @@ import { snKindWord } from './structure.js';
 
 const UML_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), UML_ARR = x => (Array.isArray(x) ? x : []);
 const UML_HAS = x => x != null && x !== '';
-const UML_OWN = (o, k) => (o != null && Object.hasOwn(o, k) ? o[k] : undefined); // a lookup by a model's id or type: 'constructor' is not Object's (risks.md M3)
+const UML_OWN = (o, k) => { try { return o != null && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } }; // a lookup by a model's id or type: 'constructor' is not Object's (risks.md M3)
 
 /* ---- the member micro-syntax (risks.md E3, E4) ----
    A property:  [visibility] [{static}] [/]name [: Type] [[multiplicity]] [= default]      + {static} /total: Money [1] = 0
@@ -340,7 +340,7 @@ function drawnLines(model, view, own) {
    and accessible name) */
 const typeGeo = look => ({ model, view, pos, memo }) => {
   const { at, pic, lines } = drawnLines(model, view, look.own), present = UML_OBJ(view.present) ? view.present : {}, boxes = look.box ? pic.boxes.map(b => look.box(b, model, pic)) : pic.boxes;
-  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const n = at.get(id).x, pr = UML_OBJ(UML_OWN(present, id)) ? present[id] : {}, p = UML_OBJ(n.props) ? n.props : {};
+  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const n = at.get(id).x, pv = UML_OWN(present, id), pr = UML_OBJ(pv) ? pv : {}, p = UML_OBJ(n.props) ? n.props : {};
     const st = UML_ARR(p.stereotypes).filter(UML_HAS), kind = typeof n.type === 'string' && n.type.startsWith('uml.') && n.type !== 'uml.Class' && !UML_OWN(IMPLIED, n.type);
     const shape = n.type === 'uml.Comment' ? { shape: 'note' } : OWN_BOXES.includes(n.type) ? { shape: 'package', stereotypes: [...(UML_OWN(IMPLIED, n.type) ? [IMPLIED[n.type]] : []), ...st] }
       : { shape: 'classifier', stereotypes: [...(UML_OWN(IMPLIED, n.type) ? [IMPLIED[n.type]] : look.kinds && kind ? [snKindWord(n.type)] : []), ...st], abstract: !!p.isAbstract, compartments: look.members ? compartmentsOf(n) : [],

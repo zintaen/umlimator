@@ -545,6 +545,7 @@ async function readBpmnXml(xml, moddle) {
 }
 
 const BX_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype]);
+const BX_IS_PROXY = (() => { try { const p = globalThis['process'], u = p && typeof p.getBuiltinModule === 'function' ? p.getBuiltinModule('node:util') : null; return u && u.types && typeof u.types.isProxy === 'function' ? u.types.isProxy : null; } catch { return null; } })();
 const BX_PROBE = ['id', 'type', 'label', 'parent', 'props', 'members', 'opensView', 'ext', 'from', 'to', 'diagram', 'title', 'subject', 'nodeIds', 'nodes', 'edges', 'views', 'root', 'documentation', 'taskType', 'default', 'processRef', 'calledElement', 'direction', 'definition', 'attachedTo', 'cancelActivity', 'dataStoreRef', 'categoryValueRef', 'pts', 'x', 'y', 'w', 'h', 'bpmn'];
 const BX_COLL = new Set(['nodes', 'members', 'edges', 'views']);
 const bxOwnKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
@@ -554,9 +555,9 @@ function bxNeedsCopy(root) {
   while (todo.length) {
     const o = todo.pop();
     if (seen.has(o)) continue; seen.add(o);
-    let list, keys, names, proto, len = 0;
-    try { list = Array.isArray(o); keys = Object.keys(o); names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); if (list) { len = o.length; void o[Symbol.iterator]; } } catch { return true; }
-    if (list && (!Number.isInteger(len) || len < 0 || len > 0xffffffff)) return true;
+    let list, keys, names, proto, len = 0, proxy = false;
+    try { list = Array.isArray(o); keys = Object.keys(o); names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); proxy = !!(BX_IS_PROXY && BX_IS_PROXY(o)); if (list) { len = o.length; void o[Symbol.iterator]; } } catch { return true; }
+    if (list && (!Number.isInteger(len) || len < 0 || len > (proxy ? 1e6 : 0xffffffff))) return true;
     const keySet = keys.length > 12 ? new Set(keys) : null;
     const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
     if (names.length > keys.length + (list ? 1 : 0)) {
@@ -587,8 +588,14 @@ function bxNeedsCopy(root) {
         let v; try { v = o[k]; } catch { return true; }
         if (v && typeof v === 'object') return true;
       }
-    } else if (len > 0 && keys.length === 0) {
-      try { void o[0]; } catch { return true; }
+    } else if (len > 0 && (proxy || names.length > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && (len > keys.length || !hasKey('0'))))) {
+      const lim = proxy ? len : Math.min(len, 65536);
+      for (let i = 0; i < lim; i++) {
+        const k = String(i);
+        if (hasKey(k)) continue;
+        let v; try { v = o[i]; } catch { return true; }
+        if (v !== undefined) return true;
+      }
     }
     for (let i = keys.length - 1; i >= 0; i--) {
       let x; try { x = o[keys[i]]; } catch { return true; }
@@ -615,12 +622,21 @@ function bxSnap(root, say, isModel) {
   const take = (x, elId, path) => {
     if (!obj(x)) return x;
     if (made.has(x)) return made.get(x);
-    let list, keys, proto, n;
-    try { list = Array.isArray(x); proto = Object.getPrototypeOf(x); keys = Object.keys(x); n = list ? x.length : 0; } catch (e) {
+    let list, keys, proto, n, scan = false, proxy = false;
+    try { list = Array.isArray(x); proto = Object.getPrototypeOf(x); keys = Object.keys(x); n = list ? x.length : 0;
+      if (list && n > 0) {
+        proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x));
+        const namesLen = proxy ? keys.length + 1 : Object.getOwnPropertyNames(x).length;
+        scan = proxy || namesLen > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && n <= 65536 && (n > keys.length || !keys.includes('0')));
+      }
+    } catch (e) {
       if (path) say(elId, `${path} (${bxMsg(e)})`);
       return DROP;
     }
-    if (list && (!Number.isInteger(n) || n < 0 || n > 0xffffffff)) return DROP;
+    if (list && (!Number.isInteger(n) || n < 0 || n > (proxy ? 1e6 : 0xffffffff))) {
+      if (path) say(elId, `${path} (array too large)`);
+      return DROP;
+    }
     if (!list) {
       const extra = [], keySet = keys.length > 12 ? new Set(keys) : null;
       for (const k of BX_PROBE) {
@@ -630,35 +646,42 @@ function bxSnap(root, say, isModel) {
       if (extra.length) keys = [...keys, ...extra];
     }
     const y = list ? new Array(n) : {};
-    made.set(x, y); todo.push([x, y, keys, list, elId, path]);
+    made.set(x, y); todo.push([x, y, keys, list, elId, path, scan ? n : -1]);
     return y;
   };
   const out = take(root, '', '');
   if (out === DROP) { if (isModel) throw new Error('the model cannot be read'); return null; }
   while (todo.length) {
-    const [x, y, keys, list, elId, path] = todo.pop();
+    const [x, y, keys, list, elId, path, sn] = todo.pop();
     let off = 0;
     const isColl = list && BX_COLL.has(path);
-    for (const k of keys) {
-      const at = list && index.test(k);
+    const step = (k, at, i) => {
       if (isColl && at) {
-        let el; try { el = x[k]; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); continue; }
+        let el, has = false; try { el = i != null ? x[i] : x[k]; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); return; }
+        if (i != null && el === undefined) { try { has = k in x; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); return; } if (!has) return; }
         if (obj(el)) {
           const err = badElem(el, path);
-          if (err) { off++; say('', `an element that throws when read (${bxMsg(err)})`); continue; }
+          if (err) { off++; say('', `an element that throws when read (${bxMsg(err)})`); return; }
         }
         let eid = ''; try { eid = obj(el) && typeof el.id === 'string' ? el.id : ''; } catch {}
         const v = take(el, eid, '');
-        if (v === DROP) { off++; continue; }
+        if (v === DROP) { off++; return; }
         bxOwnKey(y, off ? String(+k - off) : k, v);
-        continue;
+        return;
       }
       const nextPath = list ? path : path ? `${path}.${k}` : k;
-      let val; try { val = x[k]; } catch (e) { if (at) off++; else say(elId, `${nextPath} (${bxMsg(e)})`); continue; }
+      let val, has = false; try { val = i != null ? x[i] : x[k]; } catch (e) { if (at) off++; else say(elId, `${nextPath} (${bxMsg(e)})`); return; }
+      if (i != null && val === undefined) { try { has = k in x; } catch { if (at) off++; else say(elId, `${nextPath} (cannot read)`); return; } if (!has) return; }
       const nextId = !list && path === '' && k === 'id' ? '' : elId;
       const v = take(val, nextId, list ? k : nextPath);
-      if (v === DROP) { if (at) off++; continue; }
+      if (v === DROP) { if (at) off++; return; }
       bxOwnKey(y, at && off ? String(+k - off) : k, v);
+    };
+    if (sn >= 0) {
+      for (let i = 0; i < sn; i++) step(String(i), true, i);
+      for (const k of keys) if (!(index.test(k) && +k < sn)) step(k, index.test(k), null);
+    } else {
+      for (const k of keys) step(k, list && index.test(k), null);
     }
     if (off) y.length -= off;
   }
@@ -958,9 +981,11 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
         hit.sort((a, b) => a[2] - b[2]);
         viewLines = hit;
       }
+      const bxPts = pts => { if (!Array.isArray(pts) || pts.length <= 1) return false;
+        for (let i = 0; i < pts.length; i++) { const p = pts[i]; if (!Array.isArray(p) || p.length < 2) return false; } return true; };
       for (const [e, x] of viewLines) {
         const a = box.get(e.from), b = box.get(e.to), g = mine && GE.get(e.id); if (!a || !b) continue;
-        const pts = g && Array.isArray(g.pts) && g.pts.length > 1 && g.pts.every(p => Array.isArray(p) && p.length >= 2) ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
+        const pts = g && bxPts(g.pts) ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
         planeElement.push(M('bpmndi:BPMNEdge', { id: free(`${x.id}_di`), bpmnElement: x, waypoint: pts.map(([px, py]) => M('dc:Point', { x: px, y: py })) }));
       }
       const subject = v.subject && byId.get(v.subject), d = M('bpmndi:BPMNDiagram', { id: xid.get(v), name: bxText(v.title) });

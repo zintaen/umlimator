@@ -24,7 +24,7 @@ import { snKindName } from './structure.js';
 const ST_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), ST_ARR = x => (Array.isArray(x) ? x : []);
 const ST_HAS = x => x != null && String(x).trim() !== '';
 const ST_PROPS = x => (ST_OBJ(x && x.props) ? x.props : {});
-const ST_OWN = (o, k) => (o != null && Object.hasOwn(o, k) ? o[k] : undefined);
+const ST_OWN = (o, k) => { try { return o != null && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const stName = elName;
 const stStereo = x => ST_ARR(ST_PROPS(x).stereotypes).filter(ST_HAS).map(String);
 const stPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
@@ -391,7 +391,7 @@ function stGeo({ model, view, pos, memo }) {
   const pic = stPic(model, view), I = pic.I, lines = stLines(model, view, pic), down = view.direction === 'down', present = ST_OBJ(view.present) ? view.present : {};
   const P = id => (ST_OWN(pos, id) || [0, 0]), bars = new Set(), busy = new Map();
   lines.forEach(e => { if (e.type !== 'uml.Transition') return; [['out', e.from], ['in', e.to]].forEach(([w, id]) => { const b = busy.get(id) || { in: 0, out: 0 }; b[w]++; busy.set(id, b); }); });
-  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const x = pic.at.get(id), st = stStereo(x), pr = ST_OBJ(ST_OWN(present, id)) ? present[id] : {};
+  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const x = pic.at.get(id), st = stStereo(x), pv = ST_OWN(present, id), pr = ST_OBJ(pv) ? pv : {};
     let look;
     if (x.type === 'uml.State') look = { shape: 'state', label: stName(x), stereotypes: st, acts: stRows(x), collapsed: ST_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { cap: pr.rows } : {}), composite: I.subs(id).length > 0 || stMembers(x, 'uml.Region').length > 0 };
     else if (x.type === 'uml.Pseudostate') { const k = stKind(x); look = { shape: k ? ST_KIND_SHAPE[k] : 'junction', label: '' };

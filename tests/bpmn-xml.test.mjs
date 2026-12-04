@@ -1645,3 +1645,82 @@ test('audit 91 [16]: readBpmnXml scales linearly for dropped boundary events and
   assert.ok(fvOut.report[0].message.includes('its id not kept'));
   assert.ok(fvMs < 8.5 * Math.max(qvMs, 2), `fallback views: 4x size took ${(fvMs / Math.max(qvMs, 2)).toFixed(2)}x (${qvMs.toFixed(2)}ms vs ${fvMs.toFixed(2)}ms)`);
 });
+
+test('audit 92 [21]: bxNeedsCopy() and bxSnap() handle hidden and throwing Proxy array indices beyond index 0 in model and geo', async () => {
+  // 1) model.nodes Proxy with ownKeys omitting index 1, nodes[1] throwing
+  for (const [label, keys] of [['omits index 1', ['0', 'length']], ['omits all indices', ['length']]]) {
+    const nodesProxy = new Proxy(
+      [{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }, { id: 't2', type: 'bpmn.Task', label: 'Bad' }],
+      {
+        ownKeys: () => keys,
+        getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+        get(t, k, r) {
+          if (k === '1') throw new Error('NODES[1] BOOM');
+          return Reflect.get(t, k, r);
+        },
+      },
+    );
+    const w = await write({ schemaVersion: 2, root: 'v', nodes: nodesProxy, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, BpmnModdle());
+    assert.ok(w.xml.includes('KeepMe'), `${label}: KeepMe dropped (${JSON.stringify(w.report)})`);
+    assert.ok(w.report.some(r => r.message.includes('NODES[1] BOOM')), `${label}: ${JSON.stringify(w.report)}`);
+  }
+
+  // 2) geo.edges[0].pts Proxy with throwing pts[1] falls back to valid DI without losing model export
+  const validModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }, { id: 't2', type: 'bpmn.Task', label: 'Next' }],
+    edges: [{ id: 'e1', type: 'bpmn.SequenceFlow', from: 't1', to: 't2' }],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }],
+  };
+  const ptsThrowProxy = new Proxy([[0, 0], [100, 100]], {
+    ownKeys: () => ['0', 'length'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get(t, k, r) {
+      if (k === '1') throw new Error('PTS[1] BOOM');
+      return Reflect.get(t, k, r);
+    },
+  });
+  const wGeoThrow = await write(validModel, 'v', {
+    nodes: [{ id: 't1', x: 0, y: 0, w: 100, h: 80 }, { id: 't2', x: 200, y: 0, w: 100, h: 80 }],
+    edges: [{ id: 'e1', pts: ptsThrowProxy }],
+  }, BpmnModdle());
+  assert.ok(wGeoThrow.xml.includes('KeepMe') && wGeoThrow.xml.includes('Next'));
+  assert.deepEqual(wGeoThrow.report, []);
+  const { rootElement: defsThrow } = await BpmnModdle().fromXML(wGeoThrow.xml);
+  const edgeDI = defsThrow.diagrams[0].plane.planeElement.find(x => x.$type === 'bpmndi:BPMNEdge');
+  assert.equal(edgeDI.waypoint.length, 2, 'valid fallback waypoints when pts[1] throws');
+
+  // 3) Hidden valid elements in Proxy model.nodes (with sibling getter or ModelProto) and hidden valid geo pts[1] are preserved
+  const hiddenNodes = new Proxy([{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }], {
+    ownKeys: () => ['length'],
+    getOwnPropertyDescriptor: (t, k) => (k === '0' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => Reflect.get(t, k, r),
+  });
+  const wTitle = await write({ schemaVersion: 2, root: 'v', get title() { throw new Error('title boom'); }, nodes: hiddenNodes, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, BpmnModdle());
+  assert.ok(wTitle.xml.includes('KeepMe'), JSON.stringify(wTitle.report));
+  assert.ok(!wTitle.report.some(r => /no element written/.test(r.message)), JSON.stringify(wTitle.report));
+
+  class ModelProto {
+    get root() { return 'v'; }
+    get nodes() { return hiddenNodes; }
+    get edges() { return []; }
+    get views() { return [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }]; }
+  }
+  const wProto = await write(new ModelProto(), 'v', null, BpmnModdle());
+  assert.ok(wProto.xml.includes('KeepMe'));
+  assert.deepEqual(wProto.report, []);
+
+  const ptsHiddenValid = new Proxy([[10, 20], [310, 40]], {
+    ownKeys: () => ['0', 'length'],
+    getOwnPropertyDescriptor: (t, k) => (k === '1' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => Reflect.get(t, k, r),
+  });
+  const wGeoValid = await write(validModel, 'v', {
+    nodes: [{ id: 't1', x: 0, y: 0, w: 100, h: 80 }, { id: 't2', x: 300, y: 0, w: 100, h: 80 }],
+    edges: [{ id: 'e1', pts: ptsHiddenValid }],
+  }, BpmnModdle());
+  const { rootElement: defsValid } = await BpmnModdle().fromXML(wGeoValid.xml);
+  const wp = defsValid.diagrams[0].plane.planeElement.find(x => x.$type === 'bpmndi:BPMNEdge').waypoint;
+  assert.deepEqual(wp.map(p => [p.x, p.y]), [[10, 20], [310, 40]]);
+});

@@ -21,7 +21,7 @@ import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '..
 
 const CP_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), CP_ARR = x => (Array.isArray(x) ? x : []);
 const CP_HAS = x => x != null && x !== '';
-const CP_OWN = (o, k) => (CP_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined); // a model's id as a key: 'constructor' is not Object's
+const CP_OWN = (o, k) => { try { return CP_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } }; // a model's id as a key: 'constructor' is not Object's
 const cpProps = x => (CP_OBJ(x && x.props) ? x.props : {});
 const cpName = elName;
 const cpStereo = x => CP_ARR(cpProps(x).stereotypes).filter(CP_HAS).map(String);

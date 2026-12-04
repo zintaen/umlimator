@@ -24,6 +24,8 @@ const mmText = n => String(labelOr(n.label, n.id)); // a label "" by its id, as 
 const mmOne = n => mmText(n).replace(/\s+/g, ' ').trim(); // its text on one line, as describe() and the hint line say it
 const mmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 const mmErr = error => ({ error });
+const mmGet = (o, k) => { try { return MM_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
+const mmKeys = o => { try { return MM_OBJ(o) ? Object.keys(o) : []; } catch { return []; } };
 
 /* The view read once: its nodes by id, the topics it shows (nodeIds order, once each), each one's nearest shown ancestor
    (up), its shown children in order, the roots, the trees (each root's, then one of what no root reaches: a cycle), each
@@ -50,7 +52,7 @@ function mmIndex(model, V) {
     trees.at(-1).list.forEach(id => A.set(id, hung.has(id) ? hung.get(id) : from.get(id))); kids.forEach(l => { l.length = 0; });
     ids.forEach(id => { const u = up(id); if (u != null) kids.get(u).push(id); }); }
   trees.forEach(t => t.list.sort((a, b) => pos.get(a) - pos.get(b))); // children in nodeIds order
-  const side = id => (MM_OBJ(P[id]) && (P[id].side === 'left' || P[id].side === 'right') ? P[id].side : null);
+  const side = id => { const s = mmGet(mmGet(P, id), 'side'); return s === 'left' || s === 'right' ? s : null; };
   return { N, topic, pos, ids, shown, up, kids, roots, trees, depth, hung, P, side, parentOf };
 }
 
@@ -149,7 +151,7 @@ function mmProblems(model, view) {
   MM_ARR(model.nodes).forEach((n, i) => { if (!MM_OBJ(n) || n.type !== MM_T || n.parent == null || X.topic(n.parent)) return;
     say('error', 'topic-parent', `nodes[${i}].parent`, [n.id], `topic ${q(n.id)}'s parent ${jsonText(n.parent)} is not a topic`); });
   X.roots.slice(1).forEach(r => say('warning', 'mindmap-root', `${at}.nodeIds[${X.pos.get(r)}]`, [X.roots[0], r], `view ${V.id} shows a second root, ${q(r)}, besides ${q(X.roots[0])}: drawn as its own tree under the first`));
-  Object.keys(X.P).forEach(id => { const s = MM_OBJ(X.P[id]) ? X.P[id].side : undefined; if (s === undefined || !X.shown.has(id)) return;
+  mmKeys(X.P).forEach(id => { const s = mmGet(mmGet(X.P, id), 'side'); if (s === undefined || !X.shown.has(id)) return;
     if (mmKept(X, id) && (s === 'left' || s === 'right')) return; // kept for its parent's return, as a hidden topic's (audit 26)
     if (s !== 'left' && s !== 'right') say('warning', 'side-first', `${at}.present.${id}.side`, [id], `${q(id)}'s side ${jsonText(s)} is not left or right: ignored`);
     else if (X.depth.get(id) !== 1) say('warning', 'side-first', `${at}.present.${id}.side`, [id], `${q(id)} is not a first-level topic: its side is ignored, it follows its branch`); });
@@ -174,18 +176,18 @@ function mmDescribe(model, viewId) {
 /* the PDF's word and rows (§7.1): a topic's depth and its parent */
 const MM_ROW_MEMO = new WeakMap();
 function mmRowIndex(model, V) {
-  const rvn = V.nodes, rvi = V.nodeIds, mn = MM_ARR(model && model.nodes), vn = MM_ARR(rvn), vi = MM_ARR(rvi), p = V.present;
+  const rvn = V.nodes, rvi = V.nodeIds, mn = MM_ARR(model && model.nodes), vn = MM_ARR(rvn), vi = MM_ARR(rvi), p = V.present, pd = mmGet(p, 'dir'), pr = mmGet(p, 'root');
   const n0 = mn[0], nMid = mn[mn.length >> 1], nLast = mn[mn.length - 1], v0 = vn[0], vLast = vn[vn.length - 1];
   const hit = MM_ROW_MEMO.get(V);
   if (hit && (hit.model === model || (Array.isArray(model?.views) && hit.views === model.views)) && hit.ml === mn.length && hit.n0 === n0 && hit.nMid === nMid && hit.nLast === nLast
     && hit.n0L === n0?.label && hit.n0P === n0?.parent && hit.nLL === nLast?.label && hit.nLP === nLast?.parent
     && hit.rvn === rvn && hit.vl === vn.length && hit.v0 === v0 && hit.vLast === vLast && hit.v0L === v0?.label && hit.v0P === v0?.parent && hit.vLL === vLast?.label && hit.vLP === vLast?.parent
     && hit.rvi === rvi && hit.il === vi.length && hit.i0 === vi[0] && hit.iLast === vi[vi.length - 1]
-    && hit.p === p && hit.pd === p?.dir && hit.pr === p?.root && hit.root === V.root) return hit.X;
+    && hit.p === p && hit.pd === pd && hit.pr === pr && hit.root === V.root) return hit.X;
   const X = mmIndex(model, V);
   MM_ROW_MEMO.set(V, { model, views: model?.views, ml: mn.length, n0, nMid, nLast, n0L: n0?.label, n0P: n0?.parent, nLL: nLast?.label, nLP: nLast?.parent,
     rvn, vl: vn.length, v0, vLast, v0L: v0?.label, v0P: v0?.parent, vLL: vLast?.label, vLP: vLast?.parent,
-    rvi, il: vi.length, i0: vi[0], iLast: vi[vi.length - 1], p, pd: p?.dir, pr: p?.root, root: V.root, X });
+    rvi, il: vi.length, i0: vi[0], iLast: vi[vi.length - 1], p, pd, pr, root: V.root, X });
   return X;
 }
 function mmRows(model, view, id) {
@@ -213,7 +215,7 @@ const mmSide = (V, id, value) => ({ op: 'set', view: V.id, path: ['present', id,
 const mmPins = (X, V, g, but) => g.nodes.filter(n => n.depth === 1 && (but instanceof Set ? !but.has(n.id) : n.id !== but) && !X.side(n.id)).map(n => mmSide(V, n.id, n.side));
 // the same for a gesture that has no picture at hand: laid out only when a first-level topic is left to pin
 const mmPinsAt = (model, X, V, at, but = new Set()) => (X.ids.some(id => X.depth.get(id) === 1 && !but.has(id) && !X.side(id)) ? mmPins(X, V, mmGeo(model, V, at), but) : []);
-const mmUnside = (X, V, id) => (MM_OBJ(X.P[id]) && X.P[id].side !== undefined ? [mmSide(V, id, undefined)] : []);
+const mmUnside = (X, V, id) => (mmGet(mmGet(X.P, id), 'side') !== undefined ? [mmSide(V, id, undefined)] : []);
 // T goes under a topic other than the root: its side, if given, goes, and the first-level topics but T (and but, what goes deeper
 // with it) are pinned, as the demote does: a deeper T moved changes the bands' heights all the same (audit 43)
 const mmLeave = (X, V, g, T, but = T.id) => [...mmPins(X, V, g, but), ...mmUnside(X, V, T.id)];
@@ -384,7 +386,7 @@ function mmRemove(model, view, ids, fromModel) {
   const keptSay = kept.map(id => `kept ${mmOne(X.N.get(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
   if (!out.length) return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
   // core hide drops present.<id>: a side set again, so Show brings the topic back on it (a hidden topic's side is ignored)
-  const side = out.filter(id => MM_OBJ(X.P[id]) && X.P[id].side !== undefined).map(id => mmSide(V, id, X.P[id].side));
+  const side = out.filter(id => mmGet(mmGet(X.P, id), 'side') !== undefined).map(id => mmSide(V, id, mmGet(mmGet(X.P, id), 'side')));
   const dead = new Set(out.filter(id => own.has(id)));
   // apply()'s delete takes what is parented to it: a model topic under a deleted own topic, shown or not, first moves up to
   // its nearest ancestor not deleted (none: a root), so Delete deletes only what lives in this view (audit 22)

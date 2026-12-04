@@ -1207,3 +1207,60 @@ test('audit 89 [13]: a comment is owned by no C4 element: c4-owner says so, the 
   // the drawing is unchanged by the refusal: r1 still drawn on the container view
   assert.deepEqual(layout(m, 'vc').edges.map(e => e.id), ['r1']);
 });
+
+test('audit 92 [10]: c4LineName ignores raw edge.of values while keeping synthetic implied relationships intact across C4 views', async () => {
+  await import('../src/c4/views.js');
+  const stealthOf = (edge, valFn) => new Proxy(edge, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k, r) => (k === 'of' ? valFn() : Reflect.get(t, k, r)),
+  });
+  const baseNodes = [
+    El('u', 'Person', 'User'),
+    El('s1', 'SoftwareSystem', 'Shop'),
+    El('s2', 'SoftwareSystem', 'Billing'),
+    El('c1', 'Container', 'API', { technology: 'Node' }, 's1'),
+    El('c2', 'Container', 'Ledger', { technology: 'Go' }, 's2'),
+    El('k1', 'Component', 'Ctrl', { technology: 'TS' }, 'c1'),
+    El('k2', 'Component', 'Repo', { technology: 'TS' }, 'c1'),
+    El('dn1', 'DeploymentNode', 'AWS', { technology: 'Cloud' }),
+    El('dn2', 'DeploymentNode', 'GCP', { technology: 'Cloud' }),
+    { id: 'ci1', type: 'c4.ContainerInstance', label: 'API1', parent: 'dn1', props: { container: 'c1' } },
+    { id: 'ci2', type: 'c4.ContainerInstance', label: 'Ledger1', parent: 'dn2', props: { container: 'c2' } },
+  ];
+  for (const [tag, mkEdge] of [
+    ['primitive of: 42', e => ({ ...e, of: 42 })],
+    ['array spoof of: [...]', e => ({ ...e, of: [{ from: 'u', to: 's1', label: 'spoof' }] })],
+    ['stealth throwing Proxy of', e => stealthOf(e, () => { throw new Error('BOOM_OF'); })],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      nodes: baseNodes,
+      edges: [
+        mkEdge(Rel('r_ctx', 'u', 's1', 'visits')),
+        Rel('r_imp', 'c1', 'c2', 'bills'), // lifted into a real implied relationship in v_ctx (s1 -> s2)
+        mkEdge(Rel('r_con', 'c1', 'c2', 'calls')),
+        mkEdge(Rel('r_cmp', 'k1', 'k2', 'uses')),
+        mkEdge(Rel('r_dep', 'ci1', 'ci2', 'talks')),
+      ],
+      views: [
+        { id: 'v_ctx', diagram: 'c4.context', title: 'Context', subject: 's1', nodeIds: ['u', 's1', 's2'] },
+        { id: 'v_con', diagram: 'c4.container', title: 'Container', subject: 's1', nodeIds: ['c1', 'c2'] },
+        { id: 'v_cmp', diagram: 'c4.component', title: 'Component', subject: 'c1', nodeIds: ['k1', 'k2'] },
+        { id: 'v_dyn', diagram: 'c4.dynamic', title: 'Dynamic', subject: 's1', nodeIds: ['c1', 'c2'], edges: ['r_con'] },
+        { id: 'v_dep', diagram: 'c4.deployment', title: 'Deploy', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2'] },
+      ],
+    };
+    const ctxText = describe(m, 'v_ctx');
+    assert.match(ctxText, /Relationship from User to Shop: visits\./, `${tag}: ${ctxText}`);
+    assert.match(ctxText, /Implied relationship from Shop to Billing, standing for 2 relationships: API to Ledger, bills; API to Ledger, calls\./, `${tag}: ${ctxText}`);
+    for (const v of m.views) {
+      assert.doesNotThrow(() => describe(m, v.id), `${tag} describe ${v.id}`);
+      assert.doesNotThrow(() => layout(m, v.id), `${tag} layout ${v.id}`);
+    }
+    assert.match(describe(m, 'v_con'), /Relationship from API to Ledger: calls\./, tag);
+    assert.match(describe(m, 'v_cmp'), /Relationship from Ctrl to Repo: uses\./, tag);
+    assert.match(describe(m, 'v_dyn'), /Step 1: Relationship from API to Ledger: calls\./, tag);
+    assert.match(describe(m, 'v_dep'), /Relationship from API to Ledger: talks\./, tag);
+  }
+});

@@ -50,6 +50,7 @@ const tmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 
 /* The view read once: its lanes (nodeIds that are nodes), every node by id, the timeline's changes and constraints, its
    messages, the unit, and each lane's form; shown: the constraints drawn (one on a hidden lifeline's change is not, §7.2) */
+const tmOwn = (o, k) => { try { return TM_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 function tmIndex(model, V) {
   const N = new Map(); [...TM_ARR(V.nodes), ...TM_ARR(model && model.nodes)].forEach(n => { if (TM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
   const TL = TM_OBJ(V.timeline) ? V.timeline : {}, item = x => TM_OBJ(x) && typeof x.id === 'string';
@@ -68,7 +69,7 @@ function tmIndex(model, V) {
   // and the PDF's rows say only these, never 'at undefined ms' for one the picture leaves out
   const timed = tmNum, at = id => C.has(id) && tmNum(C.get(id).at);
   const drawn = msgs.filter(m => H.has(m.from) && H.has(m.to) && timed(tmProps(m).sentAt) && timed(tmProps(m).receivedAt));
-  return { N, H, heads, changes, byLane, C, cons, byCon, shown: cons.filter(c => !hid(c.from) && !hid(c.to)), msgs, byMsg, drawn, unit, t, name, values: id => TM_OBJ(P[id]) && P[id].as === 'values',
+  return { N, H, heads, changes, byLane, C, cons, byCon, shown: cons.filter(c => !hid(c.from) && !hid(c.to)), msgs, byMsg, drawn, unit, t, name, values: id => tmOwn(tmOwn(P, id), 'as') === 'values',
     // the same for the changes and constraints said: a change with no time, and a constraint on one, are not drawn; of two
     // changes at one instant only the one whose id sorts last is (layoutTimeRuler, change-instant), and a constraint of a kind
     // neither time nor duration is not (audit 40): describe(), the PDF's rows and the lane's name say these

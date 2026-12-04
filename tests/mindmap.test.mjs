@@ -1127,3 +1127,41 @@ test('audit 90 [16]: mmRemove(fromModel=true) preserves cycle representatives ac
   assert.deepEqual(afterMixKid.nodes.map(n => n.id), ['root', 'p1', 'p2']);
   assert.deepEqual(V(afterMixKid).nodes, []);
 });
+
+test('audit 92 [20]: mindmap validate(), describe(), rows(), and edit hooks survive stealth Proxy view.present', () => {
+  for (const [tag, throwDesc] of [['throwDesc', true], ['nonEnumDesc', false]]) {
+    const presentProxy = new Proxy({ child2: { side: 'right' } }, {
+      ownKeys: () => ['child2'],
+      getOwnPropertyDescriptor(t, k) {
+        if (k === 'child1') {
+          if (throwDesc) throw new Error('PRESENT STEALTH DESC');
+          return { configurable: true, enumerable: false, value: { side: 'left' } };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      get(t, k, r) {
+        if (k === 'child1' || k === 'dir' || k === 'root') throw new Error(`PRESENT STEALTH GET ${String(k)}`);
+        return Reflect.get(t, k, r);
+      },
+    });
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'root', type: T, label: 'Root' },
+        { id: 'child1', type: T, label: 'Child 1', parent: 'root' },
+        { id: 'child2', type: T, label: 'Child 2', parent: 'root' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'child1', 'child2'], present: presentProxy }],
+    };
+    const ps = validate(m);
+    assert.ok(ps.some(p => p.path === 'views[0].present.child1' && /throws/.test(p.message)), `${tag}: ${JSON.stringify(ps)}`);
+    assert.ok(!ps.some(p => p.path === ''), `${tag} no catch-all`);
+    assert.match(describe(m, 'v'), /Child 1/, `${tag} describe`);
+    assert.deepEqual(mmProblems(m, m.views[0]), [], `${tag} direct mmProblems`);
+    assert.deepEqual(mmRows(m, m.views[0], 'child1'), ['Depth 1', 'Under Root'], `${tag} direct mmRows`);
+    assert.doesNotThrow(() => MM_TYPE.edits.rename(m, m.views[0], 'child1', 'Updated'), `${tag} rename`);
+    assert.doesNotThrow(() => MM_TYPE.edits.remove(m, m.views[0], ['child1'], false), `${tag} remove`);
+    assert.doesNotThrow(() => MM_TYPE.edits.owner(m, m.views[0], 'child1', 'child2'), `${tag} owner`);
+  }
+});

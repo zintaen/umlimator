@@ -695,3 +695,38 @@ test('audit 90 [20]: writeMermaidMindmap quotes non-text shape objects with json
   assert.deepEqual(back.report, []);
   assert.ok(!JSON.stringify(back.model).includes('object Object'));
 });
+
+test('audit 92 [20]: writeMermaidMindmap survives stealth Proxy view.present without discarding topics', () => {
+  for (const [tag, throwDesc] of [['throwDesc', true], ['nonEnumDesc', false]]) {
+    const presentProxy = new Proxy({ child2: { side: 'right' } }, {
+      ownKeys: () => ['child2'],
+      getOwnPropertyDescriptor(t, k) {
+        if (k === 'child1') {
+          if (throwDesc) throw new Error('PRESENT STEALTH DESC');
+          return { configurable: true, enumerable: false, value: { side: 'left' } };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      get(t, k, r) {
+        if (k === 'child1') throw new Error('PRESENT STEALTH GET');
+        return Reflect.get(t, k, r);
+      },
+    });
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'root', type: 'mindmap.Topic', label: 'Root' },
+        { id: 'child1', type: 'mindmap.Topic', label: 'Child 1', parent: 'root' },
+        { id: 'child2', type: 'mindmap.Topic', label: 'Child 2', parent: 'root' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'child1', 'child2'], present: presentProxy }],
+    };
+    const out = write(m, 'v');
+    assert.doesNotMatch(out, /%% not written: the model/, `${tag}:\n${out}`);
+    assert.match(out, /Root/, `${tag}:\n${out}`);
+    assert.match(out, /Child 1/, `${tag}:\n${out}`);
+    assert.match(out, /Child 2/, `${tag}:\n${out}`);
+    assert.match(out, /%% side: right/, `${tag} keeps enumerable sibling side:\n${out}`);
+  }
+});
