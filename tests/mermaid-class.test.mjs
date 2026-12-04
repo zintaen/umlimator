@@ -1606,3 +1606,65 @@ test('audit 92 [18]: readMermaidClass() closes block at } and parses trailing st
   assert.deepEqual(r12.report.map(x => [x.line, x.status]), [[2, 'skipped'], [5, 'skipped']]);
   assert.deepEqual(r12.model.nodes.map(n => n.id), ['A', 'B']);
 });
+
+test('audit 93 [17]: readMermaidClass() reports trailing non-comment tokens after note and <<...>> annotations', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const cases = [
+    ['classDiagram\nnote "hi" class B', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "class B" is not read' }]],
+    ['classDiagram\nclass A\nnote for A "line1\nline2" class B', ['A', 'note-1'], [{ line: 3, status: 'skipped', message: 'note for A: "class B" is not read' }]],
+    ['classDiagram\nnote "hi" trailing garbage', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "trailing garbage" is not read' }]],
+    ['classDiagram\nnote "hi"; class B', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "; class B" is not read' }]],
+    ['classDiagram\n<<interface>> A class B', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "class B" is not read' }]],
+    ['classDiagram\n<<interface>> A { +x() }', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "{ +x() }" is not read' }]],
+    ['classDiagram\n<<interface>> A <<abstract>>', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "<<abstract>>" is not read' }]],
+    ['classDiagram\n<<interface>> A trailing garbage', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "trailing garbage" is not read' }]],
+    ['classDiagram\n<<service>> `My Class` extra', ['My Class'], [{ line: 2, status: 'skipped', message: '<<service>> `My Class`: "extra" is not read' }]],
+  ];
+  for (const [src, wantIds, wantReport] of cases) {
+    const r = read(src);
+    assert.deepEqual(r.model.nodes.map(n => n.id), wantIds, src);
+    assert.deepEqual(r.report, wantReport, src);
+    assert.deepEqual(err(r.model), [], src);
+  }
+
+  const multi = read('classDiagram\nclass A\nnote for A "line1\nline2" class B');
+  assert.equal(multi.model.nodes.find(n => n.id === 'note-1').label, 'line1\nline2');
+  assert.deepEqual(multi.model.edges.map(e => [e.id, e.from, e.to]), [['note-1-link', 'note-1', 'A']]);
+
+  const ifaceBrace = read('classDiagram\n<<interface>> A { +x() }');
+  assert.equal(ifaceBrace.model.nodes[0].type, 'uml.Interface');
+  assert.equal(ifaceBrace.model.nodes[0].members, undefined);
+
+  const ifaceTwice = read('classDiagram\n<<interface>> A <<abstract>>');
+  assert.equal(ifaceTwice.model.nodes[0].type, 'uml.Interface');
+  assert.equal(ifaceTwice.model.nodes[0].props, undefined);
+
+  // inline %% comments remain accepted without leaking %% id: hints onto the next line
+  const cmt = read('classDiagram\nnote "hi" %% id: n1\n<<interface>> A %% inline\nclass B');
+  assert.deepEqual(cmt.report, []);
+  assert.deepEqual(cmt.model.nodes.map(n => [n.id, n.type]), [['note-1', 'uml.Comment'], ['A', 'uml.Interface'], ['B', 'uml.Class']]);
+
+  // inline %%{init}%% directives after note or <<...>> are reported skipped
+  const initDir = read('classDiagram\nnote "hi" %%{init: {"theme": "dark"}}%%\n<<abstract>> A %%{\n  init: {}\n}%%\nclass B');
+  assert.deepEqual(initDir.report, [
+    { line: 2, status: 'skipped', message: "a %%{init}%% directive: Mermaid's configuration is not read" },
+    { line: 3, status: 'skipped', message: "a %%{init}%% directive: Mermaid's configuration is not read" },
+  ]);
+  assert.deepEqual(initDir.model.nodes.map(n => [n.id, n.props?.isAbstract]), [['note-1', undefined], ['A', true], ['B', undefined]]);
+
+  // enclosing namespace closing brace still ends the block and parses trailing statements
+  const nsNote = read('classDiagram\nnamespace P {\n  note "hi" junk } class B');
+  assert.deepEqual(nsNote.model.nodes.map(n => [n.id, n.parent ?? null]), [['P', null], ['note-1', null], ['B', null]]);
+  assert.deepEqual(nsNote.report, [
+    { line: 3, status: 'approximated', message: 'a note in namespace P is read outside it' },
+    { line: 3, status: 'skipped', message: 'note: "junk" is not read' },
+  ]);
+  const nsAnn = read('classDiagram\nnamespace P {\n  <<interface>> A junk } class B');
+  assert.deepEqual(nsAnn.model.nodes.map(n => [n.id, n.type, n.parent ?? null]), [['P', 'uml.Package', null], ['A', 'uml.Interface', null], ['B', 'uml.Class', null]]);
+  assert.deepEqual(nsAnn.report, [{ line: 3, status: 'skipped', message: '<<interface>> A: "junk" is not read' }]);
+
+  // long trailing tokens are clipped to 60 characters
+  const clipped = read('classDiagram\nnote "hi" ' + 'x'.repeat(200));
+  assert.equal(clipped.report.length, 1);
+  assert.match(clipped.report[0].message, /^note: "x{57}\.\.\." is not read$/);
+});

@@ -1577,8 +1577,12 @@ def kubernetes(d, name):
         objs.append((i, kind, ns, nm, spec, cid))
         if kind == "Service":
             ext = spec.get("type") == "ExternalName"
+            ext_name = word(spec.get("externalName"))
+            if ext and spec.get("externalName") is not None and ext_name is None:
+                m.say(at(i), f"Service {nm}: externalName {spell(spec.get('externalName'))} is not text: not imported")
             ports = ", ".join(f"{word(p.get('port'))}→{word(p.get('targetPort')) or word(p.get('port'))}" for p in objs_in(spec.get("ports")) if word(p.get("port")))
-            m.card(cid, nm, "external" if ext else "cloud", f"Service · {word(spec.get('externalName')) if ext else word(spec.get('type')) or 'ClusterIP'}" + (f" · {ports}" if ports and not ext else ""))
+            sub = (ext_name or "").strip() or "ExternalName" if ext else (word(spec.get("type")) or "").strip() or "ClusterIP"
+            m.card(cid, nm, "external" if ext else "cloud", f"Service · {sub}" + (f" · {ports}" if ports and not ext else ""))
         elif kind == "Ingress":
             hosts = list(dict.fromkeys(word(r["host"]) for r in objs_in(spec.get("rules")) if word(r.get("host"))))
             m.card(cid, nm, "cloud", f"Ingress · {hosts[0]}" if hosts else "Ingress", f"Hosts: {', '.join(hosts)}." if len(hosts) > 1 else None)
