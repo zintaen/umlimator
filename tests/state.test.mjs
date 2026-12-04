@@ -1729,3 +1729,176 @@ test('audit 91 [8]: stProblems(), validate(), describe(), ST_TYPE.boxes(), and s
     assert.ok(ratio < 8, `${label} expected < 8x for 4x depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
   }
 });
+
+test('audit 92 [9]: stHide() reports Deleted for view.nodes deletions and accurately describes mixed hide/delete selections', () => {
+  // 1. View-owned composite holding view-owned substates (single, nested, and multi-host)
+  const m1 = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs_own', 'sub_own'],
+      nodes: [
+        { id: 'cs_own', type: 'uml.State', label: 'CSOwn' },
+        { id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs_own' },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(m1), []);
+  const r1 = T.edits.remove(m1, m1.views[0], ['cs_own'], false);
+  assert.deepEqual(r1, {
+    commands: [{ op: 'delete', id: 'cs_own' }, { op: 'delete', id: 'sub_own' }],
+    say: 'Deleted CSOwn and the 1 element it holds',
+  });
+  const after1 = apply(m1, r1.commands);
+  assert.deepEqual(after1.views[0].nodes, []);
+  assert.deepEqual(after1.views[0].nodeIds, []);
+
+  const statuses = [], says = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say: s => says.push(s), status: s => statuses.push(s), emit() {}, view: () => 'v', model: () => m1,
+    picked: () => [], sel: () => ({ type: 'container', id: 'cs_own', view: 'v' }),
+    geo: () => layout(m1, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['cs_own']);
+  assert.deepEqual(statuses, ['Deleted CSOwn and the 1 element it holds']);
+  assert.deepEqual(says, ['Deleted CSOwn and the 1 element it holds']);
+
+  const cli1 = runEditCliState(m1, [{ tool: 'remove', view: 'v', ids: ['cs_own'], from_model: false }]);
+  assert.equal(cli1.error, undefined, cli1.error);
+  assert.deepEqual(cli1.steps[0].said, ['Deleted CSOwn and the 1 element it holds']);
+  assert.deepEqual(cli1.model.views[0].nodes, []);
+
+  // Two view-owned composites holding nested view-owned substates
+  const mMultiOwn = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['c1', 's1', 'c2', 's2'],
+      nodes: [
+        { id: 'c1', type: 'uml.State', label: 'One' },
+        { id: 's1', type: 'uml.State', label: 'Sub1', parent: 'c1' },
+        { id: 'c2', type: 'uml.State', label: 'Two' },
+        { id: 's2', type: 'uml.State', label: 'Sub2', parent: 'c2' },
+      ],
+    }],
+  };
+  assert.deepEqual(T.edits.remove(mMultiOwn, mMultiOwn.views[0], ['c1', 'c2'], false).say, 'Deleted One, Two and the 2 elements they hold');
+
+  // 2. Model composite holding view-owned substate (and mixed model + view-owned substates)
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'cs', type: 'uml.State', label: 'CS' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 'sub_own'],
+      nodes: [{ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs' }],
+    }],
+  };
+  assert.deepEqual(validate(m2), []);
+  const r2 = T.edits.remove(m2, m2.views[0], ['cs'], false);
+  assert.deepEqual(r2.commands, [{ op: 'hide', id: 'cs', view: 'v' }, { op: 'delete', id: 'sub_own' }]);
+  assert.equal(r2.say, 'Removed CS from the view and deleted the 1 element it holds');
+
+  const m2Mix = structuredClone(m2);
+  m2Mix.nodes.push({ id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'cs' });
+  m2Mix.views[0].nodeIds.push('sub_m');
+  const r2Mix = T.edits.remove(m2Mix, m2Mix.views[0], ['cs'], false);
+  assert.deepEqual(r2Mix.commands, [
+    { op: 'hide', id: 'cs', view: 'v' },
+    { op: 'hide', id: 'sub_m', view: 'v' },
+    { op: 'delete', id: 'sub_own' },
+  ]);
+  assert.equal(r2Mix.say, 'Removed CS from the view with the 1 element it holds and deleted the 1 element that lived in this view only');
+
+  // 3. View-owned composite holding model substate (and mixed model + view-owned substates)
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'cs_own' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs_own', 'sub_m'],
+      nodes: [{ id: 'cs_own', type: 'uml.State', label: 'CSOwn' }],
+    }],
+  };
+  const r3 = T.edits.remove(m3, m3.views[0], ['cs_own'], false);
+  assert.deepEqual(r3.commands, [{ op: 'hide', id: 'sub_m', view: 'v' }, { op: 'delete', id: 'cs_own' }]);
+  assert.equal(r3.say, 'Deleted CSOwn and removed the 1 element it holds from the view');
+  assert.equal(apply(m3, r3.commands).nodes[0].id, 'sub_m');
+
+  const m3Mix = structuredClone(m3);
+  m3Mix.views[0].nodes.push({ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs_own' });
+  m3Mix.views[0].nodeIds.push('sub_own');
+  const r3Mix = T.edits.remove(m3Mix, m3Mix.views[0], ['cs_own'], false);
+  assert.equal(r3Mix.say, 'Deleted CSOwn and the 1 element it holds, and removed the 1 element it held from the view');
+
+  // 4. Model region holding only view-owned substate, and paired with model region holding model substate
+  const m4 = {
+    schemaVersion: 2,
+    nodes: [{
+      id: 'cs', type: 'uml.State', label: 'CS',
+      members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }, { id: 'r2', type: 'uml.Region', label: 'R2' }],
+    }, { id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'r2' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 'sub_own', 'sub_m'],
+      nodes: [{ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'r1' }],
+    }],
+  };
+  assert.deepEqual(validate(m4), []);
+  const r4 = T.edits.remove(m4, m4.views[0], ['r1'], false);
+  assert.deepEqual(r4, { commands: [{ op: 'delete', id: 'sub_own' }], say: 'Deleted the 1 element region R1 holds' });
+  assert.equal(T.edits.remove(m4, m4.views[0], ['r1', 'r2'], false).say, 'Removed region R2 from the view with the 1 element it holds; deleted the 1 element region R1 holds');
+
+  // 5. View-owned simple state / edge paired with empty model region (shownLeft and edge-only branches)
+  const m5 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'cs', type: 'uml.State', label: 'CS', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 's_m', type: 'uml.State', label: 'SM' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 's_m', 's_own'],
+      nodes: [{ id: 's_own', type: 'uml.State', label: 'SOwn' }],
+      edges: [{ id: 't_own', type: 'uml.Transition', from: 's_own', to: 's_m' }],
+    }],
+  };
+  assert.deepEqual(validate(m5), []);
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['s_own', 'r1'], false), {
+    commands: [{ op: 'delete', id: 's_own' }],
+    say: 'Deleted SOwn',
+  });
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['s_own', 's_m', 'r1'], false), {
+    commands: [{ op: 'hide', id: 's_m', view: 'v' }, { op: 'delete', id: 's_own' }],
+    say: 'Deleted SOwn; removed SM from the view',
+  });
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['t_own', 'r1'], false), {
+    commands: [{ op: 'delete', id: 't_own' }],
+    say: 'Deleted 1 element',
+  });
+
+  // 6. View-owned composite holding own substate alongside unrelated model state and subject-holding view-own composite
+  const m6 = structuredClone(m1);
+  m6.nodes.push({ id: 's_m', type: 'uml.State', label: 'SM' });
+  m6.views[0].nodeIds.push('s_m');
+  assert.equal(T.edits.remove(m6, m6.views[0], ['cs_own', 's_m'], false).say, 'Deleted CSOwn and the 1 element it holds; removed SM from the view');
+
+  const m7 = structuredClone(m3);
+  m7.views[0].subject = 'sub_m';
+  assert.equal(T.edits.remove(m7, m7.views[0], ['cs_own'], false).say, "Deleted CSOwn; kept SubM, the view's subject: change the view's subject, or Shift + Delete deletes it");
+});

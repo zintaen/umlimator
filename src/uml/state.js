@@ -818,11 +818,54 @@ function stHide(model, view, ids, I, own) {
   const hostName = t => (isModelReg(t) ? 'region ' + labelOf(t) : stName(I.N.get(t).x));
   const hasUnderDesc = new Set();
   for (const n of under) for (let p = n, seen = new Set(); p != null && !seen.has(p) && !hasUnderDesc.has(p); p = stUp(I, p)) { seen.add(p); hasUnderDesc.add(p); }
-  const hosts = tops.filter(t => { const f = firstTop(stUp(I, t)); return (f == null || f === t) && hasUnderDesc.has(t); }).map(hostName);
-  const underSet = new Set(under), shownLeft = all.filter(id => I.N.has(id) && !underSet.has(id));
-  const head = hosts.length ? `Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`
-    : shownLeft.length ? `Removed ${shownLeft.map(id => stName(I.N.get(id).x)).join(', ')} from the view`
-    : `Removed ${stPlural(commands.length, 'element')} from the view`;
+  const hostIds = tops.filter(t => { const f = firstTop(stUp(I, t)); return (f == null || f === t) && hasUnderDesc.has(t); });
+  const hostSet = new Set(hostIds), underSet = new Set(under), shownLeft = all.filter(id => I.N.has(id) && !underSet.has(id));
+  const parts = [], addNodes = (delList, hidList) => {
+    const names = list => list.map(id => stName(I.N.get(id).x)).join(', ');
+    if (delList.length) parts.push(`deleted ${names(delList)}`);
+    if (hidList.length) parts.push(`removed ${names(hidList)} from the view`);
+  };
+  if (hostIds.length) {
+    const counts = new Map(hostIds.map(t => [t, [0, 0]])), rootMemo = new Map();
+    const rootHost = t0 => {
+      if (hostSet.has(t0)) return t0;
+      if (rootMemo.has(t0)) return rootMemo.get(t0);
+      const path = [], seen = new Set();
+      let t = t0, res = null;
+      while (t != null && !seen.has(t)) {
+        if (hostSet.has(t)) { res = t; break; }
+        if (rootMemo.has(t)) { res = rootMemo.get(t); break; }
+        seen.add(t); path.push(t); t = firstTop(stUp(I, t));
+      }
+      for (let i = 0; i < path.length; i++) rootMemo.set(path[i], res);
+      return res;
+    };
+    for (const n of under) {
+      const t = rootHost(firstTop(stUp(I, n)));
+      if (t != null) counts.get(t)[delSet.has(n) ? 0 : 1]++;
+    }
+    const delH = [], hidH = [], regDelH = [];
+    for (const t of hostIds) (own.has(t) ? delH : isModelReg(t) && counts.get(t)[1] === 0 ? regDelH : hidH).push(t);
+    const sayGroup = (gs, fn) => {
+      if (!gs.length) return;
+      const [d, h] = gs.reduce(([a, b], t) => { const [td, th] = counts.get(t); return [a + td, b + th]; }, [0, 0]);
+      fn(d, h, gs.map(hostName).join(', '), gs.length === 1 ? 'it' : 'they', gs.length === 1 ? 'holds' : 'hold');
+    };
+    sayGroup(delH, (d, h, names, it, holds) => parts.push(!h ? `deleted ${names} and the ${stPlural(d, 'element')} ${it} ${holds}`
+      : !d ? `deleted ${names} and removed the ${stPlural(h, 'element')} ${it} ${holds} from the view`
+      : `deleted ${names} and the ${stPlural(d, 'element')} ${it} ${holds}, and removed the ${stPlural(h, 'element')} ${it} held from the view`));
+    sayGroup(hidH, (d, h, names, it, holds) => parts.push(!d ? `removed ${names} from the view with the ${stPlural(h, 'element')} ${it} ${holds}`
+      : !h ? `removed ${names} from the view and deleted the ${stPlural(d, 'element')} ${it} ${holds}`
+      : `removed ${names} from the view with the ${stPlural(h, 'element')} ${it} ${holds} and deleted the ${stPlural(d, 'element')} that lived in this view only`));
+    sayGroup(regDelH, (d, _h, names, _it, holds) => parts.push(`deleted the ${stPlural(d, 'element')} ${names} ${holds}`));
+    addNodes(shownLeft.filter(id => !hostSet.has(id) && delSet.has(id)), shownLeft.filter(id => !hostSet.has(id) && !delSet.has(id) && firstTop(stUp(I, id)) == null));
+  } else if (shownLeft.length) {
+    addNodes(shownLeft.filter(id => delSet.has(id)), shownLeft.filter(id => !delSet.has(id)));
+  } else {
+    if (deletes.length) parts.push(`deleted ${stPlural(deletes.length, 'element')}`);
+    if (hides.length) parts.push(`removed ${stPlural(hides.length, 'element')} from the view`);
+  }
+  const head = parts.join('; ').replace(/^[a-z]/, c => c.toUpperCase());
   return { commands, say: [head, ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : []), ...keptSay].join('; ') };
 }
 
