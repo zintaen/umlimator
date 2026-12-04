@@ -1,4 +1,4 @@
-import { aKind, drawnKind, ownNodes, registerDiagramType } from '../core/registry.js';
+import { aKind, drawnKind, ownNodes, propRefs, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
@@ -494,16 +494,57 @@ function cpKey(model, view, ids, key) {
 // the rest of a mixed selection as the canvas's default (src/canvas/edit.js): hidden, or deleted when it lives in this view only
 function cpRemove(model, view, ids, fromModel) {
   // the ports of the view's own components too (remove gets the model as it is: registry.js), audit 24
-  const I = cpIndex(ownNodes(model, view).model), ps = ids.filter(id => I.P.has(id)); if (!ps.length) return null;
-  const own = new Set([...CP_ARR(view.nodes), ...CP_ARR(view.edges)].filter(CP_OBJ).map(x => x.id)), lines = new Map(CP_ARR(model.edges).filter(CP_OBJ).map(e => [e.id, e]));
-  const rest = ids.filter(id => !I.P.has(id) && (fromModel || own.has(id) || !lines.has(id) || Array.isArray(view.edges))); // a line of a view listing none: not hidden, as the default
-  // and said so, as the default says it (audit 35); a line at a port or element deleted here goes with it, and is not said kept
-  const gone = new Set([...ps, ...rest.filter(id => own.has(id))]);
-  const kept = [...new Set(ids)].filter(id => !rest.includes(id) && !I.P.has(id) && !gone.has(lines.get(id).from) && !gone.has(lines.get(id).to)).map(id => cpName(lines.get(id)));
-  // the rest deleted with the ports is said too, as the deployment type says it (audit 34)
-  const hid = fromModel ? 0 : new Set(rest.filter(id => !own.has(id))).size, more = new Set(rest.filter(id => fromModel || own.has(id))).size;
-  return { commands: [...ps, ...rest].map(id => (fromModel || own.has(id) || I.P.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id })),
-    say: `Deleted ${ps.length === 1 ? 'port ' + cpName(I.P.get(ps[0]).x) : cpPlural(ps.length, 'port')} from the model${fromModel ? '' : ': a port is not hidden from a view'}${more ? `, and ${cpPlural(more, 'other element')}` : ''}${hid ? `; hid ${cpPlural(hid, 'element')}` : ''}${kept.length ? `; not the ${kept.length === 1 ? 'line' : 'lines'} ${kept.join(', ')}: this view shows every line between its cards, and Shift + Delete deletes ${kept.length === 1 ? 'it' : 'them'}` : ''}` };
+  const V = CP_OBJ(view) ? view : CP_ARR(model && model.views).find(w => CP_OBJ(w) && w.id === view);
+  if (!V && !fromModel) return null;
+  const Vo = V || {}, uniq = [...new Set(CP_ARR(ids))];
+  const I = cpIndex(ownNodes(model, Vo).model), ps = uniq.filter(id => I.P.has(id)); if (!ps.length) return null;
+  const modelIds = new Set(), own = new Set(), allEls = new Map();
+  const putEl = (x0, kind0, ownerId0, isOwn) => {
+    for (const q = [[x0, kind0, ownerId0]], seen = new Set(); q.length;) {
+      const [x, kind, ownerId] = q.pop();
+      if (!CP_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      if (isOwn) { if (!modelIds.has(x.id)) own.add(x.id); } else modelIds.add(x.id);
+      if (!allEls.has(x.id)) allEls.set(x.id, { x, kind, ownerId });
+      for (const y of CP_ARR(x.members)) q.push([y, 'member', x.id]);
+    }
+  };
+  CP_ARR(model && model.nodes).forEach(n => putEl(n, 'node', null, false));
+  CP_ARR(model && model.edges).forEach(e => putEl(e, 'edge', null, false));
+  CP_ARR(Vo.nodes).forEach(n => putEl(n, 'node', null, true));
+  CP_ARR(Vo.edges).forEach(e => putEl(e, 'edge', null, true));
+  const lines = new Map(CP_ARR(model && model.edges).filter(CP_OBJ).map(e => [e.id, e]));
+  // full cascade closure for deleted ports and view-own elements: lines at a deleted port, member, or held child go with it
+  const gone = new Set([...ps, ...uniq.filter(id => !I.P.has(id) && (fromModel || own.has(id)))]);
+  const dig = (x, p) => p.split('.').reduce((o, k) => (CP_OBJ(o) ? o[k] : undefined), x);
+  for (let more = true; more;) {
+    more = false;
+    for (const [id, o] of allEls) {
+      if (gone.has(id)) continue;
+      const x = o.x;
+      if ((o.ownerId != null && gone.has(o.ownerId))
+        || (x.parent != null && gone.has(x.parent) && (!own.has(x.parent) || own.has(id)))
+        || (o.kind === 'edge' && (gone.has(x.from) || gone.has(x.to)))
+        || Object.entries(propRefs(x.type)).some(([p, how]) => {
+          const val = dig(x, p);
+          return (/\bcascade\b/.test(how) && [].concat(val).some(k => gone.has(k)))
+            || (/\bempties\b/.test(how) && Array.isArray(val) && val.length && val.every(k => gone.has(k)));
+        })) {
+        gone.add(id); more = true;
+      }
+    }
+  }
+  const dels = [...ps], hides = [], kept = [];
+  let more = 0;
+  for (const id of uniq) {
+    if (I.P.has(id)) continue;
+    if (fromModel || own.has(id)) { dels.push(id); more++; }
+    else if (gone.has(id)) continue; // cascaded model edge: already deleted by a port or view-own node, never hidden or said kept
+    else if (!lines.has(id) || Array.isArray(Vo.edges)) hides.push({ op: 'hide', id, view: Vo.id });
+    else kept.push(cpName(lines.get(id)));
+  }
+  return { commands: [...hides, ...dels.map(id => ({ op: 'delete', id }))],
+    say: `Deleted ${ps.length === 1 ? 'port ' + cpName(I.P.get(ps[0]).x) : cpPlural(ps.length, 'port')} from the model${fromModel ? '' : ': a port is not hidden from a view'}${more ? `, and ${cpPlural(more, 'other element')}` : ''}${hides.length ? `; hid ${cpPlural(hides.length, 'element')}` : ''}${kept.length ? `; not the ${kept.length === 1 ? 'line' : 'lines'} ${kept.join(', ')}: this view shows every line between its cards, and Shift + Delete deletes ${kept.length === 1 ? 'it' : 'them'}` : ''}` };
 }
 // the Owner field: a component's components and packages; an interface's, an artifact's or a comment's packages. An element of
 // no type is a component here, as drawn, owned and a box for one (audit 31)

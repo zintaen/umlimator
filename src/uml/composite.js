@@ -682,9 +682,16 @@ function csViewFor(model, view, id) {
   return vs.find(v => v.diagram === 'uml.composite-structure' && (v.subject === id || CS_ARR(v.nodeIds).includes(id)))
     || vs.find(v => v.diagram === 'uml.composite-structure') || {};
 }
-function csRoleBindings(model, V, id) {
+function csRoleBindings(model, V, id, ownerId) {
+  if (ownerId == null) return null;
+  const hasPart = (nodes, fromId) => {
+    const o = CS_ARR(nodes).find(n => CS_OBJ(n) && n.id === ownerId);
+    return !!(o && CS_SUBJECTS.includes(o.type) && CS_ARR(o.members).some(m => CS_OBJ(m) && m.id === fromId && m.type === 'uml.Property'));
+  };
+  const modelNodes = CS_ARR(model && model.nodes);
   const modelEdges = CS_ARR(model && model.edges).filter(CS_OBJ);
-  const hit = modelEdges.find(e => e.type === 'uml.RoleBinding' && e.to === id && !isGone(e));
+  const hit = modelEdges.find(e => e.type === 'uml.RoleBinding' && e.to === id && !isGone(e)
+    && (hasPart(modelNodes, e.from) || (CS_OBJ(V) && V.subject === ownerId && hasPart(V.nodes, e.from))));
   if (hit) return hit;
   const taken = new Set(modelEdges.map(e => e.id));
   const views = [V, ...CS_ARR(model && model.views).filter(w => CS_OBJ(w) && w !== V && w.diagram === 'uml.composite-structure' && !isGone(w))];
@@ -693,7 +700,8 @@ function csRoleBindings(model, V, id) {
     for (const e of CS_ARR(w.edges)) {
       if (!CS_OBJ(e) || typeof e.id !== 'string' || taken.has(e.id)) continue;
       taken.add(e.id);
-      if (e.type === 'uml.RoleBinding' && e.to === id && !isGone(e)) return e;
+      if (e.type === 'uml.RoleBinding' && e.to === id && !isGone(e) && w.subject === ownerId
+        && (hasPart(modelNodes, e.from) || hasPart(w.nodes, e.from))) return e;
     }
   }
   return null;
@@ -707,7 +715,7 @@ function csOwner(model, view, id, parent) {
   const q = n => JSON.stringify(csName(n));
   if (x.type === 'uml.CollaborationUse') {
     if (parent != null && (parent !== sid || !(p && CS_TYPED.includes(p.type)))) return { error: `binding-ends: ${q(x)} is a collaboration use: it goes in the subject${P.at.get(sid) ? `, ${q(P.at.get(sid))},` : ''} or in nothing` };
-    const bound = csRoleBindings(model, V, id);
+    const bound = csRoleBindings(model, V, id, x.parent);
     if (x.parent != null && bound) return { error: `binding-ends: ${q(x)} stays in ${P.at.get(x.parent) ? q(P.at.get(x.parent)) : 'its subject'} while a role binding, ${bound.id}, runs to it from a part of that subject` };
     return null;
   }

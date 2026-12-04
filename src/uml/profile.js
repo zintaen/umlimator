@@ -1,4 +1,4 @@
-import { kindWord, registerDiagramType } from '../core/registry.js';
+import { aKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, rowMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
@@ -246,16 +246,30 @@ function prDist(a, b) {
   for (let i = 1; i <= a.length; i++) { const next = [i]; for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); row = next; }
   return row[b.length];
 }
-// add: a stereotype, a metaclass or an enumeration goes into the profile selected (or the one holding what is selected), else
-// the view's first; a metaclass not in the table offers the nearest names; anything else delegates to classAdd (package-names, stereotype-names)
+// add: a stereotype, a metaclass or an enumeration goes into the given box (at.box / at.parent) when provided, else the
+// profile selected (or the one holding what is selected), else the view's first; a metaclass not in the table offers the
+// nearest names; anything else delegates to classAdd (package-names, stereotype-names)
 function prAdd(model, view, entry, label, at) {
   if (!PR_OBJ(entry) || !PR_DEFS.includes(entry.type)) return classAdd(model, view, entry, label, at);
-  const I = prIndex(model), prof = id => (I.ty(id) === 'uml.Profile' ? id : I.ty((I.at.get(id) || {}).parent) === 'uml.Profile' ? I.at.get(id).parent : null);
-  const p = PR_ARR(at && at.sel).map(prof).find(x => x) ?? PR_ARR(view.nodeIds).map(id => (I.ty(id) === 'uml.Profile' ? id : null)).find(x => x);
-  if (!p) return { error: 'Add a profile first' };
+  const I = prIndex(model), box = PR_OBJ(at) ? (at.box !== undefined ? at.box : at.parent) : undefined;
+  const nm = String(label ?? '').trim(), lo = nm.toLowerCase(); // a metaclass with no name is added unnamed (metaclass-known then warns)
+  let p;
+  if (box != null) {
+    const b = I.at.get(box);
+    if (!b) return { error: `No owner ${jsonText(box)}` };
+    if (entry.type === 'uml.Enumeration') {
+      if (!OWN_BOXES.includes(b.type)) return { error: `owner-kinds: ${JSON.stringify(nm || 'Enumeration')} cannot be owned by ${JSON.stringify(prName(b))}, ${aKind(PR_TYPE, b)}: not a package` };
+    } else if (b.type !== 'uml.Profile') {
+      return { error: `A ${entry.type === 'uml.Stereotype' ? 'stereotype' : 'metaclass'} is owned by a profile` };
+    }
+    p = box;
+  } else {
+    const prof = id => (I.ty(id) === 'uml.Profile' ? id : I.ty((I.at.get(id) || {}).parent) === 'uml.Profile' ? I.at.get(id).parent : null);
+    p = PR_ARR(at && at.sel).map(prof).find(x => x) ?? PR_ARR(view && view.nodeIds).map(id => (I.ty(id) === 'uml.Profile' ? id : null)).find(x => x);
+    if (!p) return { error: 'Add a profile first' };
+  }
   const add = name => [{ op: 'add', element: { id: prNewId(model, { 'uml.Stereotype': 'stereotype', 'uml.MetaclassReference': 'metaclass', 'uml.Enumeration': 'enumeration' }[entry.type]), type: entry.type, ...(name ? { label: name } : {}), parent: p }, view: view.id }];
-  const nm = String(label ?? ''), lo = nm.toLowerCase(); // a metaclass with no name is added unnamed (metaclass-known then warns)
-  // a name the profile has already: refused, in the rule's words (stereotype-names, classifier-names) (audit 20)
+  // a name the profile or package has already: refused, in the rule's words (stereotype-names, classifier-names) (audit 20)
   const shown = new Set(PR_ARR(view && view.nodeIds)), ty = n => (!n.type && shown.has(n.id) ? 'uml.Class' : n.type);
   const kin = PR_ARR(model.nodes).filter(n => PR_OBJ(n) && I.at.get(n.id) === n && n.parent === p), pn = prName(I.at.get(p));
   if (nm && entry.type === 'uml.Stereotype' && kin.some(n => n.type === 'uml.Stereotype' && styKey(prName(n)) === styKey(nm)))

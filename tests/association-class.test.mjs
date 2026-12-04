@@ -492,3 +492,76 @@ test('audit 88 [8]: classField refuses non-empty props.associationClass on non-c
   assert.deepEqual(T.edits.field(m, v, 'cls', 'props.associationClass', 'works'), [{ op: 'set', id: 'cls', path: 'props.associationClass', value: 'works' }]);
   assert.deepEqual(T.edits.field(m, v, 'raw', 'props.associationClass', 'works for'), [{ op: 'set', id: 'raw', path: 'props.associationClass', value: 'works' }]);
 });
+
+test('audit 91 [6]: assocClassProblems and classField resolve member endpoints to their owning class', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const T = diagramOf({ diagram: 'uml.class' });
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  const mk = (from, to, extraNodes = [], extraEdges = [], viewEdges) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Class', label: 'A', members: [{ id: 'a.p', type: 'uml.Property', label: 'ap' }] },
+      {
+        id: 'ac', type: 'uml.Class', label: 'Job',
+        members: [
+          { id: 'ac.p', type: 'uml.Property', label: 'x', members: [{ id: 'ac.p.sub', type: 'uml.Property', label: 'deep' }] },
+          { id: 'ac.op', type: 'uml.Operation', label: 'run' },
+        ],
+      },
+      ...extraNodes,
+    ],
+    edges: [
+      { id: 'e1', type: 'uml.Association', from, to },
+      ...extraEdges,
+    ],
+    views: [{
+      id: 'vc', diagram: 'uml.class',
+      nodeIds: ['a', 'ac', ...extraNodes.map(n => n.id)],
+      ...(viewEdges ? { edges: viewEdges } : {}),
+    }],
+  });
+
+  // Member endpoints on either from or to, nested members, and view-own associations are all rejected
+  for (const [from, to] of [['a', 'ac.p'], ['ac.p', 'a'], ['a', 'ac.p.sub'], ['ac.op', 'a']]) {
+    const base = mk(from, to);
+    assert.match(T.edits.field(base, base.views[0], 'ac', 'props.associationClass', 'e1')?.error || '', /^association-class:.*an end of/);
+    assert.match(edit(base, { tool: 'set_field', view: 'vc', id: 'ac', path: 'props.associationClass', value: 'e1' }).error || '', /^set_field: association-class:/);
+
+    const badModel = mk(from, to);
+    badModel.nodes[1].props = { associationClass: 'e1' };
+    const probs = validate(badModel).filter(p => p.rule === 'association-class');
+    assert.equal(probs.length, 1);
+    assert.equal(probs[0].level, 'error');
+    assert.deepEqual(probs[0].ids, ['ac', 'e1']);
+    assert.match(probs[0].message, /"Job" is an end of its own association e1/);
+    const [els] = tablesOf(mapContext(badModel), badModel.views[0], layout(badModel, 'vc'));
+    assert.match(els.rows.find(r => r.includes('<b>Job</b>')), /<td>Class<\/td>/);
+  }
+
+  // View-own uml.Association ending on ac's member is also rejected
+  const ownM = mk('a', 'ac', [], [], [{ id: 'eOwn', type: 'uml.Association', from: 'a', to: 'ac.op' }]);
+  ownM.edges = [];
+  assert.match(T.edits.field(ownM, ownM.views[0], 'ac', 'props.associationClass', 'eOwn')?.error || '', /^association-class:.*an end of/);
+  ownM.nodes[1].props = { associationClass: 'eOwn' };
+  assert.equal(validate(ownM).filter(p => p.rule === 'association-class' && p.level === 'error').length, 1);
+
+  // Sibling: an invalid class owning a member endpoint of e2 does not block an unrelated class from claiming e2
+  const siblingM = mk('a.p', 'b', [{ id: 'b', type: 'uml.Class', label: 'B' }]);
+  siblingM.nodes[0].props = { associationClass: 'e1' };
+  assert.deepEqual(T.edits.field(siblingM, siblingM.views[0], 'ac', 'props.associationClass', 'e1'), [{ op: 'set', id: 'ac', path: 'props.associationClass', value: 'e1' }]);
+
+  // Control: association ending on a member of another class (b.p) works as an association class for ac
+  const okM = mk('a', 'b.p', [{ id: 'b', type: 'uml.Class', label: 'B', members: [{ id: 'b.p', type: 'uml.Property', label: 'bp' }] }]);
+  const cmds = T.edits.field(okM, okM.views[0], 'ac', 'props.associationClass', 'e1');
+  assert.deepEqual(cmds, [{ op: 'set', id: 'ac', path: 'props.associationClass', value: 'e1' }]);
+  const okAfter = apply(okM, cmds);
+  assert.deepEqual(validate(okAfter), []);
+  assert.ok(layout(okAfter, 'vc').edges.some(e => e.id === 'association-class:ac'));
+  const [okEls] = tablesOf(mapContext(okAfter), okAfter.views[0], layout(okAfter, 'vc'));
+  assert.match(okEls.rows.find(r => r.includes('<b>Job</b>')), /<td>Association class<\/td>/);
+});
