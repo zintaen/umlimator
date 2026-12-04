@@ -6,12 +6,16 @@
 // it in a browser and edits it by pointer and keyboard. Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import { textW } from '../src/core/text.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -738,4 +742,83 @@ test('audit 91 [13]: ifRemove includes view.nodes endpoints and resolves local i
     commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f2' }],
     say: 'Deleted "Item" and the 1 flow that conveyed nothing else: A2 → B',
   });
+});
+
+test('audit 92 [12]: ifRemove handles mixed plain-Delete selections of view-owned items and model elements without dropping cascades', () => {
+  const mk = (extraEdges = [], viewMore = {}) => ({
+    schemaVersion: 2,
+    nodes: [N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2'), N('c3', 'Class', 'C3'), N('itKeep', 'InformationItem', 'Keep')],
+    edges: [F('f1', 'c1', 'c2', ['itOwn']), ...extraEdges],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow',
+      nodeIds: ['c1', 'c2', 'c3', 'itKeep', 'itOwn'],
+      nodes: [N('itOwn', 'InformationItem', 'OwnItem')],
+      ...viewMore,
+    }],
+  });
+
+  // A: [itOwn, c3] hides c3, deletes itOwn + emptied f1; typedEditor and CLI apply cleanly
+  const mA = mk();
+  const rA = T.edits.remove(mA, mA.views[0], ['itOwn', 'c3'], false);
+  assert.deepEqual(rA, {
+    commands: [{ op: 'hide', id: 'c3', view: 'v' }, { op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }],
+    say: 'Deleted "OwnItem" and the 1 flow that conveyed nothing else: C1 → C2; hid "C3"',
+  });
+  const afterA = apply(mA, rA.commands);
+  assert.ok(afterA.nodes.some(n => n.id === 'c3'), 'c3 stays in model.nodes');
+  assert.deepEqual(afterA.views[0].nodeIds, ['c1', 'c2', 'itKeep']);
+  assert.equal(afterA.edges.length, 0);
+
+  let emitted = null, statusMsg = '';
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say() {}, status: s => { statusMsg = s; }, emit: c => { emitted = c; return true; },
+    view: () => 'v', model: () => mA, picked: () => [], sel: () => null,
+    geo: () => layout(mA, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  assert.equal(ed.remove(false, ['itOwn', 'c3']), true);
+  assert.deepEqual(emitted, rA.commands);
+  assert.equal(statusMsg, rA.say);
+
+  const cli = JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+    input: JSON.stringify({ model: mA, steps: [{ tool: 'remove', view: 'v', ids: ['itOwn', 'c3'], fromModel: false }] }),
+    encoding: 'utf8',
+  }));
+  assert.equal(cli.error, undefined, `CLI remove failed: ${cli.error}`);
+  assert.equal(cli.model.edges.length, 0);
+  assert.ok(cli.model.nodes.some(n => n.id === 'c3'));
+  assert.ok(!cli.model.views[0].nodeIds.includes('c3'));
+
+  // B: mixed selection with kept conveyed model item [itOwn, itKeep] does NOT cascade f2 (which still conveys itKeep)
+  const mB = mk([F('f2', 'c1', 'c3', ['itOwn', 'itKeep'])]);
+  const rB = T.edits.remove(mB, mB.views[0], ['itOwn', 'itKeep'], false);
+  assert.deepEqual(rB.commands, [{ op: 'hide', id: 'itKeep', view: 'v' }, { op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }]);
+  const afterB = apply(mB, rB.commands);
+  assert.deepEqual(afterB.edges.map(e => [e.id, e.props.conveyed]), [['f2', ['itKeep']]]);
+
+  // C: inline edge on view.edges connected to c3 [itOwn, c3] applies hide before delete cleanly
+  const mC = {
+    schemaVersion: 2,
+    nodes: [N('c1', 'Class', 'C1'), N('c3', 'Class', 'C3')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow',
+      nodeIds: ['c1', 'c3', 'itOwn'],
+      nodes: [N('itOwn', 'InformationItem', 'OwnItem')],
+      edges: [F('f_in', 'c1', 'c3', ['itOwn'])],
+    }],
+  };
+  const rC = T.edits.remove(mC, mC.views[0], ['itOwn', 'c3'], false);
+  assert.equal(rC.commands[0].op, 'hide');
+  const afterC = apply(mC, rC.commands);
+  assert.deepEqual(afterC.views[0].edges, []);
+  assert.ok(afterC.nodes.some(n => n.id === 'c3'));
+
+  // D: un-hideable model edge when !Array.isArray(view.edges) does not throw, and view.subject is kept
+  const mD = mk([F('f_keep', 'c1', 'c3', ['itKeep'])], { subject: 'c3' });
+  const rD = T.edits.remove(mD, mD.views[0], ['itOwn', 'f_keep', 'c3'], false);
+  assert.deepEqual(rD.commands, [{ op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }]);
+  const afterD = apply(mD, rD.commands);
+  assert.deepEqual(afterD.edges.map(e => e.id), ['f_keep']);
+  assert.match(rD.say, /kept "C3"/);
 });

@@ -1,7 +1,7 @@
 import { registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, portsOn, r2 } from '../draw/shapes.js';
-import { layoutTyped, typedLines } from '../typed/layout.js';
+import { extraEnds, layoutTyped, typedLines } from '../typed/layout.js';
 import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js';
 import '../uml/usecase.js'; // SHAPE.ellipse, Yourdon's process
@@ -273,11 +273,34 @@ const DFD_RULES = {
 function dfdProblems(model) {
   const I = dfdIndex(model), out = [], say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const procs = [...I.at.values()].filter(x => x.type === 'dfd.Process'), hasIn = new Set(), hasOut = new Set();
+  let extra = null;
+  const known = () => (extra ||= extraEnds(model, I.at));
+  const qe = (id, K, boxes) => {
+    if (I.at.has(id)) return I.q(id);
+    const x = K.at.get(id) || boxes.get(id);
+    if (!DFD_OBJ(x)) return `element "${String(id)}"`;
+    const w = DFD_HAS(x.type) ? (DFD_WORD[x.type] || (String(x.type).includes('.') ? snKindName(x.type) : String(x.type))).toLowerCase()
+      : boxes.has(id) && !K.at.has(id) ? 'box'
+        : K.mem.has(id) ? 'member'
+          : K.edge.has(id) ? 'line'
+            : K.frag.has(id) ? 'fragment'
+              : 'element';
+    return `${w} "${elName(x)}"`;
+  };
   I.flows.forEach(([e, path]) => {
-    if (e.from !== e.to) { hasOut.add(e.from); hasIn.add(e.to); }
-    if (!I.at.has(e.from) || !I.at.has(e.to)) return;
-    if (!I.proc(e.from) && !I.proc(e.to)) say('warning', 'dfd-flow-process', path, [e.id, e.from, e.to], `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}: a flow has a process at one end at least`);
-    else if (!DFD_HAS(e.label)) say('warning', 'dfd-flow-label', path, [e.id], `${e.id}, from ${I.q(e.from)} to ${I.q(e.to)}, has no label: a flow is named by the data it carries`); });
+    const bothTop = I.at.has(e.from) && I.at.has(e.to);
+    if (bothTop && e.from !== e.to) { hasOut.add(e.from); hasIn.add(e.to); }
+    let K = null, boxes = null;
+    if (!bothTop) {
+      K = known();
+      const vm = /^views\[(\d+)\]\./.exec(path);
+      boxes = vm ? (K.viewBoxes.get(+vm[1]) || new Map()) : K.allBoxes;
+      const hasEnd = id => I.at.has(id) || K.at.has(id) || boxes.has(id);
+      if (!hasEnd(e.from) || !hasEnd(e.to)) return;
+    }
+    const a = bothTop ? I.q(e.from) : qe(e.from, K, boxes), b = bothTop ? I.q(e.to) : qe(e.to, K, boxes);
+    if (!I.proc(e.from) && !I.proc(e.to)) say('warning', 'dfd-flow-process', path, [e.id, e.from, e.to], `${e.id} runs from ${a} to ${b}: a flow has a process at one end at least`);
+    else if (!DFD_HAS(e.label)) say('warning', 'dfd-flow-label', path, [e.id], `${e.id}, from ${a} to ${b}, has no label: a flow is named by the data it carries`); });
   procs.forEach(p => { const miss = [!hasIn.has(p.id) && 'in', !hasOut.has(p.id) && 'out'].filter(Boolean);
     if (miss.length) say('warning', 'dfd-process-io', I.path.get(p.id), [p.id], `${I.q(p.id)} has no flow ${miss.join(' and no flow ')}`); });
   // numbers: none used twice among processes, nor among stores; a level's processes under their parent's

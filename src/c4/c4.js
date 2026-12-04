@@ -1,7 +1,7 @@
 import { countOf, registerDiagramType, idTable, ownNodes } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, portsOn, r2, sidePorts } from '../draw/shapes.js';
-import { goneLines, layoutTyped } from '../typed/layout.js';
+import { extraEnds, goneLines, layoutTyped } from '../typed/layout.js';
 import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js';
 import { boxHead, ownersOn, readingOrder } from '../uml/owners.js';
@@ -349,12 +349,30 @@ function c4Problems(model, view) {
       say('warning', 'c4-zoom', `nodes[${i}].opensView`, [n.id, ov.subject], `${q(n.id)} opens view ${jsonText(labelOr(ov.title, ov.id))}, whose subject is ${ov.subject != null ? q(ov.subject) : 'none'}: it zooms into ${q(n.id)}`); });
   // a relationship by its path: the model's, else written inline in the view's edges (model.md)
   const mEdges = C4_ARR(model && model.edges), vEdges = C4_OBJ(view) ? C4_ARR(view.edges) : [], mAt = c4IdxMap(mEdges);
-  let vAt = null;
+  let vAt = null, extra = null;
   const pathOf = e => mAt.has(e) ? `edges[${mAt.get(e)}]` : `${at}.edges[${(vAt ||= c4IdxMap(vEdges)).get(e) ?? -1}]`;
+  const known = () => (extra ||= extraEnds(model, I.at, view));
   [...mEdges, ...vEdges.filter(e => C4_OBJ(e) && !mAt.has(e))].forEach(e => { if (!C4_OBJ(e) || e.type !== 'c4.Relationship') return;
     const i = pathOf(e), a = I.at.get(e.from), b = I.at.get(e.to), st = x => x && C4_STATIC.includes(x.type), dp = x => x && C4_DEPLOY.includes(x.type);
-    if (a && b && !(st(a) && st(b)) && !(dp(a) && dp(b))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)}, ${c4A(kind(e.from))}, and ${q(e.to)}, ${c4A(kind(e.to))}: ${(st(a) || dp(a)) && (st(b) || dp(b)) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`);
-    else if (a && b && (I.holds(e.to, e.from) || I.holds(e.from, e.to))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and its own owner or part ${q(e.to)}`); });
+    if (a && b) {
+      if (!(st(a) && st(b)) && !(dp(a) && dp(b))) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)}, ${c4A(kind(e.from))}, and ${q(e.to)}, ${c4A(kind(e.to))}: ${(st(a) || dp(a)) && (st(b) || dp(b)) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`);
+      else if (I.holds(e.to, e.from) || I.holds(e.from, e.to)) say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and its own owner or part ${q(e.to)}`);
+      return;
+    }
+    const K = known(), isIn = !mAt.has(e), boxes = isIn ? (K.viewBoxes.get(vi) || new Map()) : K.allBoxes;
+    const ea = a || K.at.get(e.from) || boxes.get(e.from), eb = b || K.at.get(e.to) || boxes.get(e.to);
+    if (!ea || !eb) return;
+    const nonNode = id => K.mem.has(id) || K.edge.has(id) || K.frag.has(id) || (boxes.has(id) && !K.at.has(id));
+    const sa = !nonNode(e.from) && st(ea), sb = !nonNode(e.to) && st(eb), da = !nonNode(e.from) && dp(ea), db = !nonNode(e.to) && dp(eb);
+    const qEnd = (id, x) => jsonText(I.at.has(id) ? c4Name(I.at.get(id)) : c4Name(x));
+    const kEnd = (id, x) => I.at.has(id) ? kind(id)
+      : K.mem.has(id) ? (C4_HAS(x.type) ? c4Word(x).toLowerCase() : 'member')
+        : K.edge.has(id) ? (C4_HAS(x.type) ? c4Word(x).toLowerCase() : 'line')
+          : K.frag.has(id) ? (C4_HAS(x.type) ? c4Word(x).toLowerCase() : 'fragment')
+            : boxes.has(id) && !K.at.has(id) ? (C4_HAS(x.type) ? c4Word(x).toLowerCase() : 'box')
+              : c4Word(x).toLowerCase();
+    if (!(sa && sb) && !(da && db))
+      say('error', 'c4-relationship', i, [e.id, e.from, e.to], `${e.id} joins ${qEnd(e.from, ea)}, ${c4A(kEnd(e.from, ea))}, and ${qEnd(e.to, eb)}, ${c4A(kEnd(e.to, eb))}: ${(sa || da) && (sb || db) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`); });
   if (!K) return out;
   // the view's rules (§5.1)
   const ids = C4_ARR(view.nodeIds), idSet = new Set(ids), nearOwner = c4NearIn(I, idSet), nAt = c4IdxMap(C4_ARR(model.nodes)), S = C4_SUBJECT[K], subj = view.subject != null ? I.at.get(view.subject) : null;
@@ -539,9 +557,21 @@ const c4FlowRole = e => (C4_OBJ(e) && e.type === 'uml.CommentLink' ? 'dep' : 'br
 const c4ZoneOf = x => !C4_OBJ(x) ? null : x.type === 'c4.Person' ? 'first' : x.type === 'c4.SoftwareSystem' && c4Ext(x) ? 'last' : x.type === 'c4.Container' && c4Shape(x) === 'cylinder' ? 'under' : null;
 const C4_ELEMENT_PROPS = [{ key: 'description', label: 'Description', kind: 'text' }, { key: 'technology', label: 'Technology', kind: 'text' },
   { key: 'external', label: 'External', kind: 'bool' }, { key: 'shape', label: 'Shape', kind: 'enum', options: C4_SHAPES }];
-// connect: a comment link from the comment, refused with no comment at either end (commentConnect, src/uml/class.js, audit 46);
-// any other line, the default
-const c4Connect = (model, view, from, to, at, line) => commentConnect(model, view, from, to, line);
+// connect: a relationship joins two static elements or two deployment elements and neither holds the other (c4-relationship);
+// a comment link runs from a comment (commentConnect, src/uml/class.js, audit 46)
+function c4RelProblem(model, view, from, to) {
+  const V = C4_OBJ(view) ? view : C4_ARR(model && model.views).find(v => C4_OBJ(v) && v.id === view);
+  const I = c4Index(V && C4_OBJ(model) ? ownNodes(model, V).model : model), a = I.at.get(from), b = I.at.get(to);
+  const st = x => x && C4_STATIC.includes(x.type), dp = x => x && C4_DEPLOY.includes(x.type);
+  const q = id => jsonText(I.at.has(id) ? c4Name(I.at.get(id)) : String(id)), kind = id => (I.at.has(id) ? c4Word(I.at.get(id)).toLowerCase() : 'element');
+  if (!a || !b || (!(st(a) && st(b)) && !(dp(a) && dp(b)))) {
+    const why = (st(a) || dp(a)) && (st(b) || dp(b)) ? ': a static element and a deployment one' : '';
+    return { error: a && b ? `A relationship joins two static elements or two deployment elements${why}, not ${q(from)} (${c4A(kind(from))}) and ${q(to)} (${c4A(kind(to))})` : 'A relationship joins two static elements or two deployment elements' };
+  }
+  if (I.holds(to, from) || I.holds(from, to)) return { error: `A relationship cannot join ${q(from)} and its own owner or part ${q(to)}` };
+  return null;
+}
+const c4Connect = (model, view, from, to, at, line) => (!C4_OBJ(line) || !line.type || line.type === 'c4.Relationship' ? c4RelProblem(model, view, from, to) : null) ?? commentConnect(model, view, from, to, line);
 const c4PdfIdx = umlModelMemo(model => {
   const at = new Map(), relById = new Map();
   for (const n of C4_ARR(model && model.nodes)) if (C4_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n);
@@ -593,4 +623,4 @@ const C4_DEF = {
 };
 const C4_TYPES = Object.keys(C4_KIND).map(name => registerDiagramType(name, C4_DEF));
 
-export { c4FlowRole, c4ZoneOf, c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename };
+export { c4FlowRole, c4ZoneOf, c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4Lines, c4Keys, c4Geo, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename, c4RelProblem };

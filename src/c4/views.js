@@ -6,7 +6,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { ownersOn, readingOrder } from '../uml/owners.js';
 import { commentConnect } from '../uml/class.js';
 import { brLines } from '../typed/draw.js';
-import { c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Problems } from './c4.js';
+import { c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Problems, c4RelProblem } from './c4.js';
 
 /* ---------- C4's dynamic and deployment views, c4.dynamic and c4.deployment (work package M2.7, notes/milestone-2.md §7.5.2,
    §7.5.3, §5.1) ----------
@@ -155,6 +155,7 @@ function dynConnect(model, view, from, to, at, line) {
   // a comment link: refused with no comment at either end, and drawn to a comment, added from it, listed as any step (audit 46)
   if (V_OBJ(line) && line.type === 'uml.CommentLink') { const c = commentConnect(model, view, from, to, line); if (c && !Array.isArray(c)) return c; if (c) return dynConnect(model, view, to, from, at, line) ?? c; }
   const t = V_OBJ(line) && line.type ? line.type : 'c4.Relationship', listed = V_ARR(view.edges);
+  if (t === 'c4.Relationship') { const err = c4RelProblem(model, view, from, to); if (err) return err; }
   const r = t === 'c4.Relationship' && c4Index(model).rels.find(e => e.from === from && e.to === to && !listed.includes(e.id));
   if (r) return [{ op: 'set', view: view.id, path: 'edges', value: [...listed, r.id] }];
   if (Array.isArray(view.edges)) return null;

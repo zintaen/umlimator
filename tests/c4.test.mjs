@@ -1264,3 +1264,119 @@ test('audit 92 [10]: c4LineName ignores raw edge.of values while keeping synthet
     assert.match(describe(m, 'v_dep'), /Relationship from API to Ledger: talks\./, tag);
   }
 });
+
+test('audit 92 [11]: c4Connect refuses invalid relationship endpoints across static and deployment C4 views while allowing valid pairs and CommentLink', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('u', 'Person', 'User'),
+      El('sys1', 'SoftwareSystem', 'Shop'),
+      El('sys2', 'SoftwareSystem', 'Billing'),
+      El('con1', 'Container', 'API', {}, 'sys1'),
+      El('cmp1', 'Component', 'Ctrl', {}, 'con1'),
+      El('con2', 'Container', 'Ledger', {}, 'sys2'),
+      El('dn1', 'DeploymentNode', 'Region'),
+      El('dn2', 'DeploymentNode', 'VM', {}, 'dn1'),
+      El('ci1', 'ContainerInstance', 'API 1', { container: 'con1' }, 'dn2'),
+      El('ci2', 'ContainerInstance', 'Ledger 1', { container: 'con2' }),
+      { id: 'note', type: 'uml.Comment', label: 'Note' },
+      { id: 'cls', type: 'uml.Class', label: 'Order' },
+      { id: 'raw', label: 'Untyped' },
+      { id: 'tbl', type: 'er.Table', label: 'T', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      El('cyc1', 'SoftwareSystem', 'C1', {}, 'cyc2'),
+      El('cyc2', 'SoftwareSystem', 'C2', {}, 'cyc1'),
+    ],
+    edges: [],
+    views: [
+      { id: 'v-land', diagram: 'c4.landscape', title: 'Land', nodeIds: ['u', 'sys1', 'sys2', 'note'] },
+      { id: 'v-ctx', diagram: 'c4.context', title: 'Ctx', subject: 'sys1', nodeIds: ['u', 'sys1', 'sys2', 'note'] },
+      {
+        id: 'v-con', diagram: 'c4.container', title: 'Con', subject: 'sys1',
+        nodeIds: ['u', 'sys1', 'con1', 'con2', 'note'],
+        nodes: [{ id: 'note_own', type: 'uml.Comment', label: 'Local note' }],
+        containers: [{ id: 'box1', label: 'Zone', nodeIds: ['u'] }],
+      },
+      { id: 'v-cmp', diagram: 'c4.component', title: 'Cmp', subject: 'con1', nodeIds: ['u', 'con1', 'cmp1', 'con2', 'note'] },
+      { id: 'v-dep', diagram: 'c4.deployment', title: 'Dep', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2', 'note'] },
+    ],
+  };
+  for (const v of m.views) {
+    const D = diagramOf(v);
+    for (const line of [null, {}, { type: 'c4.Relationship' }]) {
+      for (const [from, to, why] of [
+        ['note', 'u', 'comment from'],
+        ['u', 'note', 'comment to'],
+        ['note', 'note', 'comment both'],
+        ['note_own', 'con1', 'view-owned comment'],
+        ['cls', 'u', 'foreign UML class'],
+        ['raw', 'u', 'untyped element'],
+        ['col_pk', 'u', 'nested member'],
+        ['box1', 'u', 'container box'],
+        ['u', 'missing_id', 'missing target'],
+        ['u', 'dn1', 'static to deployment'],
+        ['dn2', 'con1', 'deployment to static'],
+        ['con1', 'ci1', 'container to instance'],
+        ['sys1', 'con1', 'parent to child'],
+        ['con1', 'sys1', 'child to parent'],
+        ['sys1', 'cmp1', 'grandparent to grandchild'],
+        ['dn1', 'ci1', 'deployment ancestor to instance'],
+        ['cyc1', 'cyc2', 'cyclic ancestor pair'],
+      ]) {
+        const res = D.edits.connect(m, v, from, to, null, line);
+        assert.ok(res && typeof res.error === 'string' && res.error.length > 0, `${v.diagram} (${why}) expected error for ${from}->${to}`);
+      }
+      assert.equal(D.edits.connect(m, v, 'u', 'sys2', null, line), null, `${v.diagram} allows static->static`);
+      assert.equal(D.edits.connect(m, v, 'u', 'u', null, line), null, `${v.diagram} allows self-loop`);
+      assert.equal(D.edits.connect(m, v, 'ci1', 'ci2', null, line), null, `${v.diagram} allows deploy->deploy`);
+    }
+    assert.equal(D.edits.connect(m, v, 'note', 'u', null, { type: 'uml.CommentLink' }), null);
+    assert.ok(Array.isArray(D.edits.connect(m, v, 'u', 'note', null, { type: 'uml.CommentLink' })));
+    assert.ok(D.edits.connect(m, v, 'u', 'sys2', null, { type: 'uml.CommentLink' }).error);
+  }
+});
+
+test('audit 92 [13]: c4Problems flags c4-relationship on nested member, edge, fragment, and container box ends without duplicating missing-id errors', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('u', 'Person', 'User'),
+      El('sys', 'SoftwareSystem', 'Shop'),
+      El('c1', 'Container', 'API', {}, 'sys'),
+      { id: 't1', type: 'er.Table', label: 'Orders', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      { id: 'k1', type: 'uml.Class', label: 'Cart', members: [{ id: 'prop1', type: 'uml.Property', label: 'items' }] },
+    ],
+    edges: [
+      Rel('r_mem', 'c1', 'col_pk', 'reads'),
+      Rel('r_mem_both', 'col_pk', 'prop1', 'maps'),
+      Rel('r_box', 'c1', 'box1', 'targets'),
+      Rel('r_edge', 'c1', 'e_dep', 'tracks'),
+      Rel('r_frag', 'c1', 'frag1', 'calls'),
+      Rel('r_v2mem', 'c1', 'v2_col', 'reads'),
+      Rel('r_miss', 'c1', 'no_such_id', 'broken'),
+      { id: 'e_dep', type: 'uml.Dependency', from: 'k1', to: 't1', label: 'uses' },
+    ],
+    views: [
+      {
+        id: 'vc4', diagram: 'c4.container', title: 'C4', subject: 'sys', nodeIds: ['u', 'sys', 'c1'],
+        containers: [{ id: 'box1', label: 'Group', nodeIds: ['u'] }],
+        edges: [Rel('r_in_mem', 'u', 'col_pk', 'writes'), Rel('r_in_box', 'u', 'box1', 'writes')],
+      },
+      {
+        id: 'vseq', diagram: 'uml.sequence', nodeIds: ['k1'],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', label: 'opt', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'ok' }] }],
+      },
+      {
+        id: 'ver', diagram: 'er', nodeIds: ['t2'],
+        nodes: [{ id: 't2', type: 'er.Table', label: 'Local', members: [{ id: 'v2_col', type: 'er.Column', label: 'local_id' }] }],
+      },
+    ],
+  };
+  const msgs = new Map();
+  for (const p of validate(m)) if (p.rule === 'c4-relationship') msgs.set(p.ids[0], p.message);
+  for (const id of ['r_mem', 'r_mem_both', 'r_box', 'r_edge', 'r_frag', 'r_v2mem', 'r_in_mem', 'r_in_box']) {
+    assert.ok(msgs.has(id), `expected c4-relationship error for ${id}, got ${JSON.stringify([...msgs])}`);
+  }
+  assert.ok(!msgs.has('r_miss'), 'missing id is core error, not duplicated by c4-relationship');
+  const direct = c4Problems(m, m.views[0]).filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
+  assert.ok(direct.includes('r_mem') && direct.includes('r_in_mem') && direct.includes('r_in_box'));
+});

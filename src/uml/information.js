@@ -357,27 +357,66 @@ function ifRename(model, view, id, text) {
 // takes is apply()'s own: an owner takes what it owns, and the flows conveying only that go too (refs: empties, audit 19). Else the default
 function ifRemove(model, view, ids, fromModel) {
   const views = IF_ARR(model && model.views), V = IF_OBJ(view) ? view : views.find(v => IF_OBJ(v) && v.id === view);
-  const modelIds = new Set([...IF_ARR(model && model.nodes), ...IF_ARR(model && model.edges)].filter(IF_OBJ).map(x => x.id));
-  const own = new Set(), addOwn = x0 => {
+  const rawNodes = new Set(IF_ARR(model && model.nodes).filter(IF_OBJ).map(n => n.id));
+  const rawEdges = new Set(IF_ARR(model && model.edges).filter(IF_OBJ).map(e => e.id));
+  const own = new Set(), mem = new Set();
+  const walkMem = x0 => {
+    for (const s = [...IF_ARR(x0 && x0.members)], seen = new Set(); s.length;) {
+      const m = s.pop();
+      if (IF_OBJ(m) && typeof m.id === 'string' && !seen.has(m)) { seen.add(m); mem.add(m.id); IF_ARR(m.members).forEach(y => s.push(y)); }
+    }
+  };
+  IF_ARR(model && model.nodes).forEach(walkMem);
+  IF_ARR(model && model.edges).forEach(walkMem);
+  if (V) [...IF_ARR(V.nodes), ...IF_ARR(V.edges)].forEach(x0 => {
+    if (IF_OBJ(x0) && (rawNodes.has(x0.id) || rawEdges.has(x0.id))) return;
     for (const s = [x0], seen = new Set(); s.length;) {
       const x = s.pop();
       if (!IF_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
       seen.add(x);
-      if (!modelIds.has(x.id)) own.add(x.id);
+      own.add(x.id);
+      if (x !== x0) mem.add(x.id);
       for (const m of IF_ARR(x.members)) s.push(m);
     }
-  };
-  if (V) [...IF_ARR(V.nodes), ...IF_ARR(V.edges)].forEach(addOwn);
+  });
   const I = ifIndex(everyOwn(model, V).model), gone = new Set(IF_ARR(ids));
-  const del = fromModel || (V && gone.size > 0 && [...gone].every(id => own.has(id)));
-  let afterModel = null; if (del) try { afterModel = apply(model, [...gone].map(id => ({ op: 'delete', id }))); } catch { afterModel = null; }
+  const delIds = fromModel ? [...gone] : [...gone].filter(id => own.has(id)), delSet = new Set(delIds);
+  let afterModel = null; if (delIds.length) try { afterModel = apply(model, delIds.map(id => ({ op: 'delete', id }))); } catch { afterModel = null; }
   const vAfter = afterModel && V ? IF_ARR(afterModel.views).find(w => IF_OBJ(w) && w.id === V.id) || (IF_ARR(afterModel.views).includes(V) ? V : null) : null;
   const after = afterModel ? ifIndex(everyOwn(afterModel, vAfter).model) : null;
   const left = after ? new Set(after.E.map(e => e.id)) : null;
-  const flows = after ? I.E.filter(e => e.type === 'uml.InformationFlow' && !gone.has(e.id) && !left.has(e.id) && after.at.has(e.from) && after.at.has(e.to) && I.conveyed(e).length) : [];
+  const flows = after ? I.E.filter(e => e.type === 'uml.InformationFlow' && !delSet.has(e.id) && !left.has(e.id) && after.at.has(e.from) && after.at.has(e.to) && I.conveyed(e).length) : [];
   if (!flows.length) return null;
-  return { commands: [...gone, ...flows.map(e => e.id)].map(id => ({ op: 'delete', id })),
-    say: `Deleted ${[...gone].map(id => { const l = I.E.find(e => e.id === id); return l ? `the line ${I.nm(l.from)} → ${I.nm(l.to)}` : JSON.stringify(I.nm(id)); }).join(', ')} and the ${ifPlural(flows.length, 'flow')} that conveyed nothing else: ${flows.map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`).join(', ')}` };
+  const hides = [], hidIds = [], notices = [];
+  let edgeNotice = false;
+  if (!fromModel && IF_OBJ(V)) {
+    const flowSet = new Set(flows.map(e => e.id));
+    const afterNodes = new Set(IF_ARR(afterModel.nodes).filter(IF_OBJ).map(n => n.id));
+    const afterEdges = new Set(IF_ARR(afterModel.edges).filter(IF_OBJ).map(e => e.id));
+    const holdsSubj = id => {
+      if (V.subject == null) return false;
+      for (const s = [I.at.get(id)], seen = new Set(); s.length;) {
+        const x = s.pop();
+        if (!IF_OBJ(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (x.id === V.subject) return true;
+        IF_ARR(x.members).forEach(m => s.push(m));
+      }
+      return false;
+    };
+    for (const id of gone) {
+      if (own.has(id) || flowSet.has(id) || mem.has(id)) continue;
+      if (!afterNodes.has(id) && !afterEdges.has(id)) continue;
+      if (holdsSubj(id)) notices.push(`kept ${JSON.stringify(I.nm(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+      else if (afterEdges.has(id) && !Array.isArray(V.edges)) edgeNotice = true;
+      else { hides.push({ op: 'hide', id, view: V.id }); hidIds.push(id); }
+    }
+  }
+  const commands = [...hides, ...delIds.map(id => ({ op: 'delete', id })), ...flows.map(e => ({ op: 'delete', id: e.id }))];
+  const more = [...(hidIds.length ? [`hid ${hidIds.map(id => JSON.stringify(I.nm(id))).join(', ')}`] : []),
+    ...(edgeNotice ? ['this view shows every line between its cards: Shift + Delete deletes a line'] : []), ...notices];
+  return { commands,
+    say: `Deleted ${delIds.map(id => { const l = I.E.find(e => e.id === id); return l ? `the line ${I.nm(l.from)} → ${I.nm(l.to)}` : JSON.stringify(I.nm(id)); }).join(', ')} and the ${ifPlural(flows.length, 'flow')} that conveyed nothing else: ${flows.map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`).join(', ')}${more.length ? `; ${more.join('; ')}` : ''}` };
 }
 
 const IF_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };

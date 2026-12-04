@@ -462,28 +462,70 @@ function ucConnect(model, view, from, to, at, line) {
    (extend-points), in the same transaction, said on the hint line; an extend naming another point keeps it. Else the default */
 function ucRemove(model, view, ids, fromModel) {
   const V = UC_OBJ(view) ? view : UC_ARR(model && model.views).find(v => UC_OBJ(v) && v.id === view);
-  const modelIds = new Set([...UC_ARR(model && model.nodes), ...UC_ARR(model && model.edges)].filter(UC_OBJ).map(x => x.id));
-  const ownIds = new Set(), addOwn = x0 => {
+  const rawNodes = new Set(UC_ARR(model && model.nodes).filter(UC_OBJ).map(x => x.id));
+  const rawEdges = new Set(UC_ARR(model && model.edges).filter(UC_OBJ).map(x => x.id));
+  const ownIds = new Set(), mem = new Set();
+  const walkMem = x0 => {
+    for (const s = [...UC_ARR(x0 && x0.members)], seen = new Set(); s.length;) {
+      const m = s.pop();
+      if (UC_OBJ(m) && typeof m.id === 'string' && !seen.has(m)) { seen.add(m); mem.add(m.id); UC_ARR(m.members).forEach(y => s.push(y)); }
+    }
+  };
+  UC_ARR(model && model.nodes).forEach(walkMem);
+  UC_ARR(model && model.edges).forEach(walkMem);
+  if (V) [...UC_ARR(V.nodes), ...UC_ARR(V.edges)].forEach(x0 => {
+    if (UC_OBJ(x0) && (rawNodes.has(x0.id) || rawEdges.has(x0.id))) return;
     for (const s = [x0], seen = new Set(); s.length;) {
       const x = s.pop();
       if (!UC_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
       seen.add(x);
-      if (!modelIds.has(x.id)) ownIds.add(x.id);
+      ownIds.add(x.id);
+      if (x !== x0) mem.add(x.id);
       for (const m of UC_ARR(x.members)) s.push(m);
     }
-  };
-  if (V) [...UC_ARR(V.nodes), ...UC_ARR(V.edges)].forEach(addOwn);
+  });
   // a use case view's own extends (view.edges objects) as well (audit 20)
   const own = UC_ARR(model && model.views).filter(v => UC_OBJ(v) && v.diagram === 'uml.use-case').flatMap(v => UC_ARR(v.edges));
-  const gone = new Set(UC_ARR(ids)), del = fromModel || (V && gone.size > 0 && [...gone].every(id => ownIds.has(id)));
-  const ext = del ? [...new Set([...UC_ARR(model && model.edges), ...own])].filter(e => UC_OBJ(e) && e.type === 'uml.Extend' && ![e.id, e.from, e.to].some(x => gone.has(x))
-    && UC_ARR(UC_PROPS(e).extensionPoints).length && UC_ARR(UC_PROPS(e).extensionPoints).every(p => gone.has(p))) : [];
+  const gone = new Set(UC_ARR(ids)), delIds = fromModel ? [...gone] : [...gone].filter(id => ownIds.has(id)), delSet = new Set(delIds);
+  const ext = delIds.length ? [...new Set([...UC_ARR(model && model.edges), ...own])].filter(e => UC_OBJ(e) && e.type === 'uml.Extend' && ![e.id, e.from, e.to].some(x => delSet.has(x))
+    && UC_ARR(UC_PROPS(e).extensionPoints).length && UC_ARR(UC_PROPS(e).extensionPoints).every(p => delSet.has(p))) : [];
   if (!ext.length) return null;
   // named with every view's own use cases too (remove gets the model as it is: registry.js), audit 24
   const N = UC_ARR(everyOwn(model, V).model.nodes).filter(UC_OBJ), pt = id => N.flatMap(n => UC_ARR(n.members)).find(p => UC_OBJ(p) && p.id === id);
   const nm = id => (pt(id) ? 'extension point ' : '') + JSON.stringify(ucName(pt(id) || N.find(n => n.id === id) || { id }));
-  return { commands: [...gone, ...ext.map(e => e.id)].map(id => ({ op: 'delete', id })),
-    say: `Deleted ${[...gone].map(nm).join(', ')} and ${ext.length > 1 ? 'the extends' : 'the extend'} from ${[...new Set(ext.map(e => nm(e.from)))].join(', ')}, which named no other extension point` };
+  const hides = [], hidIds = [], notices = [];
+  let edgeNotice = false;
+  if (!fromModel && UC_OBJ(V) && [...gone].some(id => !ownIds.has(id))) {
+    let afterModel = model;
+    try { afterModel = apply(model, delIds.map(id => ({ op: 'delete', id }))); } catch { afterModel = model; }
+    const extSet = new Set(ext.map(e => e.id));
+    const afterNodes = new Set(UC_ARR(afterModel.nodes).filter(UC_OBJ).map(n => n.id));
+    const afterEdges = new Set(UC_ARR(afterModel.edges).filter(UC_OBJ).map(e => e.id));
+    const at = new Map(N.map(n => [n.id, n]));
+    const holdsSubj = id => {
+      if (V.subject == null) return false;
+      for (const s = [at.get(id)], seen = new Set(); s.length;) {
+        const x = s.pop();
+        if (!UC_OBJ(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (x.id === V.subject) return true;
+        UC_ARR(x.members).forEach(m => s.push(m));
+      }
+      return false;
+    };
+    for (const id of gone) {
+      if (ownIds.has(id) || extSet.has(id) || mem.has(id)) continue;
+      if (!afterNodes.has(id) && !afterEdges.has(id)) continue;
+      if (holdsSubj(id)) notices.push(`kept ${nm(id)}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+      else if (afterEdges.has(id) && !Array.isArray(V.edges)) edgeNotice = true;
+      else { hides.push({ op: 'hide', id, view: V.id }); hidIds.push(id); }
+    }
+  }
+  const commands = [...hides, ...delIds.map(id => ({ op: 'delete', id })), ...ext.map(e => ({ op: 'delete', id: e.id }))];
+  const more = [...(hidIds.length ? [`hid ${hidIds.map(nm).join(', ')}`] : []),
+    ...(edgeNotice ? ['this view shows every line between its cards: Shift + Delete deletes a line'] : []), ...notices];
+  return { commands,
+    say: `Deleted ${delIds.map(nm).join(', ')} and ${ext.length > 1 ? 'the extends' : 'the extend'} from ${[...new Set(ext.map(e => nm(e.from)))].join(', ')}, which named no other extension point${more.length ? `; ${more.join('; ')}` : ''}` };
 }
 
 const UC_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };

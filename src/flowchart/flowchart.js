@@ -1,7 +1,7 @@
 import { registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
-import { layoutTyped, typedLines } from '../typed/layout.js';
+import { extraEnds, layoutTyped, typedLines } from '../typed/layout.js';
 import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js'; // and SHAPE.diamond, SHAPE.initial's circle, read only
 import { snKindName, snLineName } from '../uml/structure.js';
@@ -186,10 +186,23 @@ function fcProblems(model, view) {
   const I = fcIndex(model, view), out = [], q = id => { const x = I.N.get(id); return x && FC_TXT(x.label) ? `${id} ("${FC_TXT(x.label)}")` : id; };
   const say = (rule, path, ids, msg, level = 'warning') => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
   const shown = new Set(I.ids), mine = id => I.N.has(id) && fcNode(I.N.get(id)), list = es => es.map(e => e.id).join(', ');
+  const views = FC_ARR(model && model.views), vi = views.indexOf(view), firstFc = views.findIndex(v => FC_OBJ(v) && v.diagram === 'flowchart');
+  let extra = null;
+  const known = () => (extra ||= extraEnds(model, I.N, view));
   // the model's flows (once an id), then those written inline in this view's edges
-  [...[...I.E.values()].map(e => [e, I.path.get(e.id)]), ...typedLines({ views: model && model.views }, v => v === view).filter(([e]) => I.E.get(e.id) !== e)].forEach(([e, p]) => { const id = e.id;
-    if (e.type !== 'flow.Flow' || !(shown.has(e.from) || shown.has(e.to))) return;
-    [e.from, e.to].forEach(end => { if (I.N.has(end) && !mine(end)) say('flow-ends', p, [id, end], `flow ${id} ends on ${q(end)}, ${fcA(fcLook(I.N.get(end))[1].toLowerCase())}: a flow joins two flowchart nodes`, 'error'); }); });
+  [...[...I.E.values()].map(e => [e, I.path.get(e.id), false]), ...typedLines({ views: model && model.views }, v => v === view).filter(([e]) => I.E.get(e.id) !== e).map(([e, p]) => [e, p, true])].forEach(([e, p, inline]) => { const id = e.id;
+    if (e.type !== 'flow.Flow' || (!inline && !(shown.has(e.from) || shown.has(e.to)) && !(vi === firstFc && (!I.N.has(e.from) || !I.N.has(e.to))))) return;
+    [e.from, e.to].forEach(end => {
+      if (I.N.has(end)) { if (!mine(end)) say('flow-ends', p, [id, end], `flow ${id} ends on ${q(end)}, ${fcA(fcLook(I.N.get(end))[1].toLowerCase())}: a flow joins two flowchart nodes`, 'error'); return; }
+      const K = known(), boxes = inline ? (K.viewBoxes.get(vi) || new Map()) : K.allBoxes, x = K.at.get(end) || boxes.get(end);
+      if (!x) return;
+      const lbl = FC_TXT(x.label ?? x.title ?? x.name), qe = lbl ? `${end} ("${lbl}")` : end;
+      const w = boxes.has(end) && !K.at.has(end) ? (FC_TXT(x.type) ? fcKind(x.type).toLowerCase() : 'box')
+        : K.mem.has(end) && !FC_TXT(x.type) ? 'member'
+          : K.edge.has(end) && !FC_TXT(x.type) ? 'line'
+            : K.frag.has(end) && !FC_TXT(x.type) ? 'fragment'
+              : fcLook(x)[1].toLowerCase();
+      say('flow-ends', p, [id, end], `flow ${id} ends on ${qe}, ${fcA(w)}: a flow joins two flowchart nodes`, 'error'); }); });
   if (!view) return out;
   const vp = `views[${FC_ARR(model.views).indexOf(view)}]`;
   if (I.starts.length !== 1) say('start-end', vp, [view.id, ...I.starts], `view ${view.id} has ${fcPlural(I.starts.length, 'start')}${I.starts.length ? ` (${I.starts.map(q).join(', ')})` : ''}; it wants one`);
