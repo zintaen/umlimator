@@ -1,3 +1,7 @@
+const HINT_TOAST = `.hint:not(.msg) { display: none; } /* a message shows, as a toast (issue 134) */
+    .hint.msg { left: 12px; right: 12px; bottom: 12px; z-index: 5; height: auto; min-height: 28px; padding: 6px 12px; white-space: normal; text-align: center; background: var(--um-panel, var(--um-bg)); border: 1px solid var(--um-border); border-radius: 10px; box-shadow: var(--um-shadow); }
+    :where(.mstage, .um-stage:has(.ctl, .um-lens)) > .hint.msg { bottom: 60px; }
+    @container (max-width: 340px) { :where(.mstage, .um-stage:has(.ctl, .um-lens)) > .hint.msg { bottom: 90px; } }`;
 const STYLES = `
   /* diagrams */
   figure.dia { margin: 0 0 18px; padding: 18px 18px 14px; overflow: hidden; }
@@ -395,8 +399,11 @@ const STYLES = `
     .ptabs, .ptablist { flex-wrap: wrap; } .pnav { display: none; } .ptab { padding: 7px 8px; }
     .detail-bullets li { white-space: normal; overflow: visible; }
     .exs { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .m-legend, .hint:not(.msg) { display: none; } /* a message shows, as a toast (issue 134) */
-    .hint.msg { left: 12px; right: 12px; bottom: 12px; height: auto; min-height: 28px; padding: 6px 12px; white-space: normal; text-align: center; border: 1px solid var(--um-border); border-radius: 10px; box-shadow: var(--um-shadow); }
+    .m-legend { display: none; }
+    ${HINT_TOAST}
+  }
+  @container (max-width: 460px) {
+    ${HINT_TOAST}
   }
   /* render()'s pieces (#99), laid out as the page lays them out: the views list left of the map (☰ or O), the details under
      it, the legend and the hint line over it; while a story is told, the legend gives way to its caption bar */
