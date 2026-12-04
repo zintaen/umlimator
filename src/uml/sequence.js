@@ -296,6 +296,7 @@ function sqProblems(model, view) {
     for (const o of X.occ) {
       for (let p = o.parent; p != null && X.opOf.has(p);) {
         const f = X.opOf.get(p);
+        if (X.reachesCycle.has(f)) break;
         if (badAcyc.has(f)) badOs.get(f).push(o);
         p = f.parent;
       }
@@ -576,10 +577,12 @@ function sqOwnerSlots(X, V, id, R, parent) {
     else cands.push(SQ_ARR(V.edges).length);
     return [...new Set(cands)];
   }
-  for (let op = parent; op != null && X.opOf.has(op);) {
+  for (let op = parent, seen = new Set(); op != null && X.opOf.has(op);) {
     const inside = occOf(op);
     if (inside.length) { cands.push(inside[inside.length - 1].i + 1, inside[0].i); break; }
     const cf = X.opOf.get(op), ops = SQ_ARR(cf.members).filter(SQ_OBJ).map(m => m.id), pos = ops.indexOf(op);
+    if (seen.has(cf)) break;
+    seen.add(cf);
     const prev = pos > 0 ? ops.slice(0, pos).flatMap(occOf).sort((a, b) => a.i - b.i) : [];
     const next = pos >= 0 && pos + 1 < ops.length ? ops.slice(pos + 1).flatMap(occOf).sort((a, b) => a.i - b.i) : [];
     if (prev.length) cands.push(prev[prev.length - 1].i + 1);

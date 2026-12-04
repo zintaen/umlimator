@@ -20,9 +20,9 @@ import { interactionWalk } from './interaction.js';
    Internal (§7 (a)): in lib/umlimator-all.js with no export; the CLI and tests import this file. */
 
 const CV_ARR = x => (Array.isArray(x) ? x : []), CV_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x);
-const cvId = s => String(s).replaceAll('->', '-'); // M2: a derived id never names a line by position
+const cvId = s => String(s).replace(/->+/g, '-'); // M2: a derived id never names a line by position
 // ids made unique among those one helper derives (and `used`): <id>, else <id>~2, <id>~3, ... (card ids may hold '-' or be m<n>)
-const cvFresh = (used = []) => { const seen = new Set(used); return want => { let s = want; for (let k = 2; seen.has(s); k++) s = `${want}~${k}`; seen.add(s); return s; }; };
+const cvFresh = (used = []) => { const seen = new Set(used); return want => { const w = cvId(want); let s = w; for (let k = 2; seen.has(s); k++) s = `${w}~${k}`; seen.add(s); return s; }; };
 
 function cvSource(model, viewId) {
   const D = copyOf(migrate(model) || {}), v = CV_ARR(D.views).find(x => CV_OBJ(x) && x.id === viewId);

@@ -477,24 +477,49 @@ function tmRemove(model, view, ids, fromModel) {
   const V = tmView(model, view); if (!V) return null;
   const X = tmIndex(model, V), hides = [], deletes = [], gone = { lane: [], hid: [], off: new Set() };
   const idSet = new Set(TM_ARR(ids)), vNodes = new Set(TM_ARR(V.nodes).filter(TM_OBJ).map(n => n.id)), vEdges = new Set(TM_ARR(V.edges)), msgSet = new Set(X.msgs);
-  const delSet = new Set(), hideMsgs = [];
+  const mNodes = new Set(TM_ARR(model && model.nodes).filter(TM_OBJ).map(n => n.id));
+  const mEdges = new Set(TM_ARR(model && model.edges).filter(TM_OBJ).map(e => e.id));
+  const own = new Set(), at = new Map(), ownerOf = new Map();
+  const putEl = (x0, isOwn, ownerId = null) => {
+    for (const s = [[x0, ownerId]], seen = new Set(); s.length;) {
+      const [x, up] = s.pop();
+      if (!TM_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      if (isOwn && !mNodes.has(x.id) && !mEdges.has(x.id)) own.add(x.id);
+      if (!at.has(x.id)) at.set(x.id, x);
+      if (up != null && !ownerOf.has(x.id)) ownerOf.set(x.id, up);
+      for (const y of TM_ARR(x.members)) s.push([y, x.id]);
+    }
+  };
+  TM_ARR(model && model.nodes).forEach(n => putEl(n, false));
+  TM_ARR(model && model.edges).forEach(e => putEl(e, false));
+  TM_ARR(V.nodes).forEach(n => putEl(n, true));
+  TM_ARR(V.edges).forEach(e => putEl(e, true));
+  const delSet = new Set(), hideMsgs = [], otherHide = [], otherDel = [];
+  let hasTiming = false;
   for (const id of idSet) {
     if (id === TM_RULER || String(id).includes('->')) return tmErr('a state\'s row and the ruler go with their lifeline or view: rename a state with F2, or edit the lifeline\'s states');
-    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id);
+    if (X.H.has(id)) { hasTiming = true; const del = fromModel || (!mNodes.has(id) && vNodes.has(id)); gone.lane.push(id);
       if (del) { deletes.push({ op: 'delete', id }); delSet.add(id); } else { gone.hid.push(id); hides.push({ op: 'hide', id, view: V.id }); }
       continue; }
     // a model message the view lists by id leaves this view only, as Delete takes any element of the model out of a view; it stays in
     // the model and every other view that lists it. Shift + Delete deletes it; one the view holds lives there, so goes (audit 31)
-    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hideMsgs.push(id); continue; }
-    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
-    return null;
+    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hasTiming = true; hideMsgs.push(id); continue; }
+    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { hasTiming = true; deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
+    if (fromModel || own.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); otherDel.push(id); }
+    else otherHide.push(id);
   }
+  if (idSet.size && !hasTiming) return null;
+  const allEdges = [...TM_ARR(model && model.edges), ...TM_ARR(V.edges)].filter(TM_OBJ);
   const expandDel = () => {
     for (let more = true; more;) {
       more = false;
       for (const c of X.changes) if (!delSet.has(c.id) && delSet.has(c.lifeline)) { delSet.add(c.id); more = true; }
       for (const k of X.cons) if (!delSet.has(k.id) && (delSet.has(k.from) || delSet.has(k.to))) { delSet.add(k.id); more = true; }
       for (const m of X.msgs) if (!delSet.has(m.id) && (delSet.has(m.from) || delSet.has(m.to) || delSet.has(tmProps(m).replyTo))) { delSet.add(m.id); more = true; }
+      for (const e of allEdges) if (typeof e.id === 'string' && !delSet.has(e.id) && (delSet.has(e.from) || delSet.has(e.to))) { delSet.add(e.id); more = true; }
+      for (const [id, up] of ownerOf) if (!delSet.has(id) && delSet.has(up)) { delSet.add(id); more = true; }
+      for (const id of own) if (!delSet.has(id)) { const x = at.get(id); if (x && x.parent != null && delSet.has(x.parent)) { delSet.add(id); more = true; } }
     }
   };
   expandDel();
@@ -513,6 +538,27 @@ function tmRemove(model, view, ids, fromModel) {
         }
       }
     }
+  }
+  const holdsSubj = id => {
+    if (V.subject == null || own.has(id)) return false;
+    const x = at.get(id);
+    if (!TM_OBJ(x)) return id === V.subject;
+    for (const s = [x], seen = new Set(); s.length;) {
+      const y = s.pop();
+      if (!TM_OBJ(y) || seen.has(y)) continue;
+      seen.add(y);
+      if (y.id === V.subject) return true;
+      for (const m of TM_ARR(y.members)) s.push(m);
+    }
+    return false;
+  };
+  const hidOther = [], keptSubj = [];
+  let keptEdge = false;
+  for (const id of otherHide) {
+    if (delSet.has(id)) continue;
+    if (holdsSubj(id)) keptSubj.push(id);
+    else if (mEdges.has(id) && !Array.isArray(V.edges)) keptEdge = true;
+    else { hides.push({ op: 'hide', id, view: V.id }); hidOther.push(id); }
   }
   const r = tmGuard(model, V, [...hides.filter(c => !delSet.has(c.id)), ...deletes]); if (!Array.isArray(r) || !r.length) return r;
   // what goes, read off the model after: the core's cascade takes a call's reply and a change's constraints too
@@ -541,7 +587,14 @@ function tmRemove(model, view, ids, fromModel) {
   // a message on a hidden lifeline is said with it (its off clause above), not again; one a deleted lane took is said deleted (audit 32)
   const offN = [...gone.off].filter(id => !theirs.has(id) && kept.has(id)).length;
   const took = offN ? `took ${tmPlural(offN, 'message')} off the view (${offN === 1 ? 'it stays' : 'they stay'} in the model)` : '';
-  const say = said && took ? `${said}; ${took}` : said || took.charAt(0).toUpperCase() + took.slice(1);
+  const moreParts = [];
+  if (otherDel.length) moreParts.push(`deleted ${tmPlural(otherDel.length, 'other element')}`);
+  if (hidOther.length) moreParts.push(`hid ${tmPlural(hidOther.length, 'element')}`);
+  if (took) moreParts.push(took);
+  for (const id of keptSubj) moreParts.push(`kept ${X.name(id)}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+  if (keptEdge) moreParts.push('this view shows every line between its cards: Shift + Delete deletes a line');
+  const extraSay = moreParts.join('; ');
+  const say = said && extraSay ? `${said}; ${extraSay}` : said || extraSay.charAt(0).toUpperCase() + extraSay.slice(1);
   return { commands: r, say };
 }
 
