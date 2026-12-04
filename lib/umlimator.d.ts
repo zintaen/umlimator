@@ -249,7 +249,7 @@ export type UmlTimingElementType = 'uml.Lifeline';
 export type UmlTimingLineType = 'uml.Message';
 /** A timing lifeline's props: what it represents, and its states, top to bottom (ignored by the sequence and
  *  communication types). */
-export interface UmlTimingLifelineProps { represents?: string; states?: string[]; stereotypes?: string[]; tags?: UmlTags; [key: string]: unknown }
+export interface UmlTimingLifelineProps { represents?: string; states?: string[]; stereotypes?: string[]; [key: string]: unknown }
 /** A timing message's props: a sort of call, async or reply, when it is sent and received, in the view's unit, and its
  *  stereotypes, drawn «name» before its label. */
 export interface UmlTimingMessageProps { sort?: 'call' | 'async' | 'reply'; replyTo?: string; sentAt?: number; receivedAt?: number; stereotypes?: string[]; [key: string]: unknown }
@@ -462,12 +462,14 @@ export interface MapView {
   /** The space between columns and between rows, in px (default 66 and 44; a process view, render 'process' or mainSteps,
    *  with no boxes: 38 between columns): more room when a line passes close to a card. */
   gap?: number; rgap?: number;
-  /** Written by diff() on a typed view (0.44.0): what the view draws that is no element or line of its own, worked out from
-   *  the view laid out in the model before and after. `marks`, by shape id: a port a retyped part gained (added) or lost
-   *  (removed), a containment line that is new (added), and none for a shape drawn from what it reads, or an implied line,
-   *  that the change leaves as it was. `gone`: a line the type derived in the model before (a C4 implied line, a
-   *  requirement's containment) from an owner an element left, drawn back removed between two shapes the view still draws. */
-  diffMarks?: { marks?: Record<string, 'added' | 'removed' | 'changed' | 'none'>; gone?: { id: string; from: string; to: string; label?: string }[] };
+  /** Written by diff() (0.44.0). On a typed view, `marks` (by shape or edge id) marks what the type draws that is no
+   *  element or line of its own (a port a retyped part gained or lost, a new containment or implied line, `none` for a
+   *  shape drawn from what it reads that stayed as it was), lines to cards added to or taken out of the view, and a
+   *  removed view's shapes; `gone` holds derived lines from the model before drawn back removed between surviving shapes
+   *  (a C4 implied line, a requirement's containment, or a removed association-class tie with `type: 'tie.AssociationClass'`
+   *  and `tie` naming the association edge id). On a map or typed view that lists `edges`, `listed` holds model edge ids
+   *  the view still lists that were drawn back removed because a card they connect was taken out of the view. */
+  diffMarks?: { marks?: Record<string, 'added' | 'removed' | 'changed' | 'none'>; gone?: { id: string; type?: 'tie.AssociationClass'; from: string; to: string; label?: string; tie?: string }[]; listed?: string[] };
   [key: string]: unknown;
 }
 
