@@ -163,7 +163,7 @@ try {
 
   /* ---------- search after update() (#133) ---------- */
   const M2 = structuredClone(M); M2.nodes.push({ id: 'pager', label: 'Pager duty', kind: 'backend' }); M2.views.push({ id: 'oncall', title: 'On call', parent: 'context', nodeIds: ['pager'] });
-  const search = async text => { key('/', document.body); await until(() => !$('m-pal').hidden); $('m-q').value = text; $('m-q').dispatchEvent(new Event('input')); const r = $('m-res').textContent + $('m-none').textContent, bad = [...$('m-res').children].filter(x => !/^(option|group)$/.test(x.getAttribute('role')) && !x.matches('.gt')); key('Escape', $('m-q')); return bad.length ? 'not an option in the list: ' + bad.map(x => x.outerHTML).join(' ') : r; };
+  const search = async text => { key('/', document.body); await until(() => !$('m-pal').hidden); $('m-q').value = text; $('m-q').dispatchEvent(new Event('input')); const r = $('m-res').textContent + $('m-none').textContent, bad = [...$('m-res').children].filter(x => !/^(option|group)$/.test(x.getAttribute('role'))); key('Escape', $('m-q')); return bad.length ? 'not an option in the list: ' + bad.map(x => x.outerHTML).join(' ') : r; };
   pg.update(M2); await until(() => pg.navigating === null);
   let found = await search('pager');
   check('search finds the card and view an update() brought, with no did-you-mean that contradicts it', /Pager duty/.test(found) && !/Nothing called/.test(found), found);
@@ -1051,6 +1051,156 @@ try {
       openFocusOk && sizeSpaceOk && keepInputFocusOk && sibClearOk && delSurvivingOk && delEmptyAddOk && cancelKeepOk && escTitleOk && escInpOk && closeBtnOk,
       { openFocusOk, sizeSpaceOk, dR: { w: dR.width, h: dR.height, gap: +(dR.left - iR.right).toFixed(1) }, keepInputFocusOk, sibClearOk, delSurvivingOk, delEmptyAddOk, cancelKeepOk, escTitleOk, escInpOk, closeBtnOk, active: rd.activeElement?.id || rd.activeElement?.tagName });
     rf.contentWindow.h?.destroy(); rf.remove();
+  }
+  { /* ---------- audit 93 [22]: #m-vpop focus returns to #m-pillbtn on Escape/Backspace/i, plus sibling menu focus ---------- */
+    const MV = structuredClone(M), ctxV = MV.views.find(v => v.id === 'context');
+    delete ctxV.caption; ctxV.description = 'Overview with [Guide](https://example.com/guide)';
+    box.innerHTML = ''; history.replaceState(null, '', location.pathname + '#view=system');
+    pg = mountPage(box, MV, { instant: true, params: new URLSearchParams() });
+    await until(() => pg.view === 'system' && $('m-vpop')?.querySelector('.back'));
+    await wait(30);
+    const vpopCases = [];
+    const testVpopKey = async (label, sel) => {
+      for (const k of ['Escape', 'Backspace', 'i', 'I']) {
+        $('m-pillbtn').focus(); $('m-pillbtn').click();
+        const openOk = !$('m-vpop').hidden && $('m-pillbtn').getAttribute('aria-expanded') === 'true';
+        const inner = $('m-vpop').querySelector(sel);
+        inner.focus();
+        const focusedIn = document.activeElement === inner && $('m-vpop').contains(document.activeElement);
+        const ev = key(k, inner);
+        const closeOk = $('m-vpop').hidden && $('m-pillbtn').getAttribute('aria-expanded') === 'false';
+        const backOk = document.activeElement === $('m-pillbtn');
+        if (!openOk || !focusedIn || !ev.defaultPrevented || !closeOk || !backOk) {
+          vpopCases.push({ label, k, openOk, focusedIn, prevented: ev.defaultPrevented, closeOk, backOk, ae: document.activeElement?.id || document.activeElement?.tagName });
+        }
+      }
+    };
+    await testVpopKey('child-back', '.back');
+    await pg.setView('context');
+    await until(() => pg.view === 'context' && $('m-vpop')?.querySelector('a'));
+    await wait(20);
+    await testVpopKey('root-link', 'a');
+
+    // Peeking with i while focused on another control keeps focus on that control when dismissed
+    $('m-theme').focus();
+    key('i', $('m-theme'));
+    const peekOpenOk = !$('m-vpop').hidden && document.activeElement === $('m-theme');
+    key('Escape', $('m-theme'));
+    const peekCloseEscOk = $('m-vpop').hidden && document.activeElement === $('m-theme');
+    key('i', $('m-theme'));
+    key('i', $('m-theme'));
+    const peekCloseIOk = $('m-vpop').hidden && document.activeElement === $('m-theme');
+
+    // Sibling menus: keyboard-activating an item or opening ?/Search from inside a menu restores focus to the menu button
+    $('m-lenses').focus(); $('m-lenses').click();
+    const lensBtn = document.querySelector('#m-lenses-pop [data-lens="data"]');
+    lensBtn.focus(); click(lensBtn);
+    const lensFocusOk = $('m-lenses-pop').hidden && document.activeElement === $('m-lenses');
+    $('m-lenses').focus(); $('m-lenses').click();
+    document.querySelector('#m-lenses-pop [data-lens=""]').focus();
+    click(document.querySelector('#m-lenses-pop [data-lens=""]'));
+
+    $('m-export').focus(); $('m-export').click();
+    const linkBtn = document.querySelector('#m-export-pop [data-x="link"]');
+    linkBtn.focus(); click(linkBtn);
+    const exportFocusOk = $('m-export-pop').hidden && document.activeElement === $('m-export');
+
+    $('m-stories').focus(); $('m-stories').click();
+    document.querySelector('#m-stories-pop [data-story]').focus();
+    key('?', document.activeElement);
+    const helpFromMenuOk = !$('m-helpbox').hidden && $('m-stories-pop').hidden;
+    key('Escape', $('m-helpbox'));
+    const backToMenuOk = $('m-helpbox').hidden && document.activeElement === $('m-stories');
+
+    check('audit 93 [22]: #m-vpop restores focus to #m-pillbtn on Escape/Backspace/i, preserves outside focus, and sibling menus keep focus',
+      !vpopCases.length && peekOpenOk && peekCloseEscOk && peekCloseIOk && lensFocusOk && exportFocusOk && helpFromMenuOk && backToMenuOk,
+      { vpopCases, peekOpenOk, peekCloseEscOk, peekCloseIOk, lensFocusOk, exportFocusOk, helpFromMenuOk, backToMenuOk, ae: document.activeElement?.id || document.activeElement?.tagName });
+    pg.destroy(); pg = null;
+  }
+  { /* ---------- audit 93 [23]: #m-res role="listbox" wraps groups in role="group" with aria-labelledby ---------- */
+    const checkListbox = async (mountFn, modelData, queries) => {
+      box.innerHTML = ''; history.replaceState(null, '', location.pathname);
+      pg = mountFn(box, modelData, { instant: true, params: new URLSearchParams() });
+      await until(() => pg.view && document.querySelector('#m-canvas .umlimator')); await wait(30);
+      const issues = [];
+      for (const [label, qtext, wantGroups] of queries) {
+        key('/', document.body); await until(() => !$('m-pal').hidden);
+        $('m-q').value = qtext; $('m-q').dispatchEvent(new Event('input'));
+        const kids = [...$('m-res').children];
+        if (!wantGroups.length) {
+          if (kids.length || !$('m-none').textContent.trim()) issues.push({ label, err: 'expected empty #m-res', kids: kids.length });
+        } else {
+          const gotGroups = [];
+          const badDirect = kids.filter(k => k.getAttribute('role') !== 'group');
+          if (badDirect.length) issues.push({ label, err: 'non-group direct child', roles: badDirect.map(x => [x.tagName, x.className, x.getAttribute('role')]) });
+          const gtIds = new Set();
+          for (const g of kids) {
+            const lid = g.getAttribute('aria-labelledby'), lbl = lid && document.getElementById(lid);
+            if (!lid || !lbl || !g.contains(lbl) || lbl.getAttribute('aria-hidden') !== 'true') {
+              issues.push({ label, err: 'bad group labelling', lid, hasLbl: !!lbl, hidden: lbl?.getAttribute('aria-hidden') });
+            }
+            if (lid) { if (gtIds.has(lid)) issues.push({ label, err: 'duplicate group label id', lid }); gtIds.add(lid); }
+            if (lbl) gotGroups.push(lbl.textContent);
+            const gKids = [...g.children];
+            if (gKids[0] !== lbl || !lbl?.classList.contains('gt')) issues.push({ label, err: 'missing .gt heading', first: gKids[0]?.outerHTML });
+            const opts = gKids.slice(1);
+            if (!opts.length || opts.some(o => o.getAttribute('role') !== 'option' || !o.classList.contains('fr'))) {
+              issues.push({ label, err: 'non-option inside group', opts: opts.map(o => [o.tagName, o.className, o.getAttribute('role')]) });
+            }
+          }
+          if (JSON.stringify(gotGroups) !== JSON.stringify(wantGroups)) issues.push({ label, err: 'group mismatch', gotGroups, wantGroups });
+        }
+        key('Escape', $('m-q'));
+      }
+      // ArrowDown/ArrowUp across Nodes -> Views groups updates aria-activedescendant and picks across groups
+      key('/', document.body); await until(() => !$('m-pal').hidden);
+      $('m-q').value = 'order'; $('m-q').dispatchEvent(new Event('input'));
+      const total = $('m-res').querySelectorAll('[role="option"]').length;
+      for (let i = 1; i < total; i++) key('ArrowDown', $('m-q'));
+      const lastOpt = $('m-res').querySelectorAll('[role="option"]')[total - 1];
+      const crossGroupNavOk = total >= 2 && $('m-q').getAttribute('aria-activedescendant') === lastOpt.id && lastOpt.classList.contains('on') && lastOpt.getAttribute('aria-selected') === 'true';
+      key('ArrowUp', $('m-q'));
+      const firstOrPrevOk = $('m-q').getAttribute('aria-activedescendant') === 'm-o' + Math.max(0, total - 2);
+      // pointermove inside grouped option updates active descendant
+      $('m-res').querySelector('.fr').dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      const hoverOk = $('m-q').getAttribute('aria-activedescendant') === 'm-o0';
+      key('Escape', $('m-q'));
+      if (!crossGroupNavOk || !firstOrPrevOk || !hoverOk) issues.push({ err: 'nav failed', total, crossGroupNavOk, firstOrPrevOk, hoverOk });
+      pg.destroy(); pg = null;
+      return issues;
+    };
+    const coreIssues = await checkListbox(mountPage, M, [
+      ['empty', '', ['Views']],
+      ['both', 'order', ['Nodes', 'Views']],
+      ['nodes-only', 'telemetry', ['Nodes']],
+      ['views-only', 'dock-latch', ['Views']],
+      ['none', 'zzzqqqnonexistent', []],
+    ]);
+    const typedM = {
+      schemaVersion: 2, title: 'Typed Order Search', root: 'cls',
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'OrderLine' }, { id: 'c2', type: 'uml.Class', label: 'OrderItem' }],
+      edges: [],
+      views: [
+        { id: 'cls', diagram: 'uml.class', title: 'Order Classes', nodeIds: ['c1', 'c2'] },
+        { id: 'pkg', diagram: 'uml.package', title: 'Packages', nodeIds: [] },
+      ],
+    };
+    const typedIssues = await checkListbox(mountAll, typedM, [
+      ['typed-empty', '', ['Views']],
+      ['typed-both', 'order', ['Nodes', 'Views']],
+    ]);
+    // Verify framed CSS keeps .gt styling inside role="group"
+    const sf = await frame(1200), sd = sf.contentDocument, sw = sf.contentWindow;
+    sd.getElementById('m-find').click();
+    sd.getElementById('m-q').value = 'order';
+    sd.getElementById('m-q').dispatchEvent(new sw.Event('input'));
+    const gtEl = sd.querySelector('#m-res .gt'), gtCss = gtEl && sw.getComputedStyle(gtEl);
+    const frameCssOk = !!gtEl && gtEl.parentElement.getAttribute('role') === 'group' && gtCss.textTransform === 'uppercase' && parseFloat(gtCss.fontWeight) >= 700;
+    sf.contentWindow.h?.destroy(); sf.remove();
+
+    check('audit 93 [23]: #m-res role="listbox" directly owns only role="group" containers with aria-labelledby and hidden .gt headings',
+      !coreIssues.length && !typedIssues.length && frameCssOk,
+      { coreIssues, typedIssues, frameCssOk });
   }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
