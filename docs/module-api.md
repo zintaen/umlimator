@@ -6153,3 +6153,10 @@ What changes for callers:
 - **Map container diff, ER inline edges, typed view validation, Structurizr styles, and Mermaid comments (audit 90 [0, 10, 11, 19, 20]).** `diff()` marks container `change` edits; cross-view ER inline edges track `readsIn`; `validate()` checks `parent`/`browserOrder` on typed views; Structurizr indexes styles in O(S); Mermaid writers quote non-text values with `jsonText()`.
 
 Size: `lib/umlimator.js`, what a map host loads, is 386.9 kB (386,899 B) with `gzip -9` (1,209,299 B raw), 134.55% over 0.16.0's 164,954 B and up 32,577 B from 0.46.1's 354,322 B (1,092,408 B raw). `lib/umlimator-all.js` is 1,024.4 kB (1,024,412 B; 3,247,090 B raw), up 92,034 B from 0.46.1's 932,378 B (2,933,074 B raw). The npm package is 1,478.2 kB (`npm pack --dry-run`; 1,352.5 kB at 0.46.1). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
+
+## After 0.47.0: changes not yet released
+
+Changes merged after 0.47.0 and not yet in a release.
+
+- **Information flow (`uml.information-flow`):** `ifRename()` parses multi-colon and multi-comma rename text in O(N) time without surrogate-pair corruption, and `ifRemove()` accounts for `view.nodes` items and sibling views when finding emptied flows and naming local elements (with sibling `ucRemove()` updated for `uml.use-case` extension points).
+- **ER (`er`):** cross-view IDEF1X `diff()` and `storyFromDiff()` mark dependent entities when a kept sibling view holding inline `er.Relationship` edges changes `diagram`, and `erProblems()` rejects `er.Column`, other member, and container box endpoints on `er.Relationship`.

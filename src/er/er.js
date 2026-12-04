@@ -321,13 +321,57 @@ function erProblems(model) {
   // the pairs a non-identifying relationship runs between, found once (audit 81: R.some for every identifying one cost n * n)
   const R = erRels(model), loose = new Map();
   R.forEach(x => { if (!erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
+  let extra = null;
+  const known = () => {
+    if (extra) return extra;
+    const mem = new Map(), other = new Map(), allBoxes = new Map(), viewBoxes = new Map(), seen = new Set();
+    const walk = (x0, owner) => {
+      for (const s = [[x0, owner]]; s.length;) {
+        const [x, up] = s.pop();
+        if (!ER_OBJ(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (typeof x.id === 'string') {
+          if (up) { if (!mem.has(x.id) && !I.at.has(x.id) && !I.col.has(x.id)) mem.set(x.id, { c: x, e: up }); }
+          else if (!I.at.has(x.id) && !other.has(x.id)) other.set(x.id, x);
+        }
+        const ms = ER_ARR(x.members);
+        for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], x]);
+      }
+    };
+    ER_ARR(model && model.nodes).forEach(n => walk(n, null));
+    ER_ARR(model && model.edges).forEach(e => { if (ER_OBJ(e) && e.type != null) walk(e, null); });
+    ER_ARR(model && model.views).forEach((v, vi) => {
+      if (!ER_OBJ(v)) return;
+      const vb = new Map();
+      ER_ARR(v.containers).forEach(c => {
+        if (ER_OBJ(c) && typeof c.id === 'string') {
+          if (!allBoxes.has(c.id)) allBoxes.set(c.id, c);
+          if (!vb.has(c.id)) vb.set(c.id, c);
+        }
+      });
+      viewBoxes.set(vi, vb);
+      if (v.diagram == null || v.diagram === 'map') return;
+      ER_ARR(v.nodes).forEach(n => {
+        if (ER_OBJ(n) && erTable(n)) ER_ARR(n.members).forEach(m => walk(m, n));
+        else walk(n, null);
+      });
+      ER_ARR(v.edges).forEach(e => walk(e, null));
+      ER_ARR(v.fragments).forEach(f => walk(f, null));
+      if (ER_OBJ(v.timeline)) ['changes', 'constraints'].forEach(k => ER_ARR(v.timeline[k]).forEach(c => walk(c, null)));
+    });
+    return (extra = { mem, other, allBoxes, viewBoxes });
+  };
   typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || e.type !== 'er.Relationship') return;
     const A = e.from, B = e.to, ent = id => erTable(I.at.get(id));
     ['from', 'to'].forEach(w => { const t = erMult(e, w), b = erBounds(t);
       if (!b) say('error', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has ${ER_HAS(t) ? `multiplicity ${jsonText(String(t))}, which is not readable` : 'no multiplicity'}`);
       else if (!erForm(b)) say('warning', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has multiplicity ${jsonText(String(t))}, none of 1, 0..1, 1..* and 0..*: drawn as the nearest, with its text`); });
-    if (!ent(A) || !ent(B)) { const not = [A, B].filter(id => I.at.has(id) && !ent(id)); // a missing end is the core's to say
-      if (not.length) say('error', 'relationship-tables', path, [e.id, ...not], `${e.id} joins ${erAnd(not.map(q))}, which ${not.length === 1 ? 'is not a table' : 'are not tables'}`);
+    if (!ent(A) || !ent(B)) {
+      const K = known(), vm = /^views\[(\d+)\]\./.exec(path), boxes = vm ? (K.viewBoxes.get(+vm[1]) || new Map()) : K.allBoxes;
+      const hasEnd = id => I.at.has(id) || I.col.has(id) || K.mem.has(id) || K.other.has(id) || boxes.has(id);
+      const nameEnd = id => I.col.has(id) ? qc(I.col.get(id)) : K.mem.has(id) ? qc(K.mem.get(id)) : I.at.has(id) ? q(id) : (K.other.get(id) || boxes.get(id)) ? JSON.stringify(erName(K.other.get(id) || boxes.get(id))) : q(id);
+      const not = [A, B].filter(id => hasEnd(id) && !ent(id)); // a missing end is the core's to say
+      if (not.length) say('error', 'relationship-tables', path, [e.id, ...not], `${e.id} joins ${erAnd(not.map(nameEnd))}, which ${not.length === 1 ? 'is not a table' : 'are not tables'}`);
       return; }
     const rec = erFkMap(I).get(B)?.get(A), fks = rec ? rec.fks : [];
     if (!fks.length) say('warning', 'relationship-fk', path, [e.id, A, B], `${e.id} runs from ${q(A)} to ${q(B)}, and no column of ${q(B)} references a column of ${q(A)}`);

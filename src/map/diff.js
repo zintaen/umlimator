@@ -534,8 +534,11 @@ export function diff(before, after, options = {}) {
   /* what a typed view draws from beyond its own elements and lines (audit 40): the relationships an implied C4 line stands for
      (its type's drawn), a required stereotype's extension, the identifying relationship that makes a shown IDEF1X entity
      dependent (its type's touches), each in the model before and after: listed when one of them is marked */
-  // a line a view writes inline is one too (audit 41: an inline identifying relationship makes an IDEF1X entity of another view dependent)
-  const viewEdgeCh = new Set(views.filter(v => v && (!V0.has(v.id) || !V1.has(v.id))).flatMap(v => arr(v.edges)).filter(e => e && typeof e === 'object' && e.id != null).map(e => String(e.id)));
+  // a line a view writes inline is one too (audit 41: an inline identifying relationship makes an IDEF1X entity of another view dependent; audit 91: including kept views whose diagram changed)
+  const diagOf = v => (v && v.diagram != null ? v.diagram : 'map');
+  const diagEdges = new Set(views.filter(v => v && V0.has(v.id) && V1.has(v.id) && diagOf(V0.get(v.id)) !== diagOf(v))
+    .flatMap(v => [...arr(v.edges), ...arr(V0.get(v.id).edges)]).filter(e => e && typeof e === 'object' && e.id != null).map(e => String(e.id)));
+  const viewEdgeCh = new Set([...views.filter(v => v && (!V0.has(v.id) || !V1.has(v.id))).flatMap(v => arr(v.edges)).filter(e => e && typeof e === 'object' && e.id != null).map(e => String(e.id)), ...diagEdges]);
   const lineHow = new Set([...[...out.edges, ...views.flatMap(v => arr(v && v.edges))].filter(e => e && typeof e === 'object' && e.id != null && how.has(e)).map(e => String(e.id)), ...viewEdgeCh]);
   // and the lines it draws, compared before and after (audit 41): a DFD level's flows change with its parent view's cards, a C4
   // implied line moves with a hidden element moved to another owner (its type's drawnKeys: each line by its ends, else drawn)
@@ -721,8 +724,8 @@ export function diff(before, after, options = {}) {
         if ((hits1(x) || hitsV(x.reads)) && same(x, y)) marks[id] = 'none';
         else if (listed && part != null && !y && S0.has(part)) marks[id] = 'added';
         // one that read a marked element before and draws otherwise now, reading it no more (audit 48: a constraint property whose
-        // block was renamed names no block, and draws no expression)
-        else if (listed && y && !hits1(x) && hits1(y) && !same(x, y)) marks[id] = 'changed'; });
+        // block was renamed names no block, and draws no expression), or one now reading an inline edge from a view whose diagram changed
+        else if (listed && y && (!hits1(x) && hits1(y) || Array.isArray(x.reads) && x.reads.some(r => typeof r === 'string' && diagEdges.has(r))) && !same(x, y)) marks[id] = 'changed'; });
       L1.forEach((x, k) => { if (!derivedL(x, k) && !Array.isArray(x.reads)) return; const y0 = L0.get(k), y = isTie(x) ? (isTie(y0) && y0.tie === x.tie ? y0 : null) : y0;
         if (same(x, y)) { if (hits1(x) || hitsV(x.reads) || hits1(x, 'implied')) marks[k] = 'none'; } else if (listed && !y && !Array.isArray(x.implied) && derivedL(x, k)) marks[k] = 'added';
         // an implied line that came, or stands for other relationships, with none of them marked (audit 48: one it stood for removed,
