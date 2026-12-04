@@ -661,3 +661,51 @@ test('audit 88 [3]: flow.Connector truncates overflowing short CJK and wide labe
     assert.equal(text, single, `${single} stays untruncated`);
   }
 });
+
+test('audit 92 [13]: fcProblems flags flow-ends on nested member, edge, fragment, and container box ends without duplicating missing-id errors', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('s', 'Terminator', 'Start'),
+      N('p', 'Process', 'Step'),
+      N('e', 'Terminator', 'End'),
+      { id: 't1', type: 'er.Table', label: 'Orders', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      { id: 'k1', type: 'uml.Class', label: 'Cart', members: [{ id: 'prop1', type: 'uml.Property', label: 'items' }] },
+    ],
+    edges: [
+      F('ok1', 's', 'p'),
+      F('ok2', 'p', 'e'),
+      F('f_mem_to', 'p', 'col_pk'),
+      F('f_mem_from', 'col_pk', 'p'),
+      F('f_mem_both', 'col_pk', 'prop1'),
+      F('f_box', 'p', 'box1'),
+      F('f_edge', 'p', 'd1'),
+      F('f_frag', 'p', 'frag1'),
+      F('f_v2mem', 'p', 'v2_col'),
+      F('f_miss', 'p', 'no_such_id'),
+      { id: 'd1', type: 'uml.Dependency', from: 'k1', to: 't1', label: 'uses' },
+    ],
+    views: [
+      {
+        id: 'vfc', diagram: 'flowchart', nodeIds: ['s', 'p', 'e'],
+        containers: [{ id: 'box1', label: 'Group', nodeIds: ['p'] }],
+        edges: [F('f_in_mem', 's', 'col_pk'), F('f_in_box', 's', 'box1')],
+      },
+      {
+        id: 'vseq', diagram: 'uml.sequence', nodeIds: ['k1'],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', label: 'opt', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'ok' }] }],
+      },
+      {
+        id: 'ver', diagram: 'er', nodeIds: ['t2'],
+        nodes: [{ id: 't2', type: 'er.Table', label: 'Local', members: [{ id: 'v2_col', type: 'er.Column', label: 'local_id' }] }],
+      },
+    ],
+  };
+  const errs = validate(m).filter(p => p.rule === 'flow-ends');
+  const byEdge = new Set(errs.map(p => p.ids[0]));
+  for (const id of ['f_mem_to', 'f_mem_from', 'f_mem_both', 'f_box', 'f_edge', 'f_frag', 'f_v2mem', 'f_in_mem', 'f_in_box']) {
+    assert.ok(byEdge.has(id), `expected flow-ends error for ${id}, got ${JSON.stringify(errs)}`);
+  }
+  assert.ok(!byEdge.has('f_miss'), 'missing id is core error, not duplicated by flow-ends');
+  assert.ok(errs.every(p => p.level === 'error'));
+});

@@ -941,3 +941,36 @@ test('audit 91 [13 sibling]: ucRemove includes local view.nodes extension points
   assert.equal(rCross.say, 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point');
   assert.deepEqual(validate(apply(cross, rCross.commands)).filter(p => p.level === 'error'), []);
 });
+
+test('audit 92 sibling [12]: ucRemove handles mixed plain-Delete selections of view-owned extension points and model elements', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [A('a1', 'Shopper'), U('rv', 'Redeem')],
+    edges: [L('inc1', 'Include', 'rv', 'co')],
+    views: [{
+      id: 'v0', diagram: 'uml.use-case', nodeIds: ['a1', 'rv', 'co'],
+      nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+      edges: [L('x1', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+    }],
+  };
+  const r = T.edits.remove(m, m.views[0], ['co.pay', 'a1'], false);
+  assert.deepEqual(r, {
+    commands: [{ op: 'hide', id: 'a1', view: 'v0' }, { op: 'delete', id: 'co.pay' }, { op: 'delete', id: 'x1' }],
+    say: 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point; hid "Shopper"',
+  });
+  const after = apply(m, r.commands);
+  assert.ok(after.nodes.some(n => n.id === 'a1'), 'a1 remains in model.nodes');
+  assert.deepEqual(after.views[0].nodeIds, ['rv', 'co']);
+  assert.deepEqual(after.views[0].edges, []);
+
+  // mixed with model edge (when Array.isArray(v.edges), inc1 hides cleanly) and view.subject skips hiding rv
+  const subj = structuredClone(m);
+  subj.views[0].subject = 'rv';
+  subj.views[0].edges.unshift('inc1');
+  const rSubj = T.edits.remove(subj, subj.views[0], ['co.pay', 'inc1', 'rv'], false);
+  assert.deepEqual(rSubj.commands, [{ op: 'hide', id: 'inc1', view: 'v0' }, { op: 'delete', id: 'co.pay' }, { op: 'delete', id: 'x1' }]);
+  const afterSubj = apply(subj, rSubj.commands);
+  assert.deepEqual(afterSubj.views[0].edges, []);
+  assert.ok(afterSubj.edges.some(e => e.id === 'inc1'));
+  assert.match(rSubj.say, /kept "Redeem"/);
+});
