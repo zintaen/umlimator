@@ -1510,3 +1510,99 @@ test('audit 90 [20]: writeMermaidClass quotes non-text objects with jsonText acr
   assert.deepEqual(back.report, []);
   assert.ok(!JSON.stringify(back.model).includes('object Object'));
 });
+
+test('audit 92 [17]: readMermaidClass() parses single-line brace class and namespace declarations in linear O(N) time (timed)', () => {
+  const median = fn => {
+    const runs = [0, 1, 2].map(() => { const t0 = performance.now(); const res = fn(); return [performance.now() - t0, res]; });
+    runs.sort((a, b) => a[0] - b[0]);
+    return runs[1];
+  };
+  const shapes = [
+    ['single-line classes', 2500, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `class C${i} { +int x }`).join(' '), n => n],
+    ['single-line classes before quoted class', 2500, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `class C${i} { +int x }`).join(' ') + ' class Z["hi"]', n => n + 1],
+    ['single-line nested namespaces', 2000, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `namespace N${i} {`).join(' ') + ' class X ' + '}'.repeat(n), n => n + 1],
+    ['single-line namespace-class pairs', 2000, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `namespace N${i} { class C${i} { +x } }`).join(' '), n => n * 2],
+  ];
+  for (const [label, qN, make, wantNodes] of shapes) {
+    const fN = qN * 4, qSrc = make(qN), fSrc = make(fN);
+    assert.ok(fSrc.length < (1 << 20), `${label}: under 1 MiB`);
+    read(make(400)); read(make(400)); // warmups
+    const [qMs, qRes] = median(() => read(qSrc));
+    const [fMs, fRes] = median(() => read(fSrc));
+    assert.equal(qRes.model.nodes.length, wantNodes(qN), label);
+    assert.equal(fRes.model.nodes.length, wantNodes(fN), label);
+    const ratio = fMs / Math.max(qMs, 1);
+    assert.ok(ratio < 9, `${label}: 4x size took ${fMs.toFixed(1)}ms vs ${qMs.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 92 [18]: readMermaidClass() closes block at } and parses trailing statements on the same line', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const r1 = read('classDiagram\n  class A {\n    +x\n  } class B {\n    +y\n  }');
+  assert.deepEqual(r1.report, []);
+  assert.deepEqual(r1.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+  assert.deepEqual(err(r1.model), []);
+
+  const r2 = read('classDiagram\n  class A {\n    +x\n  } B : +y');
+  assert.deepEqual(r2.report, []);
+  assert.deepEqual(r2.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+  assert.deepEqual(err(r2.model), []);
+
+  const r3 = read('classDiagram\n  class A {\n    +x } class B {\n    +y\n  }');
+  assert.deepEqual(r3.report, []);
+  assert.deepEqual(r3.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+
+  const r4 = read('classDiagram\n  class A {\n    tags : Set = {}\n  } class B {\n    +y\n  }');
+  assert.deepEqual(r4.report, []);
+  assert.deepEqual(r4.model.nodes.map(n => [n.id, (n.members || []).map(m => [m.label, m.props?.default])]), [
+    ['A', [['tags', '{}']]],
+    ['B', [['y', undefined]]],
+  ]);
+
+  const r5 = read('classDiagram\n  class A {\n    tags : Set = {} } class B {\n    +y\n  }');
+  assert.deepEqual(r5.report, []);
+  assert.deepEqual(r5.model.nodes.map(n => [n.id, (n.members || []).map(m => [m.label, m.props?.default])]), [
+    ['A', [['tags', '{}']]],
+    ['B', [['y', undefined]]],
+  ]);
+
+  const r6 = read('classDiagram\n  class A {\n    +x\n  } %% done\n  class B {\n    +y\n  }');
+  assert.deepEqual(r6.report, []);
+  assert.deepEqual(r6.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+
+  const r7 = read('classDiagram\n  namespace P {\n    class A {\n      +x\n    } class B {\n      +y\n    }\n  }');
+  assert.deepEqual(r7.report, []);
+  assert.deepEqual(r7.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', ['A.x']], ['B', 'P', ['B.y']],
+  ]);
+
+  const r8 = read('classDiagram\n  namespace P {\n    class A {\n      +x\n    } } class B {\n    +y\n  }');
+  assert.deepEqual(r8.report, []);
+  assert.deepEqual(r8.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', ['A.x']], ['B', null, ['B.y']],
+  ]);
+
+  const r9 = read('classDiagram\n  namespace P {\n    class A\n  } class B {\n    +y\n  }\n  namespace Q {\n    class C\n  } namespace R {\n    class D\n  }');
+  assert.deepEqual(r9.report, []);
+  assert.deepEqual(r9.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', []], ['B', null, ['B.y']], ['Q', null, []], ['C', 'Q', []], ['R', null, []], ['D', 'R', []],
+  ]);
+
+  const r10 = read('classDiagram\n  namespace P { class A } class B\n  namespace Q { direction LR } class C\n  namespace R { A --> C } class D\n  namespace S { A : +z } class E');
+  assert.deepEqual(r10.report, []);
+  assert.equal(r10.model.views[0].direction, undefined);
+  assert.deepEqual(r10.model.nodes.find(n => n.id === 'A').parent, 'P');
+  assert.deepEqual(r10.model.nodes.find(n => n.id === 'A').members.map(m => m.id), ['A.z']);
+  assert.deepEqual(['B', 'C', 'D', 'E'].map(id => r10.model.nodes.find(n => n.id === id).parent ?? null), [null, null, null, null]);
+  assert.deepEqual(r10.model.edges.map(e => [e.from, e.to]), [['A', 'C']]);
+
+  const r11 = read('classDiagram\n  class A {\n    +x\n  } class B["hello\n  world"] {\n    +y\n  }');
+  assert.deepEqual(r11.report, []);
+  assert.deepEqual(r11.model.nodes.map(n => [n.id, n.label, (n.members || []).map(m => m.id)]), [
+    ['A', 'A', ['A.x']], ['B', 'hello\n  world', ['B.y']],
+  ]);
+
+  const r12 = read('classDiagram\n  accDescr {\n    ignored\n  } class A\n  accDescr { also ignored } class B');
+  assert.deepEqual(r12.report.map(x => [x.line, x.status]), [[2, 'skipped'], [5, 'skipped']]);
+  assert.deepEqual(r12.model.nodes.map(n => n.id), ['A', 'B']);
+});

@@ -138,9 +138,9 @@ function mermaidOver(lines, say) {
 }
 // whether a " opened in s is left open; stop(k) says where reading ends outside a string (a label's : say); with ticks, a
 // `name` outside a string is its own token, as in Mermaid's class lexer, so a " inside it is a plain character (audit 60)
-function mermaidOpen(s, stop = () => false, ticks = false) {
+function mermaidOpen(s, stop = () => false, ticks = false, from = 0) {
   let open = false;
-  for (let k = 0; k < s.length; k++) {
+  for (let k = from; k < s.length; k++) {
     if (s[k] === '"') open = !open;
     else if (!open && ticks && s[k] === '`' && s.indexOf('`', k + 1) > k) k = s.indexOf('`', k + 1);
     else if (!open && stop(k)) break;
