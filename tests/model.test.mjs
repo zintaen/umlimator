@@ -1936,3 +1936,50 @@ test('audit 91 [3]: svgOf() emits unique avatar clipPath IDs when distinct node 
   assert.equal(new Set(dupClipIds).size, dupClipIds.length);
   assert.ok(dupClipIds.length >= 2);
 });
+
+test('audit 92 [3]: validate() warns and mapContext()/layout() ignore non-array views[].nodes', async () => {
+  const { layout: layoutAll } = await import('../lib/umlimator-all.js');
+
+  for (const bad of [true, false, 42, 'x', {}, { id: 'x', label: 'X' }]) {
+    const m = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v1', nodeIds: ['a'], nodes: bad }] };
+    assert.deepEqual(
+      validate(m).map(p => [p.level, p.path, p.message]),
+      [['warning', 'views[0].nodes', 'nodes is a list: ignored']],
+      `validate map nodes=${JSON.stringify(bad)}`
+    );
+    assert.deepEqual(layout(m, 'v1').nodes.map(n => n.id), ['a'], `layout nodes=${JSON.stringify(bad)}`);
+    assert.deepEqual(Object.keys(mapContext(m).N), ['a'], `mapContext.N nodes=${JSON.stringify(bad)}`);
+  }
+
+  // When nodeIds references an id only inside a non-array views[0].nodes object, validate() and layout() agree ('x' is ignored, not drawn)
+  const mObj = {
+    nodes: [{ id: 'a', label: 'A' }],
+    views: [{ id: 'v1', nodeIds: ['a', 'x'], nodes: { id: 'x', label: 'X' } }],
+  };
+  assert.deepEqual(
+    validate(mObj).map(p => [p.level, p.path, p.message]),
+    [
+      ['warning', 'views[0].nodes', 'nodes is a list: ignored'],
+      ['error', 'views[0].nodeIds[1]', '"x" is not a card'],
+    ]
+  );
+  assert.deepEqual(layout(mObj, 'v1').nodes.map(n => n.id), ['a']);
+  assert.deepEqual(Object.keys(mapContext(mObj).N), ['a']);
+
+  // Typed view behaves consistently
+  const mTyped = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['a', 'x'], nodes: { id: 'x', type: 'uml.Class', label: 'X' } }],
+  };
+  const typedProblems = validateAll(mTyped).map(p => [p.level, p.path, p.message]);
+  assert.ok(typedProblems.some(([lvl, path, msg]) => lvl === 'warning' && path === 'views[0].nodes' && msg === 'nodes is a list: ignored'), JSON.stringify(typedProblems));
+  assert.ok(typedProblems.some(([lvl, path]) => lvl === 'error' && path === 'views[0].nodeIds[1]'), JSON.stringify(typedProblems));
+  assert.deepEqual(layoutAll(mTyped, 'v1').nodes.map(n => n.id), ['a']);
+
+  // null / omitted views[].nodes produces no warning
+  for (const ok of [undefined, null]) {
+    const mOk = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v1', nodeIds: ['a'], ...(ok !== undefined ? { nodes: ok } : {}) }] };
+    assert.deepEqual(validate(mOk), []);
+  }
+});

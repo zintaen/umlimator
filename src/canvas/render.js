@@ -543,14 +543,15 @@ export function render(container, model, options = {}) {
     if (!gridView()) return h;
     const T = geo.down, X = n => T ? n.y + n.h / 2 : n.x + n.w / 2, Y = n => T ? n.x : n.y; // a typed view laid out down: its columns run down
     if (T) [x, y] = [y, x];
-    const cols = [...new Set(geo.nodes.filter(n => !n.aside).map(n => n.col))].sort((a, b) => a - b); // the row of cards with no line keeps off the columns
-    const mid = c => { const ns = geo.nodes.filter(n => n.col === c && !n.aside); return ns.reduce((a, n) => a + X(n), 0) / ns.length; };
+    const main = geo.nodes.filter(n => !n.aside), pool = main.length ? main : geo.nodes; // the row of cards with no line keeps off the columns
+    const cols = [...new Set(pool.map(n => n.col))].sort((a, b) => a - b);
+    const mid = c => { const ns = pool.filter(n => n.col === c); return ns.reduce((a, n) => a + X(n), 0) / ns.length; };
     const first = cols[0], last = cols[cols.length - 1], step = cols.length > 1 ? (mid(last) - mid(first)) / (last - first) : 260;
     let col = first, best = Infinity; cols.forEach(c => { const d = Math.abs(mid(c) - x); if (d < best) { best = d; col = c; } });
     if (x > mid(last) + step / 2) col = last + Math.round((x - mid(last)) / step);
     else if (x < mid(first) - step / 2) col = Math.max(0, first - Math.round((mid(first) - x) / step));
-    const a = geo.nodes[0], b = geo.nodes.find(n => n.row !== a.row), pitch = b ? (Y(b) - Y(a)) / (b.row - a.row) : 108;
-    const on = geo.nodes.find(n => n.col === col && !n.aside && y >= Y(n) && y <= Y(n) + (T ? n.w : n.h)); // on a card of the column: its row, half rows too
+    const a = pool[0], b = pool.find(n => n.row !== a.row) || geo.nodes.find(n => !n.holder && n.row !== a.row), dp = b ? (Y(b) - Y(a)) / (b.row - a.row) : 0, pitch = dp > 0 ? dp : 108;
+    const on = pool.find(n => n.col === col && y >= Y(n) && y <= Y(n) + (T ? n.w : n.h)); // on a card of the column: its row, half rows too
     h.col = col; h.row = on ? on.row : Math.max(0, Math.round((y - (Y(a) - a.row * pitch) - 32) / pitch));
     return h;
   }
