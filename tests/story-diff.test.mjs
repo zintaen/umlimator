@@ -377,3 +377,132 @@ test('audit 88 [9]: storyFromDiff covers uml.timing changes/unit/lifeline-delete
   ]);
   assert.deepEqual(problems(sqRenOp, sRenOp), []);
 });
+
+test('storyFromDiff preserves marks() reads changes on typed edges and classifies hidden+edited edges as removed', () => {
+  // 1a. uml.information-flow: renaming conveyed uml.InformationItem marks the flow changed via reads
+  const ifA = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'A' },
+      { id: 'c2', type: 'uml.Class', label: 'B' },
+      { id: 'i1', type: 'uml.InformationItem', label: 'Order' },
+    ],
+    edges: [{ id: 'f1', type: 'uml.InformationFlow', from: 'c1', to: 'c2', props: { conveyed: ['i1'] } }],
+    views: [{ id: 'v', title: 'V', diagram: 'uml.information-flow', nodeIds: ['c1', 'c2'] }],
+  };
+  const ifB = structuredClone(ifA);
+  ifB.nodes[2].label = 'Purchase';
+  const sIfAfter = U.storyFromDiff(ifA, ifB, 'v');
+  assert.deepEqual(sIfAfter.steps.map(x => ({ select: x.select, caption: x.caption })), [
+    { select: 'f1', caption: '1. Changed: A leads to B.' },
+  ]);
+  assert.deepEqual(problems(ifB, sIfAfter), []);
+  const sIfDiff = U.storyFromDiff(ifA, ifB, 'v', { on: 'diff' });
+  assert.deepEqual(sIfDiff.steps.map(x => ({ select: x.select, caption: x.caption })), [
+    { select: 'f1', caption: '1. Changed: A leads to B.' },
+  ]);
+  assert.deepEqual(problems(U.diff(ifA, ifB).model, sIfDiff), []);
+
+  // 1b. uml.use-case: renaming referenced uml.ExtensionPoint member marks uml.Extend changed via reads
+  const ucA = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'u1', type: 'uml.UseCase', label: 'Checkout', members: [{ id: 'ep1', type: 'uml.ExtensionPoint', label: 'discount' }] },
+      { id: 'u2', type: 'uml.UseCase', label: 'Promo' },
+    ],
+    edges: [{ id: 'ex1', type: 'uml.Extend', from: 'u2', to: 'u1', props: { extensionPoints: ['ep1'] } }],
+    views: [{ id: 'v', title: 'UC', diagram: 'uml.use-case', nodeIds: ['u1', 'u2'] }],
+  };
+  const ucB = structuredClone(ucA);
+  ucB.nodes[0].members[0].label = 'coupon';
+  const sUcAfter = U.storyFromDiff(ucA, ucB, 'v');
+  assert.equal(sUcAfter.steps[0].select, 'ex1');
+  assert.match(sUcAfter.steps[0].caption, /^1\. Changed: /);
+  assert.deepEqual(problems(ucB, sUcAfter), []);
+
+  // 1c. c4.context: relabeling a child container relationship updates the implied edge (diffMarks / reads / implied)
+  const c4A = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+      { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', label: 'Web', parent: 's', props: { description: 'Web', technology: 'HTML' } },
+      { id: 'c2', type: 'c4.Container', label: 'API', parent: 's', props: { description: 'API', technology: 'Node' } },
+    ],
+    edges: [
+      { id: 'r1', type: 'c4.Relationship', from: 'p', to: 'c1', label: 'Visits' },
+      { id: 'r2', type: 'c4.Relationship', from: 'p', to: 'c2', label: 'Calls' },
+    ],
+    views: [{ id: 'ctx', title: 'Ctx', diagram: 'c4.context', subject: 's', nodeIds: ['p', 's'] }],
+  };
+  const c4B = structuredClone(c4A);
+  c4B.edges[0].label = 'Browses';
+  const sC4 = U.storyFromDiff(c4A, c4B, 'ctx');
+  assert.match(sC4.steps[0].caption, /^1\. Changed: /);
+  assert.deepEqual(problems(c4B, sC4), []);
+
+  // 2. Hidden/removed endpoint + edited incident edge: must be Removed (no broken select on after)
+  const hiddenCases = [
+    ['er', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'er.Entity', label: 'Customer' }, { id: 'b', type: 'er.Entity', label: 'Order' }],
+      edges: [{ id: 'e1', type: 'er.Relationship', from: 'a', to: 'b', label: 'places', props: { identifying: false, ends: { from: { multiplicity: '1' }, to: { multiplicity: '0..*' } } } }],
+      views: [{ id: 'v', title: 'Schema', diagram: 'er', nodeIds: ['a', 'b'] }],
+    }, m => { m.edges[0].label = 'places-v2'; m.views[0].nodeIds = ['a']; }],
+    ['uml.information-flow', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }, { id: 'b', type: 'uml.Class', label: 'B' }, { id: 'i1', type: 'uml.InformationItem', label: 'Order' }],
+      edges: [{ id: 'e1', type: 'uml.InformationFlow', from: 'a', to: 'b', props: { conveyed: ['i1'] } }],
+      views: [{ id: 'v', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['a', 'b'] }],
+    }, m => { m.nodes[2].label = 'Invoice'; m.views[0].nodeIds = ['a']; }],
+    ['uml.sequence', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'e1', type: 'uml.Message', from: 'a', to: 'b', label: 'ping', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Seq', diagram: 'uml.sequence', nodeIds: ['a', 'b'], edges: ['e1'] }],
+    }, m => { m.edges[0].label = 'pong'; m.views[0].nodeIds = ['a']; }],
+    ['c4.dynamic', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+        { id: 'a', type: 'c4.Container', label: 'API', parent: 's', props: { description: 'API', technology: 'Node' } },
+        { id: 'b', type: 'c4.Container', label: 'DB', parent: 's', props: { description: 'DB', technology: 'PG' } },
+      ],
+      edges: [{ id: 'e1', type: 'c4.Relationship', from: 'a', to: 'b', label: 'Reads' }],
+      views: [{ id: 'v', title: 'Dyn', diagram: 'c4.dynamic', subject: 's', nodeIds: ['a', 'b'], edges: ['e1'] }],
+    }, m => { m.edges[0].label = 'Queries'; m.views[0].nodeIds = ['a']; }],
+    ['map', {
+      nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+      edges: [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }],
+      views: [{ id: 'v', title: 'Map', nodeIds: ['a', 'b'] }],
+    }, m => { m.edges[0].label = 'invokes'; m.views[0].nodeIds = ['a']; }],
+  ];
+  for (const [kind, before, mutate] of hiddenCases) {
+    const after = structuredClone(before);
+    mutate(after);
+    const sAfter = U.storyFromDiff(before, after, 'v', { on: 'after' });
+    assert.ok(sAfter.steps.some(x => x.caption.startsWith('1. Removed: ') && x.select === undefined), `${kind} on:after -> ${JSON.stringify(sAfter.steps)}`);
+    assert.ok(!sAfter.steps.some(x => /Changed: /.test(x.caption)), `${kind} must not report Changed`);
+    assert.deepEqual(problems(after, sAfter), [], `${kind} validate(after)`);
+    const sDiff = U.storyFromDiff(before, after, 'v', { on: 'diff' });
+    assert.ok(sDiff.steps.some(x => x.caption.startsWith('1. Removed: ') && x.select === 'e1'), `${kind} on:diff -> ${JSON.stringify(sDiff.steps)}`);
+    assert.deepEqual(problems(U.diff(before, after).model, sDiff), [], `${kind} validate(diff)`);
+  }
+
+  // 3. Map parallel edges: removing one parallel edge while changing the sibling edge preserves Removed vs Changed accurately
+  const pA = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'one' }, { id: 'e2', from: 'a', to: 'b', label: 'two' }],
+    views: [{ id: 'v', title: 'Parallel', nodeIds: ['a', 'b'] }],
+  };
+  const pB = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'one-v2' }],
+    views: [{ id: 'v', title: 'Parallel', nodeIds: ['a', 'b'] }],
+  };
+  const sPar = U.storyFromDiff(pA, pB, 'v');
+  const caps = sPar.steps.map(s => s.caption);
+  assert.ok(caps.some(c => /Changed: .*one-v2/.test(c)), caps);
+  assert.ok(caps.some(c => /Removed: .*two/.test(c)), caps);
+  assert.deepEqual(problems(pB, sPar), []);
+});

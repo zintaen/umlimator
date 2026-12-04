@@ -682,6 +682,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   behaviour: true, // behaviour with no main flow, as the state machine's (validate(), audit 68)
   // the kinds of line it draws: any other a view lists is not drawn, which validate() says (src/core/model.js, audit 28)
   drawsOnly: ['uml.Connector', 'uml.Message'],
+  listedEdges: true, // draws only view.edges when given, none when omitted
   elements: [{ type: 'uml.Lifeline', label: 'Lifeline' }],
   lines: [{ type: 'uml.Connector', label: 'Connector' }, ...[['call', 'Call'], ['async', 'Async'], ['reply', 'Reply'], ['create', 'Create'], ['delete', 'Delete']]
     .map(([sort, label]) => ({ type: 'uml.Message', label, props: { sort } }))],

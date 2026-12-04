@@ -1073,3 +1073,56 @@ test('audit 92 [13]: c4.dynamic and c4.deployment validate() report c4-relations
   const errs = validate(m).filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
   for (const id of ['r_dyn_mem', 'r_dep_mem', 'r_dep_box']) assert.ok(errs.includes(id), `expected ${id} in ${JSON.stringify(errs)}`);
 });
+
+test('c4.dynamic with omitted view.edges ignores model edges in layout, diff, and storyFromDiff; listed view.edges still diffs', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const { storyFromDiff } = await import('../src/map/stories.js');
+  const dyn1 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'a', type: 'c4.Container', label: 'API', parent: 's1', props: { description: 'API', technology: 'Node' } },
+      { id: 'w', type: 'c4.Container', label: 'Worker', parent: 's1', props: { description: 'Worker', technology: 'Go' } },
+    ],
+    edges: [Rel('r1', 'a', 'w', 'Enqueues')],
+    views: [{ id: 'dyn', title: 'Dyn', diagram: 'c4.dynamic', subject: 's1', nodeIds: ['s1', 'a', 'w'] }],
+  };
+  const dyn2 = structuredClone(dyn1);
+  dyn2.edges = [];
+  const g1 = layout(dyn1, 'dyn'), g2 = layout(dyn2, 'dyn');
+  assert.equal(g1.edges.length, 0);
+  assert.equal(g2.edges.length, 0);
+  assert.deepEqual(g1.nodes.map(n => [n.id, n.x, n.y]), g2.nodes.map(n => [n.id, n.x, n.y]));
+  const dOmit = diff(dyn1, dyn2);
+  assert.deepEqual(dOmit.views, []);
+  assert.equal(dOmit.diffMarks, undefined);
+  assert.throws(() => storyFromDiff(dyn1, dyn2, 'dyn'), /shows no change/);
+
+  // Listing r1 in view.edges still detects the removal
+  const listed1 = structuredClone(dyn1); listed1.views[0].edges = ['r1'];
+  assert.deepEqual(diff(listed1, dyn2).views, ['dyn']);
+});
+
+test('c4.deployment implied relationship label falls back past unlabelled relationships (c4ImpliedProps)', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', label: 'Web', parent: 's', props: { description: 'UI', technology: 'TS' } },
+      { id: 'c2', type: 'c4.Container', label: 'API', parent: 's', props: { description: 'API', technology: 'Node' } },
+      { id: 'n1', type: 'c4.DeploymentNode', label: 'Client', props: { description: 'Browser', technology: 'Chrome' } },
+      { id: 'n2', type: 'c4.DeploymentNode', label: 'Server', props: { description: 'Host', technology: 'Linux' } },
+      { id: 'i1a', type: 'c4.ContainerInstance', label: 'Web A', parent: 'n1', props: { container: 'c1' } },
+      { id: 'i1b', type: 'c4.ContainerInstance', label: 'Web B', parent: 'n1', props: { container: 'c1' } },
+      { id: 'i2a', type: 'c4.ContainerInstance', label: 'API A', parent: 'n2', props: { container: 'c2' } },
+      { id: 'i2b', type: 'c4.ContainerInstance', label: 'API B', parent: 'n2', props: { container: 'c2' } },
+    ],
+    edges: [
+      Rel('r1', 'i1a', 'i2a'),
+      Rel('r2', 'i1b', 'i2b', 'Uses'),
+    ],
+    views: [{ id: 'dep', title: 'Dep', diagram: 'c4.deployment', nodeIds: ['n1', 'n2'] }],
+  };
+  const g = layout(m, 'dep');
+  assert.equal(g.edges[0].label, 'Uses [+1]');
+});

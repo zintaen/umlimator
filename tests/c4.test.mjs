@@ -19,7 +19,7 @@ import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
-import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe } from '../src/c4/c4.js';
+import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe, c4ImpliedProps } from '../src/c4/c4.js';
 import '../src/dfd/dfd.js';
 import '../src/uml/deployment.js';
 
@@ -316,6 +316,35 @@ test('validators: 23-c4.json breaks no rule; each rule fails on a model that bre
   // §6.5: a view of another notation opened is not checked
   const er = structuredClone(C4); er.nodes.find(n => n.id === 'c4-db').opensView = 'schema'; er.views.push({ id: 'schema', diagram: 'er', nodeIds: [] });
   assert.deepEqual(ours(er), []);
+});
+
+test('c4ImpliedProps falls back to first non-empty relationship label across layout, svg, and PDF tables', () => {
+  assert.equal(c4ImpliedProps([{ label: undefined }, { label: 'Uses' }]).label, 'Uses [+1]');
+  assert.equal(c4ImpliedProps([{ label: '' }, { label: '   ' }, { label: 'Reads' }]).label, 'Reads [+2]');
+  assert.equal(c4ImpliedProps([{ label: undefined }, { label: '' }]).label, '[+1]');
+  assert.equal(c4ImpliedProps([{ label: undefined }]).label, undefined);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('p', 'Person', 'User'),
+      El('s', 'SoftwareSystem', 'Shop'),
+      El('c1', 'Container', 'Web', { technology: 'HTML' }, 's'),
+      El('c2', 'Container', 'API', { technology: 'Node' }, 's'),
+    ],
+    edges: [
+      Rel('r1', 'p', 'c1'),
+      Rel('r2', 'p', 'c2', 'Uses'),
+    ],
+    views: [{ id: 'ctx', title: 'Ctx', diagram: 'c4.context', subject: 's', nodeIds: ['p', 's'] }],
+  };
+  const g = layout(m, 'ctx');
+  assert.equal(g.edges[0].label, 'Uses [+1]');
+  assert.match(svgOf(g), />Uses \[\+1\]</);
+  assert.match(describe(m, 'ctx'), /Implied relationship from User to Shop, standing for 2 relationships: User to Web; User to API, Uses/);
+  const tb = tablesOf(mapContext(m), m.views[0], g);
+  assert.equal(tb.lineIds.length, 1);
+  assert.match(tb[1].rows[0], /Uses \[\+1\]/);
 });
 
 test('c4-subject on a context view: none or not shown a warning; a subject of the wrong kind or naming no element an error, as on a container view (audit 35)', () => {

@@ -647,3 +647,38 @@ test('audit 85 [10]: diff() after deleting a referenced uml.ExtensionPoint passe
   const dMulti = all.diff(multi, all.apply(multi, [{ op: 'delete', id: 'ep1' }, { op: 'delete', id: 'e1' }]));
   assert.deepEqual(all.validate(dMulti.model), []);
 });
+
+test('listedEdges types with omitted view.edges ignore unlisted model edges in layout and diff', () => {
+  const cases = [
+    ['uml.sequence', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Seq', diagram: 'uml.sequence', nodeIds: ['a', 'b'] }],
+    }],
+    ['uml.communication', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }, { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Comm', diagram: 'uml.communication', nodeIds: ['a', 'b'] }],
+    }],
+    ['uml.timing', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A', props: { states: ['Idle', 'Run'] } }, { id: 'b', type: 'uml.Lifeline', label: 'B', props: { states: ['Off', 'On'] } }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'go', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Time', diagram: 'uml.timing', nodeIds: ['a', 'b'] }],
+    }],
+    ['mindmap', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'mindmap.Topic', label: 'Root' }, { id: 'b', type: 'mindmap.Topic', label: 'Leaf', parent: 'a' }],
+      edges: [{ id: 'x1', from: 'a', to: 'b', label: 'extra' }],
+      views: [{ id: 'v', title: 'Map', diagram: 'mindmap', nodeIds: ['a', 'b'] }],
+    }],
+  ];
+  for (const [kind, m1] of cases) {
+    const m2 = structuredClone(m1); m2.edges = [];
+    const g1 = all.layout(m1, 'v'), g2 = all.layout(m2, 'v');
+    assert.deepEqual(g1.nodes.map(n => [n.id, n.x, n.y]), g2.nodes.map(n => [n.id, n.x, n.y]), `${kind} layout unaffected`);
+    assert.deepEqual(all.diff(m1, m2).views, [], `${kind} diff.views empty when view.edges omitted`);
+  }
+});
