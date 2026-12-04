@@ -2911,6 +2911,107 @@ try:
            and mbox_hl_card91[0] == "OK" and mbox_hl_card91[1]["view"] == "v_card"
            and off_edge_cls91 == "order-flows",
            (integ_cases91, live91, comp_cases91, nest_cases91, mbox_box_err91, mbox_hl_card91, off_edge_cls91))
+
+        # audit 93 [19]: mcp.page() and tour() accept map views whose tour names validated non-empty container boxes, while rejecting empty container boxes
+        d93 = d85p / "fix93"
+        d93.mkdir(exist_ok=True)
+        keep93_state = (mcp.page, mcp.MAPID, list(mcp.drawn), mcp.tried, mcp.why)
+        mcp.page = keep85[1]
+        mcp.MAPID = mcp.MAPID or "m93"
+        try:
+            m93_box = {
+                "schemaVersion": 1,
+                "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                "edges": [{"id": "e1", "from": "outer", "to": "b", "label": "calls"}],
+                "views": [{"id": "v1", "title": "V1", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "outer", "label": "Outer", "nodeIds": []},
+                                          {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["a"]}],
+                           "tour": ["outer", "b"]}],
+            }
+            p93_box = d93 / "box_tour.json"
+            p93_box.write_text(json.dumps(m93_box), encoding="utf-8")
+            mcp.MODEL = p93_box
+            mcp.drawn[:] = [None, None, None]; mcp.tried = None; mcp.why = None
+            mcp.want.update(view=None, highlight=None, tour=None, story=None)
+            shown93_box, why93_box = mcp.page()
+            mcp.call("tour", {"view": "v1", "cards": ["outer", "b"]})
+            want93_tour = dict(mcp.want.get("tour") or {})
+
+            m93_atlas = json.loads((ROOT / "tests" / "fixtures" / "atlas-overview.json").read_text(encoding="utf-8"))
+            next(v for v in m93_atlas["views"] if v["id"] == "machines")["tour"] = ["page", "handle", "mapstate"]
+            p93_atlas = d93 / "atlas_tour.json"
+            p93_atlas.write_text(json.dumps(m93_atlas), encoding="utf-8")
+            mcp.MODEL = p93_atlas
+            mcp.drawn[:] = [None, None, None]; mcp.tried = None; mcp.why = None
+            shown93_atlas, why93_atlas = mcp.page()
+
+            m93_empty = json.loads(json.dumps(m93_box))
+            m93_empty["views"][0]["containers"].append({"id": "emptybox", "label": "Empty", "nodeIds": []})
+            m93_empty["views"][0]["tour"] = ["emptybox", "b"]
+            p93_empty = d93 / "empty_tour.json"
+            p93_empty.write_text(json.dumps(m93_empty), encoding="utf-8")
+            mcp.MODEL = p93_empty
+            mcp.drawn[:] = [None, None, None]; mcp.tried = None; mcp.why = None
+            shown93_empty, why93_empty = mcp.page()
+        finally:
+            mcp.page, mcp.MAPID = keep93_state[:2]
+            mcp.drawn[:] = keep93_state[2]
+            mcp.tried, mcp.why = keep93_state[3], keep93_state[4]
+
+        ok("audit 93 [19] · mcp.page() and tour() accept map views with non-empty container stops in views[*].tour and reject empty ones",
+           shown93_box is not None and why93_box is None and want93_tour.get("cards") == ["outer", "b"]
+           and shown93_atlas is not None and why93_atlas is None
+           and isinstance(why93_empty, str) and "tour stop 'emptybox' is not in nodeIds" in why93_empty,
+           (shown93_box, why93_box, want93_tour, shown93_atlas, why93_atlas, shown93_empty, why93_empty))
+
+        # audit 93 [20]: mcp pin, dry_run, preview, and apply reject unpinnable boxes, aside pools/lanes/groups, and BPMN boundary events without writing disk
+        keep93_page = mcp.page
+        mcp.page = lambda: ("v", None)
+        try:
+            pin93_cases = [
+                ("uml-package.json", "packages", "sales", "is a box on view"),
+                ("bookshop-c4.json", "c4-containers", "c4-bookshop", "is a box on view"),
+                ("order-states.json", "order-life", "fulfilling", "is a box on view"),
+                ("bookshop-order-to-shipment.json", "order-to-shipment", "bp-bookshop", "cannot be pinned to a cell"),
+                ("bookshop-order-to-shipment.json", "order-to-shipment", "bp-shopper", "cannot be pinned to a cell"),
+                ("bookshop-order-to-shipment.json", "order-to-shipment", "dispatch", "cannot be pinned to a cell"),
+                ("bookshop-order-to-shipment.json", "order-to-shipment", "payment-timeout", "is attached to"),
+                ("fulfil-activity.json", "fulfil", "lane-worker", "cannot be pinned to a cell"),
+            ]
+            pin93_res = []
+            for fn93, vid93, eid93, frag93 in pin93_cases:
+                p93_dst = edit_on(f"pin93_{fn93}_{eid93}.json", ROOT / "tests" / "fixtures" / fn93)
+                before93 = p93_dst.read_bytes()
+                r_dry = ed("pin", view=vid93, id=eid93, col=15, row=15, dry_run=True)
+                r_live = ed("pin", view=vid93, id=eid93, col=15, row=15)
+                r_prev = ed("preview", edits=[{"tool": "pin", "view": vid93, "id": eid93, "col": 1, "row": 1}])
+                r_app = ed("apply", edits=[{"tool": "pin", "view": vid93, "id": eid93, "col": 1, "row": 1}])
+                unchanged93 = p93_dst.read_bytes() == before93
+                pin93_res.append((
+                    eid93,
+                    all(isinstance(x, str) and x.startswith("FAIL ") and frag93 in x for x in (r_dry, r_live, r_prev, r_app)) and unchanged93,
+                    r_dry, r_live, r_prev, r_app, unchanged93,
+                ))
+
+            # unpinning an already-pinned container and pinning a regular leaf card still succeed
+            m93_unpin = json.loads((ROOT / "tests" / "fixtures" / "uml-package.json").read_text(encoding="utf-8"))
+            m93_unpin["views"][0]["layout"] = {"sales": [2, 2]}
+            p93_unpin = d93 / "unpin_box.json"
+            p93_unpin.write_text(json.dumps(m93_unpin), encoding="utf-8")
+            mcp.MODEL = p93_unpin
+            mcp.history_file().unlink(missing_ok=True)
+            r_unpin93 = ed("pin", view="packages", id="sales")
+            r_leaf93 = ed("pin", view="packages", id="money", col=4, row=4)
+            after93_unpin = json.loads(p93_unpin.read_text(encoding="utf-8"))["views"][0].get("layout") or {}
+        finally:
+            mcp.page = keep93_page
+
+        ok("audit 93 [20] · mcp pin, dry_run, preview, and apply refuse boxes, aside pools/lanes/groups, and boundary events while allowing unpin and leaf pins",
+           all(row[1] for row in pin93_res)
+           and isinstance(r_unpin93, dict) and r_unpin93.get("written") is True
+           and isinstance(r_leaf93, dict) and r_leaf93.get("written") is True
+           and "sales" not in after93_unpin and after93_unpin.get("money") == [4, 4],
+           (pin93_res, r_unpin93, r_leaf93, after93_unpin))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])
