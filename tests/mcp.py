@@ -2700,6 +2700,217 @@ try:
                ("battery.charge", [{"type": "node", "id": "battery.charge"}], "blocks"),
            ],
            (hl_mem_dom90, integ_mem90))
+
+        # audit 91 [19]: per-view member highlight resolution in view_has_node(), refs(), view_for(), view_has_edges(), and highlight()
+        integ_p91 = ROOT / "tests" / "fixtures" / "integration.json"
+        def hl91(model_or_path, cur_v, args):
+            if isinstance(model_or_path, Path):
+                mcp.MODEL = model_or_path
+            else:
+                p91 = d85p / "m91.json"
+                p91.write_text(json.dumps(model_or_path), encoding="utf-8")
+                mcp.MODEL = p91
+            mcp.page = lambda c=cur_v: (c, None)
+            mcp.want.update(view=cur_v, highlight=None, tour=None, story=None)
+            try:
+                mcp.call("highlight", args)
+                return ("OK", dict(mcp.want))
+            except mcp.Fail as e:
+                return ("FAIL", str(e))
+
+        integ_cases91 = [
+            hl91(integ_p91, "blocks", {"view": "blocks", "refs": ["emoped.boost"]}),
+            hl91(integ_p91, "blocks", {"refs": [{"type": "node", "id": "emoped.boost", "view": "blocks"}]}),
+            hl91(integ_p91, "blocks", {"view": "blocks", "refs": [{"type": "chip", "node": "emoped.boost", "index": 0, "value": "x"}]}),
+            hl91(integ_p91, "blocks", {"view": "blocks", "refs": [{"type": "badge", "node": "emoped.boost", "index": 0, "value": "x"}]}),
+            hl91(integ_p91, "blocks", {"refs": [{"type": "chip", "node": "emoped.boost", "index": 0, "value": "x", "view": "blocks"}]}),
+            hl91(integ_p91, "blocks", {"refs": [{"type": "badge", "node": "emoped.boost", "index": 0, "value": "x", "view": "blocks"}]}),
+            hl91(integ_p91, "blocks", {"refs": ["rental-vehicle", "emoped.boost"]}),
+            hl91(integ_p91, "range-analysis", {"refs": ["rental-vehicle", "emoped.boost"]}),
+            hl91(integ_p91, "blocks", {"refs": ["emoped.battery", "emoped.boost"]}),
+            hl91(integ_p91, "blocks", {"refs": ["emoped.boost"]}),
+            hl91(integ_p91, "blocks", {"refs": ["emoped", "emoped.boost"]}),
+            hl91(integ_p91, "range-analysis", {"refs": ["emoped", "emoped.boost"]}),
+            hl91(integ_p91, "rider-data", {"view": "rider-data", "refs": ["payment-provider-component.charges"]}),
+            hl91(integ_p91, "production", {"view": "production", "refs": ["trips-api.payments"]}),
+            hl91(integ_p91, "production", {"refs": ["database", "trips-api.payments"]}),
+            hl91(integ_p91, "inside-emoped", {"view": "inside-emoped", "refs": ["emoped.boost"]}),
+            hl91(integ_p91, "inside-emoped", {"refs": [{"type": "node", "id": "emoped.boost", "view": "inside-emoped"}]}),
+        ]
+
+        # Live Chrome stdio MCP check on integration.json confirming DOM highlight matches render.js across owner and direct views
+        live91 = {}
+        srv91 = subprocess.Popen([sys.executable, str(ROOT / "umlimator.py"), "mcp", str(integ_p91), "--port", "0"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        stop91 = threading.Timer(120, srv91.kill); stop91.daemon = True; stop91.start()
+        chrome91 = Chrome()
+        try:
+            def rpc91(mid, method, params=None):
+                srv91.stdin.write(json.dumps({"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}}) + "\n")
+                srv91.stdin.flush()
+                return json.loads(srv91.stdout.readline())
+            u91 = re.search(r"http://127\.0\.0\.1:\d+/\?k=\w+", rpc91(1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "tests/mcp.py", "version": "0"}})["result"]["instructions"]).group(0)
+            _, sid91 = chrome91.open(u91)
+            until(lambda: chrome91.eval(sid91, LOOK))
+            until(lambda: (lambda r: None if "No page is connected" in "".join(c["text"] for c in r.get("result", {}).get("content", [])) else r)(
+                rpc91(2, "tools/call", {"name": "show_view", "arguments": {"view": "blocks"}})))
+            rid91 = 2
+            for k91, args91, watch91 in [
+                ("blocks_mem", {"view": "blocks", "refs": ["emoped.boost"]}, ["emoped", "rental-vehicle", "battery"]),
+                ("blocks_chip", {"view": "blocks", "refs": [{"type": "chip", "node": "emoped.boost", "index": 0, "value": "x"}]}, ["emoped", "rental-vehicle"]),
+                ("blocks_co", {"refs": ["rental-vehicle", "emoped.boost"]}, ["emoped", "rental-vehicle", "battery"]),
+                ("direct_omitted", {"refs": ["emoped.boost"]}, ["emoped.boost", "emoped.eco"]),
+                ("ref_view_back", {"refs": [{"type": "node", "id": "emoped.boost", "view": "blocks"}]}, ["emoped", "rental-vehicle"]),
+            ]:
+                rid91 += 1
+                res91 = rpc91(rid91, "tools/call", {"name": "highlight", "arguments": args91})
+                dom91 = chrome91.eval(sid91, f"""(() => {{
+                  const sr = document.querySelector('#m-canvas .umlimator')?.shadowRoot;
+                  const stage = sr?.querySelector('.stage');
+                  const op = id => sr?.querySelector(`.node[data-id="${{id}}"]`)?.getAttribute('opacity');
+                  const ops = {{}};
+                  for (const id of {json.dumps(watch91)}) ops[id] = op(id);
+                  return {{ view: window.umlimatorMap?.view, umLit: !!stage?.classList.contains('um-lit'), ops }};
+                }})()""")
+                live91[k91] = {"isError": res91.get("result", {}).get("isError"), "dom": dom91}
+        finally:
+            stop91.cancel(); chrome91.quit(); srv91.stdin.close(); srv91.wait(timeout=30)
+
+        # Inline multi-view component/DFD/deployment, nested members with box reset, member-box dual id, and offline view_has_edges fallback
+        m_comp91 = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "shop-api", "type": "uml.Component", "label": "Shop API",
+                 "members": [{"id": "shop-api.payments", "type": "uml.Port", "label": "payments"}]},
+                {"id": "checkout-component", "type": "uml.Component", "label": "Checkout", "parent": "shop-api"},
+                {"id": "storefront-component", "type": "uml.Component", "label": "Storefront"},
+                {"id": "warehouse", "type": "dfd.ExternalEntity", "label": "Warehouse"},
+                {"id": "database", "type": "uml.Node", "label": "Database"},
+            ],
+            "edges": [
+                {"id": "e_dfd", "type": "dfd.DataFlow", "from": "shop-api", "to": "warehouse"},
+                {"id": "e_cmp", "type": "uml.Dependency", "from": "storefront-component", "to": "shop-api.payments"},
+            ],
+            "views": [
+                {"id": "order-flows", "diagram": "dfd", "title": "Order flows", "nodeIds": ["shop-api", "storefront-component", "warehouse"]},
+                {"id": "production", "diagram": "uml.deployment", "title": "Production", "nodeIds": ["shop-api", "database"]},
+                {"id": "components", "diagram": "uml.component", "title": "Components", "nodeIds": ["shop-api", "checkout-component", "storefront-component"]},
+            ],
+        }
+        comp_cases91 = [
+            hl91(m_comp91, "order-flows", {"view": "order-flows", "refs": ["shop-api.payments"]}),
+            hl91(m_comp91, "production", {"view": "production", "refs": ["shop-api.payments"]}),
+            hl91(m_comp91, "production", {"refs": ["warehouse", "shop-api.payments"]}),
+            hl91(m_comp91, "order-flows", {"refs": ["database", "shop-api.payments"]}),
+            hl91(m_comp91, "order-flows", {"refs": ["shop-api.payments"]}),
+            hl91(m_comp91, "order-flows", {"refs": ["storefront-component", "shop-api.payments"]}),
+            hl91(m_comp91, "order-flows", {"refs": ["shop-api", "shop-api.payments"]}),
+            hl91(m_comp91, "components", {"refs": ["shop-api", "shop-api.payments"]}),
+        ]
+
+        m_nest91 = {
+            "nodes": [
+                {"id": "a", "label": "A", "members": [{"id": "a.b", "label": "AB", "members": [{"id": "a.b.c", "label": "ABC"}]}]},
+                {"id": "a.b"},
+                {"id": "a.b.c"},
+                {"id": "other", "label": "Other"},
+            ],
+            "edges": [{"id": "e1", "from": "a", "to": "other"}],
+            "views": [
+                {"id": "v1", "title": "Card A", "nodeIds": ["a", "other"]},
+                {"id": "v2", "title": "Box A Card AB", "nodeIds": ["a.b", "other"], "containers": [{"id": "a", "label": "A", "nodeIds": ["a.b"]}]},
+                {"id": "v3", "title": "Card A Box AB", "nodeIds": ["a", "other"], "containers": [{"id": "a.b", "label": "AB", "nodeIds": ["other"]}]},
+                {"id": "v4", "title": "Direct ABC", "nodeIds": ["a.b.c", "other"]},
+            ],
+        }
+        nest_cases91 = [
+            hl91(m_nest91, "v1", {"view": "v1", "refs": ["a.b.c"]}),
+            hl91(m_nest91, "v2", {"view": "v2", "refs": ["a.b.c"]}),
+            hl91(m_nest91, "v3", {"view": "v3", "refs": ["a.b.c"]}),
+            hl91(m_nest91, "v1", {"refs": ["a.b.c"]}),
+            hl91(m_nest91, "v2", {"refs": ["a.b.c"]}),
+        ]
+
+        m_mbox91 = {
+            "schemaVersion": 2,
+            "nodes": [
+                {"id": "s", "type": "uml.State", "label": "S", "members": [
+                    {"id": "s.reg", "type": "uml.Region", "label": "Reg"},
+                    {"id": "s.reg2", "type": "uml.Region", "label": "Reg2"},
+                ]},
+                {"id": "st1", "type": "uml.State", "label": "St1", "parent": "s.reg"},
+                {"id": "st2", "type": "uml.State", "label": "St2", "parent": "s.reg2"},
+            ],
+            "edges": [],
+            "views": [
+                {"id": "v_card", "diagram": "map", "title": "Map S", "nodeIds": ["s"]},
+                {"id": "v_box", "diagram": "uml.state-machine", "title": "SM", "nodeIds": ["s", "st1", "st2"]},
+            ],
+        }
+        def try_refs91(model, items, **kw):
+            try:
+                return mcp.refs(model, items, **kw)
+            except mcp.Fail as e:
+                return f"FAIL: {e}"
+        mbox_card_ref91 = try_refs91(m_mbox91, ["s.reg"], view_id="v_card")
+        mbox_card_dict91 = try_refs91(m_mbox91, [{"type": "node", "id": "s.reg", "view": "v_card"}])
+        mbox_box_ref91 = try_refs91(m_mbox91, ["s.reg"], view_id="v_box")
+        mbox_box_err91 = try_refs91(m_mbox91, [{"type": "node", "id": "s.reg", "view": "v_box"}])
+        mbox_hl_card91 = hl91(m_mbox91, "v_card", {"view": "v_card", "refs": ["s.reg"]})
+
+        # Offline typed edge fallback in view_has_edges() when td lacks the candidate view (no Node)
+        m_comp_off91 = {
+            **m_comp91,
+            "nodes": [*m_comp91["nodes"], {"id": "shop-api.payments", "type": "uml.Port", "label": "payments"}],
+            "views": [*m_comp91["views"], {"id": "v_port_map", "diagram": "map", "nodeIds": ["shop-api.payments"]}],
+        }
+        keep_td91 = mcp.typed_drawn
+        try:
+            mcp.typed_drawn = lambda _m: {}
+            try:
+                off_edge_cls91 = mcp.view_for(m_comp_off91, [{"type": "edge", "ids": ["e_cmp"], "view": "order-flows"}], "order-flows")
+            except mcp.Fail as e:
+                off_edge_cls91 = f"FAIL: {e}"
+        finally:
+            mcp.typed_drawn = keep_td91
+
+        ok("audit 91 [19] · per-view member highlight resolution matches render.js across owner, co-highlight, nested, dual-box, and offline fallback cases",
+           integ_cases91[0] == ("OK", {"view": "blocks", "highlight": {"refs": [{"type": "node", "id": "emoped.boost"}], "view": "blocks"}, "tour": None, "story": None})
+           and integ_cases91[1] == ("OK", {"view": "blocks", "highlight": {"refs": [{"type": "node", "id": "emoped.boost", "view": "blocks"}], "view": "blocks"}, "tour": None, "story": None})
+           and integ_cases91[2][0] == "OK" and integ_cases91[2][1]["view"] == "blocks"
+           and integ_cases91[3][0] == "OK" and integ_cases91[3][1]["view"] == "blocks"
+           and integ_cases91[4][0] == "OK" and integ_cases91[4][1]["view"] == "blocks"
+           and integ_cases91[5][0] == "OK" and integ_cases91[5][1]["view"] == "blocks"
+           and integ_cases91[6] == ("OK", {"view": "blocks", "highlight": {"refs": [{"type": "node", "id": "rental-vehicle"}, {"type": "node", "id": "emoped.boost"}], "view": "blocks"}, "tour": None, "story": None})
+           and integ_cases91[7][0] == "OK" and integ_cases91[7][1]["view"] == "blocks"
+           and integ_cases91[8][0] == "OK" and integ_cases91[8][1]["view"] == "blocks"
+           and integ_cases91[9][0] == "OK" and integ_cases91[9][1]["view"] == "range-analysis"
+           and integ_cases91[10] == ("OK", {"view": "blocks", "highlight": {"refs": [{"type": "node", "id": "emoped"}, {"type": "node", "id": "emoped.boost"}], "view": "blocks"}, "tour": None, "story": None})
+           and integ_cases91[11] == ("OK", {"view": "range-analysis", "highlight": {"refs": [{"type": "container", "id": "emoped"}, {"type": "node", "id": "emoped.boost"}], "view": "range-analysis"}, "tour": None, "story": None})
+           and integ_cases91[12][0] == "OK" and integ_cases91[12][1]["view"] == "rider-data"
+           and integ_cases91[13][0] == "OK" and integ_cases91[13][1]["view"] == "production"
+           and integ_cases91[14][0] == "OK" and integ_cases91[14][1]["view"] == "production"
+           and integ_cases91[15][0] == "FAIL"
+           and integ_cases91[16][0] == "FAIL" and "not drawn on view 'inside-emoped'" in integ_cases91[16][1]
+           and live91["blocks_mem"] == {"isError": False, "dom": {"view": "blocks", "umLit": True, "ops": {"emoped": None, "rental-vehicle": "0.2", "battery": "0.2"}}}
+           and live91["blocks_chip"] == {"isError": False, "dom": {"view": "blocks", "umLit": True, "ops": {"emoped": None, "rental-vehicle": "0.2"}}}
+           and live91["blocks_co"] == {"isError": False, "dom": {"view": "blocks", "umLit": True, "ops": {"emoped": None, "rental-vehicle": None, "battery": "0.2"}}}
+           and live91["direct_omitted"] == {"isError": False, "dom": {"view": "range-analysis", "umLit": True, "ops": {"emoped.boost": None, "emoped.eco": "0.2"}}}
+           and live91["ref_view_back"] == {"isError": False, "dom": {"view": "blocks", "umLit": True, "ops": {"emoped": None, "rental-vehicle": "0.2"}}}
+           and [c[0] for c in comp_cases91] == ["OK"] * 8
+           and [c[1]["view"] for c in comp_cases91] == ["order-flows", "production", "order-flows", "production", "components", "components", "order-flows", "components"]
+           and nest_cases91[0][0] == "OK" and nest_cases91[0][1]["view"] == "v1"
+           and nest_cases91[1][0] == "OK" and nest_cases91[1][1]["view"] == "v2"
+           and nest_cases91[2][0] == "FAIL"
+           and nest_cases91[3][0] == "OK" and nest_cases91[3][1]["view"] == "v4"
+           and nest_cases91[4][0] == "OK" and nest_cases91[4][1]["view"] == "v4"
+           and mbox_card_ref91 == [{"type": "node", "id": "s.reg"}]
+           and mbox_card_dict91 == [{"type": "node", "id": "s.reg", "view": "v_card"}]
+           and mbox_box_ref91 == [{"type": "container", "id": "s.reg"}]
+           and isinstance(mbox_box_err91, str) and "is a box on view 'v_box'" in mbox_box_err91
+           and mbox_hl_card91[0] == "OK" and mbox_hl_card91[1]["view"] == "v_card"
+           and off_edge_cls91 == "order-flows",
+           (integ_cases91, live91, comp_cases91, nest_cases91, mbox_box_err91, mbox_hl_card91, off_edge_cls91))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])
