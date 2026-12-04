@@ -22,8 +22,9 @@ const markOf = all => { const top = all.find(x => x.style === 'removed' || x.dri
 // the lines a view draws: its own list (a model line by id, or one of its own), else every model line between its cards and boxes;
 // with ups (id -> the ids of its owners), also each line of a kind the view's type draws whose ends are members of them (a port, a
 // part, or a port on a part: audit 18)
-const linesOf = (m, v, ups) => { const all = Array.isArray(m.edges) ? m.edges.filter(Boolean) : [];
+const linesOf = (m, v, ups) => { const all = Array.isArray(m && m.edges) ? m.edges.filter(Boolean) : [];
   if (Array.isArray(v.edges)) { const byId = new Map(all.filter(e => e.id != null).map(e => [String(e.id), e])); return v.edges.map(e => typeof e === 'string' ? byId.get(e) : e).filter(Boolean); }
+  if (m && m.schemaVersion === 2 && v.diagram != null && v.diagram !== 'map' && (diagramOf(v) || {}).listedEdges) return []; // sequence, timing, communication, c4.dynamic, mindmap only draw listed edges
   const ids = new Set([...arrOf(v.nodeIds), ...arrOf(v.containers).map(c => c && c.id)]), on = id => id != null && (ids.has(id) || ups(id).some(u => ids.has(u)));
   const kinds = ups ? new Set(arrOf((diagramOf(v) || {}).lines).map(t => t && t.type)) : null, end = (e, k) => on(e[k]) || on((((e.props && e.props.ends) || {})[k] || {}).part);
   return all.filter(e => ids.has(e.from) && ids.has(e.to) || ups && kinds.has(e.type) && end(e, 'from') && end(e, 'to')); }; // a list it is not is ignored, as validate() says
@@ -266,10 +267,10 @@ export function diff(before, after, options = {}) {
     // with no id is matched by what it is (its ends and label), and by its Ref name only when nothing matches it, so taking
     // out an earlier a->b step does not read as the later one moving (audit 20)
     const what = e => 'c' + canon([e.from, e.to, e.label ?? null]);
-    const ord = (x, s, E) => { if (Array.isArray(x.edges)) { const k = lineKeys(x.edges);
+    const ord = (x, s, E, sv) => { if (Array.isArray(x.edges)) { const k = lineKeys(x.edges);
         return x.edges.map((e, i) => typeof e === 'string' ? (s.includes(e) ? ['=' + e, '=' + e] : null) : e && typeof e === 'object' ? [e.id != null ? '+' + e.id : what(e), '+' + k[i]] : null).filter(Boolean); }
-      const K = keyed(E); return linesOf({ edges: E }, x).map(e => e.id != null ? ['=' + e.id, '=' + e.id] : [what(e), '=' + K.get(e)]); };
-    const q0 = ord(o, s0, arr(A.edges)), q1 = ord(v, s1, E1), two = l => l.map(k => [k, k]);
+      const K = keyed(E); return linesOf({ schemaVersion: sv, edges: E }, x).map(e => e.id != null ? ['=' + e.id, '=' + e.id] : [what(e), '=' + K.get(e)]); };
+    const q0 = ord(o, s0, arr(A.edges), A.schemaVersion), q1 = ord(v, s1, E1, out.schemaVersion), two = l => l.map(k => [k, k]);
     // a numbered-card view with no stepIds numbers its cards in nodeIds order (audit 19)
     const numbered = x => (x.mainSteps || x.render === 'process') && !Array.isArray(x.stepIds);
     if ((stepped(v) && stepped(o) && !sameOrder(q0, q1)) || (numbered(v) && numbered(o) && !sameOrder(two(oldIds), two(ids)))) says('reorders the steps');

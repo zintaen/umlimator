@@ -153,7 +153,8 @@ function mapContext(model, opts = {}) {
     impCache.set(v, { at, edges }); return edges; };
   const edgeList = (v, say, extra = []) => { // an edge's ends are cards of the view or its containers; say: warn of one left out for joining a box and what it holds
     const ids = new Set([...(v.nodeIds || []), ...(v.containers || []).map(c => c && c.id).filter(Boolean)]);
-    const list = Array.isArray(v.edges) ? v.edges : (D.edges || []).filter(e => ids.has(e.from) && ids.has(e.to));
+    const T = D.schemaVersion === 2 && v.diagram != null && v.diagram !== 'map' ? diagramOf(v) : null;
+    const list = Array.isArray(v.edges) ? v.edges : T && T.listedEdges ? [] : (D.edges || []).filter(e => ids.has(e.from) && ids.has(e.to));
     const once = new Set(); // a line id listed twice is one line, drawn once (audit 7)
     const inside = boxHolds(v), apart = e => { const b = inside(e.from, e.to) ? e.from : inside(e.to, e.from) ? e.to : null;
       if (b != null && say) warn(`no line for edge ${e.id ?? e.from + '->' + e.to}: it joins the box "${b}" and something inside it`); return b == null; };
@@ -232,6 +233,8 @@ function mapContext(model, opts = {}) {
     const callees = []; lp.edges.forEach(e => { if (e.from === hub && e.to !== hub && !callees.includes(e.to)) callees.push(e.to); });
     const laneOf = O(); let titles = [], boxed = true;
     const dl = deriveLanes(v, hub);
+    const laneMode = v.lanes === false ? 'off' : Array.isArray(v.lanes) ? (dl ? 'explicit' : 'empty') : 'auto';
+    const laneSpec = dl && dl.explicit ? jsonText(dl.lanes.map(l => [l.title, l.ids])) : null;
     if (dl) { titles = dl.lanes.map(l => l.title); dl.lanes.forEach((l, i) => l.ids.forEach(id => { laneOf[id] = i; })); }
     else if (seq) { // run order, three to a column
       boxed = false;
@@ -259,12 +262,24 @@ function mapContext(model, opts = {}) {
         .sort((a, b) => (branch.has(b) - branch.has(a)) || (isState(a) - isState(b)) || (seen(a) - seen(b))));
       return { title: titles[u] || `Lane ${u + 1}`, ids: mine, cols };
     });
-    return { lanes, branch, boxed: boxed && lanes.length > 1 };
+    return { lanes, branch, boxed: boxed && lanes.length > 1, laneMode, laneSpec };
   }
   /* a hub plan made stable against the one before it: a card that was there keeps its lane (by title), column and
      order; a new card takes its place in the fresh plan, after the cards already in that column */
-  function keepHub(P, Q) {
+  function keepHub(P, Q, explicitEdit = false) {
     const at = O(); Q.lanes.forEach(L => L.cols.forEach((col, j) => col.forEach((id, r) => { at[id] = { t: L.title, j, r }; })));
+    if (explicitEdit) {
+      const lanes = P.lanes.map(L => ({
+        title: L.title,
+        ids: [...L.ids],
+        cols: L.cols.map((col, j) => [...col].sort((a, b) => {
+          const ka = at[a] && at[a].t === L.title && at[a].j === j ? at[a].r : 1e6 + col.indexOf(a);
+          const kb = at[b] && at[b].t === L.title && at[b].j === j ? at[b].r : 1e6 + col.indexOf(b);
+          return ka - kb;
+        })),
+      }));
+      return { ...P, lanes, boxed: P.boxed };
+    }
     const titles = Q.lanes.map(L => L.title);
     P.lanes.forEach((L, i) => { if (titles.includes(L.title)) return; const before = P.lanes.slice(0, i).map(x => x.title).filter(t => titles.includes(t)).pop();
       titles.splice(before == null ? 0 : titles.indexOf(before) + 1, 0, L.title); });
@@ -290,7 +305,10 @@ function mapContext(model, opts = {}) {
     if (!hub || (Array.isArray(v.containers) && v.containers.length) || v.mainSteps || v.render === 'process' || v.arrange === 'flow' || ownLayout(vid)) return (planCache[vid] = flow); // an arranged view's main flow replaces the hub's lanes (section 6.3)
     planCache[vid] = { ...hubPlan(v, hub, lp), hub, backKeys: lp.keys, steps };
     const was = (opts.prev && opts.prev[vid]) || basePlan(vid); // after an update, or against a base: cards keep the lane, column and order they had
-    if (was && was.hub === hub && was.lanes) return (planCache[vid] = keepHub(planCache[vid], was));
+    if (was && was.hub === hub && was.lanes && was.laneMode === planCache[vid].laneMode) {
+      if (planCache[vid].laneMode !== 'explicit' || planCache[vid].laneSpec === was.laneSpec) return (planCache[vid] = keepHub(planCache[vid], was));
+      planCache[vid] = keepHub(planCache[vid], was, true);
+    }
     // a hub plan that cannot route cleanly gives way to the plain left-to-right flow, if that does better
     const bad = g => { const st = g.stats || {}; return routeAudit(g, '').length + ((st.cross || 0) + (st.fallback || 0)) * 5; };
     let hb = bad(buildGeo(vid, undefined, undefined, true));

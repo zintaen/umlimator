@@ -457,6 +457,7 @@ const MM_TYPE = registerDiagramType('mindmap', {
   title: 'mindmap',
   // the kinds of line it draws: any other a view lists is not drawn, which validate() says (src/core/model.js, audit 28)
   drawsOnly: [],
+  listedEdges: true, // draws only view.edges when given, none when omitted
   elements: [{ type: MM_T, label: 'Topic' }],
   lines: [],
   layout: { run: mmRun, pins: false },

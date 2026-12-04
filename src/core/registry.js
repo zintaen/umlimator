@@ -150,7 +150,8 @@ function withOwnNodes(def) {
    opens on a palette entry; a line's cut, its label's width (150); rows(model, view, id) and word(model, id), the PDF's.
    Stage 5's: a line's fromPort, toPort, inner, portRank, a box's pad, round, head, a view's labelGaps (src/typed/layout.js);
    edits.member, edits.key (src/typed/edit.js). Audit 18's: steps true, a view whose lines are numbered by their order in its
-   edges (a C4 dynamic view), so diff() says a reorder as it does a map's sequence. Audit 21's: unnamed, the element types
+   edges (a C4 dynamic view), so diff() says a reorder as it does a map's sequence; listedEdges true, a view that draws only
+   its listed view.edges (none when omitted). Audit 21's: unnamed, the element types
    whose label nothing draws nor says (a combined fragment, a transition): the properties panel offers them no Name field.
    Audit 40's: touches(model, view) -> ids, the elements and lines outside the view's own whose change changes its picture (a
    required stereotype's extension, an identifying relationship that makes a shown entity dependent): diff() lists the view

@@ -271,7 +271,8 @@ const c4Gone = (view, nodes, edges, pic, L) => { const nm = id => (pic.nameOf ||
     aria: `Implied relationship from ${nm(x.from)} to ${nm(x.to)}`, cut: 280, ...(x.label ? { label: x.label } : {}) })); };
 function c4ImpliedProps(of, hasFn = C4_HAS) {
   const flow = of.every(r => r.flow === 'dep') ? 'dep' : of.some(r => r.flow === 'main') ? 'main' : undefined;
-  return { label: [of[0].label, of.length > 1 ? `[+${of.length - 1}]` : ''].filter(hasFn).join(' ') || undefined, ...(flow && { flow }), ...(of.every(r => r.loop) && { loop: true }) };
+  const label = of.map(r => r.label).find(hasFn);
+  return { label: [label, of.length > 1 ? `[+${of.length - 1}]` : ''].filter(hasFn).join(' ') || undefined, ...(flow && { flow }), ...(of.every(r => r.loop) && { loop: true }) };
 }
 function c4ImpliedEdges(model, view, picFn = c4Pic) {
   const { model: m } = ownNodes(model, view), pic = picFn(m, view);
