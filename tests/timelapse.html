@@ -29,6 +29,15 @@ try {
     for (const k of [0, +at.max]) { at.value = k; at.dispatchEvent(new Event('input', { bubbles: true })); seen.push(said()); }
     check(`${what} · the slider's spoken value is the version the page shows ("1 of n: ..."), not its 0-based index, as it opens and at the first and last version (audit 61)`,
       +at.max > 0 && seen.every(right), seen);
+    const h1 = d.querySelectorAll('h1'), main = d.querySelectorAll('main');
+    const bodyKids = [...d.body.children].filter(el => !['SCRIPT', 'STYLE', 'TEMPLATE'].includes(el.tagName));
+    const inLandmarks = bodyKids.every(el => ['HEADER', 'MAIN', 'NAV', 'ASIDE', 'FOOTER'].includes(el.tagName));
+    const mapRect = d.getElementById('map')?.getBoundingClientRect(), mainRect = main[0]?.getBoundingClientRect();
+    check(`${what} · includes a level-one heading and wraps map and live region in one <main> landmark (audit 91 [22])`,
+      h1.length === 1 && h1[0].textContent.trim().length > 0
+      && main.length === 1 && main[0].contains(d.getElementById('map')) && main[0].contains(d.getElementById('said'))
+      && inLandmarks && !!mainRect && mainRect.height > 0 && !!mapRect && mapRect.height > 0,
+      { h1: h1.length, main: main.length, inLandmarks, mainH: mainRect?.height, mapH: mapRect?.height });
     f.remove();
   }
 } catch (err) {

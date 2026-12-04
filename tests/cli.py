@@ -43,7 +43,7 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22})
 
 
 def ok(name, cond, info=""):
@@ -3513,5 +3513,157 @@ if part("audit 88 fix88b-cli"):
            and p_empty.returncode == 1 and not (t / "stills-empty").exists() and "--views: no view ''" in p_empty.stderr
            and p_trail.returncode == 1 and not (t / "stills-trail").exists() and "--views: no view ''" in p_trail.stderr,
            (r_e_empty.returncode, r_e_empty.stderr, p_empty.returncode, p_empty.stderr, p_trail.returncode, p_trail.stderr))
+if part("audit 91 fix91a-cli-tl"):
+    import html as _html, types as _types
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        run_cli = lambda *x, cwd=None: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *x], capture_output=True, text=True, cwd=cwd)
+
+        # Finding [20]: upstream_view() includes views[*].nodes members (at any depth), plus sibling still_keys()
+        m_vnodes = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "type": "uml.Class", "label": "A"}],
+            "edges": [],
+            "views": [{
+                "id": "v1", "diagram": "uml.class", "nodeIds": ["a", "m1"],
+                "nodes": [{"id": "m1", "type": "uml.Class", "label": "M1",
+                           "members": [{"id": "m1.p", "type": "uml.Property", "label": "p",
+                                        "members": [{"id": "m1.p.q", "type": "uml.Property", "label": "q"}]}]}],
+                "edges": [{"id": "ve1", "type": "uml.Dependency", "from": "m1.p", "to": "a"},
+                          {"id": "ve2", "type": "uml.Dependency", "from": "m1.p.q", "to": "a"}],
+            }],
+        }
+        m_comp_vnodes = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "c1", "type": "uml.Component", "label": "C1", "members": [{"id": "c1.p", "type": "uml.Port", "label": "p"}]}],
+            "edges": [{"id": "asm", "type": "uml.Connector", "from": "c1.p", "to": "c2.p", "props": {"kind": "assembly"}}],
+            "views": [{
+                "id": "vc", "diagram": "uml.component", "nodeIds": ["c1", "c2"],
+                "nodes": [{"id": "c2", "type": "uml.Component", "label": "C2", "members": [{"id": "c2.p", "type": "uml.Port", "label": "q"}]}],
+            }],
+        }
+        uv_ids = [n["id"] for n in u.upstream_view(m_vnodes)["nodes"]]
+        uv_dup = [n["id"] for n in u.upstream_view({
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "members": [{"id": "a.1"}]}],
+            "views": [{"id": "v", "nodes": [{"id": "m", "members": [{"id": "a"}, {"id": "m.1", "members": [{"id": "m.1.x"}]}]}]}],
+        })["nodes"]]
+        uv_v1 = [n["id"] for n in u.upstream_view({
+            "nodes": [], "views": [{"id": "v", "nodes": [{"id": "m", "members": [{"id": "m.1"}]}]}],
+        })["nodes"]]
+        (t / "vnodes.json").write_text(json.dumps(m_vnodes), encoding="utf-8")
+        (t / "comp_vnodes.json").write_text(json.dumps(m_comp_vnodes), encoding="utf-8")
+        (t / "obs_vnodes.json").write_text("[]", encoding="utf-8")
+        rv1 = run_cli("render", str(t / "vnodes.json"), "--out", str(t / "vnodes.html"))
+        rv2 = run_cli("render", str(t / "comp_vnodes.json"), "--out", str(t / "comp_vnodes.html"))
+        dv1 = run_cli("diff", str(t / "vnodes.json"), str(t / "vnodes.json"), "--out", str(t / "vnodes-diff.html"))
+        dr1 = run_cli("drift", str(t / "vnodes.json"), str(t / "obs_vnodes.json"), "--out", str(t / "vnodes-drift.html"))
+        mcp_res = subprocess.run(
+            [sys.executable, "-c",
+             "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import umlimator_mcp as m; "
+             "m.MODEL, m.MAPID = pathlib.Path(sys.argv[2]), 'm'; m.drawn[:] = [None, None, None]; "
+             "shown, why = m.page(); print(json.dumps([shown is not None, why]))",
+             str(ROOT), str(t / "vnodes.json")],
+            capture_output=True, text=True,
+        )
+        mcp_ok = json.loads(mcp_res.stdout) if mcp_res.returncode == 0 else [False, mcp_res.stderr]
+        # Sibling still_keys(): member inside views[*].nodes referenced by model edge on map view changes still key when edge changes
+        p_sk1, p_sk2 = t / "sk1.html", t / "sk2.html"
+        m_sk = {
+            "title": "SK", "nodes": [{"id": "a", "label": "A"}],
+            "edges": [{"id": "e1", "from": "m1.p", "to": "a", "label": "before"}],
+            "views": [{"id": "v1", "title": "V1", "nodeIds": ["a", "m1"],
+                       "nodes": [{"id": "m1", "label": "M1", "members": [{"id": "m1.p", "label": "p"}]}]}],
+        }
+        u.write(p_sk1, f'<!doctype html><script id="visual-data" type="application/json">{u.script_json(m_sk)}</script>')
+        m_sk["edges"][0]["label"] = "after"
+        u.write(p_sk2, f'<!doctype html><script id="visual-data" type="application/json">{u.script_json(m_sk)}</script>')
+        sk1, sk2 = u.still_keys(p_sk1, [2.0, "light", False]), u.still_keys(p_sk2, [2.0, "light", False])
+        ok("upstream_view() and still_keys() include views[*].nodes members across render, diff, drift, and mcp (audit 91 [20])",
+           uv_ids == ["a", "m1.p", "m1.p.q"] and uv_dup == ["a", "a.1", "a", "m.1", "m.1.x"] and uv_v1 == []
+           and rv1.returncode == 0 and (t / "vnodes.html").is_file()
+           and rv2.returncode == 0 and (t / "comp_vnodes.html").is_file()
+           and dv1.returncode == 0 and (t / "vnodes-diff.html").is_file()
+           and dr1.returncode == 0 and (t / "vnodes-drift.html").is_file()
+           and mcp_ok == [True, None]
+           and sk1["v1"] != sk2["v1"],
+           (uv_ids, uv_dup, uv_v1, rv1.returncode, rv1.stderr[-300:], rv2.returncode, rv2.stderr[-300:],
+            dv1.returncode, dv1.stderr[-300:], dr1.returncode, dr1.stderr[-300:], mcp_ok, sk1, sk2))
+
+        # Finding [21]: visual_cmd() and write_page() do not re-scan substituted --docs placeholders
+        m_docs = {
+            "title": 'A"B __VISUAL_TITLE__ <script>',
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "e", "from": "a", "to": "b", "label": "calls"}],
+            "views": [{"id": "v1", "title": "V1", "nodeIds": ["a", "b"]}],
+        }
+        (t / "docs_m.json").write_text(json.dumps(m_docs), encoding="utf-8")
+        ph_docs = [
+            ("lib", "https://example.com/*__UMLIMATOR_LIB__*/", True),
+            ("rel_lib", "docs/*__UMLIMATOR_LIB__*/index.html", False),
+            ("data", "https://example.com/?q=/*__VISUAL_DATA__*/null", False),
+            ("title", "https://example.com/?t=__VISUAL_TITLE__", False),
+            ("theme_docs", "https://example.com/?a=/*__UMLIMATOR_THEME__*/&b=/*__UMLIMATOR_DOCS__*/null", False),
+            ("all", "https://example.com/?a=/*__UMLIMATOR_THEME__*/&b=/*__UMLIMATOR_DOCS__*/null&c=/*__UMLIMATOR_LIB__*/&d=/*__VISUAL_DATA__*/null&e=__VISUAL_TITLE__", True),
+            ("backref", "https://example.com/\\1?g=\\g", False),
+        ]
+        docs_bad = {}
+        for name, href, with_check in ph_docs:
+            out_d = t / f"docs-{name}.html"
+            args_d = ["render", str(t / "docs_m.json"), "--docs", href, "--out", str(out_d)]
+            if not with_check:
+                args_d.append("--no-check")
+            rd = run_cli(*args_d)
+            txt = out_d.read_text(encoding="utf-8") if out_d.is_file() else ""
+            doc_m = re.search(r'<script id="umlimator-docs" type="application/json">(.*?)</script>', txt, re.S)
+            mod_m = re.search(r'<script type="module">(.*?)</script>', txt, re.S)
+            ttl_m = re.search(r'<title>(.*?)</title>', txt, re.S)
+            try:
+                parsed_doc = json.loads(doc_m.group(1)) if doc_m else None
+            except ValueError as err:
+                parsed_doc = f"JSON_ERR: {err}"
+            if (rd.returncode != 0 or parsed_doc != href
+                    or not mod_m or "/*__UMLIMATOR_LIB__*/" in mod_m.group(1) or "export function render" not in mod_m.group(1)
+                    or not ttl_m or ttl_m.group(1) != _html.escape(m_docs["title"], quote=False)):
+                docs_bad[name] = (rd.returncode, rd.stderr[-300:], parsed_doc, ttl_m and ttl_m.group(1))
+        # Direct write_page() when #umlimator-docs precedes #visual-data and <title>
+        tpl_pre = t / "tpl-pre.html"
+        out_pre = t / "out-pre.html"
+        tpl_pre.write_text(
+            '<!doctype html><script id="umlimator-docs" type="application/json">"/*__VISUAL_DATA__*/null&__VISUAL_TITLE__"</script>'
+            '<title>__VISUAL_TITLE__</title><script id="visual-data" type="application/json">/*__VISUAL_DATA__*/null</script>',
+            encoding="utf-8",
+        )
+        v_stub = _types.SimpleNamespace(
+            TEMPLATE=tpl_pre, PLACEHOLDER="/*__VISUAL_DATA__*/null",
+            escape=lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        )
+        u.write_page(v_stub, out_pre, {"title": "RealTitle", "nodes": [], "views": []})
+        pre_txt = out_pre.read_text(encoding="utf-8")
+        pre_doc = re.search(r'<script id="umlimator-docs" type="application/json">(.*?)</script>', pre_txt, re.S)
+        pre_ttl = re.search(r'<title>(.*?)</title>', pre_txt, re.S)
+        ok("visual_cmd() and write_page() preserve placeholder substrings in --docs without re-scanning (audit 91 [21])",
+           not docs_bad and pre_doc and json.loads(pre_doc.group(1)) == "/*__VISUAL_DATA__*/null&__VISUAL_TITLE__"
+           and pre_ttl and pre_ttl.group(1) == "RealTitle",
+           (docs_bad, pre_txt))
+
+        # Finding [22]: engine/assets/timelapse.html has <h1> and <main>, and sibling umlimator_mcp.WAITING has <main>
+        g_tl = t / "repo-tl"; g_tl.mkdir()
+        git_tl = lambda *x: subprocess.run(["git", "-C", str(g_tl), "-c", "user.name=t", "-c", "user.email=t@t", *x], capture_output=True, text=True, check=True)
+        git_tl("init", "-q")
+        (g_tl / "m.json").write_text(json.dumps({"title": "TL", "nodes": [{"id": "a", "label": "A"}], "edges": [], "views": [{"id": "v", "title": "V", "nodeIds": ["a"]}]}), encoding="utf-8")
+        git_tl("add", "m.json"); git_tl("commit", "-qm", "v1")
+        rtl = run_cli("timelapse", "m.json", "--out", str(t / "tl91.html"), cwd=g_tl)
+        tl_html = (t / "tl91.html").read_text(encoding="utf-8") if (t / "tl91.html").is_file() else ""
+        tl_head = tl_html.split('<script id="versions"', 1)[0]
+        tl_main = re.search(r"<main\b[^>]*>(.*?)</main>", tl_head, re.S)
+        import umlimator_mcp as mcp91
+        wait_main = re.search(r"<main\b[^>]*>(.*?)</main>", mcp91.WAITING, re.S)
+        ok("timelapse.html includes <h1> and wraps viewer and live region in <main>; mcp WAITING wraps body in <main> (audit 91 [22])",
+           rtl.returncode == 0 and re.search(r"<h1\b[^>]*>[^<]+</h1>", tl_head) is not None
+           and tl_main is not None and 'id="map"' in tl_main.group(1) and 'id="said"' in tl_main.group(1)
+           and wait_main is not None and "<h1" in wait_main.group(1),
+           (rtl.returncode, rtl.stderr[-300:], tl_head[:800]))
+
 part.done()
 sys.exit(1 if failed else 0)
