@@ -914,8 +914,18 @@ function bzRemove(model, view, ids, fromModel) {
   const at = n => bzProps(I.el(n)).attachedTo, cut = new Set(fromModel ? [] : rest.filter(n => !own.has(n) && I.ty(n) === BZ_BE && own.has(at(n)) && rest.includes(at(n))));
   if (!gone.size && !(fromModel && pools.length) && !bes.length && !cut.size) return null;
   const cmds = [];
-  // a lane's new owner: the nearest lane above it not deleted, else its pool
-  const keep = id => { let p = I.up(id); for (let k = 0; p != null && gone.has(p) && k < 64; k++) p = I.up(p); return p; };
+  // a lane's new owner: the nearest lane above it not deleted, else its pool (if a cycle keeps it from the pool, lift to the pool)
+  const keep = id => {
+    const info = I.L.get(id); if (!info) return null;
+    const { pool } = info;
+    let p = I.up(id), out = null;
+    for (const seen = new Set([id]); p != null && p !== pool; p = I.up(p)) {
+      if (seen.has(p) || !I.L.has(p)) return pool;
+      seen.add(p);
+      if (out == null && !gone.has(p)) out = p;
+    }
+    return out ?? pool;
+  };
   // the lanes nested under a deleted one move up: apply() cannot reparent a member, so each is deleted and added again
   const moved = [...I.L.keys()].filter(id => !gone.has(id) && I.chain(id).some(p => gone.has(p))), shift = new Set([...gone, ...moved]);
   // a node selected with its lane is kept for a hide too (audit 12): only Delete from the model lets the lane take it

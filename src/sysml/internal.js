@@ -357,6 +357,29 @@ const SYS_IB_OWNER = (model, view, id, parent) => SYS_OWNER(model, view, id, par
   viewCopy: 'an internal block diagram only nests properties inside its subject',
 });
 
+// clearing props.itemFlow.item (or props.itemFlow.direction with no non-empty item left) removes props.itemFlow whole so no partial item-flow warning stays
+function SYS_IB_FIELD(model, view, id, path, value) {
+  const P = typeof path === 'string' ? path.split('.') : SYS_IB_ARR(path).map(String);
+  if (P[0] === 'props' && P[1] === 'itemFlow' && (P.length === 2 || (P.length === 3 && (P[2] === 'item' || P[2] === 'direction')))) {
+    const vs = SYS_IB_ARR(model && model.views).filter(SYS_IB_OBJ);
+    const V = SYS_IB_OBJ(view) ? view : typeof view === 'string' ? vs.find(v => v.id === view) || null : null;
+    const I = SYS_IB_INDEX(model, V), hasIn = xs => { for (const s = [...SYS_IB_ARR(xs)], seen = new Set(); s.length;) { const x = s.pop(); if (SYS_IB_OBJ(x) && !seen.has(x)) { seen.add(x); if (x.id === id) return true; s.push(...SYS_IB_ARR(x.members)); } } return false; };
+    const e = !I.at.has(id) && !I.mem.has(id) ? (SYS_IB_ARR(model && model.edges).find(x => SYS_IB_OBJ(x) && x.id === id)
+      || (V ? (!hasIn(V.nodes) ? SYS_IB_ARR(V.edges).find(x => SYS_IB_OBJ(x) && x.id === id) : null)
+        : vs.flatMap(w => (hasIn(w.nodes) ? [] : SYS_IB_ARR(w.edges))).find(x => SYS_IB_OBJ(x) && x.id === id))) : null;
+    if (e && e.type === 'sysml.Connector') {
+      const blank = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+      if (blank) {
+        const f = SYS_IB_PROPS(e).itemFlow;
+        const hasItem = SYS_IB_OBJ(f) && typeof f.item === 'string' && f.item.trim() !== '';
+        if (P.length === 2 || P[2] === 'item' || !hasItem) return [{ op: 'set', id, path: ['props', 'itemFlow'], value: undefined }];
+        return [{ op: 'set', id, path: ['props', 'itemFlow', 'direction'], value: undefined }];
+      }
+    }
+  }
+  return bdField(model, view, id, path, value);
+}
+
 const SYS_IB_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const SYS_IB_PART = [{ key: 'valueType', label: 'Type', kind: 'text' }, { key: 'multiplicity', label: 'Multiplicity', kind: 'text' }, SYS_IB_STEREO];
 const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
@@ -382,7 +405,7 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   rows: SYS_IB_ROWS,
   text: SYS_IB_LINE_TEXT,
   edits: { connect: (model, view, from, to, at, line) => SYS_IB_ON(csConnect)(model, view, from, to, at, SYS_IB_ENTRY(line)), moveTo: SYS_IB_ON(csMoveTo), add: SYS_IB_ADD,
-    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: bdField, owner: SYS_IB_OWNER },
+    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: SYS_IB_FIELD, owner: SYS_IB_OWNER },
 });
 
 export { SYS_IB_TYPE_DEF, SYS_IB_GEO, SYS_IB_PROBLEMS, SYS_IB_FLOW, SYS_IB_SPOT };

@@ -6153,3 +6153,10 @@ What changes for callers:
 - **Map container diff, ER inline edges, typed view validation, Structurizr styles, and Mermaid comments (audit 90 [0, 10, 11, 19, 20]).** `diff()` marks container `change` edits; cross-view ER inline edges track `readsIn`; `validate()` checks `parent`/`browserOrder` on typed views; Structurizr indexes styles in O(S); Mermaid writers quote non-text values with `jsonText()`.
 
 Size: `lib/umlimator.js`, what a map host loads, is 386.9 kB (386,899 B) with `gzip -9` (1,209,299 B raw), 134.55% over 0.16.0's 164,954 B and up 32,577 B from 0.46.1's 354,322 B (1,092,408 B raw). `lib/umlimator-all.js` is 1,024.4 kB (1,024,412 B; 3,247,090 B raw), up 92,034 B from 0.46.1's 932,378 B (2,933,074 B raw). The npm package is 1,478.2 kB (`npm pack --dry-run`; 1,352.5 kB at 0.46.1). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
+
+## After 0.47.0: changes not yet released
+
+Bug fixes and refinements on top of 0.47.0.
+
+- **BPMN cyclic-lane removal cycle guard (audit 91 [14]).** `remove` in `bpmn.Process` now uses cycle detection without a fixed 64-step limit when lifting surviving lanes and held flow nodes to the enclosing pool, avoiding self-parented lanes, preserved sub-cycles, and delete failures on cyclic or deep lane hierarchies.
+- **SysML IBD clearing `props.itemFlow` (audit 91 [15]).** `sysml.InternalBlock` `field` edits now drop `props.itemFlow` completely when `props.itemFlow.item` is cleared, when `props.itemFlow.direction` is cleared without a remaining `item`, or when `props.itemFlow` itself is cleared, instead of leaving partial `{ direction }` or `{}` objects that trigger `item-flow` warnings.
