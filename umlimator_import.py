@@ -652,12 +652,12 @@ def structurizr(text, name):
                 els[cid] = {"type": typ, "name": nm, "desc": desc, "tech": tech, "tags": tags, "parent": parent, "group": grp}
                 if alias:
                     path[cid] = full
-                    ref.setdefault(alias.lower(), (alias, cid))
-                    bare.setdefault(alias.lower(), []).append(full)
                     was = ref.get(full.lower())
-                    if was and was[0] != full and full.lower() in fulls:  # one identifier twice, in two cases: Structurizr refuses it
-                        m.say(no, f"{full}: Structurizr reads identifiers ignoring case, so this is {was[0]} again; references name {was[0]}")
+                    if was and full.lower() in fulls:  # one identifier twice (in the same or another case): Structurizr refuses it
+                        m.say(no, f"{full}: Structurizr reads identifiers ignoring case, so this is {was[0]} again; references name {was[0]}" if was[0] != full else f"{full}: duplicate identifier; references name the first")
                     else:
+                        ref.setdefault(alias.lower(), (alias, cid))
+                        bare.setdefault(alias.lower(), []).append(full)
                         ref[full.lower()] = (full, cid)
                         fulls.add(full.lower())
                 push = ("el", cid)

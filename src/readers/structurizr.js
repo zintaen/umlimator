@@ -297,10 +297,11 @@ function szRead(workspace, report, recs, rels, views) {
      model, when the view draws both of its ends (a dynamic view's steps are never lifted, notes/milestone-2.md §7.5.2);
      else the one it is implied by, reported as not drawn. An end is drawn when the view shows it and it is not drawn as a
      boundary: the view's subject, or an element owning another the view shows */
+  const first = (s, k = 5) => { const out = []; for (const x of s) { out.push(x); if (out.length === k) break; } return out; };
   const impliedStep = (k, v, shown, q, id, n) => {
     const { linked, x, from } = implied.get(k), r = relBySid.get(linked);
     if (!heldBy.has(v)) { const held = new Set(); heldBy.set(v, held);
-      for (const s of recs) if (shown.has(s.node.id)) for (let p = s.parent; p && !held.has(p.node.id); p = p.parent) held.add(p.node.id); }
+      for (const sid of shown) { const s = recById.get(sid); if (s) for (let p = s.parent; p && !held.has(p.node.id); p = p.parent) held.add(p.node.id); } }
     const held = heldBy.get(v), drawn = rec => !!rec && shown.has(rec.node.id) && rec.node.id !== v.subject && !held.has(rec.node.id);
     if (r && drawn(recById.get(r.edge.from)) && drawn(recById.get(r.edge.to))) { say(q, 'approximated', `view ${id}: step ${clean(String(n), q)} is an implied relationship: the relationship it is implied by, ${r.edge.id}, is the step`); return r; }
     const to = bySid.get(szKey(szOwn(x, 'destinationId')));
@@ -342,25 +343,26 @@ function szRead(workspace, report, recs, rels, views) {
     const level = diagram !== 'c4.dynamic' ? diagram : !subject ? 'c4.landscape' : subject.node.type === 'c4.SoftwareSystem' ? 'c4.container' : 'c4.component';
     const draws = r => SZ_LEVEL[level].includes(r.node.type) && !(level === 'c4.component' && r.node.type === 'c4.Component' && r.parent !== subject)
       && !(level === 'c4.deployment' && subject && r.node.type === 'c4.ContainerInstance' && r.container.parent !== subject);
-    const wrong = [], recs = new Map(subject ? [[subject.node.id, subject]] : []);
+    const wrong = new Set(), recs = new Map(subject ? [[subject.node.id, subject]] : []);
     for (const e of list(x, 'elements', path)) {
       const r = bySid.get(szKey(szOwn(e, 'id')));
-      if (!r) lost++; else if (draws(r)) { shown.add(r.node.id); recs.set(r.node.id, r); } else if (!wrong.includes(r)) wrong.push(r);
+      if (!r) lost++; else if (draws(r)) { shown.add(r.node.id); recs.set(r.node.id, r); } else wrong.add(r);
       if (szOwn(e, 'x') != null || szOwn(e, 'y') != null) placed++;
     }
     // c4-level's other half: only the subject is drawn as a boundary, so an owner listed with what it holds is left out and
     // said, as Structurizr will not add a parent and its child to one view; the child, the finer element, is kept (audit 57)
-    const owners = [];
-    if (level !== 'c4.deployment') for (const r of [...shown].map(n => recs.get(n))) {
+    const owners = new Set();
+    if (level !== 'c4.deployment') for (const nid of shown) {
+      const r = recs.get(nid);
       for (let p = r && r.parent, seen = new Set(); p && !seen.has(p); p = p.parent) {
         seen.add(p);
-        if (p !== subject && shown.has(p.node.id) && !owners.includes(p)) owners.push(p);
+        if (p !== subject && shown.has(p.node.id)) owners.add(p);
       }
     }
     for (const o of owners) shown.delete(o.node.id);
-    if (owners.length) say(`${path}.elements`, 'skipped', `view ${id}: ${owners.slice(0, 5).map(o => `${o.node.label}, ${SZ_WORD[o.node.type]}`).join('; ')}${owners.length > 5 ? `; and ${owners.length - 5} more` : ''}, ${owners.length > 1 ? 'are' : 'is'} listed with what ${owners.length > 1 ? 'they hold' : 'it holds'}, and only the view's subject is drawn as a boundary: not shown`);
+    if (owners.size) say(`${path}.elements`, 'skipped', `view ${id}: ${first(owners).map(o => `${o.node.label}, ${SZ_WORD[o.node.type]}`).join('; ')}${owners.size > 5 ? `; and ${owners.size - 5} more` : ''}, ${owners.size > 1 ? 'are' : 'is'} listed with what ${owners.size > 1 ? 'they hold' : 'it holds'}, and only the view's subject is drawn as a boundary: not shown`);
     if (lost) say(`${path}.elements`, 'skipped', `view ${id}: ${lost} element${lost > 1 ? 's' : ''} not read ${lost > 1 ? 'are' : 'is'} not shown`);
-    if (wrong.length) say(`${path}.elements`, 'skipped', `view ${id}: ${wrong.slice(0, 5).map(r => `${r.node.label}, ${SZ_WORD[r.node.type]}${r.node.type === 'c4.ContainerInstance' ? ` of ${r.container.node.label}` : ''}`).join('; ')}${wrong.length > 5 ? `; and ${wrong.length - 5} more` : ''}, ${wrong.length > 1 ? 'are' : 'is'} not drawn in a ${word} view${subject && level !== 'c4.context' ? ` of ${subject.node.label}` : ''}: not shown`);
+    if (wrong.size) say(`${path}.elements`, 'skipped', `view ${id}: ${first(wrong).map(r => `${r.node.label}, ${SZ_WORD[r.node.type]}${r.node.type === 'c4.ContainerInstance' ? ` of ${r.container.node.label}` : ''}`).join('; ')}${wrong.size > 5 ? `; and ${wrong.size - 5} more` : ''}, ${wrong.size > 1 ? 'are' : 'is'} not drawn in a ${word} view${subject && level !== 'c4.context' ? ` of ${subject.node.label}` : ''}: not shown`);
     if (placed) say(`${path}.elements`, 'skipped', `view ${id}: element positions are not read; the view is laid out`);
     v.nodeIds = [...shown];
     if (diagram === 'c4.dynamic') {
