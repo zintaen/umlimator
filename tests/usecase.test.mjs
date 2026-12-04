@@ -900,3 +900,44 @@ test('audit 87 [12]: ucProblems validates use-case-owner on uml.Comment and uml.
     assert.deepEqual(ucProblems(ext, ext.views[1]).filter(p => p.rule === 'use-case-owner'), []);
   }
 });
+
+test('audit 91 [13 sibling]: ucRemove includes local view.nodes extension points and sibling view.nodes endpoint names', () => {
+  // 1) Removing an extension point owned solely by view.nodes with fromModel=false cascades the extend cleanly
+  const local = {
+    schemaVersion: 2,
+    nodes: [U('rv', 'Redeem')],
+    edges: [L('x', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+    views: [{
+      id: 'v',
+      diagram: 'uml.use-case',
+      nodeIds: ['rv', 'co'],
+      nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+    }],
+  };
+  const rLocal = T.edits.remove(local, local.views[0], ['co.pay'], false);
+  assert.ok(rLocal && Array.isArray(rLocal.commands), 'expected cascade delete for view.nodes extension point');
+  assert.deepEqual(rLocal.commands.map(c => c.id), ['co.pay', 'x']);
+  assert.equal(rLocal.say, 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point');
+  assert.deepEqual(validate(apply(local, rLocal.commands)).filter(p => p.level === 'error'), []);
+
+  // 2) Cross-view cascade resolves from/extensionPoint labels residing in sibling view.nodes
+  const cross = {
+    schemaVersion: 2,
+    nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+    edges: [],
+    views: [
+      { id: 'v0', diagram: 'uml.use-case', nodeIds: ['co'] },
+      {
+        id: 'v1',
+        diagram: 'uml.use-case',
+        nodeIds: ['rv', 'co'],
+        nodes: [U('rv', 'Redeem')],
+        edges: [L('x1', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+      },
+    ],
+  };
+  const rCross = T.edits.remove(cross, cross.views[0], ['co.pay'], true);
+  assert.deepEqual(rCross.commands.map(c => c.id), ['co.pay', 'x1']);
+  assert.equal(rCross.say, 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point');
+  assert.deepEqual(validate(apply(cross, rCross.commands)).filter(p => p.level === 'error'), []);
+});

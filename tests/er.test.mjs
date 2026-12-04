@@ -796,3 +796,121 @@ test('audit 90 [10]: cross-view ER inline relationships track per-edge readsIn a
   assert.deepEqual(dKeep.views, ['v3']);
   assert.equal(layout(dKeep.model, 'v1').byId.b.change, undefined);
 });
+
+test('audit 91 [11]: ER cross-view IDEF1X diff() and storyFromDiff() track sibling view diagram toggles', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const { storyFromDiff } = await import('../src/map/stories.js');
+  const { diff: diffAll, layout: layoutAll, storyFromDiff: storyAll, apply: applyAll } = await import('../lib/umlimator-all.js');
+
+  const mk = v1Diagram => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'er.Entity', label: 'Order', members: [C('a.id', 'id', { primaryKey: true })] },
+      { id: 'b', type: 'er.Entity', label: 'Line', members: [C('b.id', 'id', { primaryKey: true, foreignKey: true, references: 'a.id' })] },
+    ],
+    edges: [],
+    views: [
+      {
+        id: 'v1',
+        ...(v1Diagram !== undefined ? { diagram: v1Diagram } : {}),
+        title: 'View 1',
+        nodeIds: ['a', 'b'],
+        edges: [R('r1', 'a', 'b', '1', '0..*', { identifying: true })],
+      },
+      { id: 'v2', diagram: 'er', notation: 'idef1x', title: 'View 2', nodeIds: ['a', 'b'], edges: [] },
+    ],
+  });
+
+  const erM = mk('er'), mapM = mk('map'), undefM = mk(undefined);
+  const viaApply = applyAll(erM, [{ op: 'set', view: 'v1', path: 'diagram', value: 'map' }]);
+  for (const [label, before, after] of [
+    ['er -> map', erM, mapM],
+    ['map -> er', mapM, erM],
+    ['er -> undefined', erM, undefM],
+    ['undefined -> er', undefM, erM],
+    ['apply er -> map', erM, viaApply],
+  ]) {
+    for (const [tag, dFn, lFn, sFn] of [
+      ['src', diff, layout, storyFromDiff],
+      ['all', diffAll, layoutAll, storyAll],
+    ]) {
+      const d = dFn(before, after);
+      assert.deepEqual(d.views, ['v1', 'v2'], `${label} (${tag}) views`);
+      assert.equal(lFn(d.model, 'v2').byId.b.change, 'changed', `${label} (${tag}) b.change`);
+      assert.deepEqual(sFn(before, after, 'v2').steps.map(s => s.caption), ['1. Changed: Line.'], `${label} (${tag}) story`);
+      assert.deepEqual(sFn(before, after, 'v2', { on: 'after' }).steps.map(s => s.caption), ['1. Changed: Line.'], `${label} (${tag}) story after`);
+    }
+  }
+
+  // Also when v2 itself is edited (e.g. retitled)
+  const mapTitle = mk('map');
+  mapTitle.views[1].title = 'View 2 renamed';
+  assert.deepEqual(storyFromDiff(erM, mapTitle, 'v2').steps.map(s => s.caption), ['1. Changed: Line.']);
+
+  // Non-identifying inline relationship on toggled view keeps v2 unmarked
+  const nonIdEr = mk('er'), nonIdMap = mk('map');
+  nonIdEr.views[0].edges[0].props.identifying = false;
+  nonIdMap.views[0].edges[0].props.identifying = false;
+  const dNon = diff(nonIdEr, nonIdMap);
+  assert.deepEqual(dNon.views, ['v1']);
+  assert.equal(layout(dNon.model, 'v2').byId.b.change, undefined);
+});
+
+test('audit 91 [12]: erProblems() and validate() reject er.Column, other member, and container box endpoints under relationship-tables', async () => {
+  const { validate: validateAll } = await import('../lib/umlimator-all.js');
+  const base = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'e1', type: 'er.Entity', label: 'Users', members: [C('e1.id', 'id', { dataType: 'int', primaryKey: true })] },
+      {
+        id: 'e2',
+        type: 'er.Entity',
+        label: 'Orders',
+        members: [
+          C('e2.id', 'id', { dataType: 'int', primaryKey: true }),
+          C('e2.uid', 'user_id', { dataType: 'int', foreignKey: true, references: 'e1.id' }),
+        ],
+      },
+    ],
+    edges: [R('r1', 'e1', 'e2.uid', '1', '0..*', { identifying: true })],
+    views: [{ id: 'v', title: 'ER', diagram: 'er', notation: 'idef1x', nodeIds: ['e1', 'e2'] }],
+  };
+
+  for (const [tag, fn] of [['erProblems', erProblems], ['validate', validate], ['validateAll', validateAll]]) {
+    assert.deepEqual(fn(base).map(p => [p.level, p.rule, p.path, p.ids, p.message]), [
+      ['error', 'relationship-tables', 'edges[0]', ['r1', 'e2.uid'], 'relationship-tables: r1 joins "Orders.user_id", which is not a table'],
+    ], tag);
+  }
+
+  const bothCols = structuredClone(base);
+  bothCols.edges[0].from = 'e1.id';
+  assert.deepEqual(validate(bothCols).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'e1.id', 'e2.uid'], 'relationship-tables: r1 joins "Users.id" and "Orders.user_id", which are not tables'],
+  ]);
+
+  const inlineCol = structuredClone(base);
+  inlineCol.views[0].edges = [inlineCol.edges.pop()];
+  assert.deepEqual(validate(inlineCol).map(p => [p.rule, p.path, p.ids]), [
+    ['relationship-tables', 'views[0].edges[0]', ['r1', 'e2.uid']],
+  ]);
+
+  const multi = structuredClone(base);
+  multi.nodes.push({ id: 'c1', type: 'uml.Class', label: 'C1', members: [{ id: 'c1.p', type: 'uml.Property', label: 'p' }] });
+  multi.nodes.push({ id: 'm1', label: 'M1' });
+  multi.views.push({ id: 'vc', diagram: 'uml.class', nodeIds: ['c1'] });
+  multi.views.push({ id: 'vm', nodeIds: ['m1'], containers: [{ id: 'box1', label: 'Box', nodeIds: ['m1'] }] });
+  multi.edges[0].to = 'c1.p';
+  assert.deepEqual(validate(multi).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'c1.p'], 'relationship-tables: r1 joins "C1.p", which is not a table'],
+  ]);
+  multi.edges[0].to = 'box1';
+  assert.deepEqual(validate(multi).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'box1'], 'relationship-tables: r1 joins "Box", which is not a table'],
+  ]);
+
+  // Unknown missing ID stays core validate()'s to report without duplicating relationship-tables
+  const missing = structuredClone(base);
+  missing.edges[0].to = 'no-such-id';
+  assert.deepEqual(erProblems(missing), []);
+  assert.deepEqual(validate(missing).map(p => p.message), ['"no-such-id" is not an element or a box']);
+});

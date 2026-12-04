@@ -638,3 +638,104 @@ test('audit 85 #15: IF_TYPE.rows, IF_TYPE.text, and tablesOf resolve cross-view 
   assert.deepEqual(g1.nodes.map(n => n.id), ['r1', 'r2', 'iRoot']);
   assert.equal(g1.byId.r1.label, 'RootSender');
 });
+
+test('audit 91 [10]: ifRename parses multi-colon/comma inputs linearly without surrogate corruption (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('a', 'Class', 'A'),
+      N('b', 'Class', 'B'),
+      N('i1', 'InformationItem', 'Order'),
+      N('i2', 'InformationItem', 'Order'),
+      N('i3', 'InformationItem', 'a: b, c'),
+    ],
+    edges: [F('f', 'a', 'b', ['i1'])],
+    views: [{ id: 'v', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'i1', 'i2', 'i3'] }],
+  };
+  const v = m.views[0];
+  // Correctness across surrogate pairs, duplicate names, and multi-comma colon names
+  assert.deepEqual(T.edits.rename(m, v, 'f', '😀: Order'), [{ op: 'set', id: 'f', path: 'label', value: '😀' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'f', 'step: a: b, c, Order, Order'), [
+    { op: 'set', id: 'f', path: 'props.conveyed', value: ['i3', 'i1', 'i2'] },
+    { op: 'set', id: 'f', path: 'label', value: 'step' },
+  ]);
+
+  const best = (fn, k) => {
+    let b = Infinity, out;
+    for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); }
+    return [b, out];
+  };
+  // >= 2 warmups before measuring
+  T.edits.rename(m, v, 'f', 'x:,'.repeat(400));
+  T.edits.rename(m, v, 'f', 'x:'.repeat(400) + ', Order, '.repeat(100));
+
+  for (const [label, q, mk, expectOk] of [
+    ['invalid colon+comma', 12800, n => 'x:,'.repeat(n), false],
+    ['valid colon+comma', 8000, n => 'x:'.repeat(n) + ', ' + 'Order, '.repeat(n), true],
+  ]) {
+    const sq = mk(q), sf = mk(4 * q);
+    const [tq] = best(() => T.edits.rename(m, v, 'f', sq), 3);
+    const [tf, res] = best(() => T.edits.rename(m, v, 'f', sf), 2);
+    if (expectOk) assert.ok(Array.isArray(res), `${label}: expected commands`);
+    else assert.deepEqual(res, { error: 'No information item or classifier is named x:' }, label);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8 && tf < 1000, `${label}: expected <= 8x and < 1s, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 91 [13]: ifRemove includes view.nodes endpoints and resolves local item names in cascade commands and say hints', () => {
+  // 1. Flow endpoint lives in view.nodes while conveyed item is in model.nodes
+  const mLocalEnd = {
+    schemaVersion: 2,
+    nodes: [N('b', 'Class', 'B'), N('it', 'InformationItem', 'Item')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+      nodes: [N('a', 'Class', 'A')],
+      edges: [F('f', 'a', 'b', ['it'])],
+    }],
+  };
+  assert.deepEqual(T.edits.remove(mLocalEnd, mLocalEnd.views[0], ['it'], true), {
+    commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f' }],
+    say: 'Deleted "Item" and the 1 flow that conveyed nothing else: A → B',
+  });
+  assert.deepEqual(T.edits.remove(mLocalEnd, mLocalEnd.views[0], ['a'], true), null, 'endpoint deleted: flow goes with its end');
+
+  // 2. Conveyed item lives in view.nodes (both Shift+Delete and Delete)
+  const mLocalItem = {
+    schemaVersion: 2,
+    nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+      nodes: [N('it', 'InformationItem', 'LocalItem')],
+      edges: [F('f', 'a', 'b', ['it'])],
+    }],
+  };
+  for (const fromModel of [true, false]) {
+    assert.deepEqual(T.edits.remove(mLocalItem, mLocalItem.views[0], ['it'], fromModel), {
+      commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f' }],
+      say: 'Deleted "LocalItem" and the 1 flow that conveyed nothing else: A → B',
+    });
+  }
+
+  // 3. Flow endpoint lives in another view's view.nodes
+  const mMulti = {
+    schemaVersion: 2,
+    nodes: [N('b', 'Class', 'B'), N('it', 'InformationItem', 'Item')],
+    edges: [],
+    views: [
+      { id: 'v1', title: 'IF1', diagram: 'uml.information-flow', nodeIds: ['b', 'it'] },
+      {
+        id: 'v2', title: 'IF2', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+        nodes: [N('a', 'Class', 'A2')],
+        edges: [F('f2', 'a', 'b', ['it'])],
+      },
+    ],
+  };
+  assert.deepEqual(T.edits.remove(mMulti, mMulti.views[0], ['it'], true), {
+    commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f2' }],
+    say: 'Deleted "Item" and the 1 flow that conveyed nothing else: A2 → B',
+  });
+});

@@ -1,5 +1,5 @@
 import { apply } from '../core/apply.js';
-import { aKind, ownNodes, registerDiagramType, idTable } from '../core/registry.js';
+import { aKind, everyOwn, registerDiagramType, idTable } from '../core/registry.js';
 import { esc, fit, textW, widest, wrapLines } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
@@ -461,13 +461,26 @@ function ucConnect(model, view, from, to, at, line) {
 /* remove: Shift + Delete on extension points (the member list's ✕) takes every extend left naming none of its use case's
    (extend-points), in the same transaction, said on the hint line; an extend naming another point keeps it. Else the default */
 function ucRemove(model, view, ids, fromModel) {
+  const V = UC_OBJ(view) ? view : UC_ARR(model && model.views).find(v => UC_OBJ(v) && v.id === view);
+  const modelIds = new Set([...UC_ARR(model && model.nodes), ...UC_ARR(model && model.edges)].filter(UC_OBJ).map(x => x.id));
+  const ownIds = new Set(), addOwn = x0 => {
+    for (const s = [x0], seen = new Set(); s.length;) {
+      const x = s.pop();
+      if (!UC_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      if (!modelIds.has(x.id)) ownIds.add(x.id);
+      for (const m of UC_ARR(x.members)) s.push(m);
+    }
+  };
+  if (V) [...UC_ARR(V.nodes), ...UC_ARR(V.edges)].forEach(addOwn);
   // a use case view's own extends (view.edges objects) as well (audit 20)
   const own = UC_ARR(model && model.views).filter(v => UC_OBJ(v) && v.diagram === 'uml.use-case').flatMap(v => UC_ARR(v.edges));
-  const gone = new Set(UC_ARR(ids)), ext = fromModel ? [...new Set([...UC_ARR(model && model.edges), ...own])].filter(e => UC_OBJ(e) && e.type === 'uml.Extend' && ![e.id, e.from, e.to].some(x => gone.has(x))
+  const gone = new Set(UC_ARR(ids)), del = fromModel || (V && gone.size > 0 && [...gone].every(id => ownIds.has(id)));
+  const ext = del ? [...new Set([...UC_ARR(model && model.edges), ...own])].filter(e => UC_OBJ(e) && e.type === 'uml.Extend' && ![e.id, e.from, e.to].some(x => gone.has(x))
     && UC_ARR(UC_PROPS(e).extensionPoints).length && UC_ARR(UC_PROPS(e).extensionPoints).every(p => gone.has(p))) : [];
   if (!ext.length) return null;
-  // named with the view's own use cases too (remove gets the model as it is: registry.js), audit 24
-  const N = UC_ARR(ownNodes(model, view).model.nodes).filter(UC_OBJ), pt = id => N.flatMap(n => UC_ARR(n.members)).find(p => UC_OBJ(p) && p.id === id);
+  // named with every view's own use cases too (remove gets the model as it is: registry.js), audit 24
+  const N = UC_ARR(everyOwn(model, V).model.nodes).filter(UC_OBJ), pt = id => N.flatMap(n => UC_ARR(n.members)).find(p => UC_OBJ(p) && p.id === id);
   const nm = id => (pt(id) ? 'extension point ' : '') + JSON.stringify(ucName(pt(id) || N.find(n => n.id === id) || { id }));
   return { commands: [...gone, ...ext.map(e => e.id)].map(id => ({ op: 'delete', id })),
     say: `Deleted ${[...gone].map(nm).join(', ')} and ${ext.length > 1 ? 'the extends' : 'the extend'} from ${[...new Set(ext.map(e => nm(e.from)))].join(', ')}, which named no other extension point` };
