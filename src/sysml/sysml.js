@@ -104,8 +104,9 @@ const SYS_KINDWORD = { proxy: '«proxy» ', full: '«full» ' };
    layout measures them: a reference property is shared, a port's type loses its ~ and its name takes «proxy» or «full», a
    connector's item flow is its label. The view: drawn by uml.composite-structure */
 function SYS_AS_UML(model, view) {
-  const par = view.diagram === 'sysml.parametric', sid = view.subject, line = SYS_LINE[view.diagram];
-  const S = SYS_ARR(model.nodes).find(n => SYS_OBJ(n) && n.id === sid), keep = new Set([...SYS_ARR(SYS_KEEP[view.diagram]), ...(par && S && S.type === 'sysml.ConstraintBlock' ? ['sysml.ConstraintParameter'] : [])]);
+  const src = SYS_OBJ(view) ? view : typeof view === 'string' ? SYS_ARR(model && model.views).find(v => SYS_OBJ(v) && v.id === view) || {} : {};
+  const par = src.diagram === 'sysml.parametric', sid = src.subject, line = SYS_LINE[src.diagram];
+  const S = SYS_ARR(model.nodes).find(n => SYS_OBJ(n) && n.id === sid), keep = new Set([...SYS_ARR(SYS_KEEP[src.diagram]), ...(par && S && S.type === 'sysml.ConstraintBlock' ? ['sysml.ConstraintParameter'] : [])]);
   const as = (x, on = true) => { const r = on && SYS_OBJ(x) && typeof x.type === 'string' ? SYS_TABLE[x.type] : null;
     if (!r || !r.as || (x.type === 'sysml.ConstraintParameter' && !par) || (r.as === 'uml.Connector' && x.type !== line)) return x;
     const y = { ...x, type: r.as }, p = SYS_PROPS(x);
@@ -116,8 +117,8 @@ function SYS_AS_UML(model, view) {
     return y; };
   const nodes = SYS_ARR(model.nodes).map(n => { const y = as(n); return SYS_OBJ(n) && Array.isArray(n.members) ? { ...y, members: n.members.map(m => as(m, n.id !== sid || keep.has(m && m.type))) } : y; });
   // the view's own lines (view.edges objects) projected as the model's are: an own connector drawn, named and checked as one (audit 23)
-  const V = { ...view, diagram: 'uml.composite-structure', ...(Array.isArray(view.edges) ? { edges: view.edges.map(x => (SYS_OBJ(x) ? as(x) : x)) } : {}) };
-  return { model: { ...model, nodes, edges: SYS_ARR(model.edges).map(e => as(e)), views: SYS_ARR(model.views).map(v => (v === view ? V : v)) }, view: V };
+  const V = { ...src, diagram: 'uml.composite-structure', ...(Array.isArray(src.edges) ? { edges: src.edges.map(x => (SYS_OBJ(x) ? as(x) : x)) } : {}) };
+  return { model: { ...model, nodes, edges: SYS_ARR(model.edges).map(e => as(e)), views: SYS_ARR(model.views).map(v => (v === src ? V : v)) }, view: V };
 }
 
 // a view's lines with their paths: the model's, then the view's own (view.edges objects, drawn as the model's are); one a model
@@ -303,7 +304,7 @@ function SYS_OWNER(model, view, id, parent, { diagram, nameOf, memberWord, subje
   const q = n => JSON.stringify(nameOf(n));
   const p = at.get(parent);
   if (!p) {
-    const s = String(parent), k = s.lastIndexOf('->'), pm = mem.get(parent) || (k >= 0 ? mem.get(s.slice(k + 2)) : null);
+    const s = String(parent), k = s.lastIndexOf('->'), pm = mem.get(parent) || (k >= 0 && mem.has(s.slice(0, k)) ? mem.get(s.slice(k + 2)) : null);
     return pm ? { error: `${q(x)} cannot be owned by ${q(pm.m)}: ${viewCopy}` } : { error: `No owner ${jsonText(parent)}` };
   }
   if (parent === V.subject) return { error: `${q(x)} cannot be owned by ${q(p)}: ${subjectCopy}` };

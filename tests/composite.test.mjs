@@ -1471,3 +1471,119 @@ test('audit 92 [6]: csAdd adds uml.Port when a subject port, part port, or stand
   const rOtherPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'metrics : Metrics', { sel: ['other.log'] });
   assert.equal(rOtherPort[0].owner, 'other');
 });
+
+test('audit 93 [2]: csRemove, csRename, csDescribe, csConnect, and csOwnerOf only split valid part-port arrow IDs', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+
+  const validM = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'sys', type: 'uml.Class', label: 'System',
+        members: [
+          { id: 'p1', type: 'uml.Property', label: 'a', props: { valueType: 'Sub' } },
+          { id: 'p2', type: 'uml.Property', label: 'b', props: { valueType: 'Other' } },
+        ],
+      },
+      {
+        id: 'sub', type: 'uml.Class', label: 'Sub',
+        members: [
+          { id: 'pp1', type: 'uml.Port', label: 'in' },
+          { id: 'op1', type: 'uml.Operation', label: 'run' },
+        ],
+      },
+      { id: 'other', type: 'uml.Class', label: 'Other', members: [{ id: 'pp2', type: 'uml.Port', label: 'out' }] },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys'] }],
+  };
+  const vValid = validM.views[0];
+  assert.deepEqual(validate(validM), []);
+
+  // 1) Stale, wrong-part, or non-port arrow IDs on a valid model neither crash nor delete/rename pp1 or op1
+  for (const bad of ['v1->pp1', 'p2->pp1', 'p1->op1']) {
+    assert.equal(T.edits.remove(validM, vValid, [bad], false), null, `remove(false) ${bad}`);
+    assert.equal(T.edits.remove(validM, vValid, [bad], true), null, `remove(true) ${bad}`);
+    assert.equal(T.edits.rename(validM, vValid, bad, 'New'), null, `rename ${bad}`);
+  }
+  const mixedValid = T.edits.remove(validM, vValid, ['p1', 'v1->pp1'], true);
+  assert.deepEqual(mixedValid.commands, [{ op: 'delete', id: 'p1' }]);
+
+  // Valid part-port arrow ID still works across remove, rename, and describe
+  assert.deepEqual(T.edits.remove(validM, vValid, ['p1->pp1'], true).commands, [{ op: 'delete', id: 'pp1' }]);
+  assert.deepEqual(T.edits.rename(validM, vValid, 'p1->pp1', 'next').commands, [{ op: 'set', id: 'pp1', path: 'label', value: 'next' }]);
+
+  // 2) Hand-edited elements/edges holding '->' ending in a real member ID fall back cleanly to their own element
+  const ghostM = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'uml.Class', label: 'System', members: [{ id: 'p1', type: 'uml.Property', label: 'a', props: { valueType: 'Sub' } }] },
+      { id: 'sub', type: 'uml.Class', label: 'Sub', members: [{ id: 'pp1', type: 'uml.Port', label: 'in' }] },
+      { id: 'ghost->pp1', type: 'uml.Comment', label: 'hello' },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys', 'ghost->pp1'] }],
+  };
+  const vGhost = ghostM.views[0];
+  assert.equal(T.edits.remove(ghostM, vGhost, ['ghost->pp1'], false), null);
+  assert.equal(T.edits.remove(ghostM, vGhost, ['ghost->pp1'], true), null);
+  assert.equal(T.edits.rename(ghostM, vGhost, 'ghost->pp1', 'NewNote'), null);
+  assert.match(describe(ghostM, 'vcs'), /Comment: hello\./);
+
+  // Mixed selection combining a real part and ghost->pp1 removes/hides ghost->pp1 rather than pp1
+  assert.deepEqual(T.edits.remove(ghostM, vGhost, ['p1', 'ghost->pp1'], false).commands, [
+    { op: 'hide', id: 'ghost->pp1', view: 'vcs' },
+    { op: 'delete', id: 'p1' },
+  ]);
+  assert.deepEqual(T.edits.remove(ghostM, vGhost, ['p1', 'ghost->pp1'], true).commands, [
+    { op: 'delete', id: 'p1' },
+    { op: 'delete', id: 'ghost->pp1' },
+  ]);
+
+  // CommentLink connect from/to ghost->pp1 delegates or reverses via commentConnect instead of treating it as a port on ghost
+  assert.equal(T.edits.connect(ghostM, vGhost, 'ghost->pp1', 'sys', {}, { type: 'uml.CommentLink' }), null);
+  const linkCmds = T.edits.connect(ghostM, vGhost, 'sys', 'ghost->pp1', {}, { type: 'uml.CommentLink' });
+  assert.equal(linkCmds[0].op, 'add');
+  assert.equal(linkCmds[0].element.type, 'uml.CommentLink');
+  assert.equal(linkCmds[0].element.from, 'ghost->pp1');
+  assert.equal(linkCmds[0].element.to, 'sys');
+
+  // Selecting ghost->pp1 does not resolve owner 'ghost' in csAdd
+  const addErr = T.edits.add(ghostM, vGhost, { type: 'uml.Port' }, 'extra', { sel: ['ghost->pp1'] });
+  assert.match(addErr.error || '', /^Select the subject/);
+
+  // umlimator_edit.mjs blocks direct remove of '->' IDs instead of silently deleting pp1, and renames ghost->pp1 itself
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: ghostM, steps }), encoding: 'utf8' }));
+  for (const from_model of [false, true]) {
+    assert.match(edit([{ tool: 'remove', view: 'vcs', ids: ['ghost->pp1'], from_model }]).error || '', /cannot be removed directly/);
+  }
+  const ren = edit([{ tool: 'rename', view: 'vcs', id: 'ghost->pp1', label: 'NewNote' }]);
+  assert.equal(ren.error, undefined);
+  assert.deepEqual(ren.commands, [{ op: 'set', id: 'ghost->pp1', path: 'label', value: 'NewNote' }]);
+  assert.equal(ren.model.nodes.find(n => n.id === 'sub').members[0].label, 'in');
+
+  // typedEditor rename/remove operate on ghost->pp1, never pp1
+  const geo = layout(ghostM, 'vcs'), emitted = [];
+  const ed = typedEditor({
+    root: { activeElement: null, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false, appendChild: x => x },
+    stage: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }), contains: () => false },
+    can: () => true, say() {}, status() {}, touch() {}, nearest: () => null, nameOf: x => x, editor() {},
+    picked: () => [{ type: 'node', id: 'ghost->pp1', view: 'vcs' }],
+    emit: cs => { emitted.push(...cs); return true; },
+    view: () => 'vcs', model: () => ghostM, geo: () => geo, svg: () => null,
+    cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+    sel: () => ({ type: 'node', id: 'ghost->pp1', view: 'vcs' }),
+    selectId() {}, drawn: x => Object.hasOwn(geo.byId, x), rename() {}, focus() {},
+  });
+  ed.remove(false);
+  assert.deepEqual(emitted, [{ op: 'hide', id: 'ghost->pp1', view: 'vcs' }]);
+  emitted.length = 0;
+  ed.remove(true);
+  assert.deepEqual(emitted, [{ op: 'delete', id: 'ghost->pp1' }]);
+  emitted.length = 0;
+  ed.label({ type: 'node', id: 'ghost->pp1', view: 'vcs' }, 'Updated');
+  assert.deepEqual(emitted, [{ op: 'set', id: 'ghost->pp1', path: 'label', value: 'Updated' }]);
+});

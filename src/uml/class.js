@@ -567,18 +567,22 @@ function classProblems(model, view) {
   // and as a line's end (audit 28)
   const typeOfId = id => { const r = at.get(id); return !r ? undefined : r.kind === 'node' && !r.x.type ? 'uml.Class' : r.x.type; }, isCls = id => CLASSIFIERS.includes(typeOfId(id));
   nodes.forEach(({ x, path }) => {
-    const ms = UML_ARR(x.members).filter(UML_OBJ), seen = new Map(), ty = tyOf(x);
+    const raw = UML_ARR(x.members), seen = new Map(), ty = tyOf(x);
     // member-names judges a classifier's or an instance's members, each with a name: a state's unnamed regions are not "named
     // twice" (audit 11)
     const named = CLASSIFIERS.includes(ty) || ty === 'uml.InstanceSpecification';
-    ms.forEach((m, j) => { // an operation is told apart by its parameters' types too (overloading)
+    let anyObj = false;
+    for (let j = 0; j < raw.length; j++) { // an operation is told apart by its parameters' types too (overloading)
+      const m = raw[j]; if (!UML_OBJ(m)) continue;
+      anyObj = true;
       const k = memberKey(m.type, m.label, m.props);
       if (named && UML_HAS(m.label)) { if (seen.has(k)) say('member-names', `${path}.members[${j}]`, [x.id, seen.get(k), m.id], `${q(x.id)} has two members named "${m.label}" (${seen.get(k)}, ${m.id})`); else seen.set(k, m.id); }
       if (m.type === 'uml.EnumerationLiteral' && ty !== 'uml.Enumeration') say('member-kinds', `${path}.members[${j}]`, [x.id, m.id], `literal "${m.label}" is in ${q(x.id)}, which is not an enumeration`);
       const mult = (m.props || {}).multiplicity; if (UML_HAS(mult)) multRule(String(mult), `${path}.members[${j}].props.multiplicity`, [m.id], `${q(x.id)}.${m.label}`);
       out.push(...propTextProblems(m, `${path}.members[${j}]`, ['valueType', 'default', 'returnType'])); // drawn in its row as text (audit 40)
-      out.push(...paramTextProblems(m, `${path}.members[${j}]`)); }); // and an operation's parameters (audit 41)
-    if ((OWN_BOXES.includes(x.type) || x.type === 'uml.Comment' || x.type === 'uml.MetaclassReference') && ms.length) say('member-kinds', `${path}.members`, [x.id], `${q(x.id)} is a ${typeWord(x.type).toLowerCase()}, which has no members`);
+      out.push(...paramTextProblems(m, `${path}.members[${j}]`)); // and an operation's parameters (audit 41)
+    }
+    if ((OWN_BOXES.includes(x.type) || x.type === 'uml.Comment' || x.type === 'uml.MetaclassReference') && anyObj) say('member-kinds', `${path}.members`, [x.id], `${q(x.id)} is a ${typeWord(x.type).toLowerCase()}, which has no members`);
   });
   function multRule(t, path, ids, what) { const p = multProblem(t, path, ids, what); if (p) out.push(p); return multBounds(t); }
   const byOwner = new Map(); nodes.filter(r => CLASSIFIERS.includes(tyOf(r.x))).forEach(({ x, path }) => { const k = (x.parent ?? '') + '\u0000' + nameOfEl(x), was = byOwner.get(k);

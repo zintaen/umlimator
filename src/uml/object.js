@@ -322,18 +322,19 @@ function obBuildModel(model) {
     if (r.kind !== 'node') continue;
     const x = r.x, ty = x.type || 'uml.Class';
     if (!String(ty).startsWith('uml.') || !(CLASSIFIERS.includes(ty) || ty === 'uml.InstanceSpecification')) continue;
-    const ms = OB_ARR(x.members).filter(OB_OBJ);
-    if (!ms.length) continue;
+    const raw = OB_ARR(x.members);
+    if (!raw.length) continue;
     const seen = new Map(), list = x.type ? null : [];
-    ms.forEach((m, j) => {
+    for (let j = 0; j < raw.length; j++) {
+      const m = raw[j]; if (!OB_OBJ(m)) continue;
       const k = memberKey(m.type, m.label, m.props);
-      if (!OB_HAS(m.label)) return;
+      if (!OB_HAS(m.label)) continue;
       if (seen.has(k)) {
         const prob = sayErr('error', 'member-names', `${r.path}.members[${j}]`, [x.id, seen.get(k), m.id], `${qAll(x.id)} has two members named "${m.label}" (${seen.get(k)}, ${m.id})`);
         if (list) list.push({ i: nodeOrder.get(x.id) ?? -1, p: prob });
         else memItems.push({ i: nodeOrder.get(x.id) ?? -1, p: prob });
       } else seen.set(k, m.id);
-    });
+    }
     if (list && list.length) untypedMemberChecks.push({ id: x.id, items: list });
   }
   const ownerItems = [], untypedOwnerChecks = [];
