@@ -1802,4 +1802,64 @@ ok("structurizr · top-level alias sharing a bare name with an earlier nested el
    and un_nondup == []
    and u.js("validate", m_nondup) == [],
    (m_nondup["edges"], un_nondup))
+
+# audit 93 [17, 18]: Kubernetes ExternalName Service missing/non-text externalName fallback + diagnostic, and Mermaid class trailing tokens via CLI
+k8s_ext = {
+    "kind": "List",
+    "items": [
+        {"kind": "Service", "metadata": {"name": "ext-ok"}, "spec": {"type": "ExternalName", "externalName": "db.example.com"}},
+        {"kind": "Service", "metadata": {"name": "ext-missing"}, "spec": {"type": "ExternalName"}},
+        {"kind": "Service", "metadata": {"name": "ext-null"}, "spec": {"type": "ExternalName", "externalName": None}},
+        {"kind": "Service", "metadata": {"name": "ext-empty"}, "spec": {"type": "ExternalName", "externalName": "  "}},
+        {"kind": "Service", "metadata": {"name": "ext-list"}, "spec": {"type": "ExternalName", "externalName": ["db.example.com"]}},
+        {"kind": "Service", "metadata": {"name": "ext-bool"}, "spec": {"type": "ExternalName", "externalName": True}},
+        {"kind": "Service", "metadata": {"name": "ext-obj"}, "spec": {"type": "ExternalName", "externalName": {"host": "db"}}},
+        {"kind": "Service", "metadata": {"name": "ext-num"}, "spec": {"type": "ExternalName", "externalName": 0}},
+    ],
+}
+m_ext, un_ext = imp.read("kubernetes", json.dumps(k8s_ext), "ext")
+ok("kubernetes · ExternalName Service falls back to ExternalName and reports non-text externalName without writing None (audit 93)",
+   [(n["id"], n["kind"], n.get("sublabel")) for n in m_ext["nodes"]] == [
+       ("svc-ext-ok", "external", "Service · db.example.com"),
+       ("svc-ext-missing", "external", "Service · ExternalName"),
+       ("svc-ext-null", "external", "Service · ExternalName"),
+       ("svc-ext-empty", "external", "Service · ExternalName"),
+       ("svc-ext-list", "external", "Service · ExternalName"),
+       ("svc-ext-bool", "external", "Service · ExternalName"),
+       ("svc-ext-obj", "external", "Service · ExternalName"),
+       ("svc-ext-num", "external", "Service · 0"),
+   ]
+   and un_ext == [
+       ("items[4]", 'Service ext-list: externalName ["db.example.com"] is not text: not imported'),
+       ("items[5]", "Service ext-bool: externalName true is not text: not imported"),
+       ("items[6]", 'Service ext-obj: externalName {"host": "db"} is not text: not imported'),
+   ]
+   and not re.search(r"Service · None|True", json.dumps(m_ext) + json.dumps(un_ext))
+   and u.js("validate", m_ext) == [],
+   (m_ext["nodes"], un_ext))
+
+with tempfile.TemporaryDirectory() as tmp93:
+    t93 = Path(tmp93)
+    (t93 / "k8s-ext.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+        {"kind": "Service", "metadata": {"name": "missing-ext"}, "spec": {"type": "ExternalName"}},
+        {"kind": "Service", "metadata": {"name": "bad-ext"}, "spec": {"type": "ExternalName", "externalName": ["db.example.com"]}},
+    ]}), encoding="utf-8")
+    r_k8s = run("import", str(t93 / "k8s-ext.json"), "--out", str(t93 / "k8s-out.json"))
+    m_k8s_cli = json.loads((t93 / "k8s-out.json").read_text(encoding="utf-8")) if r_k8s.returncode == 0 else {"nodes": []}
+    ok("kubernetes · CLI import writes Service · ExternalName and reports non-text externalName (audit 93)",
+       r_k8s.returncode == 0
+       and json.loads(r_k8s.stdout).get("unread") == 1
+       and [n.get("sublabel") for n in m_k8s_cli["nodes"]] == ["Service · ExternalName", "Service · ExternalName"]
+       and "items[1]: Service bad-ext: externalName [\"db.example.com\"] is not text: not imported" in r_k8s.stderr,
+       (r_k8s.stdout, r_k8s.stderr, m_k8s_cli))
+    (t93 / "trail.mmd").write_text('classDiagram\nnote "hi" class B\n<<interface>> A class C\n', encoding="utf-8")
+    r_cls = run("import", str(t93 / "trail.mmd"), "--out", str(t93 / "trail-out.json"))
+    m_cls_cli = json.loads((t93 / "trail-out.json").read_text(encoding="utf-8")) if r_cls.returncode == 0 else {"nodes": []}
+    ok("mermaid · CLI classDiagram import reports trailing tokens after note and <<...>> annotations (audit 93)",
+       r_cls.returncode == 0
+       and json.loads(r_cls.stdout).get("unread") == 2
+       and [n["id"] for n in m_cls_cli["nodes"]] == ["note-1", "A"]
+       and ':2: skipped: note: "class B" is not read' in r_cls.stderr
+       and ':3: skipped: <<interface>> A: "class C" is not read' in r_cls.stderr,
+       (r_cls.stdout, r_cls.stderr, m_cls_cli))
 sys.exit(1 if failed else 0)
