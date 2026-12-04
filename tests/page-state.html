@@ -242,8 +242,14 @@ try {
   check("on a phone's width the hint line's key hints stay hidden", phs().display === 'none', phs().display);
   pd.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
   const pr = ph.getBoundingClientRect();
-  check("…and a message shows there, inside the window, and is said in a live region of its own, not with the key hints (#134)", phs().display !== 'none' && pr.width > 0 && pr.left >= 0 && pr.right <= 400 && pr.bottom <= 700
-    && ph.textContent === 'Already at the top' && !ph.hasAttribute('aria-live') && ph.nextElementSibling.getAttribute('aria-live') === 'polite' && ph.nextElementSibling.textContent === 'Already at the top', [phs().display, ph.textContent, pr.left, pr.right, pr.bottom]);
+  const phSr = pd.querySelector('#m-canvas .umlimator')?.shadowRoot;
+  const phCtl = phSr?.querySelector('.ctl'), phCr = phCtl?.getBoundingClientRect();
+  const phOv = !!(phCr && pr.left < phCr.right && phCr.left < pr.right && pr.top < phCr.bottom && phCr.top < pr.bottom);
+  const phTop = pd.elementFromPoint(pr.left + pr.width / 2, pr.top + pr.height / 2);
+  check("…and a message shows there, inside the window, clear of .ctl, and is said in a live region of its own, not with the key hints (#134, audit 92 [23])",
+    phs().display !== 'none' && pr.width > 0 && pr.left >= 0 && pr.right <= 400 && pr.bottom <= 700 && !phOv && phTop === ph
+    && ph.textContent === 'Already at the top' && !ph.hasAttribute('aria-live') && ph.nextElementSibling.getAttribute('aria-live') === 'polite' && ph.nextElementSibling.textContent === 'Already at the top',
+    [phs().display, ph.textContent, pr.left, pr.right, pr.bottom, phOv, phTop && phTop.id]);
   phone.remove();
   const wide = await frame(1300), open0 = wide.contentDocument.body.classList.contains('tree-open');
   const wd = wide.contentDocument, ww = wide.contentWindow, low = []; wd.getElementById('m-pillbtn').click(); // the view pill's details line reads at 4.5:1 in both themes (audit 3)

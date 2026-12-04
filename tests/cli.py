@@ -43,7 +43,8 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22,
+    "audit 92 fix92a-cli-ui": 6})
 
 
 def ok(name, cond, info=""):
@@ -3664,6 +3665,78 @@ if part("audit 91 fix91a-cli-tl"):
            and tl_main is not None and 'id="map"' in tl_main.group(1) and 'id="said"' in tl_main.group(1)
            and wait_main is not None and "<h1" in wait_main.group(1),
            (rtl.returncode, rtl.stderr[-300:], tl_head[:800]))
+
+if part("audit 92 fix92a-cli-ui"):
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        dot_m = {
+            "schemaVersion": 2, "title": "Dot JSON",
+            "nodes": [{"id": "a", "label": "A"}], "edges": [],
+            "views": [{"id": "v", "diagram": "map", "nodeIds": ["a"]}],
+        }
+        sh = lambda repo, *x: subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *x],
+            capture_output=True, text=True, check=True,
+        )
+
+        # Case 1: modified and deleted root .json write %2Ejson.html and stills under %2Ejson/, never .html or --out root
+        g1 = t / "g1"; g1.mkdir(); sh(g1, "init", "-q")
+        (g1 / ".json").write_text(json.dumps(dot_m), encoding="utf-8")
+        sh(g1, "add", ".json"); sh(g1, "commit", "-qm", "init")
+        m_mod = json.loads(json.dumps(dot_m)); m_mod["nodes"][0]["label"] = "B"
+        (g1 / ".json").write_text(json.dumps(m_mod), encoding="utf-8")
+        out_mod = t / "out_mod"
+        r_mod = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_mod)],
+                               cwd=g1, capture_output=True, text=True)
+        got_mod = json.loads(r_mod.stdout or "[]")
+        names_mod = sorted(p.name for p in out_mod.iterdir()) if out_mod.is_dir() else []
+        sub_mod = sorted(p.name for p in (out_mod / "%2Ejson").iterdir()) if (out_mod / "%2Ejson").is_dir() else []
+        ok("diff --base · modified root '.json' writes '%2Ejson.html' and puts stills in '%2Ejson/', not '.html' or '--out' root (audit 92 [22])",
+           r_mod.returncode == 0
+           and len(got_mod) == 1 and got_mod[0].get("file") == ".json"
+           and Path(got_mod[0].get("out", "")).name == "%2Ejson.html"
+           and [Path(s).relative_to(out_mod).as_posix() for s in got_mod[0].get("stills", [])] == ["%2Ejson/v.png"]
+           and names_mod == ["%2Ejson", "%2Ejson.html", "summary.md"]
+           and sub_mod == [".stills", "v.png", "v.svg"],
+           (r_mod.returncode, got_mod, names_mod, sub_mod, r_mod.stderr[-300:]))
+
+        (g1 / ".json").unlink()
+        out_del = t / "out_del"
+        r_del = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_del)],
+                               cwd=g1, capture_output=True, text=True)
+        got_del = json.loads(r_del.stdout or "[]")
+        names_del = sorted(p.name for p in out_del.iterdir()) if out_del.is_dir() else []
+        ok("diff --base · deleted root '.json' writes '%2Ejson.html' and puts stills in '%2Ejson/' without spilling into '--out' root (audit 92 [22])",
+           r_del.returncode == 0
+           and len(got_del) == 1 and got_del[0].get("file") == ".json"
+           and Path(got_del[0].get("out", "")).name == "%2Ejson.html"
+           and [Path(s).relative_to(out_del).as_posix() for s in got_del[0].get("stills", [])] == ["%2Ejson/v.png"]
+           and names_del == ["%2Ejson", "%2Ejson.html", "summary.md"],
+           (r_del.returncode, got_del, names_del, r_del.stderr[-300:]))
+
+        # Case 2: root .json alongside v.png.json, ..json, %2Ejson.json, and .arch/map.json do not collide or spill
+        g2 = t / "g2"; g2.mkdir(); (g2 / ".arch").mkdir(); sh(g2, "init", "-q")
+        m_vpng = json.loads(json.dumps(dot_m)); m_vpng["views"][0]["id"] = "w"
+        inputs = {".json": dot_m, "v.png.json": m_vpng, "..json": dot_m, "%2Ejson.json": dot_m, ".arch/map.json": dot_m}
+        for fn, m_in in inputs.items():
+            (g2 / fn).write_text(json.dumps(m_in), encoding="utf-8")
+        sh(g2, "add", "."); sh(g2, "commit", "-qm", "init")
+        for fn, m_in in inputs.items():
+            m_up = json.loads(json.dumps(m_in)); m_up["nodes"][0]["label"] = f"Edited {fn}"
+            (g2 / fn).write_text(json.dumps(m_up), encoding="utf-8")
+        out_multi = t / "out_multi"
+        r_multi = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_multi)],
+                                 cwd=g2, capture_output=True, text=True)
+        got_multi = json.loads(r_multi.stdout or "[]")
+        top_names = sorted(p.name for p in out_multi.iterdir()) if out_multi.is_dir() else []
+        out_pages = [Path(x["out"]).name for x in got_multi if "out" in x]
+        ok("diff --base · root '.json' alongside 'v.png.json', '..json', '%2Ejson.json', and '.arch/map.json' keeps unique non-hidden pages and stills dirs (audit 92 [22])",
+           r_multi.returncode == 0 and len(got_multi) == len(inputs)
+           and all("error" not in x and len(x.get("stills", [])) == 1 for x in got_multi)
+           and len({p.casefold() for p in out_pages}) == len(inputs)
+           and not any(n.startswith(".") for n in top_names)
+           and (out_multi / "v.png").is_dir() and not (out_multi / "v.svg").exists(),
+           (r_multi.returncode, got_multi, top_names, r_multi.stderr[-300:]))
 
 part.done()
 sys.exit(1 if failed else 0)

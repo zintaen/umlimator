@@ -1281,10 +1281,14 @@ def diff_since(a):
             continue  # JSON, but not a map model
         if was != name and before == after:
             continue  # only moved: nothing on the map changed, so no page and no stills (audit 24)
-        stem = name.replace("/", "-")[:-5] if name.endswith(".json") else name.replace("/", "-")
-        # a model in a dot folder (.github/maps/x.json): a page and stills folder named .github-maps-x would be hidden,
-        # and the Action's artifact leaves hidden names out (audit 25); its dot written as still_names writes one
+        # a model in a dot folder (.github/maps/x.json) or literally named .json at the root: a page and stills folder
+        # named .github-maps-x or .html would be hidden, and the Action's artifact leaves hidden names out (audit 25); its
+        # leading dot is written as still_names writes one before stripping .json so root .json becomes %2Ejson, not ''
+        # (which made out / stem equal out itself and spilled .stills/ and view images into --out root)
+        stem = name.replace("/", "-")
         stem = "%2E" + stem[1:] if stem.startswith(".") else stem
+        if stem.endswith(".json"):
+            stem = stem[:-5]
         # a name holding " : < > | * ? or a control character: the Action's artifact refuses the whole upload (audit 27)
         stem = NOT_IN_NAMES.sub(lambda c: f"%{ord(c[0]):02X}", stem)
         # a deep path: a file name holds 255 bytes, so a long stem is cut and hashed as still_names cuts a view id (audit 26)
