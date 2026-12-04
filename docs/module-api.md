@@ -229,7 +229,7 @@ What the map is doing at any moment, and what moves it, as built in 0.14.0. A ma
 between views, a story, a tour or replay, an edit gesture, and around it the page's keys and link, the element's
 lifecycle and the MCP server's page. Each follows four rules, and the map's state can be read as one snapshot,
 `MapState`. The tables below are checked against `lib/umlimator.js`, `lib/umlimator-element.js` and `umlimator_mcp.py`.
-`examples/states.json` draws the main machines with umlimator itself.
+The state-machine views (`machines`, `navigation`, `story`, `tour`, `keys`, `mcp`) in `examples/umlimator-atlas.json` draw the main machines with umlimator itself.
 
 ### The four rules
 
@@ -6162,3 +6162,4 @@ What changes for callers:
 
 - **Core null guards, unique avatar clipPaths, and infoflow/ER fixes (audit 91 [0..3, 10..13]).** `validate()`, `mapContext()`, `deriveLanes()`, `layoutPass()`, and `withPlaces()` guard null or non-object `views`, `lanes`, and `intake` entries; `svgOf()` emits unique sequential `av-<svgSeq>-<avSeq>` `<clipPath>` IDs; `ifRename()` parses multi-colon text in O(N) without surrogate corruption; `ifRemove()` (and sibling `ucRemove()`) handles `view.nodes` endpoints and local element names; ER cross-view `diff()`/`storyFromDiff()` mark IDEF1X dependence changes and `erProblems()` rejects member/box endpoints on `er.Relationship`.
 - **BPMN/SysML, readers, CLI, and timelapse accessibility fixes (audit 91 [14..18, 20..22]).** `bpmn.Process` `remove` handles deep/cyclic lanes safely; SysML IBD field edits drop empty `props.itemFlow` objects; `readBpmnXml()` and `readStructurizr()` linearize O(N^2) scans and `umlimator_import.py` `structurizr()` reports exact-case duplicate aliases; `upstream_view()` and `still_keys()` index `views[*].nodes` members; `render --docs` preserves template-like tokens; CLI `timelapse.html` adds `<h1>` and `<main>` landmarks.
+- **Docs and schema accuracy fixes (audit 91 [23..25]).** `docs/api/render.md` `### focus` recommends `handle.focus()` and documents `.umlimator` and `<umlimator-map>` focus delegation instead of `container.focus()`; `docs/module-api.md` `## State` replaces retired `examples/states.json` with the state-machine views in `examples/umlimator-atlas.json`; `lib/umlimator.schema.json` `credits` descriptions state that `credits` is model metadata not displayed in the details panel.

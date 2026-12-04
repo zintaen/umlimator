@@ -648,18 +648,13 @@ print(json.dumps({
   assert.deepEqual(ridesFn({ layout }, [pyCheck.map_box, ['v'], ['a', 'box1']]), { v: null });
 });
 
-test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md, lib/umlimator.d.ts, and lib/umlimator.schema.json align tour and step docs to cards or boxes, matching validate(), svgOf(), and render()', async () => {
-  const { render, validate, layout } = await import('../lib/umlimator-all.js');
-  const { svgOf } = await import('../src/draw/svg.js');
-  const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
-
-  // Minimal DOM shim (reduced motion) to drive real render().tour() on boxes and drawn member parts
+async function withDomShim(fn) {
   const saved = Object.fromEntries(['CSSStyleSheet', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'matchMedia', 'innerWidth']
     .map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'i', 'use']);
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const parseHTML = (h, doc, Elem) => {
-    const root = new Elem('div', doc), st = [root], VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'i', 'use']);
-    const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-    let last = 0;
+    const root = new Elem('div', doc), st = [root]; let last = 0;
     for (const m of String(h).matchAll(/<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>/g)) {
       if (m.index > last && st.length) st.at(-1)._text += unesc(String(h).slice(last, m.index));
       last = m.index + m[0].length;
@@ -741,7 +736,6 @@ test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md,
     querySelectorAll(sel) { const out = []; const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } }; walk(this); return out; }
     querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
   }
-
   try {
     const doc = { body: null, documentElement: null, activeElement: null, addEventListener() {}, removeEventListener() {}, createElement: t => new Elem(t, doc), createElementNS: (_, t) => new Elem(t, doc) };
     doc.body = new Elem('body', doc); doc.documentElement = new Elem('html', doc);
@@ -750,7 +744,19 @@ test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md,
       document: doc, window: globalThis, HTMLElement: Elem, getComputedStyle: () => ({ backgroundColor: '#fff', fontFamily: 'sans-serif', getPropertyValue: () => '' }),
       matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1200,
     });
+    return await fn(doc);
+  } finally {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+}
 
+test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md, lib/umlimator.d.ts, and lib/umlimator.schema.json align tour and step docs to cards or boxes, matching validate(), svgOf(), and render()', async () => {
+  const { render, validate, layout } = await import('../lib/umlimator-all.js');
+  const { svgOf } = await import('../src/draw/svg.js');
+  const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
+
+  // Minimal DOM shim (reduced motion) to drive real render().tour() on boxes and drawn member parts
+  await withDomShim(async (doc) => {
     const atlas = JSON.parse(read('./fixtures/atlas-overview.json'));
     const bpmn = JSON.parse(read('./fixtures/bpmn-gallery.json'));
     const comp = JSON.parse(read('./fixtures/uml-composite-structure.json'));
@@ -800,9 +806,7 @@ test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md,
     const ibdGood = structuredClone(ibd);
     ibdGood.stories = [{ id: 's', steps: [{ view: 'inside-ebike', select: 'ebike.battery', highlight: ['ebike.battery', 'ebike.dock'], tour: ['ebike.battery', 'ebike.dock'], camera: { card: 'ebike.battery' } }] }];
     assert.deepEqual(validate(ibdGood), []);
-  } finally {
-    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
-  }
+  });
 
   // 3. Docs, TS types, and JSON Schema match runtime Handle.tour(), MapView.tour, and StoryStep (cards or boxes)
   const renderMd = read('../docs/api/render.md');
@@ -835,4 +839,65 @@ test('audit 87 [28, 29]: render.md, model-and-schema.md, stories-lenses-live.md,
 
   const mcpMd = read('../docs/use/mcp.md');
   assert.match(mcpMd.split('\n').find(l => l.startsWith('| `connect(')), /on a map view, either end may be a card or a box/);
+});
+
+test('audit 91 [24]: docs/module-api.md ## State names only existing repository files and valid state-machine views', async () => {
+  const doc = readFileSync(new URL('../docs/module-api.md', import.meta.url), 'utf8');
+  const start = doc.indexOf('\n## State\n'), end = doc.indexOf('\n## 0.5.0:', start);
+  assert.ok(start > 0 && end > start, '## State section present');
+  const sec = doc.slice(start, end);
+  assert.doesNotMatch(sec, /\bstates\.json\b/, '## State must not reference retired states.json');
+  const refs = [...sec.matchAll(/`((?:lib|docs|examples)\/[\w./-]+\.(?:js|py|json|md)|umlimator(?:_\w+)?\.py)`/g)].map(m => m[1]);
+  assert.ok(refs.length >= 4, `expected file refs in ## State, got ${refs.join(', ')}`);
+  for (const rel of refs) assert.ok(existsSync(new URL(`../${rel}`, import.meta.url)), `missing file referenced in ## State: ${rel}`);
+  const jsonRef = refs.find(r => r.endsWith('.json'));
+  assert.ok(jsonRef, '## State names an existing JSON model');
+  const atlas = JSON.parse(readFileSync(new URL(`../${jsonRef}`, import.meta.url), 'utf8'));
+  const { validate, layout } = await import('../lib/umlimator.js');
+  assert.deepEqual(validate(atlas).filter(p => p.level === 'error'), []);
+  const viewLine = sec.split('\n').find(l => l.includes(jsonRef)) || '';
+  const viewIds = [...viewLine.matchAll(/`([a-z0-9-]+)`/g)].map(m => m[1]);
+  assert.ok(viewIds.length >= 6, `expected state-machine view ids on line: ${viewLine}`);
+  for (const vid of viewIds) {
+    const v = atlas.views.find(x => x.id === vid);
+    assert.ok(v, `${jsonRef} has view ${vid}`);
+    assert.ok(!v.diagram || v.diagram === 'map', `${vid} is a map view`);
+    assert.ok(layout(atlas, vid).nodes.length > 0, `${vid} lays out`);
+  }
+});
+
+test('audit 91 [25]: lib/umlimator.schema.json credits descriptions match render({ details: true }) panel behavior', async () => {
+  const { render, validate } = await import('../lib/umlimator.js');
+  const model = {
+    title: 'Credits check',
+    authors: {
+      alice: { name: 'Alice Author' },
+      bob: { name: 'Bob Credited' },
+      carol: { name: 'Carol Override' },
+    },
+    nodes: [{ id: 'a', label: 'Service A', author: 'alice', credits: ['bob'] }],
+    edges: [],
+    views: [{ id: 'v', title: 'Root', nodeIds: ['a'], nodeOverrides: { a: { credits: ['carol'] } } }],
+  };
+  assert.deepEqual(validate(model), []);
+
+  await withDomShim((doc) => {
+    const host = doc.createElement('div'); doc.body.appendChild(host);
+    const h = render(host, model, { details: true });
+    h.select({ type: 'node', id: 'a', view: 'v' });
+    const sr = host.firstElementChild.shadowRoot;
+    const panel = sr.querySelector('.panel');
+    assert.ok(panel && panel.innerHTML.includes('Alice Author') && panel.innerHTML.includes('@alice'), 'details panel renders node.author');
+    assert.ok(!/Bob|bob|Carol|carol/.test(panel.innerHTML), 'details panel does not render node.credits or nodeOverride.credits');
+    h.destroy();
+  });
+
+  const schema = JSON.parse(readFileSync(new URL('../lib/umlimator.schema.json', import.meta.url), 'utf8'));
+  for (const defName of ['node', 'nodeOverride']) {
+    const cred = schema.$defs[defName].properties.credits;
+    assert.equal(cred.type, 'array');
+    assert.equal(cred.items?.type, 'string');
+    assert.doesNotMatch(cred.description, /\blisted in the panel\b/i, `${defName}.credits must not claim panel display`);
+    assert.match(cred.description, /not read by the renderer|not .*shown in the details panel/i, `${defName}.credits states it is not rendered in the details panel`);
+  }
 });

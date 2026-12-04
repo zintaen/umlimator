@@ -314,3 +314,137 @@ test('UmlPresent.collapsed in lib/umlimator.d.ts, lib/umlimator.schema.json, and
   }
   assert.match(col.description, /«name»/, 'schema collapsed description mentions stereotype tag compartments');
 });
+
+test('audit 91 [23]: docs/api/render.md focus guidance recommends handle.focus() and documents .umlimator / <umlimator-map> delegation rather than container.focus()', async () => {
+  const { render } = await import('../lib/umlimator.js');
+  const saved = Object.fromEntries(['CSSStyleSheet', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'matchMedia', 'innerWidth']
+    .map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'i', 'use']);
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const parseHTML = (h, doc, Elem) => {
+    const root = new Elem('div', doc), st = [root]; let last = 0;
+    for (const m of String(h).matchAll(/<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>/g)) {
+      if (m.index > last && st.length) st.at(-1)._text += unesc(String(h).slice(last, m.index));
+      last = m.index + m[0].length;
+      if (m[0].startsWith('</')) { if (st.length > 1) st.pop(); continue; }
+      const el = new Elem(m[1], doc);
+      for (const a of m[2].matchAll(/([A-Za-z0-9:-]+)\s*=\s*"([^"]*)"/g)) el.setAttribute(a[1], unesc(a[2]));
+      st.at(-1).appendChild(el);
+      if (!m[3] && !VOID.has(m[1].toLowerCase())) st.push(el);
+    }
+    return root.children;
+  };
+  class ClassList { constructor() { this.s = new Set(); } add(...xs) { xs.forEach(x => this.s.add(x)); } remove(...xs) { xs.forEach(x => this.s.delete(x)); }
+    toggle(x, f) { const on = f !== undefined ? !!f : !this.s.has(x); on ? this.s.add(x) : this.s.delete(x); return on; } contains(x) { return this.s.has(x); } }
+  class Elem {
+    constructor(t, doc) {
+      this.tagName = String(t).toUpperCase(); this.ownerDocument = doc; this.attrs = new Map(); this.children = [];
+      this.parentNode = null; this.classList = new ClassList(); this.dataset = {}; this.shadowRoot = null; this.shadowOpts = null;
+      this.clientWidth = 900; this.clientHeight = 600; this._text = ''; this._html = '';
+      this.style = { cssText: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '' };
+    }
+    getContext() { return null; }
+    addEventListener() {}
+    removeEventListener() {}
+    attachShadow(opts) { const s = new Elem('#shadow', this.ownerDocument); s.host = this; s.activeElement = null; s.delegatesFocus = !!opts?.delegatesFocus; this.shadowOpts = opts; return (this.shadowRoot = s); }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.classList.s = new Set(String(v).split(/\s+/).filter(Boolean));
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') || ''; }
+    set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+    set innerHTML(h) { this._html = String(h); this.children = []; parseHTML(h, this.ownerDocument, Elem).forEach(c => this.appendChild(c)); }
+    get innerHTML() { return this._html; }
+    get firstChild() { return this.children[0] || null; }
+    get firstElementChild() { return this.children[0] || null; }
+    get lastElementChild() { return this.children.at(-1) || null; }
+    appendChild(c) { if (c && typeof c !== 'string') { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); } return c; }
+    insertAdjacentHTML(pos, h) {
+      const kids = parseHTML(h, this.ownerDocument, Elem);
+      if (pos === 'afterbegin') { kids.forEach(c => { c.parentNode = this; }); this.children.unshift(...kids); }
+      else if (pos === 'beforeend') kids.forEach(c => this.appendChild(c));
+      else if ((pos === 'beforebegin' || pos === 'afterend') && this.parentNode) {
+        const i = this.parentNode.children.indexOf(this) + (pos === 'afterend' ? 1 : 0);
+        kids.forEach(c => { c.parentNode = this.parentNode; });
+        this.parentNode.children.splice(i, 0, ...kids);
+      }
+    }
+    remove() { if (this.parentNode) { this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; } }
+    closest(sel) { for (let p = this; p; p = p.parentNode) if (p.matches(sel)) return p; return null; }
+    contains(el) { return el === this || this.children.some(c => c.contains?.(el)); }
+    getRootNode() { let p = this; while (p.parentNode) p = p.parentNode; return p; }
+    focus() { const r = this.getRootNode(); if (r !== this.ownerDocument && r.host) { r.activeElement = this; this.ownerDocument.activeElement = r.host; } else if (this.getAttribute('tabindex') != null || this.tagName === 'BUTTON') { this.ownerDocument.activeElement = this; } }
+    getBoundingClientRect() { return { left: 0, top: 0, width: 900, height: 600, right: 900, bottom: 600 }; }
+    matches(sel) {
+      return sel.split(',').some(p => {
+        const parts = p.trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return false;
+        const one = (el, s) => {
+          const cls = [...s.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]), attrs = [...s.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+          const tag = s.match(/^[A-Za-z][A-Za-z0-9-]*/)?.[0], id = s.match(/#([A-Za-z0-9_-]+)/)?.[1];
+          return (!tag || el.tagName === tag.toUpperCase()) && (!id || el.id === id)
+            && cls.every(c => el.classList.contains(c)) && attrs.every(([, k, v]) => v !== undefined ? el.getAttribute(k) === v : el.attrs.has(k));
+        };
+        if (!one(this, parts.at(-1))) return false;
+        let cur = this.parentNode;
+        for (let i = parts.length - 2; i >= 0; i--) {
+          while (cur && !one(cur, parts[i])) cur = cur.parentNode;
+          if (!cur) return false;
+          cur = cur.parentNode;
+        }
+        return true;
+      });
+    }
+    querySelectorAll(sel) { const out = []; const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } }; walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  try {
+    const doc = { body: null, documentElement: null, activeElement: null, addEventListener() {}, removeEventListener() {}, createElement: t => new Elem(t, doc), createElementNS: (_, t) => new Elem(t, doc) };
+    doc.body = new Elem('body', doc); doc.documentElement = new Elem('html', doc);
+    Object.assign(globalThis, {
+      CSSStyleSheet: class { replaceSync() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      document: doc, window: globalThis, HTMLElement: Elem, getComputedStyle: () => ({ backgroundColor: '#fff', fontFamily: 'sans-serif', getPropertyValue: () => '' }),
+      matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1200,
+    });
+    const before = doc.createElement('button'); doc.body.appendChild(before);
+    const container = doc.createElement('div'); doc.body.appendChild(container);
+    const model = { nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }], edges: [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }], views: [{ id: 'v', nodeIds: ['a', 'b'], containers: [{ id: 'bx', label: 'Box', nodeIds: ['a'] }] }] };
+    const handle = render(container, model);
+    assert.equal(container.shadowRoot, null, 'render() does not attach a shadow root to container');
+    const host = container.firstElementChild;
+    assert.ok(host && host.className === 'umlimator', 'render() appends a .umlimator host element inside container');
+    assert.equal(host.shadowOpts?.delegatesFocus, true, 'the .umlimator host element attaches shadow DOM with delegatesFocus: true');
+    before.focus();
+    container.focus();
+    assert.equal(doc.activeElement, before, 'container.focus() on a plain div leaves focus outside the map');
+    assert.equal(host.shadowRoot.activeElement, null, 'container.focus() does not move focus into the shadow root');
+    handle.select({ type: 'node', id: 'b', view: 'v' });
+    handle.focus();
+    assert.equal(host.shadowRoot.activeElement?.dataset.id, 'b', 'handle.focus() focuses the selected card');
+    handle.select({ type: 'edge', ids: ['e1'], view: 'v' });
+    handle.focus();
+    assert.ok(host.shadowRoot.activeElement?.classList.contains('line-key'), 'handle.focus() focuses the selected line');
+    handle.select({ type: 'container', id: 'bx', view: 'v' });
+    handle.focus();
+    assert.ok(host.shadowRoot.activeElement?.classList.contains('stage'), 'handle.focus() with a box selected focuses the map stage');
+    handle.select(null);
+    handle.focus();
+    assert.ok(host.shadowRoot.activeElement?.classList.contains('stage'), 'handle.focus() with nothing selected focuses the map stage');
+    handle.destroy();
+  } finally {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+  const renderMd = pages['render.md'];
+  const focusSec = renderMd.slice(renderMd.indexOf('### focus'), renderMd.indexOf('### on'));
+  assert.doesNotMatch(focusSec, /so `container\.focus\(\)` lands|container\.focus\(\) lands/);
+  assert.match(focusSec, /`handle\.focus\(\)`/);
+  assert.match(focusSec, /\.umlimator/);
+  assert.match(focusSec, /<umlimator-map>/);
+  assert.match(focusSec, /delegates focus/);
+});

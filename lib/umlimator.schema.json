@@ -420,7 +420,7 @@
      "items": {
       "type": "string"
      },
-     "description": "Further authors listed in the panel."
+     "description": "Further authors kept as model metadata; not read by the renderer or shown in the details panel."
     },
     "examples": {
      "type": "array",
@@ -1034,7 +1034,7 @@
      "items": {
       "type": "string"
      },
-     "description": "Further authors listed in the panel."
+     "description": "Further authors kept as model metadata; not read by the renderer or shown in the details panel."
     },
     "examples": {
      "type": "array",

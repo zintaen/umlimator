@@ -200,7 +200,9 @@ focus(ref?: Ref | null): void;
 ```
 
 Puts keyboard focus on the card or line `ref` names (a chip or badge: its card), by default the selected one, else on
-the map. The map's element delegates focus too, so `container.focus()` lands on the selected card.
+the map. Call `handle.focus()` rather than `container.focus()`: the rendered `.umlimator` host element inside
+`container` (like `<umlimator-map>`) delegates focus, so focusing that host element (`.umlimator` or `<umlimator-map>`)
+lands on the selected card or line (else the map), whereas `container.focus()` does not delegate into the map.
 
 ### on
 
