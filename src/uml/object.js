@@ -1,11 +1,11 @@
 import { jsonText, labelOr, elName, labelProblem, propTextProblems } from '../core/model.js';
-import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
+import { aKind, aWord, kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { RULES, classIndex, classNameField, classOwner, classOwners, classProblems, classRename, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
-import { OWN_BOXES, OWNER_RULES, holdsLine, modelLines, ownerProblems, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
+import { CLASSIFIERS, RULES, classIndex, classNameField, classOwner, classOwners, classRename, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, memberKey, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
+import { OWN_BOXES, OWNED, OWNER_RULES, holdsLine, lineInside, modelLines, ownIndex, ownersOn, placeTabs, readingOrder } from './owners.js';
 
 /* ---------- the object diagram, uml.object (work package 2.3, notes/stage-2.md §9) ----------
    Instance specifications drawn with the classifier shape, the head underlined, `name : Classifier` (or `: Classifier`
@@ -118,59 +118,421 @@ const OBJECT_RULES = {
 };
 // what a classifier's compartments draw as text (its attributes' and operations' types, defaults, return types and parameters)
 // and an instance's slots' values, each said when it is not text, as the class view says it (audit 42)
-function obTextProblems(model, view) {
-  if (!OB_OBJ(view)) return [];
-  const pic = ownersOn(model, view), on = new Set(pic.ids.filter(id => !pic.open.has(id))), done = new Set(), out = [];
-  OB_ARR(model && model.nodes).forEach((n, i) => { if (!OB_OBJ(n) || !on.has(n.id) || done.has(n.id)) return; done.add(n.id);
-    if (n.type === 'uml.Comment' || OWN_BOXES.includes(n.type)) return;
-    const ms = OB_ARR(n.members), at = m => `nodes[${i}].members[${ms.indexOf(m)}]`;
-    if (isInstance(n)) out.push(...propTextProblems(n, `nodes[${i}]`, ['classifier']), ...slotsOf(n).flatMap(m => propTextProblems(m, at(m), ['value']))); // its head, `name : Classifier` (audit 43)
-    else classifierBoxes(n).flatMap(c => c.members).forEach(m => { out.push(...propTextProblems(m, at(m), ['valueType', 'default', 'returnType']), ...paramTextProblems(m, at(m)));
-      // and the multiplicity it draws, `[1..*]`, judged as the class view judges it (audit 45)
-      const t = OB_OBJ(m.props) ? m.props.multiplicity : null, p = t != null && t !== '' && multProblem(String(t), `${at(m)}.props.multiplicity`, [m.id], `${jsonText(elName(n))}.${m.label}`); if (p) out.push(p); }); });
-  // a drawn link's association and a drawn link's or association's end roles (audit 43)
-  const { pic: dp, lines } = drawnLines(model, view, OBJECT_LINES), drawn = new Set(lines.filter(({ from, to }) => !holdsLine(dp, from, to)).map(l => l.e));
-  viewLines(model, view).forEach(([e, path]) => { if (!drawn.has(e) || (e.type !== 'uml.Link' && e.type !== 'uml.Association')) return;
-    if (e.type === 'uml.Link') out.push(...propTextProblems(e, path, ['association']));
-    const E = OB_PROPS(e).ends; if (OB_OBJ(E)) ['from', 'to'].forEach(w => { const r = labelProblem(E[w], `${path}.props.ends.${w}`, 'role'); if (r) out.push(r); }); });
+const obPush = (map, k, v) => { let a = map.get(k); if (!a) map.set(k, a = []); a.push(v); };
+const obMergeByIdx = (a, b) => {
+  if (!a.length) return b;
+  if (!b.length) return a;
+  const out = []; let i = 0, j = 0;
+  while (i < a.length && j < b.length) out.push(a[i].i <= b[j].i ? a[i++] : b[j++]);
+  while (i < a.length) out.push(a[i++]);
+  while (j < b.length) out.push(b[j++]);
+  return out;
+};
+function obNodeTextProbs(n, i) {
+  if (n.type === 'uml.Comment' || OWN_BOXES.includes(n.type)) return [];
+  const out = [], ms = OB_ARR(n.members);
+  if (isInstance(n)) {
+    out.push(...propTextProblems(n, `nodes[${i}]`, ['classifier']));
+    for (let j = 0; j < ms.length; j++) if (OB_OBJ(ms[j]) && ms[j].type === 'uml.Slot') out.push(...propTextProblems(ms[j], `nodes[${i}].members[${j}]`, ['value'])); // its head, `name : Classifier` (audit 43)
+    return out;
+  }
+  const idx = new Map();
+  for (let j = 0; j < ms.length; j++) if (OB_OBJ(ms[j]) && !idx.has(ms[j])) idx.set(ms[j], j);
+  classifierBoxes(n).flatMap(c => c.members).forEach(m => {
+    const p = `nodes[${i}].members[${idx.get(m)}]`;
+    out.push(...propTextProblems(m, p, ['valueType', 'default', 'returnType']), ...paramTextProblems(m, p));
+    // and the multiplicity it draws, `[1..*]`, judged as the class view judges it (audit 45)
+    const t = OB_OBJ(m.props) ? m.props.multiplicity : null;
+    const mp = t != null && t !== '' && multProblem(String(t), `${p}.props.multiplicity`, [m.id], `${jsonText(elName(n))}.${m.label}`);
+    if (mp) out.push(mp);
+  });
   return out;
 }
-function objectProblems(model, view) {
-  const out = [], nodes = OB_ARR(model.nodes), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const at = new Map(); nodes.forEach(n => { if (OB_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
-  const shown = new Set(OB_OBJ(view) ? OB_ARR(view.nodeIds) : []);
-  const q = id => JSON.stringify(elName(at.get(id) || { id })), isInst = id => at.has(id) && isInstance(at.get(id)); // as drawn: an element of no UML kind is an instance (audit 28)
-  // the model's classifiers by name and by qualified name; a classifier's attributes, with its generals' (a cycle is walked once)
-  const full = ownersOn(model, null).full, named = new Map(), add = (k, id) => named.set(k, [...(named.get(k) || []), id]);
-  at.forEach(n => { if (OB_CLASSIFIERS.includes(n.type)) { add(elName(n), n.id); const f = full(n.id); if (f !== elName(n)) add(f, n.id); } });
-  // a generalization a class view draws as its own line is one of the model all the same (owners.js modelLines, audit 30)
-  const up = new Map(); modelLines(model).forEach(e => { if (OB_OBJ(e) && e.type === 'uml.Generalization') up.set(e.from, [...(up.get(e.from) || []), e.to]); });
-  // and the role of each navigable association end opposite it, a structural feature of it as an attribute is (UML 2.5.1 §9.5.3,
-  // §11.5): a slot may name one (audit 64)
-  const ends = new Map(); modelLines(model).forEach(e => { if (!OB_OBJ(e) || e.type !== 'uml.Association') return; const E = OB_OBJ(OB_PROPS(e).ends) ? OB_PROPS(e).ends : {};
-    [['from', 'to'], ['to', 'from']].forEach(([near, far]) => { const f = E[far]; if (OB_OBJ(f) && OB_HAS(f.role) && f.navigable !== false) ends.set(e[near], [...(ends.get(e[near]) || []), String(f.role)]); }); });
-  const attrs = id => { const seen = new Set(), names = new Set(); // a stack, not recursion: a chain of any length
-    for (const q = [id]; q.length;) { const c = q.pop(); if (seen.has(c) || !at.has(c)) continue; seen.add(c);
-      OB_ARR(at.get(c).members).forEach(m => { if (OB_OBJ(m) && m.type === 'uml.Property') names.add(String(m.label)); });
-      (ends.get(c) || []).forEach(r => names.add(r)); q.push(...(up.get(c) || [])); }
-    return names; };
-  nodes.forEach((n, i) => { if (!OB_OBJ(n)) return; const ms = OB_ARR(n.members);
-    if (n.type === 'uml.Slot') say('error', 'slot-kinds', `nodes[${i}]`, [n.id], `slot ${q(n.id)} is a node: a slot belongs to an instance`);
-    // an instance specification holds slots only; a slot is in one, or in an element of no UML kind, drawn as one with its slots (audit 28)
-    // and one of no UML kind the view shows, as drawn: its slots only (audit 30)
-    ms.forEach((m, j) => { if (!OB_OBJ(m)) return; const inst = n.type === 'uml.InstanceSpecification' || isInstance(n) && shown.has(n.id);
-      if (inst ? m.type !== 'uml.Slot' : m.type === 'uml.Slot' && !isInstance(n)) say('error', 'slot-kinds', `nodes[${i}].members[${j}]`, [n.id, m.id], inst ? `${q(n.id)} holds ${m.id}, ${aWord((kindWord(m.type) || 'element of no type').toLowerCase())}: an instance holds slots only` : `slot "${elName(m)}" is in ${q(n.id)}, which is not an instance`); });
-    const c = OB_PROPS(n).classifier, hits = isInstance(n) && OB_HAS(c) ? [...new Set(named.get(String(c)) || [])] : [];
-    if (hits.length !== 1) return; // no classifier, or one the model does not hold once: types are text (M8)
-    const has = attrs(hits[0]);
-    ms.forEach((m, j) => { if (OB_OBJ(m) && m.type === 'uml.Slot' && !has.has(String(m.label))) say('warning', 'instance-of', `nodes[${i}].members[${j}]`, [n.id, m.id, hits[0]], `${q(n.id)} is an instance of ${q(hits[0])}, which has no attribute "${m.label}" (${m.id})`); }); });
-  viewLines(model, view).forEach(([e, path]) => { if (OB_OBJ(e) && e.type === 'uml.Link' && !(isInst(e.from) && isInst(e.to)))
-    say('error', 'link-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a link joins two instance specifications`); });
-  // a comment link with no comment at either end, of the lines this view draws (connect refuses one), as the use case and state
-  // machine views warn (audit 64)
-  if (OB_OBJ(view)) { const { pic, lines } = drawnLines(model, view, OBJECT_LINES), drawn = new Set(lines.filter(({ from, to }) => !holdsLine(pic, from, to)).map(l => l.e));
-    out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => drawn.has(e)), id => (at.get(id) || {}).type, q)); }
+function obResolveMissingAttrs(at, up, ends, queriesByClass) {
+  const missingByClass = new Map();
+  if (!queriesByClass.size) return missingByClass;
+  // iterative Tarjan SCC so deep chains and inheritance cycles resolve in linear time without stack overflow
+  const idxMap = new Map(), lowMap = new Map(), onSt = new Set(), tarSt = [];
+  const sccOf = new Map(), sccMembers = [], sccParents = [];
+  let nextIdx = 0;
+  for (const start of queriesByClass.keys()) {
+    if (!at.has(start) || idxMap.has(start)) continue;
+    const frames = [[start, 0]];
+    idxMap.set(start, nextIdx); lowMap.set(start, nextIdx++); onSt.add(start); tarSt.push(start);
+    while (frames.length) {
+      const f = frames[frames.length - 1], u = f[0], gs = up.get(u) || [];
+      if (f[1] < gs.length) {
+        const w = gs[f[1]++];
+        if (!at.has(w)) continue;
+        if (!idxMap.has(w)) {
+          idxMap.set(w, nextIdx); lowMap.set(w, nextIdx++); onSt.add(w); tarSt.push(w);
+          frames.push([w, 0]);
+        } else if (onSt.has(w)) {
+          lowMap.set(u, Math.min(lowMap.get(u), idxMap.get(w)));
+        }
+      } else {
+        frames.pop();
+        if (frames.length) { const p = frames[frames.length - 1][0]; lowMap.set(p, Math.min(lowMap.get(p), lowMap.get(u))); }
+        if (lowMap.get(u) === idxMap.get(u)) {
+          const sid = sccMembers.length, mems = [];
+          while (true) { const w = tarSt.pop(); onSt.delete(w); sccOf.set(w, sid); mems.push(w); if (w === u) break; }
+          const ps = [], pSeen = new Set([sid]);
+          for (const w of mems) for (const g of (up.get(w) || [])) {
+            const gSid = sccOf.get(g);
+            if (gSid !== undefined && !pSeen.has(gSid)) { pSeen.add(gSid); ps.push(gSid); }
+          }
+          sccMembers.push(mems); sccParents.push(ps);
+        }
+      }
+    }
+  }
+  const ownAttrs = w => {
+    const names = new Set(), n = at.get(w); if (!n) return names;
+    OB_ARR(n.members).forEach(m => { if (OB_OBJ(m) && m.type === 'uml.Property') names.add(String(m.label)); });
+    (ends.get(w) || []).forEach(r => names.add(r));
+    return names;
+  };
+  let hasMulti = false;
+  const sccChildren = sccMembers.map(() => []), roots = [];
+  for (let s = 0; s < sccParents.length; s++) {
+    const ps = sccParents[s];
+    if (ps.length === 0) roots.push(s);
+    else { if (ps.length > 1) hasMulti = true; for (const p of ps) sccChildren[p].push(s); }
+  }
+  if (!hasMulti) {
+    // tree/chain condensed graph: single top-down DFS with undo avoids O(N^2) Set copying
+    const have = new Set();
+    for (const root of roots) {
+      const dfs = [[root, -1, null]];
+      while (dfs.length) {
+        const fr = dfs[dfs.length - 1], s = fr[0];
+        if (fr[1] < 0) {
+          const added = [];
+          for (const w of sccMembers[s]) for (const k of ownAttrs(w)) if (!have.has(k)) { have.add(k); added.push(k); }
+          for (const w of sccMembers[s]) {
+            const qs = queriesByClass.get(w);
+            if (qs) { const miss = new Set(); for (const lbl of qs) if (!have.has(lbl)) miss.add(lbl); if (miss.size) missingByClass.set(w, miss); }
+          }
+          fr[1] = 0; fr[2] = added;
+        } else if (fr[1] < sccChildren[s].length) {
+          dfs.push([sccChildren[s][fr[1]++], -1, null]);
+        } else {
+          for (const k of fr[2]) have.delete(k);
+          dfs.pop();
+        }
+      }
+    }
+  } else {
+    const sccSets = new Array(sccMembers.length);
+    for (let s = 0; s < sccMembers.length; s++) {
+      const ps = sccParents[s];
+      let set = null;
+      if (ps.length === 1) {
+        const pSet = sccSets[ps[0]];
+        for (const w of sccMembers[s]) { const o = ownAttrs(w); if (o.size) { if (!set) set = new Set(pSet); for (const k of o) set.add(k); } }
+        if (!set) set = pSet;
+      } else {
+        let best = -1, bestSz = -1;
+        for (const p of ps) if (sccSets[p].size > bestSz) { best = p; bestSz = sccSets[p].size; }
+        set = best >= 0 ? new Set(sccSets[best]) : new Set();
+        for (const p of ps) if (p !== best) for (const k of sccSets[p]) set.add(k);
+        for (const w of sccMembers[s]) for (const k of ownAttrs(w)) set.add(k);
+      }
+      sccSets[s] = set;
+      for (const w of sccMembers[s]) {
+        const qs = queriesByClass.get(w);
+        if (qs) { const miss = new Set(); for (const lbl of qs) if (!set.has(lbl)) miss.add(lbl); if (miss.size) missingByClass.set(w, miss); }
+      }
+    }
+  }
+  return missingByClass;
+}
+function obBuildModel(model) {
+  const nodes = OB_ARR(model && model.nodes), edges = OB_ARR(model && model.edges), views = OB_ARR(model && model.views);
+  const viewIdx = new Map(); views.forEach((v, i) => { if (!viewIdx.has(v)) viewIdx.set(v, i); });
+  const at = new Map(), nodeOrder = new Map(), classAt = new Map(), topCache = new Map(), viewTaken = new Set();
+  const put = (x0, kind0, owner0, path0) => {
+    for (const s = [[x0, kind0, owner0, path0]]; s.length;) {
+      const [x, kind, owner, path] = s.pop();
+      if (!OB_OBJ(x) || typeof x.id !== 'string' || classAt.has(x.id)) continue;
+      classAt.set(x.id, { x, kind, owner, path });
+      const ms = OB_ARR(x.members);
+      for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], 'member', x, `${path}.members[${j}]`]);
+    }
+  };
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!OB_OBJ(n)) continue;
+    viewTaken.add(n.id);
+    if (typeof n.id === 'string' && !at.has(n.id)) { at.set(n.id, n); nodeOrder.set(n.id, i); }
+    put(n, 'node', null, `nodes[${i}]`);
+  }
+  const qAt = id => JSON.stringify(elName(at.get(id) || { id }));
+  const qAll = id => JSON.stringify(elName((classAt.get(id) || { x: { id } }).x));
+  const isInst = id => at.has(id) && isInstance(at.get(id)); // as drawn: an element of no UML kind is an instance (audit 28)
+  const sayErr = (level, rule, path, ids, msg) => ({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const topOf = id => {
+    if (topCache.has(id)) return topCache.get(id);
+    let c = id;
+    for (let r = classAt.get(c), seen = new Set(); r && r.owner && !seen.has(c); r = classAt.get(c)) { seen.add(c); c = r.owner.id; }
+    topCache.set(id, c);
+    return c;
+  };
+  const modelEdgePath = new Map(), modelEdgeOrder = new Map(), objEdgesByFrom = new Map(), linkEndsModel = [];
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    put(e, 'edge', null, `edges[${i}]`);
+    if (!OB_OBJ(e)) continue;
+    viewTaken.add(e.id);
+    const path = `edges[${i}]`;
+    modelEdgePath.set(e, path);
+    modelEdgeOrder.set(e, i);
+    if (typeof e.id === 'string' && OBJECT_LINES.includes(e.type)) {
+      const from = topOf(e.from), to = topOf(e.to);
+      if (!(from === to && e.from !== e.to)) obPush(objEdgesByFrom, from, { e, from, to, i });
+    }
+    if (e.type === 'uml.Link' && !(isInst(e.from) && isInst(e.to))) {
+      linkEndsModel.push(sayErr('error', 'link-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${qAt(e.from)} to ${qAt(e.to)}: a link joins two instance specifications`));
+    }
+  }
+  const ownIdx = ownIndex(model, []);
+  let fullFn = null;
+  const full = id => (fullFn || (fullFn = ownersOn(model, null, {}, ownIdx).full))(id);
+  const named = new Map();
+  at.forEach(n => {
+    if (!OB_CLASSIFIERS.includes(n.type)) return;
+    obPush(named, elName(n), n.id);
+    if (n.parent != null) { const f = full(n.id); if (f !== elName(n)) obPush(named, f, n.id); }
+  });
+  const up = new Map(), ends = new Map();
+  for (const e of modelLines(model)) {
+    if (!OB_OBJ(e)) continue;
+    if (e.type === 'uml.Generalization') obPush(up, e.from, e.to);
+    else if (e.type === 'uml.Association') {
+      const E = OB_OBJ(OB_PROPS(e).ends) ? OB_PROPS(e).ends : {};
+      for (const [near, far] of [['from', 'to'], ['to', 'from']]) {
+        const f = E[far];
+        if (OB_OBJ(f) && OB_HAS(f.role) && f.navigable !== false) obPush(ends, e[near], String(f.role));
+      }
+    }
+  }
+  // precompute view-independent member-names and owner-kinds across typed nodes; defer only untyped nodes to per-view shown check
+  const memItems = [], untypedMemberChecks = [];
+  for (const r of classAt.values()) {
+    if (r.kind !== 'node') continue;
+    const x = r.x, ty = x.type || 'uml.Class';
+    if (!String(ty).startsWith('uml.') || !(CLASSIFIERS.includes(ty) || ty === 'uml.InstanceSpecification')) continue;
+    const ms = OB_ARR(x.members).filter(OB_OBJ);
+    if (!ms.length) continue;
+    const seen = new Map(), list = x.type ? null : [];
+    ms.forEach((m, j) => {
+      const k = memberKey(m.type, m.label, m.props);
+      if (!OB_HAS(m.label)) return;
+      if (seen.has(k)) {
+        const prob = sayErr('error', 'member-names', `${r.path}.members[${j}]`, [x.id, seen.get(k), m.id], `${qAll(x.id)} has two members named "${m.label}" (${seen.get(k)}, ${m.id})`);
+        if (list) list.push({ i: nodeOrder.get(x.id) ?? -1, p: prob });
+        else memItems.push({ i: nodeOrder.get(x.id) ?? -1, p: prob });
+      } else seen.set(k, m.id);
+    });
+    if (list && list.length) untypedMemberChecks.push({ id: x.id, items: list });
+  }
+  const ownerItems = [], untypedOwnerChecks = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!OB_OBJ(n) || n.parent == null) continue;
+    const pr = classAt.get(n.parent);
+    if (!pr || pr.kind === 'edge' || OWN_BOXES.includes(pr.x.type)) continue;
+    if (!OWNED.includes(n.type) && n.type) continue;
+    const prob = sayErr('warning', 'owner-kinds', `nodes[${i}].parent`, [n.id, pr.x.id], `${qAll(n.id)} is owned by ${qAll(pr.x.id)}, ${aKind(OBJECT_TYPE, pr.x)}, not a package`);
+    if (OWNED.includes(n.type)) ownerItems.push({ i, p: prob });
+    else untypedOwnerChecks.push({ id: n.id, i, p: prob });
+  }
+  const slotItems = [], untypedSlotChecks = [], queriesByClass = new Map(), instPending = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i]; if (!OB_OBJ(n)) continue;
+    const ms = OB_ARR(n.members), fixedInst = n.type === 'uml.InstanceSpecification', fixedNotInst = !isInstance(n);
+    if (n.type === 'uml.Slot') slotItems.push({ i, p: sayErr('error', 'slot-kinds', `nodes[${i}]`, [n.id], `slot ${qAt(n.id)} is a node: a slot belongs to an instance`) });
+    if (fixedInst || fixedNotInst) {
+      for (let j = 0; j < ms.length; j++) {
+        const m = ms[j]; if (!OB_OBJ(m)) continue;
+        if (fixedInst ? m.type !== 'uml.Slot' : m.type === 'uml.Slot') {
+          slotItems.push({ i, p: sayErr('error', 'slot-kinds', `nodes[${i}].members[${j}]`, [n.id, m.id], fixedInst ? `${qAt(n.id)} holds ${m.id}, ${aWord((kindWord(m.type) || 'element of no type').toLowerCase())}: an instance holds slots only` : `slot "${elName(m)}" is in ${qAt(n.id)}, which is not an instance`) });
+        }
+      }
+    } else if (ms.length) {
+      const list = [];
+      for (let j = 0; j < ms.length; j++) {
+        const m = ms[j]; if (!OB_OBJ(m) || m.type === 'uml.Slot') continue;
+        list.push({ i, p: sayErr('error', 'slot-kinds', `nodes[${i}].members[${j}]`, [n.id, m.id], `${qAt(n.id)} holds ${m.id}, ${aWord((kindWord(m.type) || 'element of no type').toLowerCase())}: an instance holds slots only`) });
+      }
+      if (list.length) untypedSlotChecks.push({ id: n.id, items: list });
+    }
+    const c = OB_PROPS(n).classifier, rawHits = isInstance(n) && OB_HAS(c) ? named.get(String(c)) : null;
+    if (!rawHits || !rawHits.length) continue;
+    const hits = rawHits.length === 1 ? rawHits : [...new Set(rawHits)];
+    if (hits.length !== 1) continue; // no classifier, or one the model does not hold once: types are text (M8)
+    let qs = null;
+    for (let j = 0; j < ms.length; j++) {
+      const m = ms[j]; if (!OB_OBJ(m) || m.type !== 'uml.Slot') continue;
+      if (!qs) { qs = queriesByClass.get(hits[0]); if (!qs) queriesByClass.set(hits[0], qs = new Set()); }
+      qs.add(String(m.label));
+    }
+    if (qs) instPending.push({ i, n, ms, clsId: hits[0] });
+  }
+  const missingByClass = obResolveMissingAttrs(at, up, ends, queriesByClass), instItems = [];
+  for (const { i, n, ms, clsId } of instPending) {
+    const miss = missingByClass.get(clsId); if (!miss) continue;
+    for (let j = 0; j < ms.length; j++) {
+      const m = ms[j];
+      if (OB_OBJ(m) && m.type === 'uml.Slot' && miss.has(String(m.label))) {
+        instItems.push({ i, p: sayErr('warning', 'instance-of', `nodes[${i}].members[${j}]`, [n.id, m.id, clsId], `${qAt(n.id)} is an instance of ${qAt(clsId)}, which has no attribute "${m.label}" (${m.id})`) });
+      }
+    }
+  }
+  const nodeItemsFixed = obMergeByIdx(slotItems, instItems), nodeProbsFixed = nodeItemsFixed.map(x => x.p);
+  const memberProbsFixed = memItems.map(x => x.p), ownerProbsFixed = ownerItems.map(x => x.p);
+  const nodeTextMemo = new Map();
+  const textOfNode = i => { let r = nodeTextMemo.get(i); if (!r) nodeTextMemo.set(i, r = obNodeTextProbs(nodes[i], i)); return r; };
+  return {
+    nodes, edges, viewIdx, at, nodeOrder, classAt, viewTaken, qAt, qAll, isInst, sayErr, topOf,
+    modelEdgePath, modelEdgeOrder, objEdgesByFrom, linkEndsModel, ownIdx,
+    memItems, untypedMemberChecks, memberProbsFixed,
+    ownerItems, untypedOwnerChecks, ownerProbsFixed,
+    slotItems, instItems, untypedSlotChecks, nodeProbsFixed,
+    textOfNode,
+  };
+}
+const OB_CTX_SEEN = new WeakMap(), OB_NULL_VIEW = Symbol('null-view');
+// share model-wide work across a single validate(model) pass over V views while invalidating cleanly on in-place edits or repeat calls
+function obCtx(model, view) {
+  if (!OB_OBJ(model)) return obBuildModel(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+  const vk = OB_OBJ(view) ? view : OB_NULL_VIEW, c = OB_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = obBuildModel(model);
+  OB_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, n0, nMid, nLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function obViewData(ctx, model, view) {
+  const isView = OB_OBJ(view), vi = isView ? (ctx.viewIdx.get(view) ?? -1) : -1;
+  const shownList = isView ? OB_ARR(view.nodeIds) : [], inView = new Set(shownList);
+  const pic = isView ? ownersOn(model, view, {}, ctx.ownIdx) : null;
+  const shown = pic ? new Set(pic.ids) : inView;
+  let lines = [], viewOwnEdges = null, viewOwnMap = null;
+  if (isView) {
+    const ve = Array.isArray(view.edges) ? view.edges : null;
+    if (!ve) {
+      for (const f of shown) for (const l of (ctx.objEdgesByFrom.get(f) || [])) if (shown.has(l.to)) lines.push(l);
+      lines.sort((a, b) => a.i - b.i);
+    } else {
+      const seenE = new Set(), localTaken = new Set();
+      viewOwnEdges = []; viewOwnMap = new Map();
+      for (let j = 0; j < ve.length; j++) {
+        const raw = ve[j];
+        if (vi >= 0 && OB_OBJ(raw) && typeof raw.id === 'string' && !ctx.viewTaken.has(raw.id) && !localTaken.has(raw.id) && String(raw.type || '').startsWith('uml.')) {
+          localTaken.add(raw.id);
+          const rec = [raw, `views[${vi}].edges[${j}]`, ctx.edges.length + j];
+          viewOwnEdges.push(rec); viewOwnMap.set(raw, rec);
+        }
+        const e = typeof raw === 'string' ? (ctx.classAt.get(raw) || {}).x : raw;
+        if (!OB_OBJ(e) || typeof e.id !== 'string' || seenE.has(e)) continue;
+        seenE.add(e);
+        const from = ctx.topOf(e.from), to = ctx.topOf(e.to);
+        if (shown.has(from) && shown.has(to) && !(from === to && e.from !== e.to)) lines.push({ e, from, to });
+      }
+    }
+  }
+  const drawn = lines.filter(({ from, to }) => !holdsLine(pic, from, to));
+  return { isView, vi, inView, pic, shown, lines, drawn, viewOwnEdges, viewOwnMap };
+}
+function obMemberNamesCtx(ctx, vd) {
+  if (!ctx.untypedMemberChecks.length) return ctx.memberProbsFixed;
+  const extra = [];
+  for (const u of ctx.untypedMemberChecks) if (vd.inView.has(u.id)) extra.push(...u.items);
+  return extra.length ? obMergeByIdx(ctx.memItems, extra).map(x => x.p) : ctx.memberProbsFixed;
+}
+function obTextProblemsCtx(ctx, vd) {
+  if (!vd.isView) return [];
+  const { pic, drawn, viewOwnMap } = vd, out = [], seenN = new Set(), nodeIdxs = [];
+  for (const id of pic.ids) {
+    if (pic.open.has(id) || seenN.has(id)) continue;
+    seenN.add(id);
+    const i = ctx.nodeOrder.get(id);
+    if (i !== undefined) nodeIdxs.push(i);
+  }
+  nodeIdxs.sort((a, b) => a - b);
+  for (const i of nodeIdxs) out.push(...ctx.textOfNode(i));
+  const drawnEdges = [], seenE = new Set();
+  for (const { e } of drawn) {
+    if ((e.type !== 'uml.Link' && e.type !== 'uml.Association') || seenE.has(e)) continue;
+    seenE.add(e);
+    const mp = ctx.modelEdgePath.get(e);
+    if (mp !== undefined) drawnEdges.push({ e, path: mp, order: ctx.modelEdgeOrder.get(e) });
+    else { const own = viewOwnMap && viewOwnMap.get(e); if (own) drawnEdges.push({ e, path: own[1], order: own[2] }); }
+  }
+  drawnEdges.sort((a, b) => a.order - b.order);
+  for (const { e, path } of drawnEdges) {
+    if (e.type === 'uml.Link') out.push(...propTextProblems(e, path, ['association']));
+    const E = OB_PROPS(e).ends;
+    if (OB_OBJ(E)) ['from', 'to'].forEach(w => { const r = labelProblem(E[w], `${path}.props.ends.${w}`, 'role'); if (r) out.push(r); });
+  }
   return out;
+}
+function obProblemsCtx(ctx, vd) {
+  let nodeProbs = ctx.nodeProbsFixed;
+  if (ctx.untypedSlotChecks.length) {
+    const extra = [];
+    for (const u of ctx.untypedSlotChecks) if (vd.shown.has(u.id)) extra.push(...u.items);
+    if (extra.length) nodeProbs = obMergeByIdx(obMergeByIdx(ctx.slotItems, extra), ctx.instItems).map(x => x.p);
+  }
+  let linkProbs = ctx.linkEndsModel;
+  if (vd.viewOwnEdges && vd.viewOwnEdges.length) {
+    const extra = [];
+    for (const [e, path] of vd.viewOwnEdges) if (e.type === 'uml.Link' && !(ctx.isInst(e.from) && ctx.isInst(e.to))) {
+      extra.push(ctx.sayErr('error', 'link-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${ctx.qAt(e.from)} to ${ctx.qAt(e.to)}: a link joins two instance specifications`));
+    }
+    if (extra.length) linkProbs = [...ctx.linkEndsModel, ...extra];
+  }
+  let commentProbs = [];
+  if (vd.isView) {
+    const clLines = [], seenC = new Set();
+    for (const { e } of vd.drawn) {
+      if (e.type !== 'uml.CommentLink' || seenC.has(e)) continue;
+      seenC.add(e);
+      const mp = ctx.modelEdgePath.get(e);
+      if (mp !== undefined) clLines.push([e, mp, ctx.modelEdgeOrder.get(e)]);
+      else { const own = vd.viewOwnMap && vd.viewOwnMap.get(e); if (own) clLines.push([e, own[1], own[2]]); }
+    }
+    if (clLines.length) {
+      clLines.sort((a, b) => a[2] - b[2]);
+      commentProbs = commentLinkProblems(clLines, id => (ctx.at.get(id) || {}).type, ctx.qAt);
+    }
+  }
+  return [...nodeProbs, ...linkProbs, ...commentProbs];
+}
+function obOwnerProblemsCtx(ctx, vd, view) {
+  let out = ctx.ownerProbsFixed;
+  if (ctx.untypedOwnerChecks.length) {
+    const extra = [];
+    for (const u of ctx.untypedOwnerChecks) if (vd.inView.has(u.id)) extra.push(u);
+    if (extra.length) out = obMergeByIdx(ctx.ownerItems, extra).map(x => x.p);
+  }
+  if (!vd.isView) return out;
+  const lineProbs = [];
+  for (const { e, from, to } of vd.lines) if (holdsLine(vd.pic, from, to)) lineProbs.push(lineInside(view, vd.vi, e, from, to, ctx.qAll));
+  const boxProbs = OB_ARR(view.containers).length ? [ctx.sayErr('warning', 'own-boxes', `views[${vd.vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its packages as boxes; its own containers are ignored`)] : [];
+  return [...out, ...lineProbs, ...boxProbs];
+}
+function objectProblems(model, view) {
+  const ctx = obCtx(model, view), vd = obViewData(ctx, model, view);
+  return obProblemsCtx(ctx, vd);
+}
+function obValidate(model, view) {
+  const ctx = obCtx(model, view), vd = obViewData(ctx, model, view);
+  return [...obMemberNamesCtx(ctx, vd), ...obTextProblemsCtx(ctx, vd), ...obProblemsCtx(ctx, vd), ...obOwnerProblemsCtx(ctx, vd, view)];
 }
 
 /* ---- describe(): the view in words, each box then what it holds: "Instance specification order1042 : Order, 2 slots:
@@ -260,7 +622,7 @@ const OBJECT_TYPE = registerDiagramType('uml.object', {
   owners: classOwners, // the class view's: no package holding a classifier or package of its name (audit 77)
   // a slot is a member row, `feature = value` (§9.2); a comment and a package hold none
   member: { print: m => (m.type === 'uml.Slot' ? printSlot(m) : printMember(m)), edit: slotEdit, add: (text, owner) => { const r = parseSlot(text); return r.error ? r : memberClash(owner, {}, r, OB_SLOTS_ONCE) || r; }, holds: n => isInstance(n) }, // and an element of no UML kind, drawn as an instance (audit 29)
-  validate: (model, view) => [...classProblems(model, view).filter(p => p.rule === 'member-names'), ...obTextProblems(model, view), ...objectProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, OBJECT_LINES).lines)],
+  validate: obValidate,
   rules: { 'member-names': RULES['member-names'], multiplicity: RULES.multiplicity, ...OBJECT_RULES, ...OWNER_RULES }, // of the class rules, member-names (two slots for one feature, §9.3) and a drawn classifier's multiplicity (audit 45)
   describe: objectDescribe,
   // the PDF's Kind: an element of no UML kind is drawn and named an instance specification (audit 28); null: the type's word

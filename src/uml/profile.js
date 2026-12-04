@@ -4,7 +4,7 @@ import { SHAPE } from '../draw/shapes.js';
 import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, rowMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
 import { OWN_BOXES, OWNER_RULES, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, viewLines, modelLines } from './owners.js';
 import { STY_RULES, UML_META, appliedOf, metaKnown, styKey } from './stereotypes.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
 /* ---------- the profile diagram, uml.profile (work package 6.3, notes/stage-6.md §4) ----------
    A profile (a package with «profile») holding its stereotypes («stereotype», their tag definitions as attribute rows),
@@ -107,19 +107,21 @@ const prBare = (model, m) => { const P = PR_OBJ(m.props) ? m.props : {}, A = app
   const st = PR_ARR(P.stereotypes).filter(s => !A.some(e => e.key === s || k(elName(e.stereotype)) === k(s)));
   return rowMember({ ...m, props: { ...P, stereotypes: st.length ? st : undefined } }); };
 function prRows(model, x, I = prIndex(model)) {
-  const nm = id => prName(I.at.get(id)), from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))), to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from)));
+  const nm = id => prName(I.at.get(id)), all = prGone(x), live = y => y != null && (all || !prGone(y));
+  const from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))).filter(e => live(e) && live(I.at.get(e.to)));
+  const to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from))).filter(e => live(e) && live(I.at.get(e.from)));
   if (x.type === 'uml.Profile') return [
     ...appliedOf(model, x.id).map(prSay),
-    ...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
+    ...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).filter(live).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
     ...to('uml.ProfileApplication', x.id).map(e => `applied to ${nm(e.from)}`),
   ];
   if (x.type === 'uml.Stereotype') return [...from('uml.Extension', x.id).map(e => `extends ${nm(e.to)}${PR_OBJ(e.props) && e.props.isRequired === true ? ' {required}' : ''}`),
-    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property').map(rowMember)];
+    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property' && live(m)).map(rowMember)];
   if (x.type === 'uml.MetaclassReference') return to('uml.Extension', x.id).map(e => `extended by «${nm(e.from)}»`);
   // any other element: its stereotypes, then its members as prNode draws them: a stereotyped one with its stereotypes; an
   // enumeration's compartments as drawn under its tag compartments, the literals first, no member it does not draw (audit 27, 32)
   const said = m => (appliedOf(model, m.id).length ? `${prBare(model, m)}: ${appliedOf(model, m.id).map(prSay).join('; ')}` : rowMember(m));
-  const ms = x.type === 'uml.Enumeration' ? compartmentsOf(x).flatMap(c => c.members) : PR_ARR(x.members).filter(m => PR_OBJ(m) && appliedOf(model, m.id).length);
+  const ms = x.type === 'uml.Enumeration' ? compartmentsOf(x).flatMap(c => c.members).filter(live) : PR_ARR(x.members).filter(m => PR_OBJ(m) && live(m) && appliedOf(model, m.id).length);
   return [...appliedOf(model, x.id).map(prSay), ...ms.map(said)];
 }
 // "Stereotype owned, extends Class {required}, team: String"; "Class Order: «entity» table = orders; «owned» required"
@@ -140,7 +142,7 @@ function prAria(model, x, drawn, I) {
 // brought back removed is not read: the page draws the model after, and diff() marks the card when it drew otherwise before (as
 // the IDEF1X entity's, src/er/er.js), nor are its members (audit 54: a removed stereotype's tag definitions, read by every card in
 // its profile's scope, marked them changed on the diff page, drawn as before)
-const prGone = x => PR_OBJ(x) && typeof x.change === 'string' && x.change.toLowerCase() === 'removed';
+const prGone = isGone;
 function prReads(model, I, x) {
   const { isLive, appByFrom, stPack, profPack } = I.readsPrep();
   const mine = new Set([x.id, ...PR_ARR(x.members).filter(m => PR_OBJ(m) && typeof m.id === 'string').map(m => m.id)]);
@@ -179,7 +181,7 @@ function prNode(d, n, model, pic, view) {
   if (d.shape !== 'classifier') return { ...d, aria };
   if (n.type === 'uml.Stereotype') return { ...d, shape: 'profiled', aria, compartments: d.compartments.filter(c => c.name === 'attributes') };
   d = prRead(d, prReads(model, I, n));
-  const tags = appliedOf(model, n.id).map(e => ({ name: `«${e.key}»`, members: [row(`«${e.key}»`), ...prTags(e).map(row)] })), has = m => PR_OBJ(m) && appliedOf(model, m.id).length > 0;
+  const tags = appliedOf(model, n.id).map(e => ({ name: `«${e.key}»`, members: [row(`«${e.key}»`), ...prTags(e).map(row)] })), has = m => PR_OBJ(m) && (prGone(n) || !prGone(m)) && appliedOf(model, m.id).length > 0;
   const mrow = m => { const A = appliedOf(model, m.id), t = A.flatMap(prTags); return row(`${A.map(e => `«${e.key}»`).join(' ')} ${prBare(model, m)}${t.length ? ` {${t.join(', ')}}` : ''}`); };
   // a metaclass and an enumeration keep their own compartments (none; the literals), the tag compartments over them
   if (n.type === 'uml.MetaclassReference' || n.type === 'uml.Enumeration') return { ...d, shape: 'profiled', aria, compartments: [...tags, ...d.compartments.map(c => ({ ...c, members: c.members.map(m => (has(m) ? mrow(m) : m)) }))] };

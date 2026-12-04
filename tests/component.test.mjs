@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
+import { diff } from '../src/map/diff.js';
 import { history } from '../src/core/history.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
@@ -1385,4 +1386,44 @@ test('audit 91 [4]: cpRemove emits hide before delete and omits cascaded edges f
   ]);
   assert.equal(r2L.say, 'Deleted port p2 from the model: a port is not hidden from a view, and 1 other element; hid 2 elements');
   assert.deepEqual(apply(m2Listed, r2L.commands).edges.map(e => e.id), ['e5', 'e6']);
+});
+
+test('audit 92 [5]: component diff aria, describe, and tablesOf exclude removed realizations, usages, and manifestations on staying nodes', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'Shop API', members: [{ id: 'p1', type: 'uml.Port', label: 'orders' }] },
+      { id: 'c2', type: 'uml.Component', label: 'Storefront', members: [{ id: 'p2', type: 'uml.Port', label: 'req' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'Orders' },
+      { id: 'art', type: 'uml.Artifact', label: 'shop.jar' },
+    ],
+    edges: [
+      { id: 'rel', type: 'uml.InterfaceRealization', from: 'p1', to: 'i1' },
+      { id: 'use', type: 'uml.Usage', from: 'p2', to: 'i1' },
+      { id: 'man', type: 'uml.Manifestation', from: 'art', to: 'c1' },
+    ],
+    views: [{ id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'i1', 'art'], present: { i1: { as: 'ball' } } }],
+  });
+  const aria = (m, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(svgOf(layout(m, 'vc')))?.[1]?.replace(/, (?:changed|added|removed)$/, '');
+
+  const afterDel = apply(mk(), [{ op: 'delete', id: 'rel' }, { op: 'delete', id: 'man' }]);
+  const dDel = diff(mk(), afterDel).model;
+  assert.equal(aria(dDel, 'p1'), aria(afterDel, 'p1'));
+  assert.equal(aria(dDel, 'i1'), aria(afterDel, 'i1'));
+  assert.equal(aria(dDel, 'art'), aria(afterDel, 'art'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'c1'), T.rows(afterDel, afterDel.views[0], 'c1'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'art'), T.rows(afterDel, afterDel.views[0], 'art'));
+  assert.ok(!describe(dDel, 'vc').includes('provides Orders'));
+  assert.ok(!describe(dDel, 'vc').includes('manifests Shop API'));
+
+  // View hide via diffMarks.marks & nodeOverrides omits hidden edges on staying port
+  const afterHide = apply(mk(), [{ op: 'hide', id: 'i1', view: 'vc' }]);
+  const dHide = diff(mk(), afterHide).model;
+  assert.equal(aria(dHide, 'p1'), aria(afterHide, 'p1'));
+
+  // Removed Artifact still reports its before manifestation
+  const afterArt = apply(mk(), [{ op: 'delete', id: 'art' }]);
+  const dArt = diff(mk(), afterArt).model;
+  assert.equal(aria(dArt, 'art'), 'Artifact shop.jar, manifests Shop API');
+  assert.deepEqual(T.rows(dArt, dArt.views[0], 'art'), ['manifests Shop API']);
 });

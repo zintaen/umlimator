@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { diagramOf } from '../src/core/registry.js';
+import { diff } from '../src/map/diff.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import '../src/map/typed.js';
@@ -1080,4 +1081,91 @@ test('audit 91 [7]: prAdd honors at.box and at.parent for Stereotype, MetaclassR
   assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Stereotype', label: 'Foo', box: 'pkg' }).error, /A stereotype is owned by a profile/);
   assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Metaclass', label: 'Class', box: 'pkg' }).error, /A metaclass is owned by a profile/);
   assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'cls' }).error, /owner-kinds:/);
+});
+
+test('audit 92 [4]: profile diff omits deleted stereotypes, profile applications, extensions, generalizations, and tags on staying elements', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'Conv' },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'prof' },
+      { id: 'stBase', type: 'uml.Stereotype', label: 'tracked', parent: 'prof', members: [
+        { id: 'tOwner', type: 'uml.Property', label: 'owner', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'stEnt', type: 'uml.Stereotype', label: 'entity', parent: 'prof', members: [
+        { id: 'tTbl', type: 'uml.Property', label: 'table', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'stOwned', type: 'uml.Stereotype', label: 'owned', parent: 'prof', members: [
+        { id: 'tTeam', type: 'uml.Property', label: 'team', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'sales', type: 'uml.Package', label: 'sales' },
+      { id: 'ord', type: 'uml.Class', label: 'Order', parent: 'sales', props: { stereotypes: ['entity'], tags: { entity: { table: 'orders' }, owned: { team: 'core' } } } },
+      { id: 'legacy', type: 'uml.Class', label: 'Legacy', parent: 'sales', props: { stereotypes: ['entity'], tags: { entity: { table: 'legacy' } } } },
+    ],
+    edges: [
+      { id: 'pa', type: 'uml.ProfileApplication', from: 'sales', to: 'prof' },
+      { id: 'extEnt', type: 'uml.Extension', from: 'stEnt', to: 'mc' },
+      { id: 'extOwned', type: 'uml.Extension', from: 'stOwned', to: 'mc', props: { isRequired: true } },
+      { id: 'gen', type: 'uml.Generalization', from: 'stEnt', to: 'stBase' },
+    ],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'stBase', 'stEnt', 'stOwned', 'sales', 'ord', 'legacy'] }],
+  });
+  const aria = (m, id) => { const g = layout(m, 'vp'); return (g.byId[id] || g.families.find(f => f.id === id))?.aria; };
+  const svgAria = (s, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(s)?.[1]?.replace(/, (?:changed|added|removed)$/, '');
+  const comps = (m, id) => (layout(m, 'vp').byId[id].compartments || []).map(c => c.name);
+  const pdfRows = m => tablesOf(mapContext(m), m.views[0], layout(m, 'vp'))[0].rows.map(r => r.replace(/<[^>]+>/g, ''));
+
+  // 1) Delete stereotype entity (+ clear ord's explicit usage) & delete legacy class: ord matches after; removed legacy keeps before tags
+  const m1After = apply(mk(), [
+    { op: 'delete', id: 'stEnt' },
+    { op: 'delete', id: 'legacy' },
+    { op: 'set', id: 'ord', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: { owned: { team: 'core' } } },
+  ]);
+  const d1 = diff(mk(), m1After).model;
+  assert.deepEqual(validate(d1), []);
+  assert.deepEqual(comps(d1, 'ord'), comps(m1After, 'ord'));
+  const s1A = svgOf(layout(m1After, 'vp')), s1D = svgOf(layout(d1, 'vp'));
+  assert.equal(svgAria(s1D, 'ord'), svgAria(s1A, 'ord'));
+  assert.ok(!s1D.includes('table = orders'));
+  assert.ok(!aria(d1, 'prof').includes('«entity»'));
+  assert.ok(aria(d1, 'legacy').includes('«entity»') && aria(d1, 'legacy').includes('table = legacy'));
+  assert.ok(!describe(d1, 'vp').includes('table = orders'));
+  assert.ok(pdfRows(d1).every(r => !r.includes('table = orders')));
+  assert.deepEqual(diagramOf({ diagram: 'uml.profile' }).rows(d1, d1.views[0], 'ord'), diagramOf({ diagram: 'uml.profile' }).rows(m1After, m1After.views[0], 'ord'));
+
+  // 2) Delete ProfileApplication: ord & sales match after
+  const m2After = apply(mk(), [
+    { op: 'delete', id: 'pa' },
+    { op: 'set', id: 'ord', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: undefined },
+    { op: 'set', id: 'legacy', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'legacy', path: ['props', 'tags'], value: undefined },
+  ]);
+  const d2 = diff(mk(), m2After).model;
+  assert.deepEqual(validate(d2), []);
+  assert.deepEqual(comps(d2, 'ord'), comps(m2After, 'ord'));
+  assert.equal(aria(d2, 'ord'), aria(m2After, 'ord'));
+  assert.ok(!aria(d2, 'prof').includes('applied to sales'));
+
+  // 3) Delete required Extension: mc and stOwned and ord match after
+  const m3After = apply(mk(), [
+    { op: 'delete', id: 'extOwned' },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: { entity: { table: 'orders' } } },
+  ]);
+  const d3 = diff(mk(), m3After).model;
+  assert.deepEqual(validate(d3), validate(m3After));
+  assert.deepEqual(validate(d3), []);
+  assert.deepEqual(comps(d3, 'ord'), comps(m3After, 'ord'));
+  assert.equal(aria(d3, 'mc'), aria(m3After, 'mc'));
+  assert.equal(aria(d3, 'stOwned'), aria(m3After, 'stOwned'));
+  assert.equal(aria(d3, 'ord'), aria(m3After, 'ord'));
+
+  // 4) Delete Generalization between stereotypes: stEnt loses inherited owner tag & "a kind of «tracked»"
+  const m4After = apply(mk(), [{ op: 'delete', id: 'gen' }]);
+  const d4 = diff(mk(), m4After).model;
+  assert.deepEqual(validate(d4), []);
+  assert.equal(aria(d4, 'stEnt'), aria(m4After, 'stEnt'));
+  assert.equal(aria(d4, 'ord'), aria(m4After, 'ord'));
+  assert.ok(!svgOf(layout(d4, 'vp')).includes('owner ='));
 });

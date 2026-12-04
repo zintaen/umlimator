@@ -111,10 +111,17 @@ function cpPicIdx(pic) {
   return idx;
 }
 const cpWordIdx = umlModelMemo(cpIndex), cpViewPic = umlViewMemo((model, view) => cpPic(model, view));
+const cpEndGone = (I, pic, id) => { const p = I.P.get(id); return p ? isGone(p.x) || pic.gone(p.owner) : pic.gone(id); };
+const cpLineLive = (pic, view, selfGone) => {
+  if (selfGone) return () => true;
+  const { I } = pic, dm = CP_OBJ(view) && CP_OBJ(view.diffMarks) ? CP_OWN(view.diffMarks, 'marks') : null;
+  return l => !isGone(l.e) && CP_OWN(dm, l.e.id) !== 'removed' && !cpEndGone(I, pic, l.e.from) && !cpEndGone(I, pic, l.e.to);
+};
 // "Port orders of Shop API, provides Orders"; "Interface Orders, as a ball, provided by Shop API, required by Storefront"
 function cpNodeName(model, view, pic, id, bare) { // bare: a port without " of <owner>" (the PDF's rows)
   const { I } = pic, idx = cpPicIdx(pic), x = I.N.get(id) || (I.P.get(id) || {}).x;
-  const fromOf = k => idx.byFrom.get(k)?.get(id) || [], toOf = k => idx.byTo.get(k)?.get(id) || [];
+  const live = cpLineLive(pic, view, cpEndGone(I, pic, id));
+  const fromOf = k => (idx.byFrom.get(k)?.get(id) || []).filter(live), toOf = k => (idx.byTo.get(k)?.get(id) || []).filter(live);
   if (!x) return String(id);
   if (I.P.has(id)) { const by = k => fromOf(k).filter(l => I.ty(l.e.to) === 'uml.Interface').map(l => cpName(I.N.get(l.e.to))).filter((n, i, a) => a.indexOf(n) === i);
     return SN_SAY.port(cpName(x), bare ? null : pic.name(I.P.get(id).owner), { valueType: cpProps(x).valueType, stereotypes: cpStereo(x), provides: by('uml.InterfaceRealization'), requires: by('uml.Usage') }); }
@@ -629,11 +636,12 @@ const CP_TYPE = registerDiagramType('uml.component', {
   text: (model, view, id) => { const pic = cpViewPic(model, view), l = cpPicIdx(pic).lineBy.get(id); return l && (l.kind === 'assembly' || l.kind === 'delegation') ? cpLineName(pic, l) : null; },
   rows: (model, view, id) => { const pic = cpViewPic(model, view), x = pic.I.N.get(id); if (!x) return null;
     // its connectors are rows of the Lines table, which lists a line drawn to a port's owner (audit 3), so not again here (audit 17)
-    const ports = () => cpPortsOf(x).filter(p => (pic.I.P.get(p.id) || {}).owner === id).map(p => cpNodeName(model, view, pic, p.id, 1).slice(5));
+    const all = pic.gone(id);
+    const ports = () => cpPortsOf(x).filter(p => (pic.I.P.get(p.id) || {}).owner === id && (all || !isGone(p))).map(p => cpNodeName(model, view, pic, p.id, 1).slice(5));
     if (x.type === 'uml.Component' || !x.type) return ports(); // no type: drawn as a component, with its ports (audit 29)
     // an interface: the operations and attributes its box draws, none as a ball (audit 29)
-    if (x.type === 'uml.Interface') return cpBall(pic.I, view, id) ? [] : CP_ARR(x.members).filter(m => CP_OBJ(m) && (m.type === 'uml.Operation' || m.type === 'uml.Property')).map(rowMember);
-    if (x.type === 'uml.Artifact') return (cpPicIdx(pic).byFrom.get('uml.Manifestation')?.get(id) || []).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
+    if (x.type === 'uml.Interface') return cpBall(pic.I, view, id) ? [] : CP_ARR(x.members).filter(m => CP_OBJ(m) && (all || !isGone(m)) && (m.type === 'uml.Operation' || m.type === 'uml.Property')).map(rowMember);
+    if (x.type === 'uml.Artifact') return (cpPicIdx(pic).byFrom.get('uml.Manifestation')?.get(id) || []).filter(cpLineLive(pic, view, all)).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
     return ports(); }, // any other kind (a class) is drawn with no compartments but with its ports on its border: the PDF prints what the view draws, nothing more (audits 29, 30)
 });
 

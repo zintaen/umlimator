@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -15,7 +16,7 @@ import { mapContext } from '../src/map/context.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
-import { parseSlot, printSlot, slotEdit } from '../src/uml/object.js';
+import { objectProblems, parseSlot, printSlot, slotEdit } from '../src/uml/object.js';
 
 const OBJ = JSON.parse(readFileSync(new URL('../examples/order-objects.json', import.meta.url)));
 const T = diagramOf({ diagram: 'uml.object' });
@@ -669,4 +670,128 @@ test('audit 88 [4]: uml.object obRename and edits.field enforce classifier-names
   assert.equal(T.edits.field(m, v, 'o1.s2', 'label', 'amount'), null);
   assert.equal(T.edits.field(m, v, 'o1', 'props.classifier', 'Order'), null);
   assert.equal(T.edits.field(m, v, 'c2', 'label', 'Item'), null);
+});
+
+test('audit 92 [7]: object validation handles deep chains, diamonds, inheritance cycles, multi-view inline edges, untyped nodes, and in-place mutations accurately', () => {
+  const mkC = (id, label, props = [], more = {}) => ({
+    id, type: 'uml.Class', label,
+    members: props.map((p, k) => ({ id: `${id}.p${k}`, type: 'uml.Property', label: p })),
+    ...more,
+  });
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Domain' },
+      mkC('root', 'Root', ['id'], { parent: 'pkg' }),
+      mkC('left', 'Left', ['lProp']),
+      mkC('right', 'Right', ['rProp']),
+      mkC('join', 'Join', ['jProp']),
+      mkC('target', 'AssocTarget', []),
+      mkC('cycA', 'CycA', ['aProp']),
+      mkC('cycB', 'CycB', ['bProp']),
+      I('oJoin', 'oj', 'Join', [['id', '1'], ['lProp', '2'], ['rProp', '3'], ['jProp', '4'], ['roleTo', '5'], ['missing', '6']]),
+      I('oCyc', 'oc', 'CycA', [['aProp', '1'], ['bProp', '2'], ['badCyc', '3']]),
+      { id: 'u1', label: 'Raw', props: { classifier: 'Join' }, members: [
+        { id: 'u1.s', type: 'uml.Slot', label: 'id', props: { value: '1' } },
+        { id: 'u1.m', type: 'uml.Property', label: 'attr' },
+      ] },
+      { id: 'dupCls', type: 'uml.Class', label: 'DupCls', members: [
+        { id: 'dupCls.a', type: 'uml.Property', label: 'x' },
+        { id: 'dupCls.b', type: 'uml.Property', label: 'x' },
+      ] },
+      { id: 'cmt', type: 'uml.Comment', label: 'note' },
+    ],
+    edges: [
+      { id: 'g1', type: 'uml.Generalization', from: 'left', to: 'root' },
+      { id: 'g2', type: 'uml.Generalization', from: 'right', to: 'root' },
+      { id: 'g3', type: 'uml.Generalization', from: 'join', to: 'left' },
+      { id: 'g4', type: 'uml.Generalization', from: 'join', to: 'right' },
+      { id: 'ga', type: 'uml.Generalization', from: 'cycA', to: 'cycB' },
+      { id: 'gb', type: 'uml.Generalization', from: 'cycB', to: 'cycA' },
+      { id: 'assoc', type: 'uml.Association', from: 'root', to: 'target', props: { ends: { from: { role: 'hiddenFrom', navigable: false }, to: { role: 'roleTo', navigable: true } } } },
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.object', nodeIds: ['oJoin', 'oCyc', 'cmt'] },
+      {
+        id: 'v2', diagram: 'uml.object', nodeIds: ['oJoin', 'u1'],
+        edges: [{ id: 'ownLink', type: 'uml.Link', from: 'oJoin', to: 'cmt' }],
+      },
+    ],
+  };
+
+  // Validate both via validate() across multiple views and directly via objectProblems()
+  const vProbs = validate(m);
+  assert.deepEqual(vProbs.map(p => [p.rule, p.ids]).sort((a, b) => a[0].localeCompare(b[0]) || a[1][0].localeCompare(b[1][0])), [
+    ['instance-of', ['oCyc', 'oCyc.badCyc', 'cycA']],
+    ['instance-of', ['oJoin', 'oJoin.missing', 'join']],
+    ['link-ends', ['ownLink', 'oJoin', 'cmt']],
+    ['member-names', ['dupCls', 'dupCls.a', 'dupCls.b']],
+    ['slot-kinds', ['u1', 'u1.m']],
+  ]);
+  assert.deepEqual(objectProblems(m, m.views[0]).map(p => [p.rule, p.ids]), [
+    ['instance-of', ['oJoin', 'oJoin.missing', 'join']],
+    ['instance-of', ['oCyc', 'oCyc.badCyc', 'cycA']],
+  ]);
+
+  // In-place mutation between repeated validate(m) calls must never return stale cached results
+  m.nodes.find(n => n.id === 'left').members.push({ id: 'left.missing', type: 'uml.Property', label: 'missing' });
+  const afterMutate = validate(m);
+  assert.equal(afterMutate.some(p => p.rule === 'instance-of' && p.ids[0] === 'oJoin'), false);
+});
+
+test('audit 92 [7]: validate on uml.object deep inheritance chains and multi-view models scales near-linearly (timed)', () => {
+  const mkChain = (n, distinctOwners) => {
+    const nodes = [], edges = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({
+        id: `c${i}`, type: 'uml.Class', label: `C${i}`,
+        members: i === 0 || distinctOwners ? [{ id: `c${i}.p`, type: 'uml.Property', label: `a${i}` }] : [],
+      });
+      if (i > 0) edges.push({ id: `g${i}`, type: 'uml.Generalization', from: `c${i}`, to: `c${i - 1}` });
+      const cls = distinctOwners ? `C${i}` : `C${n - 1}`;
+      const slot = distinctOwners ? `a${i}` : 'a0';
+      nodes.push(I(`i${i}`, `inst${i}`, cls, [[slot, String(i)]]));
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v0', diagram: 'uml.object', nodeIds: nodes.filter(x => x.type === 'uml.InstanceSpecification').map(x => x.id) }] };
+  };
+  const mkMultiFlat = (n, v) => {
+    const nodes = [{ id: 'c0', type: 'uml.Class', label: 'Item', members: [{ id: 'c0.a', type: 'uml.Property', label: 'k' }] }];
+    const edges = [], views = [];
+    const per = n / v;
+    for (let k = 0; k < v; k++) {
+      const ids = [];
+      for (let j = 0; j < per; j++) {
+        const id = `o_${k}_${j}`;
+        nodes.push(I(id, id, 'Item', [['k', String(j)]]));
+        ids.push(id);
+        if (j > 0) edges.push(L(`l_${k}_${j}`, `o_${k}_${j - 1}`, id));
+      }
+      views.push({ id: `v${k}`, diagram: 'uml.object', nodeIds: ids });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const mkMultiChain = (n, v) => {
+    const m = mkChain(n, false), instIds = m.nodes.filter(x => x.type === 'uml.InstanceSpecification').map(x => x.id), per = instIds.length / v;
+    m.views = Array.from({ length: v }, (_, k) => ({ id: `v${k}`, diagram: 'uml.object', nodeIds: instIds.slice(k * per, (k + 1) * per) }));
+    return m;
+  };
+  const median = (fn, arg) => {
+    fn(arg); fn(arg);
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(arg); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const ratioOf = (qArg, fArg, name) => {
+    const q = median(m => validate(m), qArg), f = median(m => validate(m), fArg);
+    const ratio = f / Math.max(q, 1);
+    console.log(`# object validate ${name}: ${q.toFixed(1)}ms -> ${f.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(ratio < 8, `${name}: expected near-linear scaling (< 8x for 4x size), got ${ratio.toFixed(2)}x`);
+  };
+
+  assert.deepEqual(validate(mkChain(10, true)), []);
+  ratioOf(mkChain(625, false), mkChain(2500, false), 'chain-shared 625->2500');
+  ratioOf(mkChain(500, true), mkChain(2000, true), 'chain-distinct 500->2000');
+  ratioOf(mkMultiChain(250, 5), mkMultiChain(1000, 20), 'multi-chain 250x5->1000x20');
+  ratioOf(mkMultiFlat(500, 10), mkMultiFlat(2000, 40), 'multi-flat 500x10->2000x40');
 });

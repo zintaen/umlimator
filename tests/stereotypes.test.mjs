@@ -422,3 +422,72 @@ test('Finding [3]: inherited enum tags preserve defining profile defProf for tag
     key: 'p:Leaf:scope', path: ['tags', 'Leaf', 'scope'], label: '«Leaf» scope', kind: 'enum', options: ['PUBLIC', 'INTERNAL'],
   });
 });
+
+test('audit 92 [4]: stereotypes index excludes deleted profiles, stereotypes, relations, and tags for staying elements while keeping them for removed cards', () => {
+  const base = () => ({
+    schemaVersion: 2,
+    nodes: [
+      N('prof', 'Profile', 'Conv', null),
+      N('mc', 'MetaclassReference', 'Class', 'prof'),
+      N('mcP', 'MetaclassReference', 'Property', 'prof'),
+      N('en', 'Enumeration', 'Kind', 'prof', { members: [N('l1', 'EnumerationLiteral', 'A'), N('lDel', 'EnumerationLiteral', 'OLD', null, { change: 'removed' })] }),
+      N('baseSt', 'Stereotype', 'Tracked', 'prof', { members: [P('pBase', 'owner', 'String', { multiplicity: '0..1' })] }),
+      N('ent', 'Stereotype', 'Entity', 'prof', { members: [P('pTbl', 'table', 'String', { multiplicity: '1' }), P('pKind', 'kind', 'Kind', { multiplicity: '0..1' })] }),
+      N('col', 'Stereotype', 'Column', 'prof'),
+      N('pkg', 'Package', 'Sales'),
+      N('ord', 'Class', 'Order', 'pkg', {
+        props: { stereotypes: ['Entity'], tags: { Entity: { table: 'orders', kind: 'A' } } },
+        members: [P('ord.id', 'id', 'String', { stereotypes: ['Column'] })],
+      }),
+      N('dead', 'Class', 'OldOrder', 'pkg', {
+        change: 'removed',
+        props: { stereotypes: ['Entity'], tags: { Entity: { table: 'old_orders', kind: 'OLD' } } },
+      }),
+    ],
+    edges: [
+      E('pa', 'ProfileApplication', 'pkg', 'prof'),
+      E('ext', 'Extension', 'ent', 'mc'),
+      E('extC', 'Extension', 'col', 'mcP'),
+      E('gen', 'Generalization', 'ent', 'baseSt'),
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'en', 'baseSt', 'ent', 'pkg', 'ord', 'dead'] }],
+  });
+
+  // 1) Deleted stereotype: staying card omits it & its tags in appliedOf/tagFields; cleared props have 0 problems; dangling explicit custom stereotype matches after's stereotype-unknown
+  const mDelSt = base();
+  by(mDelSt, 'ent').label = 'Record';
+  by(mDelSt, 'ord').props = { stereotypes: ['Record'], tags: { Record: { table: 'orders' } } };
+  by(mDelSt, 'dead').props = { stereotypes: ['Record'], tags: { Record: { table: 'old_orders' } } };
+  by(mDelSt, 'ent').change = 'removed';
+  assert.deepEqual(appliedOf(mDelSt, 'ord'), []);
+  assert.deepEqual(tagFields(mDelSt, by(mDelSt, 'ord')), []);
+  assert.deepEqual(appliedOf(mDelSt, 'dead').map(e => e.key), ['Record']);
+  assert.deepEqual(stereoProblems(mDelSt).map(p => [p.rule, p.ids]), [['stereotype-unknown', ['ord']], ['tag-defined', ['ord']]]);
+  by(mDelSt, 'ord').props = {};
+  assert.deepEqual(stereoProblems(mDelSt), []);
+
+  // 2) Deleted ProfileApplication: staying card in pkg drops applied stereotype; removed card keeps it
+  const mDelApp = base();
+  mDelApp.edges.find(e => e.id === 'pa').change = 'removed';
+  by(mDelApp, 'ord').props = {};
+  mDelApp.edges.find(e => e.id === 'ext').props = { isRequired: true };
+  assert.deepEqual(appliedOf(mDelApp, 'ord'), []);
+  assert.deepEqual(appliedOf(mDelApp, 'dead').map(e => e.key), ['Entity']);
+
+  // 3) Deleted Generalization + deleted required tag on staying stereotype: inherited/removed tags omitted
+  const mDelRel = base();
+  mDelRel.edges.find(e => e.id === 'gen').change = 'removed';
+  by(mDelRel, 'ent').members.push({ ...P('pReqDel', 'droppedReq', 'String', { multiplicity: '1' }), change: 'removed' });
+  const ordTags = appliedOf(mDelRel, 'ord')[0].tags.map(t => t.name);
+  assert.deepEqual(ordTags, ['table', 'kind']);
+  assert.deepEqual(tagFields(mDelRel, by(mDelRel, 'ord')).map(f => f.label), ['«Entity» table', '«Entity» kind']);
+  assert.deepEqual(stereoProblems(mDelRel), []);
+
+  // 4) Deleted whole Profile while staying card holds stale stereotype/tags: stereoProblems matches no-profile model ([])
+  const mDelProf = base();
+  by(mDelProf, 'prof').change = 'removed';
+  assert.deepEqual(appliedOf(mDelProf, 'ord'), []);
+  assert.deepEqual(tagFields(mDelProf, by(mDelProf, 'ord')), []);
+  assert.deepEqual(appliedOf(mDelProf, 'dead').map(e => e.key), ['Entity']);
+  assert.deepEqual(stereoProblems(mDelProf), []);
+});

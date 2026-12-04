@@ -1,4 +1,4 @@
-import { jsonText, elName } from '../core/model.js';
+import { jsonText, elName, isGone } from '../core/model.js';
 import { TYPED, aWord, diagramOf, drawnKind, kindWord } from '../core/registry.js';
 import { multBounds, styKey } from './class.js';
 
@@ -126,13 +126,16 @@ const STY_RULES = {
 // ponytail: kept per model object, so a model edited in place keeps its first reading until TYPED.across reads it again;
 // apply() returns a new model, so the canvas never does. A version stamp per model is the upgrade if a host edits in place
 const STY_SEEN = new WeakMap();
-function styIndex(model) {
+function styBuild(model, liveOnly) {
   const at = new Map(), up = new Map(), rec = new Map(), els = [], inside = new Set(); // up: an element's owner (§5.2); a view's own elements have none
+  let anyGone = false;
   // on a stack of its own, in the order a recursion took (a null leaves the owner): thousands deep, never a stack overflow (audit 35)
-  const put = (x0, path0, own0, scoped) => { for (const s = [[x0, path0, own0]]; s.length;) { const t = s.pop(); if (!t) { inside.delete(s.pop()); continue; } const [x, path, own] = t;
-    if (!STY_OBJ(x) || typeof x.id !== 'string' || inside.has(x)) continue; const r = { x, path, own: scoped ? own : undefined, line: scoped && (x.from != null || x.to != null) };
+  const put = (x0, path0, own0, scoped, gone0 = false) => { for (const s = [[x0, path0, own0, gone0]]; s.length;) { const t = s.pop(); if (!t) { inside.delete(s.pop()); continue; } const [x, path, own, pg] = t;
+    if (!STY_OBJ(x) || typeof x.id !== 'string' || inside.has(x)) continue;
+    const gone = pg || isGone(x); if (gone) anyGone = true; if (liveOnly && gone) continue;
+    const r = { x, path, own: scoped ? own : undefined, line: scoped && (x.from != null || x.to != null), gone };
     if (!at.has(x.id)) { at.set(x.id, x); rec.set(x.id, r); if (scoped) up.set(x.id, own); }
-    els.push(r); inside.add(x); s.push(x, null); const ms = STY_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], `${path}.members[${j}]`, x.id]); } }; // inside: its owners, so a host's cycle ends (audit 28)
+    els.push(r); inside.add(x); s.push(x, null); const ms = STY_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], `${path}.members[${j}]`, x.id, gone]); } }; // inside: its owners, so a host's cycle ends (audit 28)
   STY_ARR(model.nodes).forEach((n, i) => put(n, `nodes[${i}]`, n && n.parent, true));
   // a line's owner: its parent, else its from end's owner (§5.2), read once every node and member is in
   STY_ARR(model.edges).forEach((e, i) => put(e, `edges[${i}]`, undefined, true));
@@ -142,20 +145,23 @@ function styIndex(model) {
   STY_ARR(model.views).forEach((v, k) => { if (STY_OBJ(v)) ['nodes', 'edges', 'fragments'].forEach(f => STY_ARR(v[f]).forEach((x, j) => put(x, `views[${k}].${f}[${j}]`, f === 'nodes' && STY_OBJ(x) ? x.parent : undefined, f === 'nodes'))); });
   const isT = (id, t) => (at.get(id) || {}).type === t, profiles = [...at.values()].filter(x => x.type === 'uml.Profile');
   // what each view draws an element of no type as, the first view that draws it as a UML kind (audit 30)
-  const drawnAs = new Map(); STY_ARR(model.views).forEach(v => { if (!STY_OBJ(v) || v.diagram == null) return; const T = diagramOf(v);
-    STY_ARR(v.nodeIds).forEach(id => { const x = at.get(id); if (!x || x.type || drawnAs.has(id)) return; const k = drawnKind(T, x); if (typeof k === 'string' && k.startsWith('uml.')) drawnAs.set(id, k); }); });
-  const I = { drawnAs, at, rec, els, profiles, byProfile: new Map(), byName: new Map(), byLabel: new Map(), enums: new Map(), applied: new Map(), gens: new Map(), ext: new Map(), req: new Map(), memo: new Map(), cache: new Map(), defsOf: new Map(), upOf: new Map(), probs: [] };
+  const drawnAs = new Map(); STY_ARR(model.views).forEach(v => { if (!STY_OBJ(v) || v.diagram == null) return; const T = diagramOf(v), no = STY_OBJ(v.nodeOverrides) ? v.nodeOverrides : null;
+    STY_ARR(v.nodeIds).forEach(id => { const x = at.get(id); if (!x || x.type || drawnAs.has(id)) return;
+      if (no) try { if (Object.hasOwn(no, id) && isGone(no[id])) { anyGone = true; if (liveOnly) return; } } catch {}
+      const k = drawnKind(T, x); if (typeof k === 'string' && k.startsWith('uml.')) drawnAs.set(id, k); }); });
+  const I = { liveOnly, anyGone, drawnAs, at, rec, els, profiles, byProfile: new Map(), byName: new Map(), byLabel: new Map(), enums: new Map(), applied: new Map(), gens: new Map(), ext: new Map(), req: new Map(), memo: new Map(), cache: new Map(), defsOf: new Map(), upOf: new Map(), probs: [] };
   if (!profiles.length) return I;
   profiles.forEach(p => { I.byProfile.set(p.id, new Map()); I.enums.set(p.id, new Map()); if (!I.byLabel.has(styName(p))) I.byLabel.set(styName(p), []); I.byLabel.get(styName(p)).push(p); });
   [...at.values()].forEach(x => { if (!I.byProfile.has(x.parent) || up.get(x.id) !== x.parent) return; const k = styKey(styName(x));
     if (x.type === 'uml.Stereotype' && !I.byProfile.get(x.parent).has(k)) { I.byProfile.get(x.parent).set(k, x); if (!I.byName.has(k)) I.byName.set(k, []); I.byName.get(k).push(at.get(x.parent)); }
-    if (x.type === 'uml.Enumeration') I.enums.get(x.parent).set(styName(x), STY_ARR(x.members).filter(m => STY_OBJ(m) && m.type === 'uml.EnumerationLiteral').map(styName)); });
+    if (x.type === 'uml.Enumeration') I.enums.get(x.parent).set(styName(x), STY_ARR(x.members).filter(m => STY_OBJ(m) && m.type === 'uml.EnumerationLiteral' && (!liveOnly || !isGone(m))).map(styName)); });
   const add = (map, k, v) => { if (!map.has(k)) map.set(k, []); map.get(k).push(v); };
   // the model's lines, then each view's own (view.edges objects, drawn as the model's are: owners.js viewLines), one whose id a
   // model element takes being that element: an application, a generalization or an extension is a fact of the model, whichever draws it (audit 25)
-  const taken = new Set([...STY_ARR(model.nodes), ...STY_ARR(model.edges)].filter(STY_OBJ).map(x => x.id)), own = [];
-  STY_ARR(model.views).forEach(v => STY_OBJ(v) && STY_ARR(v.edges).forEach(e => { if (STY_OBJ(e) && typeof e.id === 'string' && !taken.has(e.id)) { taken.add(e.id); own.push(e); } }));
-  [...STY_ARR(model.edges), ...own].forEach(e => { if (!STY_OBJ(e)) return;
+  const taken = new Set(), own = [];
+  for (const x of [...STY_ARR(model.nodes), ...STY_ARR(model.edges)]) if (STY_OBJ(x) && (!liveOnly || !isGone(x))) taken.add(x.id);
+  STY_ARR(model.views).forEach(v => STY_OBJ(v) && STY_ARR(v.edges).forEach(e => { if (STY_OBJ(e) && typeof e.id === 'string' && (!liveOnly || !isGone(e)) && !taken.has(e.id)) { taken.add(e.id); own.push(e); } }));
+  [...STY_ARR(model.edges), ...own].forEach(e => { if (!STY_OBJ(e) || (liveOnly && isGone(e))) return;
     // a second application of one profile to one package (two lines) applies it once: no stereotype of it is ambiguous with itself (audit 68)
     if (e.type === 'uml.ProfileApplication' && isT(e.to, 'uml.Profile') && at.has(e.from) && !(I.applied.get(e.from) || []).includes(e.to)) add(I.applied, e.from, e.to);
     if (e.type === 'uml.Generalization' && isT(e.from, 'uml.Stereotype') && isT(e.to, 'uml.Stereotype')) add(I.gens, e.from, e.to);
@@ -171,6 +177,13 @@ function styIndex(model) {
     for (let k = id; k != null && at.has(k); k = up.get(k)) { if (inP.has(k)) { r = inP.get(k); break; } inP.set(k, false); ch.push(k); if (at.get(k).type === 'uml.Profile') { r = true; break; } }
     ch.forEach(k => inP.set(k, r)); return r; };
   return I;
+}
+// keep both all (for removed cards' pre-deletion stereotypes/tags) and live (for staying cards/validation, excluding removed items)
+function styIndex(model) {
+  const all = styBuild(model, false);
+  all.all = all;
+  all.live = all.anyGone ? styBuild(model, true) : all;
+  return all;
 }
 const styOf = model => { if (!STY_SEEN.has(model)) STY_SEEN.set(model, styIndex(model)); return STY_SEEN.get(model); };
 
@@ -193,7 +206,7 @@ function styDefs(I, st) {
     gs.forEach(g => I.defsOf.get(g).forEach((e, n) => { const was = out.get(n);
       if (!was || styGenerals(I, e.st).includes(was.st)) return out.set(n, e); // e redefines it
       if (was.def !== e.def && !styGenerals(I, was.st).includes(e.st) && t(was.def) !== t(e.def)) clash.set(n, [was, e]); }));
-    STY_ARR(s.members).forEach(d => { if (!STY_OBJ(d) || d.type !== 'uml.Property') return; const n = styName(d), was = out.get(n); clash.delete(n);
+    STY_ARR(s.members).forEach(d => { if (!STY_OBJ(d) || d.type !== 'uml.Property' || (I.liveOnly && isGone(d))) return; const n = styName(d), was = out.get(n); clash.delete(n);
       if (was && t(was.def) !== t(d)) I.probs.push(stySay('tag-defined', 'warning', styPath(I, d), [d.id, was.def.id], `«${styName(s)}» redefines tag "${n}" of «${styName(was.st)}» as ${t(d)}, not ${t(was.def)}`));
       out.set(n, { def: d, st: s }); });
     clash.forEach(([a, b], n) => I.probs.push(stySay('tag-defined', 'warning', styPath(I, s), [s.id, a.def.id, b.def.id], `«${styName(s)}» inherits tag "${n}" from «${styName(a.st)}» as ${t(a.def)} and from «${styName(b.st)}» as ${t(b.def)}: redefine it`)));
@@ -280,28 +293,29 @@ function styText(model) {
 }
 function stereoProblems(model) {
   const I = styIndex(STY_OBJ(model) ? model : {}); if (STY_OBJ(model)) STY_SEEN.set(model, I);
-  const marked = STY_OBJ(model) ? styText(model) : [];
-  if (!I.profiles.length) return marked;
+  const marked = STY_OBJ(model) ? styText(model) : [], L = I.live;
+  if (!L.profiles.length) return marked;
   const out = [];
-  I.byProfile.forEach(sts => sts.forEach(st => styDefs(I, st)));
-  I.els.forEach(r => { const e = styResolve(I, r, p => out.push(p)); if (!I.cache.has(r.x.id)) I.cache.set(r.x.id, e); });
-  return [...marked, ...I.probs, ...out];
+  L.byProfile.forEach(sts => sts.forEach(st => styDefs(L, st)));
+  L.els.forEach(r => { const e = styResolve(L, r, p => out.push(p)); if (!L.cache.has(r.x.id)) L.cache.set(r.x.id, e); });
+  return [...marked, ...L.probs, ...out];
 }
 
 // the stereotypes an element has, stored and required, with their tags (§5.5, §5.6): what 6.3 draws and the PDF lists
 function appliedOf(model, id) {
-  const I = styOf(model); if (!I.profiles.length) return [];
-  if (!I.cache.has(id)) { const r = I.rec.get(id); I.cache.set(id, r ? styResolve(I, r, () => {}) : []); }
-  return I.cache.get(id);
+  const I = styOf(model), r = I.rec.get(id), C = r && r.gone ? I.all : I.live;
+  if (!C.profiles.length) return [];
+  if (!C.cache.has(id)) { const cr = C.rec.get(id); C.cache.set(id, cr ? styResolve(C, cr, () => {}) : []); }
+  return C.cache.get(id);
 }
 
 /* The panel's fields for an element's tags (§5.7): one per tag of each stereotype it has, its key carrying the stereotype so two
    stereotypes' `name` keep their own focus; a Boolean or an enumeration of the profile a choice, else text */
 function tagFields(model, x) {
   if (!STY_OBJ(x) || typeof x.id !== 'string') return [];
-  const I = styOf(model);
-  return appliedOf(model, x.id).flatMap(e => e.tags.map(({ name, def, defProf }) => { const t = STY_OBJ(def.props) ? def.props.valueType : null, p = I.at.get(defProf ?? e.stereotype.parent);
-    const lits = t === 'Boolean' ? ['true', 'false'] : I.enums.get(p && p.id)?.get(t);
+  const I = styOf(model), r = I.rec.get(x.id), C = r && r.gone ? I.all : I.live;
+  return appliedOf(model, x.id).flatMap(e => e.tags.map(({ name, def, defProf }) => { const t = STY_OBJ(def.props) ? def.props.valueType : null, p = C.at.get(defProf ?? e.stereotype.parent);
+    const lits = t === 'Boolean' ? ['true', 'false'] : C.enums.get(p && p.id)?.get(t);
     return { key: `p:${e.key}:${name}`, path: ['tags', e.key, name], label: `«${styName(e.stereotype)}» ${name}`, ...(lits ? { kind: 'enum', options: lits } : { kind: 'text' }) }; }));
 }
 

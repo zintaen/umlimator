@@ -977,3 +977,23 @@ test('audit 91 [15]: clearing itemFlow in Properties panel or set_field removes 
   assert.equal(resOwn.model.views[0].edges[0].props.itemFlow, undefined);
   assert.deepEqual(resOwn.problems.filter(p => p.rule === 'item-flow'), []);
 });
+
+test('audit 92 [6] sibling: sysml.internal-block adds sysml.Port when subject port is selected', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [{
+      id: 'eb', type: 'sysml.Block', label: 'EBike',
+      members: [{ id: 'eb.pwr', type: 'sysml.Port', label: 'power', props: { valueType: 'Power' } }],
+    }],
+    edges: [],
+    views: [{ id: 'vib', diagram: 'sysml.internal-block', subject: 'eb', nodeIds: ['eb'] }],
+  };
+  const cmds = T.edits.add(m, m.views[0], { type: 'sysml.Port', label: 'Port' }, 'aux : Aux', { sel: ['eb.pwr'] });
+  assert.equal(cmds.error, undefined, cmds.error);
+  assert.equal(cmds[0].op, 'add');
+  assert.equal(cmds[0].owner, 'eb');
+  assert.equal(cmds[0].element.type, 'sysml.Port');
+  const next = apply(m, cmds);
+  assert.deepEqual(validate(next), []);
+  assert.ok(mem(next, cmds[0].element.id)?.label === 'aux');
+});

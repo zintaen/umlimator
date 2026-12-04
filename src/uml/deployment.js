@@ -110,12 +110,13 @@ const DP_LINE_LOOK = { 'uml.Deployment': { from: 'none', to: 'open', dashed: tru
 const DP_LINE_WORD = { 'uml.Deployment': 'Deployment', 'uml.Manifestation': 'Manifestation', 'uml.CommunicationPath': 'Communication path', 'uml.Dependency': 'Dependency', 'uml.CommentLink': 'Comment link' };
 // accessible names (§10.3): "Device Application server, holding 1 execution environment"; "Execution environment Java 21 runtime,
 // in Application server, 3 artifacts deployed"; "Artifact shop-api.jar, on Java 21 runtime, manifests Shop API"
+const dpManifests = (I, id, all) => I.outOf('uml.Manifestation', id).filter(e => I.at.has(e.to) && (all || (!isGone(e) && !isGone(I.at.get(e.to)))));
 function dpNodeName(n, pic, I) {
   if (n.type === 'uml.Comment') return 'Comment: ' + dpName(n);
-  const nm = id => dpName(I.at.get(id)), st = dpStereo(n), up = n.parent != null && I.at.get(n.parent);
+  const nm = id => dpName(I.at.get(id)), st = dpStereo(n), up = n.parent != null && I.at.get(n.parent), all = pic.gone(n.id), live = y => all || !isGone(y);
   if (DP_ARTIFACTS.includes(n.type)) return SN_SAY.artifact(dpName(n), { spec: n.type === 'uml.DeploymentSpecification', stereotypes: st,
-    on: [...new Set([...(up && DP_TARGETS.includes(up.type) ? [up.id] : []), ...I.outOf('uml.Deployment', n.id).map(e => e.to).filter(x => I.at.has(x))])].map(nm).join(', ') || null,
-    manifests: I.outOf('uml.Manifestation', n.id).map(e => e.to).filter(x => I.at.has(x)).map(nm) });
+    on: [...new Set([...(up && DP_TARGETS.includes(up.type) && live(up) ? [up.id] : []), ...I.outOf('uml.Deployment', n.id).filter(e => live(e) && I.at.has(e.to) && live(I.at.get(e.to))).map(e => e.to)])].map(nm).join(', ') || null,
+    manifests: dpManifests(I, n.id, all).map(e => nm(e.to)) });
   if (n.type === 'uml.Component') return SN_SAY.component(dpName(n), { stereotypes: st });
   const out = [`${dpWord(n)} ${dpName(n)}${st.length ? ` (${st.join(', ')})` : ''}`];
   if (!DP_TARGETS.includes(n.type)) return out[0];
@@ -123,7 +124,7 @@ function dpNodeName(n, pic, I) {
   const box = pic.owner(n.id); if (box != null && I.at.has(box)) out.push(`in ${dpName(I.at.get(box))}`);
   const k = new Map(); pic.counted(n.id).map(id => I.at.get(id)).filter(x => !DP_ARTIFACTS.includes(x.type)).forEach(x => { const w = dpWord(x).toLowerCase(); k.set(w, (k.get(w) || 0) + 1); });
   if (k.size) out.push('holding ' + [...k].map(([w, c]) => dpPlural(c, w)).join(', '));
-  const d = I.deployed(n.id, true).length; if (d) out.push(`${dpPlural(d, 'artifact')} deployed`);
+  const d = I.deployed(n.id, !all).length; if (d) out.push(`${dpPlural(d, 'artifact')} deployed`);
   return out.join(', ');
 }
 // "Communication path HTTPS from Shopper's device to Edge proxy"; "Deployment from routes.conf to Edge proxy"
@@ -325,8 +326,8 @@ const DP_TYPE = registerDiagramType('uml.deployment', {
   // the PDF's tables (§11): an element's kind; a target's rows, what is deployed on it, by nesting or by a line; an artifact's, what it manifests
   word: (model, id) => { const x = dpWordIdx(model).at.get(id); return x && Object.hasOwn(DP_WORD, x.type) ? DP_WORD[x.type] : x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
   rows: (model, view, id) => { const I = dpRowIdx(model, view), x = I.at.get(id), nm = k => dpName(I.at.get(k));
-    if (x && DP_TARGETS.includes(x.type)) return I.deployed(id).map(a => (I.at.get(a).parent === id ? nm(a) : `${nm(a)}, by «deploy»`));
-    if (x && DP_ARTIFACTS.includes(x.type)) return I.outOf('uml.Manifestation', id).filter(e => I.at.has(e.to)).map(e => `manifests ${nm(e.to)}`);
+    if (x && DP_TARGETS.includes(x.type)) return I.deployed(id, !isGone(x)).map(a => (I.at.get(a).parent === id ? nm(a) : `${nm(a)}, by «deploy»`));
+    if (x && DP_ARTIFACTS.includes(x.type)) return dpManifests(I, id, isGone(x)).map(e => `manifests ${nm(e.to)}`);
     return x ? [] : null; }, // any other kind is drawn with no compartments: no members in the PDF (audit 29)
   edits: { connect: dpConnect, remove: dpRemove, rename: lineRename(dpLineLabel), owner: dpOwner },
 });

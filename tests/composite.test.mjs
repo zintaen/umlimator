@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
+import { diff } from '../src/map/diff.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import '../src/map/typed.js';
@@ -1386,4 +1387,87 @@ test('audit 91 [5]: csOwner and csOwners allow repairing a bound CollaborationUs
   // Non-part binding (from a port) or binding from another class does not falsely lock cu inside s
   const mPortBind = mk('s', { edges: [{ id: 'rb_pt', type: 'uml.RoleBinding', from: 'pt1', to: 'cu', label: 'buyer' }] });
   assert.equal(csOwner(mPortBind, mPortBind.views[0], 'cu', null), null);
+});
+
+test('audit 92 [5]: composite-structure diff aria, describe, and rows drop deleted/hidden RoleBindings while keeping removed CollaborationUse bindings', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pay', type: 'uml.Class', label: 'Payment', members: [{ id: 'pay.p', type: 'uml.Port', label: 'api' }] },
+      { id: 'ord', type: 'uml.Class', label: 'Order', members: [
+        { id: 'ord.api', type: 'uml.Port', label: 'api' },
+        { id: 'ord.pay', type: 'uml.Property', label: 'checkout', props: { valueType: 'Payment' } },
+      ] },
+      { id: 'col', type: 'uml.Collaboration', label: 'PayFlow', members: [
+        { id: 'col.r1', type: 'uml.Property', label: 'publisher' },
+        { id: 'col.r2', type: 'uml.Property', label: 'broker' },
+      ] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'flow', parent: 'ord', props: { collaboration: 'PayFlow' } },
+    ],
+    edges: [
+      { id: 'rb1', type: 'uml.RoleBinding', from: 'ord.pay', to: 'cu', label: 'publisher' },
+      { id: 'rb2', type: 'uml.RoleBinding', from: 'col', to: 'cu', label: 'broker' },
+    ],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'ord', nodeIds: ['ord', 'cu', 'col'] }],
+  });
+  const aria = (m, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(svgOf(layout(m, 'vcs')))?.[1];
+
+  const afterDel = apply(mk(), [{ op: 'delete', id: 'rb1' }]);
+  const dDel = diff(mk(), afterDel).model;
+  assert.equal(aria(dDel, 'cu'), aria(afterDel, 'cu'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'cu'), T.rows(afterDel, afterDel.views[0], 'cu'));
+  assert.ok(!aria(dDel, 'cu').includes('publisher to checkout'));
+  assert.ok(!describe(dDel, 'vcs').includes('publisher to checkout'));
+
+  // Hidden endpoint in view marks RoleBinding removed in diffMarks.marks
+  const afterHide = apply(mk(), [{ op: 'hide', id: 'col', view: 'vcs' }]);
+  const dHide = diff(mk(), afterHide).model;
+  assert.equal(aria(dHide, 'cu'), aria(afterHide, 'cu'));
+  assert.deepEqual(T.rows(dHide, dHide.views[0], 'cu'), T.rows(afterHide, afterHide.views[0], 'cu'));
+
+  // Deleted CollaborationUse keeps its before bindings
+  const afterUse = apply(mk(), [{ op: 'delete', id: 'cu' }]);
+  const dUse = diff(mk(), afterUse).model;
+  assert.ok(aria(dUse, 'cu').includes('publisher to checkout'));
+  assert.deepEqual(T.rows(dUse, dUse.views[0], 'cu'), ['PayFlow', 'publisher ← checkout', 'broker ← PayFlow']);
+});
+
+test('audit 92 [6]: csAdd adds uml.Port when a subject port, part port, or standalone class port is selected', () => {
+  const mk = (subjType = 'uml.Class') => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pay', type: 'uml.Class', label: 'Payment', members: [{ id: 'pay.in', type: 'uml.Port', label: 'in' }] },
+      { id: 'other', type: 'uml.Component', label: 'Audit', members: [{ id: 'other.log', type: 'uml.Port', label: 'log' }] },
+      { id: 'ord', type: subjType, label: 'OrderService', members: [
+        { id: 'ord.api', type: 'uml.Port', label: 'api', props: { valueType: 'OrderApi' } },
+        { id: 'ord.pay', type: 'uml.Property', label: 'pay', props: { valueType: 'Payment' } },
+      ] },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'ord', nodeIds: ['ord', 'other'] }],
+  });
+
+  for (const subjType of ['uml.Class', 'uml.Component']) {
+    const m = mk(subjType), v = m.views[0];
+    const rSubjPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'admin : AdminApi', { sel: ['ord.api'] });
+    assert.equal(rSubjPort.error, undefined, `${subjType} subject port selected`);
+    assert.equal(rSubjPort[0].op, 'add');
+    assert.equal(rSubjPort[0].owner, 'ord');
+    const next = apply(m, rSubjPort);
+    assert.deepEqual(validate(next), []);
+    assert.ok(next.nodes.find(n => n.id === 'ord').members.some(p => p.type === 'uml.Port' && p.label === 'admin'));
+
+    // Duplicate port name on a Class subject still refused by csClashing
+    if (subjType === 'uml.Class') {
+      const clash = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'api : Other', { sel: ['ord.api'] });
+      assert.match(clash.error, /^member-names:/);
+    }
+  }
+
+  const m = mk(), v = m.views[0];
+  // Selecting a part's port adds to the part's type; selecting a standalone component's port adds to that component
+  const rPartPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'out : OutApi', { sel: ['ord.pay->pay.in'] });
+  assert.equal(rPartPort.commands[0].owner, 'pay');
+  const rOtherPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'metrics : Metrics', { sel: ['other.log'] });
+  assert.equal(rOtherPort[0].owner, 'other');
 });

@@ -163,22 +163,25 @@ function csPic(model, view) {
   // what a name counts on the diff page, as the model after counts it: not a member or a card diff() drew back removed, a card
   // taken out of the view too (goneIn), nor a port a part lost (audit 56)
   const gone = goneIn(view, el), lost = new Set(lostPorts.map(([q, id]) => csPortId(q, id)));
+  const lineGone = e => isGone(e) || CS_OWN(dm, e.id) === 'removed';
   const livePorts = p => partPorts.get(p).filter(m => !isGone(m) && !lost.has(csPortId(p, m.id)));
-  return { at, mem, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, collabByName, bindingsByTo, boxed, rest, partOf, typeOf, lines, loops, partPorts, kids, gone, livePorts };
+  return { at, mem, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, collabByName, bindingsByTo, boxed, rest, partOf, typeOf, lines, loops, partPorts, kids, gone, lineGone, livePorts };
 }
 
 /* ---- names (§10.2, A1), reading order and the legend ---- */
 const csWord = snKindName; // 'uml.CollaborationUse': "Collaboration use"; no type: "Element" (audit 27)
 const csUseText = u => `${u.label ?? ''}${CS_HAS(CS_PROPS(u).collaboration) ? ' : ' + CS_PROPS(u).collaboration : ''}`.trim() || String(u.id);
+const csEndGone = (P, id) => { const s = csSplit(id); return s ? P.gone(s[0]) || P.gone(s[1]) : P.gone(id); };
+const csLiveBindings = (P, u) => (P.bindingsByTo.get(u) || []).filter(l => P.gone(u) || (!P.lineGone(l.e) && !csEndGone(P, l.e.from) && !csEndGone(P, l.e.to)));
 // role bindings to a collaboration use: "publisher to checkout"
-const csBindings = (P, u) => (P.bindingsByTo.get(u) || []).map(l => `${CS_HAS(l.e.label) ? l.e.label : 'a role'} to ${csName(P.el(l.e.from))}`);
+const csBindings = (P, u) => csLiveBindings(P, u).map(l => `${CS_HAS(l.e.label) ? l.e.label : 'a role'} to ${csName(P.el(l.e.from))}`);
 function csNodeName(P, id) {
   const x = P.el(id); if (!x) return String(id); // an id with '->' (invalid: validate says so) names nothing
   const st = csStereo(x), why = st.length ? ` (${st.join(', ')})` : '';
   if (x.type === 'uml.Comment') return 'Comment: ' + csName(x);
   // the live ones: on the diff page not one diff() drew back removed (audit 55), nor a use taken out of the view (audit 56); one
   // itself removed counts all it had, the model before's
-  const all = P.gone(id), live = y => all || !isGone(y), sPorts = P.sPorts.filter(live).length;
+  const all = P.gone(id), live = y => all || !P.gone(y.id), sPorts = P.sPorts.filter(live).length;
   if (P.boxed.has(id)) { const held = id === P.sid ? [...P.parts.filter(live).map(() => x.type === 'uml.Collaboration' ? 'role' : 'part'), ...P.uses.filter(u => all || !P.gone(u)).map(() => 'collaboration use')] : P.collabById.get(id).roles.filter(live).map(() => 'role');
     return SN_SAY.component(csName(x), { stereotypes: st, ports: id === P.sid ? sPorts : 0, holds: held }).replace(/^Component/, csWord(x.type)); }
   if (P.partOf.has(id)) { const o = P.partOf.get(id), role = o.type === 'uml.Collaboration' && o !== P.S || P.S && P.S.type === 'uml.Collaboration', k = (isGone(x) ? P.partPorts.get(id) : P.livePorts(id)).length;
@@ -449,7 +452,7 @@ function csDescribe(model, viewId) {
 }
 
 /* ---- editing (§6, §12) ---- */
-const csOwnerOf = (P, id) => { const s = csSplit(id); return s ? s[0] : id; };
+const csOwnerOf = (P, id) => { const s = csSplit(id); if (s) return s[0]; const q = P.mem.get(id); return q && q.m.type === 'uml.Port' ? q.owner.id : id; };
 // connect: a connector from a port on a part keeps the part in ends.<end>.part; a role binding from a part to a collaboration
 // use, its role picked from the collaboration the use names. Anything else: the default
 function csConnect(model, view, from, to, at, line) {
@@ -772,11 +775,11 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
     // of the Lines table, which lists a line drawn to a member's owner (audit 3), so not again here (audit 17)
     // Only the members its box draws: its parts and ports, a collaboration's roles; an operation or a literal is not drawn (audit 30)
     const c = P.collabById.get(id), drawn = new Set(id === P.sid && P.S ? [...P.parts, ...P.sPorts] : c ? c.roles : []);
-    if (id === P.sid && P.S || c) return CS_ARR(u.members).filter(m => drawn.has(m)).map(m => (m.type === 'uml.Property' ? csPartSaid(m) : m.type === 'uml.Port' ? csPortSaid(m) : CS_MEMBER.print(m)) + (m.type === 'uml.Property' && id === P.sid && u.type !== 'uml.Collaboration' ? `, ${agg(m)}` : ''));
+    if (id === P.sid && P.S || c) return CS_ARR(u.members).filter(m => drawn.has(m) && (P.gone(id) || !P.gone(m.id))).map(m => (m.type === 'uml.Property' ? csPartSaid(m) : m.type === 'uml.Port' ? csPortSaid(m) : CS_MEMBER.print(m)) + (m.type === 'uml.Property' && id === P.sid && u.type !== 'uml.Collaboration' ? `, ${agg(m)}` : ''));
     if (u.type !== 'uml.CollaborationUse') return []; // any other element is drawn with no compartments: no members in the PDF (audit 29)
     return [...(CS_HAS(CS_PROPS(u).collaboration) ? [String(CS_PROPS(u).collaboration)] : []),
       // its bindings as the view draws and describe() says them (P.lines: a view's own line too, audit 26)
-      ...(P.bindingsByTo.get(id) || []).map(({ e }) => `${labelOr(e.label, '?')} ← ${csName(P.el(e.from) || { id: e.from })}`)]; },
+      ...csLiveBindings(P, id).map(({ e }) => `${labelOr(e.label, '?')} ← ${csName(P.el(e.from) || { id: e.from })}`)]; },
   edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField, owner: csOwner },
 });
 
