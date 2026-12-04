@@ -555,10 +555,7 @@ def member_owners(m):
 def map_edges_by_view(m, vs=None, drawn_anywhere=None, owner=None):
     """Per-view drawn edge ids for map views, matching context.js viewEdges()/boxHolds() and layered.js endpoint/self-loop rules."""
     vs = views(m) if vs is None else vs
-    if drawn_anywhere is None:
-        _, _, _, _, v_nodes, _ = view_inventory(m)
-        drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
-    if owner is None:
+    if owner is None and any(is_typed(m, v) for v in vs.values()):
         owner = member_owners(m)
     all_nodes = model_node_ids(m, vs)
     seen_m, m_edges, m_by_id = {}, [], {}
@@ -701,11 +698,78 @@ def known(m):
     return cards | set(lines) | boxes | members, cards, lines
 
 
-def view_has_node(nid, vid, v_nodes, drawn_anywhere, owner):
-    return nid in v_nodes[vid] or (nid not in drawn_anywhere and owner.get(nid) in v_nodes[vid])
+def member_owners_for(m, vs, v_nodes, v_boxes, vid):
+    """Map non-drawn member ids to their nearest enclosing drawn card on view vid, matching src/canvas/render.js memberOwnersFor()."""
+    nodes_here = v_nodes[vid]
+    boxes_here = v_boxes[vid]
+    list_of = lambda x: x if isinstance(x, list) else ()
+    roots = [
+        *list_of(vs[vid].get("nodes")),
+        *list_of(m.get("nodes")),
+        *(n for v_id, v in vs.items() if v_id and v_id != vid for n in list_of(v.get("nodes"))),
+    ]
+    owners, seen = {}, set()
+    for root in roots:
+        stack = [(root, None)]
+        while stack:
+            cur_x, cur_card = stack.pop()
+            if not isinstance(cur_x, dict) or id(cur_x) in seen:
+                continue
+            seen.add(id(cur_x))
+            xid = cur_x.get("id") if isinstance(cur_x.get("id"), str) else None
+            if xid and xid in nodes_here:
+                next_card = xid
+            elif xid and xid in boxes_here:
+                next_card = None
+            else:
+                next_card = cur_card
+            if xid and cur_card is not None and xid not in nodes_here and xid not in boxes_here:
+                owners.setdefault(xid, cur_card)
+            ms = cur_x.get("members")
+            if isinstance(ms, list):
+                for j in range(len(ms) - 1, -1, -1):
+                    stack.append((ms[j], next_card))
+    return owners
 
 
-def view_has_edges(m, vs, td, lines, drawn_anywhere, owner, v_nodes, v_boxes, vid, eids, map_edges=None):
+def _owners_for(m, vs, v_nodes, v_boxes, vid, owners_cache=None):
+    if owners_cache is not None and vid in owners_cache:
+        return owners_cache[vid]
+    owners = member_owners_for(m, vs, v_nodes, v_boxes, vid)
+    if owners_cache is not None:
+        owners_cache[vid] = owners
+    return owners
+
+
+def _member_ids(m, vs=None):
+    """Every id appearing inside any node's .members tree at depth >= 1."""
+    vs = views(m) if vs is None else vs
+    out, todo = set(), [
+        x for src in [m.get("nodes"), *(v.get("nodes") for v in vs.values())]
+        for n in (src if isinstance(src, list) else ()) if isinstance(n, dict)
+        for x in (n.get("members") if isinstance(n.get("members"), list) else ())
+    ]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, dict):
+            if isinstance(x.get("id"), str):
+                out.add(x["id"])
+            ms = x.get("members")
+            if isinstance(ms, list):
+                todo.extend(ms)
+    return out
+
+
+def view_has_node(m, vs, v_nodes, v_boxes, vid, nid, owners_cache=None, members=None):
+    if nid in v_nodes[vid]:
+        return True
+    if nid in v_boxes[vid] or (members is not None and nid not in members):
+        return False
+    resolved = _owners_for(m, vs, v_nodes, v_boxes, vid, owners_cache).get(nid)
+    return resolved is not None and resolved in v_nodes[vid]
+
+
+def view_has_edges(m, vs, td, lines, owner, v_nodes, v_boxes, vid, eids, map_edges=None, owners_cache=None):
     if not eids:
         return True
     if is_typed(m, vs[vid]):
@@ -713,11 +777,13 @@ def view_has_edges(m, vs, td, lines, drawn_anywhere, owner, v_nodes, v_boxes, vi
             return eids <= set(td[vid].get("edges") or {})
         if vid in td:
             return False
-        ends = {x if x in drawn_anywhere else owner.get(x, x) for i in eids
+        here = v_nodes[vid] | v_boxes[vid]
+        owners = _owners_for(m, vs, v_nodes, v_boxes, vid, owners_cache)
+        ends = {x if x in here else owners.get(x, owner.get(x, x)) for i in eids
                 for x in (end(lines.get(i, {}), "from"), end(lines.get(i, {}), "to")) if x} - {None}
-        return all(i in lines for i in eids) and ends <= (v_nodes[vid] | v_boxes[vid])
+        return all(i in lines for i in eids) and ends <= here
     if map_edges is None:
-        map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner)
+        map_edges = map_edges_by_view(m, vs, None, owner)
     return eids <= map_edges[vid]
 
 
@@ -726,11 +792,26 @@ def refs(m, items, view_id=None):
     vs, _, _, td, v_nodes, v_boxes = view_inventory(m)
     _, cards, lines = known(m)
     owner = member_owners(m)
-    members = set(owner)
+    members = _member_ids(m, vs)
     drawn_nodes = {x for ns in v_nodes.values() for x in ns}
     drawn_boxes = {b for bs in v_boxes.values() for b in bs}
-    box_only = drawn_boxes - drawn_nodes
-    node_targets = (cards | members | drawn_nodes) - box_only
+    raw_box_only = drawn_boxes - drawn_nodes
+    owners_cache = {}
+    box_only_memo = {}
+
+    def is_box_only(x):
+        if x not in raw_box_only:
+            return False
+        if x not in members:
+            return True
+        if x not in box_only_memo:
+            box_only_memo[x] = not any(
+                view_has_node(m, vs, v_nodes, v_boxes, vid, x, owners_cache, members)
+                for vid in vs
+            )
+        return box_only_memo[x]
+
+    maybe_node_targets = cards | members | drawn_nodes
     map_edges = None
     if view_id is not None:
         view(m, view_id)
@@ -740,11 +821,11 @@ def refs(m, items, view_id=None):
             raise Fail(f"refs[{idx}] is not a Ref: {what}")
         if tv is not None and nid in v_boxes[tv] and nid not in v_nodes[tv]:
             raise Fail(f"refs[{idx}] {nid!r} is a box on view {tv!r}, not a card")
-        if nid in box_only:
+        if is_box_only(nid):
             raise Fail(f"refs[{idx}] {nid!r} is a box, not a card")
-        if nid not in node_targets:
+        if nid not in maybe_node_targets:
             raise Fail(f"refs[{idx}] names {nid!r}: no card, line or box in the model")
-        if tv is not None and not view_has_node(nid, tv, v_nodes, drawn_nodes, owner):
+        if tv is not None and not view_has_node(m, vs, v_nodes, v_boxes, tv, nid, owners_cache, members):
             raise Fail(f"refs[{idx}] {nid!r} is not drawn on view {tv!r}")
 
     def check_box(bid, tv, idx, what):
@@ -793,8 +874,8 @@ def refs(m, items, view_id=None):
                     raise Fail(f"refs[{i}] names {', '.join(map(repr, gone))}: no card, line or box in the model")
                 if tv is not None:
                     if not is_typed(m, vs[tv]) and map_edges is None:
-                        map_edges = map_edges_by_view(m, vs, drawn_nodes, owner)
-                    if off := [j for j in eids if not view_has_edges(m, vs, td, lines, drawn_nodes, owner, v_nodes, v_boxes, tv, {j}, map_edges)]:
+                        map_edges = map_edges_by_view(m, vs, None, owner)
+                    if off := [j for j in eids if not view_has_edges(m, vs, td, lines, owner, v_nodes, v_boxes, tv, {j}, map_edges, owners_cache)]:
                         raise Fail(f"refs[{i}] {', '.join(map(repr, off))} is not drawn on view {tv!r}")
             elif t == "chip":
                 if any(k in x for k in ("id", "container", "ids")):
@@ -813,11 +894,11 @@ def refs(m, items, view_id=None):
         elif isinstance(x, str):
             if view_id is not None and x in v_boxes[view_id] and x not in v_nodes[view_id]:
                 out.append({"type": "container", "id": x})
-            elif view_id is not None and x in v_nodes[view_id]:
+            elif view_id is not None and view_has_node(m, vs, v_nodes, v_boxes, view_id, x, owners_cache, members):
                 out.append({"type": "node", "id": x})
-            elif x in box_only:
+            elif is_box_only(x):
                 out.append({"type": "container", "id": x})
-            elif x in node_targets:
+            elif x in maybe_node_targets:
                 out.append({"type": "node", "id": x})
             elif x in drawn_boxes:
                 out.append({"type": "container", "id": x})
@@ -1220,7 +1301,14 @@ def call(name, a):
             lit = refs(m, raw_refs)
             vs, _, _, _, v_nodes, v_boxes = view_inventory(m)
             bare = {x for x in (raw_refs if isinstance(raw_refs, list) else [raw_refs]) if isinstance(x, str)}
-            dual = bare & {x for ns in v_nodes.values() for x in ns} & {b for bs in v_boxes.values() for b in bs}
+            drawn_nodes = {x for ns in v_nodes.values() for x in ns}
+            all_boxes = {b for bs in v_boxes.values() for b in bs}
+            members = _member_ids(m, vs)
+            owners_cache = {}
+            dual = {
+                x for x in (bare & all_boxes)
+                if x in drawn_nodes or (x in members and any(view_has_node(m, vs, v_nodes, v_boxes, vid, x, owners_cache, members) for vid in vs))
+            }
             if dual:
                 at = None
                 for vid in dict.fromkeys([shown_view(m), *vs]):
@@ -1380,28 +1468,29 @@ def view_for(m, lit, current, every_view=False):
         return [] if every_view else None
     vs, _, _, td, v_nodes, v_boxes = view_inventory(m)
     lines = known(m)[2]  # local/derived typed edges and "<from>-><to>#<n>" too
-    drawn_anywhere = {x for ns in v_nodes.values() for x in ns}
     owner = member_owners(m)
-    raw_cards = {n["id"] for n in every(m, "nodes")}
-    allboxes = {b for bs in v_boxes.values() for b in bs}
-    node_need = {r["id"] for r in lit if r.get("type") == "node"} | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and "node" in r}
-    node_need = {x if x in drawn_anywhere else owner.get(x, x) for x in node_need} - {None}
+    raw_node_need = (
+        {r["id"] for r in lit if r.get("type") == "node"}
+        | {r["node"] for r in lit if r.get("type") in ("chip", "badge") and "node" in r}
+    ) - {None}
     boxes = ({r["id"] for r in lit if r.get("type") == "container"}
-             | {r["container"] for r in lit if r.get("type") == "badge" and "container" in r}) | {
-        x for x in node_need if x in allboxes and x not in raw_cards and x not in drawn_anywhere}
-    node_need -= boxes
+             | {r["container"] for r in lit if r.get("type") == "badge" and "container" in r}) - {None}
     req_edges = {i for r in lit if r.get("type") == "edge" for i in r.get("ids") or [] if isinstance(i, str)}
     candidates = [named[0]] if named else list(dict.fromkeys([current, *vs]))
-    map_edges = map_edges_by_view(m, vs, drawn_anywhere, owner) if req_edges and any(v in vs and not is_typed(m, vs[v]) for v in candidates) else None
+    map_edges = map_edges_by_view(m, vs, None, owner) if req_edges and any(v in vs and not is_typed(m, vs[v]) for v in candidates) else None
+    members = _member_ids(m, vs) if raw_node_need else ()
+    owners_cache = {}
 
     fit = [
         v
         for v in candidates
         if v in vs
-        and node_need <= v_nodes[v]
+        and all(view_has_node(m, vs, v_nodes, v_boxes, v, x, owners_cache, members) for x in raw_node_need)
         and boxes <= v_boxes[v]
-        and view_has_edges(m, vs, td, lines, drawn_anywhere, owner, v_nodes, v_boxes, v, req_edges, map_edges)
+        and view_has_edges(m, vs, td, lines, owner, v_nodes, v_boxes, v, req_edges, map_edges, owners_cache)
     ]
+    if not named and raw_node_need:
+        fit.sort(key=lambda v: sum(x not in v_nodes[v] for x in raw_node_need))
     return fit if every_view else next(iter(fit), None)
 
 
