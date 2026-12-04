@@ -1401,3 +1401,42 @@ test('Finding [24]: typedEditor put() preserves focus across removed member rows
     globalThis.document = prevDoc;
   }
 });
+
+test('audit 91 [14, 15]: remove breaks BPMN lane cycles cleanly and set_field clears SysML IBD props.itemFlow', () => {
+  const bzCycle = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'p1', type: 'bpmn.Participant', label: 'Pool',
+        members: [
+          { id: 'l1', type: 'bpmn.Lane', label: 'L1', parent: 'l2' },
+          { id: 'l2', type: 'bpmn.Lane', label: 'L2', parent: 'l1' },
+        ],
+      },
+      { id: 't1', type: 'bpmn.Task', label: 'T1', parent: 'l1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't1'] }],
+  };
+  const rmOne = runEdit(bzCycle, [{ tool: 'remove', view: 'v', ids: ['l1'], from_model: false }]);
+  assert.equal(rmOne.error, undefined);
+  assert.deepEqual(rmOne.model.nodes[0].members, [{ id: 'l2', type: 'bpmn.Lane', label: 'L2' }]);
+  assert.equal(rmOne.model.nodes[1].parent, 'p1');
+  const rmAll = runEdit(bzCycle, [{ tool: 'remove', view: 'v', ids: ['l1', 'l2'], from_model: true }]);
+  assert.equal(rmAll.error, undefined);
+  assert.deepEqual(rmAll.model.nodes[0].members, []);
+
+  const ibd = fixture('sysml-internal-block.json');
+  const clrItem = runEdit(ibd, [{ tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.item', value: '' }]);
+  assert.equal(clrItem.error, undefined);
+  assert.equal(clrItem.model.edges.find(e => e.id === 'dock-charges-battery').props.itemFlow, undefined);
+  assert.deepEqual(clrItem.problems.filter(p => p.rule === 'item-flow'), []);
+
+  const clrBoth = runEdit(ibd, [
+    { tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.direction' },
+    { tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.item' },
+  ]);
+  assert.equal(clrBoth.error, undefined);
+  assert.equal(clrBoth.model.edges.find(e => e.id === 'dock-charges-battery').props.itemFlow, undefined);
+  assert.deepEqual(clrBoth.problems.filter(p => p.rule === 'item-flow'), []);
+});

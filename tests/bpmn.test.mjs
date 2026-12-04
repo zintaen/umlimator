@@ -1980,3 +1980,94 @@ test('audit 90 [14]: multi-view inline view.edges and view.nodes BoundaryEvents 
   assert.deepEqual(T.owners(mOwn, mOwn.views[0].nodes[0], V(mOwn, 'v1')).map(o => o.id), ['p1', 'p2']);
   assert.deepEqual(T.edits.owner(mOwn, V(mOwn, 'v1'), 'tOwn', 'p2'), [{ op: 'reparent', id: 'tOwn', parent: 'p2' }]);
 });
+
+test('audit 91 [14]: bzRemove() lifts surviving cyclic lanes and held nodes to the pool without self-parents or deleted ancestors', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+
+  // 1) 2-lane cycle l1 <-> l2: deleting one lifts surviving lane and its held task to pool; deleting both succeeds in apply() & edit
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+      N('s1', 'StartEvent', 'S', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'E', { parent: 'l2', props: { definition: 'none' } }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'e1'] }],
+  };
+  for (const fromModel of [false, true]) {
+    const r1 = bzRemove(m2, V(m2, 'v'), ['l1'], fromModel);
+    const a1 = apply(m2, r1.commands);
+    assert.deepEqual(a1.nodes[0].members, [{ id: 'l2', type: 'bpmn.Lane', label: 'L2' }], `2-cycle single fromModel=${fromModel}`);
+    assert.equal(a1.nodes.find(n => n.id === 's1').parent, 'p1');
+    assert.equal(a1.nodes.find(n => n.id === 't1').parent, 'p1');
+    assert.equal(a1.nodes.find(n => n.id === 't2').parent, 'l2');
+    assert.deepEqual(errors(a1), []);
+    assert.match(r1.say, /2 flow nodes now in no lane of Pool/);
+    assert.ok(layout(a1, 'v').bands.some(b => b.id === 'l2'));
+
+    const r12 = bzRemove(m2, V(m2, 'v'), ['l1', 'l2'], fromModel);
+    const a12 = apply(m2, r12.commands);
+    assert.deepEqual(a12.nodes[0].members, [], `2-cycle both fromModel=${fromModel}`);
+    for (const nid of ['s1', 't1', 't2', 'e1']) assert.equal(a12.nodes.find(n => n.id === nid).parent, 'p1');
+    assert.deepEqual(validate(a12), []);
+  }
+  const ed12 = runEdit(m2, [{ tool: 'remove', view: 'v', ids: ['l1', 'l2'], from_model: true }]);
+  assert.equal(ed12.error, undefined);
+  assert.deepEqual(ed12.model.nodes[0].members, []);
+
+  // 2) 3-lane cycle l1 -> l2 -> l3 -> l1: deleting one breaks the remaining 2-lane cycle too
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l3'), L('l3', 'L3', 'l1')] }),
+      N('s1', 'StartEvent', 'S', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'E', { parent: 'l3', props: { definition: 'none' } }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'e1'] }],
+  };
+  const a3 = apply(m3, bzRemove(m3, V(m3, 'v'), ['l1'], true).commands);
+  assert.deepEqual(a3.nodes[0].members.map(m => [m.id, m.parent]), [['l2', undefined], ['l3', undefined]]);
+  assert.equal(a3.nodes.find(n => n.id === 't1').parent, 'p1');
+  assert.equal(a3.nodes.find(n => n.id === 't2').parent, 'l2');
+  assert.equal(a3.nodes.find(n => n.id === 'e1').parent, 'l3');
+  assert.deepEqual(errors(a3), []);
+
+  // 3) Tail into cycle (l4 -> l3 -> l1 <-> l2): deleting l3 lifts l4 to pool instead of attaching it to the cycle
+  const mTail = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l1'), L('l4', 'L4', 'l3')] }),
+      N('t4', 'Task', 'T4', { parent: 'l4' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't4'] }],
+  };
+  const aTail = apply(mTail, bzRemove(mTail, V(mTail, 'v'), ['l3'], false).commands);
+  assert.equal(aTail.nodes[0].members.find(m => m.id === 'l4').parent, undefined);
+  assert.equal(aTail.nodes[1].parent, 'l4');
+
+  // 4) >= 65-deep acyclic lane chain: deleting all 70 lanes (and deleting top 66 leaving l66..l69) applies cleanly
+  const deepMembers = Array.from({ length: 70 }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined));
+  const mDeep = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: deepMembers }), N('t', 'Task', 'T', { parent: 'l69' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  const aDeepAll = apply(mDeep, bzRemove(mDeep, V(mDeep, 'v'), deepMembers.map(l => l.id), true).commands);
+  assert.deepEqual(aDeepAll.nodes[0].members, []);
+  assert.equal(aDeepAll.nodes[1].parent, 'p1');
+  const aDeepTop = apply(mDeep, bzRemove(mDeep, V(mDeep, 'v'), deepMembers.slice(0, 66).map(l => l.id), true).commands);
+  assert.equal(aDeepTop.nodes[0].members[0].id, 'l66');
+  assert.equal(aDeepTop.nodes[0].members[0].parent, undefined);
+  assert.equal(aDeepTop.nodes[1].parent, 'l69');
+  assert.deepEqual(errors(aDeepTop), []);
+});
