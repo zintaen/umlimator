@@ -429,7 +429,7 @@ function commDescribe(model, viewId) {
 // an id no element of the model has: the base, else the base and the first number free ('m10', 'api-payments-2')
 function cmFreshId(model, base) {
   const used = new Set(); usedIds(model, used);
-  const b = String(base).replace(/->/g, '-') || 'el', next = k => (b === 'm' ? b + k : k === 1 ? b : `${b}-${k}`); // ids never hold "->" (M2)
+  const b = String(base).replace(/->+/g, '-') || 'el', next = k => (b === 'm' ? b + k : k === 1 ? b : `${b}-${k}`); // ids never hold "->" (M2)
   let k = 1; while (used.has(next(k))) k++;
   return next(k);
 }

@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -1124,4 +1125,100 @@ test('audit 86 [9]: SEQ_TYPE.edits.owner and sqProblems forbid lifelines under o
   );
   const toO2 = run(oneEmpty, sqOwner(oneEmpty, V(oneEmpty), 'm1', 'o2'));
   assert.deepEqual([ids(V(toO2).edges), at(toO2, 'm1').parent], [['m2', 'm1'], 'o2']);
+});
+
+test('audit 93 [4]: sqProblems() and sqOwner() terminate cleanly with badAcyc.size > 1 and cyclic fragments', () => {
+  const sqUrl = new URL('../src/uml/sequence.js', import.meta.url).href;
+  const valUrl = new URL('../src/map/validate.js', import.meta.url).href;
+  const layUrl = new URL('../src/map/api.js', import.meta.url).href;
+  const insUrl = new URL('../src/map/insight.js', import.meta.url).href;
+  const code = `
+    import { validate } from ${JSON.stringify(valUrl)};
+    import { layout } from ${JSON.stringify(layUrl)};
+    import { describe } from ${JSON.stringify(insUrl)};
+    import { sqProblems, sqOwner } from ${JSON.stringify(sqUrl)};
+
+    const mk = (edges, fragments) => ({
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: ['a', 'b'], edges, fragments }],
+    });
+    const M = (id, parent) => ({ id, type: 'uml.Message', from: 'a', to: 'b', label: id, ...(parent ? { parent } : {}), props: { sort: 'call' } });
+    const FR = (id, parent, opId) => ({ id, type: 'uml.CombinedFragment', ...(parent ? { parent } : {}), props: { operator: 'opt' }, members: [{ id: opId, type: 'uml.InteractionOperand', label: opId }] });
+
+    // 1. Self-cycle fragment with occurrence alongside 2 broken acyclic fragments (badAcyc.size === 2)
+    const mSelf = mk(
+      [M('m1', 'op1'), M('m2', 'op2'), M('m3', 'op1'), M('m4', 'op2'), M('mc', 'opc')],
+      [FR('f1', null, 'op1'), FR('f2', null, 'op2'), FR('fc', 'opc', 'opc')],
+    );
+    const pSelf = sqProblems(mSelf, mSelf.views[0]);
+    const vSelf = validate(mSelf);
+    const gSelf = layout(mSelf, 'v1');
+    const dSelf = describe(mSelf, 'v1');
+
+    // 2. 2-cycle + lasso tail + nested broken acyclic fragments (badAcyc.size === 3) and cyclic non-contiguous occurrences
+    const mLasso = mk(
+      [
+        M('o1', 'in1'), M('a1', 'opA'), M('o2', 'in1'), M('a2', 'opA'),
+        M('t1', 'opTail'), M('mid', null), M('c1', 'opc1'), M('t2', 'opTail'), M('c2', 'opc2'),
+      ],
+      [
+        FR('outer', null, 'out1'), FR('inner', 'out1', 'in1'), FR('fA', null, 'opA'),
+        FR('fTail', 'opc1', 'opTail'), FR('fc1', 'opc2', 'opc1'), FR('fc2', 'opc1', 'opc2'),
+      ],
+    );
+    const pLasso = sqProblems(mLasso, mLasso.views[0]);
+
+    // 3. badAcyc.size === 1 alongside cyclic fragment
+    const mOne = mk(
+      [M('m1', 'op1'), M('m2', null), M('m3', 'op1'), M('mc', 'opc')],
+      [FR('f1', null, 'op1'), FR('fc', 'opc', 'opc')],
+    );
+    const pOne = sqProblems(mOne, mOne.views[0]);
+
+    // 4. Sibling sqOwner targeting an empty operand of a self-cyclic or 2-cyclic fragment
+    const mOwnSelf = mk([M('m1', null)], [FR('fc', 'opc', 'opc')]);
+    const owSelf = sqOwner(mOwnSelf, mOwnSelf.views[0], 'm1', 'opc');
+    const mOwnTwo = mk([M('m1', null)], [FR('fc1', 'opc2', 'opc1'), FR('fc2', 'opc1', 'opc2')]);
+    const owTwo = sqOwner(mOwnTwo, mOwnTwo.views[0], 'm1', 'opc1');
+
+    console.log(JSON.stringify({
+      pSelf: pSelf.map(p => [p.rule, p.ids]),
+      vSelfCount: vSelf.filter(p => p.level === 'error').length,
+      gEdges: gSelf.edges.length,
+      dLines: dSelf.split('\\n').length,
+      pLasso: pLasso.map(p => [p.rule, p.ids]),
+      pOne: pOne.map(p => [p.rule, p.ids]),
+      owSelfDone: Array.isArray(owSelf) || typeof owSelf?.error === 'string',
+      owTwoDone: Array.isArray(owTwo) || typeof owTwo?.error === 'string',
+    }));
+  `;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 3000 });
+  assert.equal(r.status, 0, `timedOut=${r.error?.code} signal=${r.signal} stderr=${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(out.pSelf, [
+    ['parent-operand', ['fc', 'opc']],
+    ['contiguous', ['f1', 'm1', 'm3']],
+    ['contiguous', ['f2', 'm2', 'm4']],
+  ]);
+  assert.equal(out.vSelfCount, 4);
+  assert.equal(out.gEdges, 5);
+  assert.ok(out.dLines >= 6);
+  assert.deepEqual(out.pLasso, [
+    ['parent-operand', ['fc1', 'opc2']],
+    ['parent-operand', ['fc2', 'opc1']],
+    ['contiguous', ['outer', 'o1', 'o2']],
+    ['contiguous', ['inner', 'o1', 'o2']],
+    ['contiguous', ['fA', 'a1', 'a2']],
+    ['contiguous', ['fTail', 't1', 't2']],
+    ['contiguous', ['fc1', 't1', 'c1', 't2', 'c2']],
+    ['contiguous', ['fc2', 't1', 'c1', 't2', 'c2']],
+  ]);
+  assert.deepEqual(out.pOne, [
+    ['parent-operand', ['fc', 'opc']],
+    ['contiguous', ['f1', 'm1', 'm3']],
+  ]);
+  assert.equal(out.owSelfDone, true);
+  assert.equal(out.owTwoDone, true);
 });

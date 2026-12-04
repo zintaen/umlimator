@@ -190,3 +190,95 @@ test('audit 25: sequenceFromSpans() into a view it made before takes the lifelin
   const kept = structuredClone(one); kept.views.push({ id: 'other', diagram: 'uml.sequence', nodeIds: lifelines(one) });
   assert.deepEqual(lifelines(sequenceFromSpans(kept, S.slice(0, 2)).model), lifelines(one));
 });
+
+test('audit 93 [7]: communicationFromView and sequenceFromView produce arrow-free derived ids for lifelines starting with ">"', () => {
+  // 1. uml.sequence views with target lifelines starting with '>' / '>>' / '>>>' and trailing '-' on sender
+  for (const [from, to, wantEdge] of [
+    ['a', '>b', 'v1.communication.a-b'],
+    ['a', '>>b', 'v1.communication.a-b'],
+    ['a', '>>>b', 'v1.communication.a-b'],
+    ['a-', '>b', 'v1.communication.a--b'],
+    ['>a', '>b', 'v1.communication.>a-b'],
+    ['>b', '>b', 'v1.communication.>b-b'],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: from, type: 'uml.Lifeline', label: 'A' },
+        ...(from === to ? [] : [{ id: to, type: 'uml.Lifeline', label: 'B' }]),
+      ],
+      edges: [{ id: 'm1', type: 'uml.Message', from, to, label: 'go', props: { sort: 'call' } }],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: from === to ? [from] : [from, to], edges: ['m1'] }],
+    };
+    assert.deepEqual(errors(m), [], `${from} -> ${to} input valid`);
+    const conv = communicationFromView(m, 'v1');
+    assert.ok(allIds(conv.model).every(id => !id.includes('->')), JSON.stringify(allIds(conv.model)));
+    assert.deepEqual(errors(conv.model), []);
+    assert.ok(conv.model.edges.some(e => e.type === 'uml.Connector' && e.id === wantEdge), JSON.stringify(conv.model.edges));
+  }
+
+  // Self-message on '>b' must also sanitize '->' between '>b' and '>b'
+  {
+    const mSelf = {
+      schemaVersion: 2,
+      nodes: [{ id: '>b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: '>b', to: '>b', label: 'loop', props: { sort: 'call' } }],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: ['>b'], edges: ['m1'] }],
+    };
+    const convSelf = communicationFromView(mSelf, 'v1');
+    assert.ok(allIds(convSelf.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convSelf.model), []);
+  }
+
+  // 2. View-owned lifeline '>b' replaced in-place with options.view = 'v1' and collision with existing 'v1.a-b'
+  {
+    const mOwn = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }],
+      edges: [],
+      views: [{
+        id: 'v1',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', '>b'],
+        nodes: [{ id: '>b', type: 'uml.Lifeline', label: 'B' }],
+        edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: '>b', label: 'go', props: { sort: 'call' } }],
+      }],
+    };
+    const convOwn = communicationFromView(mOwn, 'v1', { view: 'v1' });
+    assert.ok(allIds(convOwn.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convOwn.model), []);
+    assert.equal(convOwn.model.edges.find(e => e.type === 'uml.Connector').id, 'v1.a-b');
+
+    const mClash = structuredClone(mOwn);
+    mClash.views[0].nodeIds.push('v1.a-b');
+    mClash.views[0].nodes.push({ id: 'v1.a-b', type: 'uml.Lifeline', label: 'C' });
+    const convClash = communicationFromView(mClash, 'v1', { view: 'v1' });
+    assert.ok(allIds(convClash.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convClash.model), []);
+    assert.equal(convClash.model.edges.find(e => e.type === 'uml.Connector').id, 'v1.a-b~2');
+  }
+
+  // 3. Numbered views (schemaVersion 1 and 2) with '>' / '->>' / '-->' targets
+  for (const [ver, from, to] of [
+    [undefined, 'a', '>b'],
+    [2, 'a', '>b'],
+    [2, 'a-', '>b'],
+    [undefined, 'a', '->>b'],
+    [undefined, 'a', '-->b'],
+  ]) {
+    const mNum = {
+      ...(ver ? { schemaVersion: ver } : {}),
+      nodes: [{ id: from, label: 'A' }, { id: to, label: 'B' }],
+      edges: [{ id: 'e1', from, to, label: 'go' }],
+      views: [{ id: 'v1', render: 'sequence', nodeIds: [from, to], edges: ['e1'] }],
+    };
+    const seqOut = sequenceFromView(mNum, 'v1');
+    const commOut = communicationFromView(mNum, 'v1');
+    const derived = m => [...m.nodes.filter(n => n.type === 'uml.Lifeline'), ...m.edges.filter(e => ['uml.Message', 'uml.Connector'].includes(e.type))].map(x => x.id);
+    for (const out of [seqOut, commOut]) {
+      assert.ok(derived(out.model).every(id => !id.includes('->')), JSON.stringify(derived(out.model)));
+      assert.deepEqual(errors(out.model).filter(p => p.path !== 'nodes[1].id'), []);
+      if (!to.includes('->')) assert.deepEqual(errors(out.model), []);
+    }
+  }
+});

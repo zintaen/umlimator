@@ -1281,3 +1281,72 @@ test('audit 92 [8]: commRemove() preserves carried messages on Delete (fromModel
   ]);
   assert.deepEqual(T.edits.remove(multiView, multiView.views[1], ['c'], false), [{ op: 'hide', id: 'c', view: 'v2' }]);
 });
+
+test('audit 93 [6]: cmFreshId and commConnect strip multi-arrow prefixes when target lifeline id starts with ">"', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+  const mk = (from, to, extraEdges = []) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: from, type: 'uml.Lifeline', label: 'A' },
+      ...(from === to ? [] : [{ id: to, type: 'uml.Lifeline', label: 'B' }]),
+    ],
+    edges: extraEdges,
+    views: [{
+      id: 'v1',
+      diagram: 'uml.communication',
+      nodeIds: from === to ? [from] : [from, to],
+      edges: extraEdges.map(e => e.id),
+    }],
+  });
+
+  // 1. Connector between 'a' and '>>b' / '>>>b' / '>b', and 'a-' to '>>b', '>a' to '>>b', self '>>a'
+  for (const [from, to, wantId] of [
+    ['a', '>>b', 'a-b'],
+    ['a', '>>>b', 'a-b'],
+    ['a', '>b', 'a-b'],
+    ['a-', '>>b', 'a--b'],
+    ['>a', '>>b', '>a-b'],
+    ['>>a', '>>a', '>>a-self'],
+  ]) {
+    const m = mk(from, to);
+    assert.deepEqual(validate(m), [], `${from} -> ${to} input valid`);
+    const cmds = commConnect(m, m.views[0], from, to, null, { type: 'uml.Connector' });
+    assert.ok(Array.isArray(cmds), JSON.stringify(cmds));
+    assert.equal(cmds[0].element.id, wantId);
+    assert.equal(cmds[0].element.id.includes('->'), false);
+    const next = apply(m, cmds);
+    assert.deepEqual(errors(next), []);
+    assert.equal(layout(next, 'v1').edges[0].id, wantId);
+  }
+
+  // 2. Collision when 'a-b' already exists falls back to 'a-b-2' without '->'
+  {
+    const m = mk('a', '>>b', [{ id: 'a-b', type: 'uml.Connector', from: 'a', to: 'a' }]);
+    const cmds = T.edits.connect(m, m.views[0], 'a', '>>b', null, { type: 'uml.Connector' });
+    assert.equal(cmds[0].element.id, 'a-b-2');
+    assert.deepEqual(errors(apply(m, cmds)), []);
+  }
+
+  // 3. Message Call without existing connector creates both message and arrow-free connector
+  {
+    const m = mk('a', '>>b');
+    const cmds = commConnect(m, m.views[0], 'a', '>>b', null, { type: 'uml.Message', props: { sort: 'call' } });
+    assert.ok(Array.isArray(cmds) && cmds.length === 2, JSON.stringify(cmds));
+    assert.deepEqual(cmds.map(c => c.element.id), ['m1', 'a-b']);
+    assert.deepEqual(errors(apply(m, cmds)), []);
+  }
+
+  // 4. CLI connect for Connector and Call onto '>>b' and '>>>b'
+  for (const to of ['>>b', '>>>b']) {
+    const m = mk('a', to);
+    const cliConn = runEditCliComm(m, [{ tool: 'connect', view: 'v1', from: 'a', to, type: 'Connector' }]);
+    assert.equal(cliConn.error, undefined, cliConn.error);
+    assert.equal(cliConn.model.edges[0].id, 'a-b');
+    assert.deepEqual(errors(cliConn.model), []);
+
+    const cliCall = runEditCliComm(m, [{ tool: 'connect', view: 'v1', from: 'a', to, type: 'Call', label: 'go()' }]);
+    assert.equal(cliCall.error, undefined, cliCall.error);
+    assert.deepEqual(cliCall.model.edges.map(e => e.id).sort(), ['a-b', 'm1']);
+    assert.deepEqual(errors(cliCall.model), []);
+  }
+});
