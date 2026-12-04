@@ -67,10 +67,11 @@ def visual_cmd(tmp, *args, docs=None):
     self-contained HTML file, as before. visual.py writes pages from its TEMPLATE path, so it runs with TEMPLATE
     pointed at that page, written into the directory `tmp`. docs: the href of render's "Back to Docs" link, or None."""
     page = Path(tmp) / "template.html"
-    html = PAGE.read_text(encoding="utf-8").replace("/*__UMLIMATOR_THEME__*/", THEME.read_text(encoding="utf-8"), 1)
-    if docs is not None:
-        html = html.replace("/*__UMLIMATOR_DOCS__*/null", script_json(docs), 1)
-    page.write_text(html.replace("/*__UMLIMATOR_LIB__*/", LIB.read_text(encoding="utf-8"), 1), encoding="utf-8")
+    fill = {"/*__UMLIMATOR_THEME__*/": THEME.read_text(encoding="utf-8"),
+            "/*__UMLIMATOR_LIB__*/": LIB.read_text(encoding="utf-8"),
+            **({"/*__UMLIMATOR_DOCS__*/null": script_json(docs)} if docs is not None else {})}
+    tpl = PAGE.read_text(encoding="utf-8")
+    page.write_text(re.sub("|".join(map(re.escape, fill)), lambda x: fill.pop(x.group(0), x.group(0)), tpl), encoding="utf-8")
     run = ("import importlib.util, pathlib, sys\n"
            "def load(name, path): s = importlib.util.spec_from_file_location(name, path); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m\n"
            "v, u = load('visual', sys.argv[1]), load('umlimator', sys.argv[2]); v.TEMPLATE = pathlib.Path(sys.argv[3])\n"
@@ -120,12 +121,17 @@ def script_json(x):
 def write_page(v, out, data):
     """upstream's write_page (visual.py `v`), with the model and the title filled in one pass: upstream fills the title after
     the model is in, so model text holding __VISUAL_TITLE__ took the title, and a backslash in it left the data block no
-    JSON (audit 20). Then data_lt."""
+    JSON (audit 20). Skip #umlimator-docs and fill each placeholder once so substituted --docs or library text is never
+    re-scanned (audit 91). Then data_lt."""
     t = v.TEMPLATE.read_text(encoding="utf8")
     if v.PLACEHOLDER not in t:
         sys.exit("template placeholder missing")
     fill = {v.PLACEHOLDER: json.dumps(data, ensure_ascii=False).replace("</", "<\\/"), "__VISUAL_TITLE__": v.escape(data.get("title", "Visual"))}
-    Path(out).write_text(re.sub("|".join(map(re.escape, fill)), lambda x: fill[x.group(0)], t), encoding="utf8")
+    pat = re.compile(r'<script id="umlimator-docs"[^>]*>.*?</script>|' + "|".join(map(re.escape, fill)), re.S)
+    rendered = pat.sub(lambda x: fill.pop(x.group(0), x.group(0)), t)
+    if v.PLACEHOLDER in fill:
+        sys.exit("template placeholder missing")
+    Path(out).write_text(rendered, encoding="utf8")
     data_lt(out)
 
 
@@ -242,19 +248,20 @@ def upstream_view(d):
     still checked (and named)."""
     d = json.loads(json.dumps(d))
     views = d.get("views") or []
-    vids = {v.get("id") for v in views}
-    for n in [*d.get("nodes", []), *(x for v in views for x in [*(v.get("nodes") or []), *(v.get("nodeOverrides") or {}).values()])]:
+    vids = {v.get("id") for v in views if isinstance(v, dict)}
+    for n in [*(d.get("nodes") or []), *(x for v in views if isinstance(v, dict) for x in [*(v.get("nodes") or []), *(v.get("nodeOverrides") or {}).values()])]:
         if isinstance(n, dict) and n.get("opensView") not in vids:
             n.pop("opensView", None)
     # ponytail: any view's box counts in every view, so a view's own line to another view's box passes; the map drops it
-    ids = {n.get("id") for n in [*d.get("nodes", []), *(n for v in views for n in v.get("nodes") or [])] if isinstance(n, dict)}
-    boxes = {c.get("id") for v in views for c in v.get("containers") or [] if isinstance(c, dict) and c.get("id")}
+    all_nodes = cards(d)
+    ids = {n.get("id") for n in all_nodes if isinstance(n, dict)}
+    boxes = {c.get("id") for v in views if isinstance(v, dict) for c in v.get("containers") or [] if isinstance(c, dict) and c.get("id")}
     # schema version 2: a member (an attribute, a port) may be a line's end; upstream knows cards only, so each member is
     # listed as a card too (risks.md F3)
     members = []  # only in version 2: a version-1 model's own `members` field means nothing to the map
     # a stack, not recursion, in document order: members nested 1,000 deep ended render in a RecursionError (audit 36)
-    kids = lambda x: [m for m in x.get("members") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
-    todo = [m for n in reversed(d.get("nodes", [])) if isinstance(n, dict) for m in reversed(kids(n))] if d.get("schemaVersion") == 2 else []
+    kids = lambda x: [m for m in (x.get("members") if isinstance(x.get("members"), list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    todo = [m for n in reversed(all_nodes) if isinstance(n, dict) for m in reversed(kids(n))] if d.get("schemaVersion") == 2 else []
     while todo:
         m = todo.pop()
         members.append(m["id"])
@@ -262,10 +269,10 @@ def upstream_view(d):
     # and a sequence view's interaction uses (between its messages in `edges`, with no ends) are not lines: upstream would
     # call each "an unknown end" (F3), so the copy leaves them out; any other line with no ends is still reported
     for v in views if d.get("schemaVersion") == 2 else []:
-        if v.get("diagram") == "uml.sequence" and isinstance(v.get("edges"), list):
+        if isinstance(v, dict) and v.get("diagram") == "uml.sequence" and isinstance(v.get("edges"), list):
             v["edges"] = [e for e in v["edges"] if not (isinstance(e, dict) and e.get("type") == "uml.InteractionUse")]
     # a member that shares a node's id stays listed, so upstream says the id is used twice, as validate() does
-    d["nodes"] = [*d.get("nodes", []), *({"id": b} for b in sorted(boxes - ids)), *({"id": m} for m in members if m not in boxes)]
+    d["nodes"] = [*(d.get("nodes") or []), *({"id": b} for b in sorted(boxes - ids)), *({"id": m} for m in members if m not in boxes)]
     return d
 
 
@@ -1788,12 +1795,13 @@ def still_keys(page, opts):
     raw_edges = data.get("edges") if isinstance(data.get("edges"), list) else []
     # a view's own cards join the model's, as the page's mapContext has them (audit 7): another view may list one
     V = {v["id"]: v for v in views}
-    N = {n["id"]: n for n in [*raw_nodes, *(n for v in views for n in (v.get("nodes") if isinstance(v.get("nodes"), list) else []))] if isinstance(n, dict) and isinstance(n.get("id"), str)}
+    all_nodes = [*raw_nodes, *(n for v in views for n in (v.get("nodes") if isinstance(v.get("nodes"), list) else []))]
+    N = {n["id"]: n for n in all_nodes if isinstance(n, dict) and isinstance(n.get("id"), str)}
     icons = data.get("icons") if isinstance(data.get("icons"), dict) else {}
     authors = data.get("authors") if isinstance(data.get("authors"), dict) else {}
     owner = {}  # each member's (a port's) card, at any depth: walked with a list, not recursion
-    for n in raw_nodes:
-        if not isinstance(n, dict):
+    for n in all_nodes:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str):
             continue
         todo = list(n.get("members")) if isinstance(n.get("members"), list) else []
         while todo:

@@ -6153,3 +6153,13 @@ What changes for callers:
 - **Map container diff, ER inline edges, typed view validation, Structurizr styles, and Mermaid comments (audit 90 [0, 10, 11, 19, 20]).** `diff()` marks container `change` edits; cross-view ER inline edges track `readsIn`; `validate()` checks `parent`/`browserOrder` on typed views; Structurizr indexes styles in O(S); Mermaid writers quote non-text values with `jsonText()`.
 
 Size: `lib/umlimator.js`, what a map host loads, is 386.9 kB (386,899 B) with `gzip -9` (1,209,299 B raw), 134.55% over 0.16.0's 164,954 B and up 32,577 B from 0.46.1's 354,322 B (1,092,408 B raw). `lib/umlimator-all.js` is 1,024.4 kB (1,024,412 B; 3,247,090 B raw), up 92,034 B from 0.46.1's 932,378 B (2,933,074 B raw). The npm package is 1,478.2 kB (`npm pack --dry-run`; 1,352.5 kB at 0.46.1). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
+
+## After 0.47.0: changes not yet released
+
+These changes come after 0.47.0 and are in no release yet; the release that ships them gives this section its number.
+
+What changes for callers:
+
+- **`umlimator.py` `upstream_view()` and `still_keys()` include `views[*].nodes` members (audit 91 [20]).** `upstream_view()` now walks nested `.members` inside `views[*].nodes` alongside `nodes` on `schemaVersion: 2` models so `render`, `diff`, `drift`, and `mcp` accept valid edges to view-owned members, and `still_keys()` indexes `views[*].nodes` member owners as well. Test: `tests/cli.py`.
+- **`umlimator.py render --docs` preserves placeholder tokens in `--docs` URLs (audit 91 [21]).** `visual_cmd()` substitutes theme, docs, and library placeholders in one pass, and `write_page()` skips `#umlimator-docs` and replaces each page placeholder once so `--docs` values containing `/*__UMLIMATOR_LIB__*/`, `/*__VISUAL_DATA__*/null`, or `__VISUAL_TITLE__` do not corrupt the page. Test: `tests/cli.py`.
+- **CLI `timelapse` pages include `<h1>` and `<main>` landmarks (audit 91 [22]).** `engine/assets/timelapse.html` now renders a screen-reader `<h1 class="sr">A time-lapse</h1>` inside `<header>` and wraps `#map` and `#said` in `<main>` (matching `examples/timelapse.html`), and `umlimator_mcp.py` `WAITING` wraps its content in `<main>`. Tests: `tests/timelapse.html`, `tests/cli.py`.

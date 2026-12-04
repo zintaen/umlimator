@@ -1585,8 +1585,10 @@ listen();
 # The page while no version of the model has rendered: why, and it draws the map once one does.
 WAITING = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="umlimator-map" content="__MAP__"><title>The map does not render yet</title>
 <body style="font: 15px/1.5 system-ui, sans-serif; margin: 3em auto; max-width: 46em; padding: 0 1em">
+<main>
 <h1 style="font-size: 1.3em">The model does not render yet</h1><pre style="white-space: pre-wrap">__WHY__</pre>
 <p>This page draws the map once a version of the model renders.</p>
+</main>
 <script>
 const MAP = '__MAP__', es = new EventSource('/events?map=__MAP__&token=__TOKEN__');
 es.onmessage = e => { if (JSON.parse(e.data).model) location.reload(); };
@@ -1625,7 +1627,8 @@ def page():
                     why = said.strip()[-1500:] or "it does not render"
             else:
                 with lock:
-                    drawn[:] = [v, head + SCRIPT.replace("__MODEL__", v).replace("__MAP__", MAPID).replace("__TOKEN__", TOKEN) + "</body>" + tail, m]
+                    fill = {"__MODEL__": v, "__MAP__": MAPID or "", "__TOKEN__": TOKEN}
+                    drawn[:] = [v, head + re.sub("|".join(map(re.escape, fill)), lambda x: fill[x.group(0)], SCRIPT) + "</body>" + tail, m]
                     why = None
                     refit(m)
         return drawn[0], why
@@ -1668,7 +1671,8 @@ class Page(http.server.BaseHTTPRequestHandler):
             shown, broken = page()
         except Fail as e:
             return self.send_error(500, explain=str(e))
-        body = (drawn[1] if shown else WAITING.replace("__TOKEN__", TOKEN).replace("__MAP__", MAPID).replace("__WHY__", html.escape(broken or ""))).encode("utf-8")
+        fill = {"__TOKEN__": TOKEN, "__MAP__": MAPID, "__WHY__": html.escape(broken or "")}
+        body = (drawn[1] if shown else re.sub("|".join(map(re.escape, fill)), lambda x: fill[x.group(0)], WAITING)).encode("utf-8")
         self.send_response(200 if shown else 503)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
