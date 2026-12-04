@@ -181,7 +181,7 @@ export function diff(before, after, options = {}) {
       const w = { ...v }; if (Array.isArray(v.nodes)) w.nodes = v.nodes.map(n => { if (!n || typeof n !== 'object') return n; const y = card(n, 'added'); how.set(y, 'added'); return y; });
       if (Array.isArray(v.edges)) w.edges = v.edges.map(e => e && typeof e === 'object' ? line(e, 'added') : e); return w; }
     const w = { ...v }, ids = arr(v.nodeIds), oldIds = arr(o.nodeIds);
-    if (v.nodes || o.nodes) { w.nodes = mark(arr(o.nodes), arr(v.nodes), card); w.nodes.forEach(n => unmark(n)); }
+    if (Array.isArray(v.nodes) || Array.isArray(o.nodes)) { w.nodes = mark(arr(o.nodes), arr(v.nodes), card); w.nodes.forEach(n => unmark(n)); }
     const at = new Map([...out.nodes, ...arr(w.nodes)].filter(Boolean).map(n => [n.id, n]));
     // a removed subject (apply()'s delete drops the view's subject with it) stays the view's subject, so its frame is drawn
     // back with its parts, ports and connectors, removed with it (audit 51), not as a plain card
@@ -346,7 +346,7 @@ export function diff(before, after, options = {}) {
     const ov = idTable(o.nodeOverrides);
     arr(o.nodeIds).forEach(id => { ov[id] = { ...ov[id], change: 'removed' }; });
     const w = { ...o, nodeOverrides: plain(ov) };
-    if (o.nodes) w.nodes = o.nodes.map(n => { const y = card(n, 'removed'); how.set(y, 'removed'); return y; });
+    if (Array.isArray(o.nodes)) w.nodes = o.nodes.map(n => { if (!n || typeof n !== 'object') return n; const y = card(n, 'removed'); how.set(y, 'removed'); return y; });
     // its lines too, its boxes, its fragments and its timeline's changes and constraints (audit 52: drawn live): a view drawn as a map gets
     // its lines listed, each marked; a typed one keeps its list, and what its type draws for it is marked in view.diffMarks (below)
     const byId = new Map(arr(A.edges).filter(e => e && typeof e === 'object' && e.id != null).map(e => [String(e.id), e])), once = new Set();
