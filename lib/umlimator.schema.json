@@ -1943,7 +1943,7 @@
      ]
     },
     "diffMarks": {
-     "description": "Written by diff() on a typed view (0.44.0): what the view draws that is no element or line of its own, from the view laid out in the model before and after. marks, by shape id: a port a retyped part gained (added) or lost (removed), a containment line that is new (added), none for a shape drawn from what it reads, or an implied line, that the change leaves as it was. gone: a line the type derived in the model before (a C4 implied line, a requirement's containment) from an owner an element left, drawn back removed.",
+     "description": "Written by diff() (0.44.0). On a typed view, marks (by shape or edge id) marks derived shapes and lines (ports a retyped part gained or lost, new containment or implied lines, none for unchanged shapes read from other elements, lines to cards added to or taken out of the view, and a removed view's shapes), and gone holds derived lines from the model before drawn back removed between surviving shapes (a C4 implied line, a requirement's containment, or a removed association-class tie with type 'tie.AssociationClass' and tie naming the association edge id). On a map or typed view that lists edges, listed holds model edge ids the view still lists that were drawn back removed because an endpoint card left the view.",
      "type": "object",
      "properties": {
       "marks": {
@@ -1965,6 +1965,13 @@
          "id": {
           "type": "string"
          },
+         "type": {
+          "type": "string",
+          "examples": [
+           "tie.AssociationClass"
+          ],
+          "description": "Removed association-class tie kind ('tie.AssociationClass') when props.associationClass was cleared or re-pointed."
+         },
          "from": {
           "type": "string"
          },
@@ -1973,6 +1980,10 @@
          },
          "label": {
           "type": "string"
+         },
+         "tie": {
+          "type": "string",
+          "description": "For a removed 'tie.AssociationClass' entry, the id of the uml.Association edge the class was tied to."
          }
         },
         "required": [
@@ -1981,6 +1992,13 @@
          "to"
         ]
        }
+      },
+      "listed": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "Model edge ids the view still lists in edges that diff() drew back removed because an endpoint card was taken out of the view."
       }
      }
     }

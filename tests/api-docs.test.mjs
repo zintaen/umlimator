@@ -448,3 +448,139 @@ test('audit 91 [23]: docs/api/render.md focus guidance recommends handle.focus()
   assert.match(focusSec, /<umlimator-map>/);
   assert.match(focusSec, /delegates focus/);
 });
+
+test('audit 92 [24]: UmlTimingLifelineProps in lib/umlimator.d.ts, tools/types.md, and docs/types/uml-timing.md omits tags, matching TM_TYPE and valid timing models', async () => {
+  const { diagramOf } = await import('../src/core/registry.js');
+  await import('../src/map/typed.js');
+  await import('../src/uml/timing.js');
+  const { validate, layout, describe } = await import('../lib/umlimator-all.js');
+
+  const keys = diagramOf({ diagram: 'uml.timing' }).props['uml.Lifeline'].map(f => f.key);
+  assert.deepEqual(keys, ['represents', 'states', 'stereotypes']);
+
+  const validTiming = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p', type: 'uml.Profile', label: 'Prof' },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Lifeline', parent: 'p' },
+      { id: 'st', type: 'uml.Stereotype', label: 'Timed', parent: 'p', members: [{ id: 'st.r', type: 'uml.Property', label: 'rate', props: { valueType: 'String' } }] },
+      { id: 'l', type: 'uml.Lifeline', label: 'Clock', props: { represents: 'Timer', states: ['Idle', 'Tick'], stereotypes: ['Timed'], tags: { Timed: { rate: '10Hz' } } } },
+    ],
+    edges: [{ id: 'ex', type: 'uml.Extension', from: 'st', to: 'mc' }],
+    views: [{ id: 'v', diagram: 'uml.timing', nodeIds: ['l'], edges: [], timeline: { changes: [{ id: 'c1', lifeline: 'l', at: 0, state: 'Idle' }] } }],
+  };
+  assert.equal(validate(validTiming).filter(p => p.level === 'error').length, 0);
+  const g = layout(validTiming, 'v');
+  assert.ok(!JSON.stringify(g).includes('10Hz') && !JSON.stringify(g).includes('rate'));
+  assert.ok(!describe(validTiming, 'v').includes('10Hz'));
+
+  const nestedTiming = structuredClone(validTiming);
+  nestedTiming.nodes.push({ id: 'pkg', type: 'uml.Package', label: 'Pkg' });
+  nestedTiming.nodes.find(n => n.id === 'l').parent = 'pkg';
+  nestedTiming.edges.push({ id: 'ap', type: 'uml.ProfileApplication', from: 'pkg', to: 'p' });
+  assert.ok(validate(nestedTiming).some(p => p.level === 'error' && p.rule === 'timing-kinds'));
+
+  const dtsText = read(join(root, 'lib/umlimator.d.ts'));
+  const decl = (dtsText.match(/export interface UmlTimingLifelineProps \{([^}]*)\}/) || [])[1] || '';
+  for (const k of keys) assert.ok(new RegExp(`\\b${k}\\?:`).test(decl), `UmlTimingLifelineProps missing ${k}`);
+  assert.doesNotMatch(decl, /\btags\b/, 'UmlTimingLifelineProps in lib/umlimator.d.ts must not declare tags');
+
+  const toolsRow = types.split('\n').find(l => l.startsWith('| `UmlTimingLifelineProps` |')) || '';
+  const generatedRow = read(join(root, 'docs/types/uml-timing.md')).split('\n').find(l => l.startsWith('| `UmlTimingLifelineProps` |')) || '';
+  assert.equal(generatedRow, toolsRow, 'docs/types/uml-timing.md row matches tools/types.md');
+  for (const k of keys) assert.ok(toolsRow.includes('`' + k + '`'), `tools/types.md missing ${k}`);
+  assert.doesNotMatch(toolsRow, /`tags`/, 'tools/types.md UmlTimingLifelineProps row must not list tags');
+  assert.doesNotMatch(generatedRow, /`tags`/, 'docs/types/uml-timing.md UmlTimingLifelineProps row must not list tags');
+});
+
+test('audit 92 [25]: MapView.diffMarks in lib/umlimator.d.ts, lib/umlimator.schema.json, docs/api/model-and-schema.md, and docs/api/apply-and-commands.md documents marks, gone.{type,tie}, and listed', async () => {
+  const { diff: diffCore, describe: describeCore } = await import('../lib/umlimator.js');
+  const { diff: diffAll, layout: layoutAll, validate: validateAll } = await import('../lib/umlimator-all.js');
+
+  const mapBefore = {
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }, { id: 'e2', from: 'b', to: 'c', label: 'reads' }],
+    views: [{ id: 'v1', nodeIds: ['a', 'b', 'c'], edges: ['e1', 'e2'] }],
+  };
+  const mapAfter = { ...mapBefore, views: [{ id: 'v1', nodeIds: ['a', 'b'], edges: ['e1', 'e2'] }] };
+  const mapDiff = diffCore(mapBefore, mapAfter);
+  assert.deepEqual(mapDiff.model.views[0].diffMarks?.listed, ['e2']);
+  assert.equal(describeCore(mapDiff.model, 'v1'), describeCore(mapAfter, 'v1'));
+
+  const tieBefore = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Class', label: 'Customer' },
+      { id: 'b', type: 'uml.Class', label: 'Order' },
+      { id: 'd', type: 'uml.Class', label: 'Invoice' },
+      { id: 'ac', type: 'uml.Class', label: 'Membership', props: { associationClass: 'assoc1' } },
+    ],
+    edges: [
+      { id: 'assoc1', type: 'uml.Association', from: 'a', to: 'b', label: 'enrolls' },
+      { id: 'assoc2', type: 'uml.Association', from: 'a', to: 'd', label: 'bills' },
+    ],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['a', 'b', 'd', 'ac'], edges: ['assoc1', 'assoc2'] }],
+  };
+  const listedTypedAfter = { ...tieBefore, views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['a', 'b', 'ac'], edges: ['assoc1', 'assoc2'] }] };
+  assert.deepEqual(diffAll(tieBefore, listedTypedAfter).model.views[0].diffMarks?.listed, ['assoc2']);
+  const tieCleared = structuredClone(tieBefore);
+  delete tieCleared.nodes[3].props;
+  const clearedDiff = diffAll(tieBefore, tieCleared);
+  assert.deepEqual(validateAll(clearedDiff.model), []);
+  const goneClear = clearedDiff.model.views[0].diffMarks?.gone || [];
+  assert.equal(goneClear.length, 1);
+  assert.deepEqual(goneClear[0], { id: 'association-class:ac', type: 'tie.AssociationClass', from: 'a', to: 'ac', tie: 'assoc1' });
+  assert.ok(layoutAll(clearedDiff.model, 'v1').edges.some(e => e.type === 'tie.AssociationClass' && e.change === 'removed'));
+
+  const tieRepointed = structuredClone(tieBefore);
+  tieRepointed.nodes[3].props.associationClass = 'assoc2';
+  const repointDiff = diffAll(tieBefore, tieRepointed);
+  const goneRepoint = repointDiff.model.views[0].diffMarks?.gone || [];
+  assert.equal(goneRepoint.length, 1);
+  assert.equal(goneRepoint[0].type, 'tie.AssociationClass');
+  assert.equal(goneRepoint[0].tie, 'assoc1');
+  assert.equal(goneRepoint[0].to, 'ac');
+  assert.equal(goneRepoint[0].from, 'a');
+
+  const schema = JSON.parse(read(join(root, 'lib/umlimator.schema.json')));
+  const dmSchema = schema.$defs.view.properties.diffMarks;
+  assert.ok(dmSchema && dmSchema.properties);
+  assert.deepEqual(Object.keys(dmSchema.properties).sort(), ['gone', 'listed', 'marks']);
+  assert.equal(dmSchema.properties.listed.type, 'array');
+  assert.equal(dmSchema.properties.listed.items?.type, 'string');
+  const goneProps = dmSchema.properties.gone.items.properties;
+  assert.deepEqual(Object.keys(goneProps).sort(), ['from', 'id', 'label', 'tie', 'to', 'type']);
+  assert.equal(goneProps.type.type, 'string');
+  assert.ok(Array.isArray(goneProps.type.examples) && goneProps.type.examples.includes('tie.AssociationClass'));
+  assert.equal(goneProps.tie.type, 'string');
+  assert.doesNotMatch(dmSchema.description, /^Written by diff\(\) on a typed view\b/i);
+  assert.match(dmSchema.description, /\blisted\b/);
+  assert.match(dmSchema.description, /tie\.AssociationClass/);
+
+  const dtsText = read(join(root, 'lib/umlimator.d.ts'));
+  const mvBlock = dtsText.slice(dtsText.indexOf('export interface MapView'), dtsText.indexOf('\n}', dtsText.indexOf('export interface MapView')) + 2);
+  const dmStart = mvBlock.indexOf('diffMarks?:');
+  const dmDoc = mvBlock.slice(mvBlock.lastIndexOf('/**', dmStart), mvBlock.indexOf('\n', dmStart));
+  assert.doesNotMatch(dmDoc, /Written by diff\(\) on a typed view\b/i);
+  assert.match(dmDoc, /\blisted\?:\s*string\[\]/);
+  assert.match(dmDoc, /\btype\?:\s*(?:'tie\.AssociationClass'|string\b)/);
+  assert.match(dmDoc, /\btie\?:\s*string\b/);
+
+  const modelMd = pages['model-and-schema.md'];
+  const mvSec = modelMd.slice(modelMd.indexOf('## MapView'), modelMd.indexOf('\n## ', modelMd.indexOf('## MapView') + 4));
+  const mvTs = mvSec.match(/```ts\n(interface MapView \{[\s\S]*?\})\n```/)[1];
+  assert.match(mvTs, /\bdiffMarks\?:[^\n]*\blisted\?:\s*string\[\]/);
+  assert.match(mvTs, /\bdiffMarks\?:[^\n]*\btie\?:\s*string\b/);
+  assert.match(mvTs, /\bdiffMarks\?:[^\n]*\btype\?:[^\n]*tie\.AssociationClass/);
+  const dmRow = mvSec.split('\n').find(l => l.startsWith('| `diffMarks` |')) || '';
+  assert.ok(dmRow, 'model-and-schema.md MapView table has a diffMarks row');
+  assert.match(dmRow, /`marks`/);
+  assert.match(dmRow, /`gone`/);
+  assert.match(dmRow, /`listed`/);
+  assert.match(dmRow, /tie\.AssociationClass/);
+  assert.match(dmRow, /`tie`/);
+
+  const applyMd = pages['apply-and-commands.md'];
+  assert.match(applyMd, /tie\.AssociationClass/);
+  assert.match(applyMd, /diffMarks\.listed/);
+});
