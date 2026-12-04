@@ -241,11 +241,11 @@ BY_ID = {"layout", "nodeOverrides", "present", "authors", "icons", "tags"}  # ma
 
 
 def upstream_view(d):
-    """The model as upstream's validate_map is shown it. umlimator allows two things that visual.py rejects: a card that
-    opens a view the host loads later (#47), and a line that ends on a container (#28); in schema version 2, also a line
-    that ends on a member and a sequence view's interaction use, which has no ends (F3). The copy it checks leaves out
-    such an opensView and such a use, and lists each container's and member's id as a card's, so a line's other end is
-    still checked (and named)."""
+    """The model as upstream's validate_map is shown it. umlimator allows things that visual.py rejects: a card that
+    opens a view the host loads later (#47), a line or map tour stop on a non-empty container (#28), and in schema
+    version 2, a line that ends on a member and a sequence view's interaction use, which has no ends (F3). The copy it
+    checks leaves out such an opensView, such a use, and validated non-empty container stops in map views' tour, and
+    lists each container's and member's id as a card's, so a line's other end is still checked (and named)."""
     d = json.loads(json.dumps(d))
     views = d.get("views") or []
     vids = {v.get("id") for v in views if isinstance(v, dict)}
@@ -266,6 +266,28 @@ def upstream_view(d):
         m = todo.pop()
         members.append(m["id"])
         todo += reversed(kids(m))
+    # map views allow non-empty container boxes (directly or transitively holding >= 1 visible card in nodeIds) in tour
+    # (src/map/validate.js:229); leave empty, off-view, or unknown container ids intact so visual.py still rejects them
+    for v in views:
+        if not isinstance(v, dict) or (d.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map")):
+            continue
+        mine = {x for x in (v.get("nodeIds") if isinstance(v.get("nodeIds"), list) else ()) if isinstance(x, str)}
+        view_boxes = {}
+        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+            if isinstance(c, dict) and isinstance(cid := c.get("id"), str) and cid and cid not in view_boxes and cid not in mine:
+                view_boxes[cid] = c
+        full = set()
+        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+            if not isinstance(c, dict):
+                continue
+            c_nids = c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ()
+            if any(isinstance(nid, str) and nid in mine for nid in c_nids):
+                p = c.get("id")
+                while isinstance(p, str) and p in view_boxes and p not in full:
+                    full.add(p)
+                    p = view_boxes[p].get("parent")
+        if isinstance(v.get("tour"), list) and full:
+            v["tour"] = [x for x in v["tour"] if not (isinstance(x, str) and x in full)]
     # and a sequence view's interaction uses (between its messages in `edges`, with no ends) are not lines: upstream would
     # call each "an unknown end" (F3), so the copy leaves them out; any other line with no ends is still reported
     for v in views if d.get("schemaVersion") == 2 else []:

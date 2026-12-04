@@ -44,7 +44,7 @@ part = shards.Parts(__file__, {
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
     "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22,
-    "audit 92 fix92a-cli-ui": 6})
+    "audit 92 fix92a-cli-ui": 6, "audit 93 fix93b-cli-mcp": 8})
 
 
 def ok(name, cond, info=""):
@@ -3737,6 +3737,138 @@ if part("audit 92 fix92a-cli-ui"):
            and not any(n.startswith(".") for n in top_names)
            and (out_multi / "v.png").is_dir() and not (out_multi / "v.svg").exists(),
            (r_multi.returncode, got_multi, top_names, r_multi.stderr[-300:]))
+
+if part("audit 93 fix93b-cli-mcp"):
+    import umlimator_mcp as mcp93
+    with tempfile.TemporaryDirectory() as tmp93:
+        t93 = Path(tmp93)
+        run93 = lambda *args: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *args], capture_output=True, text=True)
+        keep93 = (mcp93.MODEL, mcp93.MAPID, list(mcp93.drawn), mcp93.tried, mcp93.why)
+        try:
+            # Finding 19: upstream_view() strips validated non-empty container stops on map views' tour across render, diff, drift, and mcp.page()
+            flat_m93 = {
+                "schemaVersion": 1,
+                "nodes": [{"id": "a", "name": "Service A", "kind": "service"}, {"id": "b", "name": "Service B", "kind": "service"}],
+                "edges": [{"id": "e1", "from": "box1", "to": "b", "kind": "calls"}],
+                "views": [{"id": "v1", "title": "Service Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Zone 1", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            nested_m93 = {
+                "schemaVersion": 1,
+                "nodes": [{"id": "a", "name": "Service A", "kind": "service"}, {"id": "b", "name": "Service B", "kind": "service"}],
+                "edges": [{"id": "e1", "from": "a", "to": "b", "kind": "calls"}],
+                "views": [{"id": "v1", "title": "Service Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "outer", "label": "Outer", "nodeIds": []},
+                                          {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["a"]}],
+                           "tour": ["outer", "b"]}],
+            }
+            v2_map93 = {
+                "schemaVersion": 2,
+                "nodes": [{"id": "a", "label": "Service A"}, {"id": "b", "label": "Service B"}],
+                "edges": [{"from": "outer", "to": "b", "label": "calls"}],
+                "views": [{"id": "v1", "diagram": "map", "title": "V2 Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "outer", "label": "Outer"},
+                                          {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["a"]}],
+                           "tour": ["outer", "b"]}],
+            }
+            v1_diag93 = {
+                "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                "edges": [{"from": "box1", "to": "b"}],
+                "views": [{"id": "v1", "diagram": "uml.class", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            cyc_m93 = {
+                "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                "edges": [{"from": "a", "to": "b"}],
+                "views": [{"id": "v1", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "c1", "label": "C1", "parent": "c2", "nodeIds": ["a"]},
+                                          {"id": "c2", "label": "C2", "parent": "c1", "nodeIds": []}],
+                           "tour": ["c2", "b"]}],
+            }
+            atlas93 = json.loads((ROOT / "tests" / "fixtures" / "atlas-overview.json").read_text(encoding="utf-8"))
+            next(v for v in atlas93["views"] if v["id"] == "machines")["tour"] = ["page", "handle", "mapstate"]
+
+            obs93 = t93 / "obs.json"
+            obs93.write_text('{"edges":[{"from":"a","to":"b"}]}', encoding="utf-8")
+            (t93 / "obs_atlas.json").write_text('{"edges":[]}', encoding="utf-8")
+            results93 = {}
+            for name93, m93, obs_file, want_up in [
+                ("flat", flat_m93, obs93, ["b"]),
+                ("nested", nested_m93, obs93, ["b"]),
+                ("v2_map", v2_map93, obs93, ["b"]),
+                ("atlas", atlas93, t93 / "obs_atlas.json", ["page", "mapstate"]),
+            ]:
+                p93 = t93 / f"{name93}.json"
+                p93.write_text(json.dumps(m93), encoding="utf-8")
+                up_v = u.upstream_view(m93)["views"]
+                up_tour = next(v for v in up_v if v.get("tour") is not None)["tour"]
+                r_ren = run93("render", str(p93), "--out", str(t93 / f"{name93}.html"))
+                r_nc = run93("render", str(p93), "--no-check", "--out", str(t93 / f"{name93}-nc.html"))
+                r_diff = run93("diff", str(p93), str(p93), "--out", str(t93 / f"{name93}-diff.html"))
+                r_drift = run93("drift", str(p93), str(obs_file), "--out", str(t93 / f"{name93}-drift.html"))
+                mcp93.MODEL, mcp93.MAPID = p93, "m93"
+                mcp93.drawn[:] = [None, None, None]; mcp93.tried = None; mcp93.why = None
+                shown93, why93 = mcp93.page()
+                html_txt = (t93 / f"{name93}-nc.html").read_text(encoding="utf-8") if (t93 / f"{name93}-nc.html").is_file() else ""
+                results93[name93] = {
+                    "up_ok": up_tour == want_up,
+                    "rcs": [r_ren.returncode, r_nc.returncode, r_diff.returncode, r_drift.returncode],
+                    "mcp": [shown93 is not None, why93],
+                    "has_orig_tour": any(tok in html_txt for tok in ('"box1"', '"outer"', '"handle"')),
+                    "err": (r_ren.stderr or r_diff.stderr or r_drift.stderr)[-200:],
+                }
+
+            uv_v1_diag = u.upstream_view(v1_diag93)["views"][0]["tour"]
+            uv_cyc = u.upstream_view(cyc_m93)["views"][0]["tour"]
+
+            # Negative controls must still be rejected by visual.py (empty box, off-view box, unknown stop, stepIds box, schemaVersion 2 typed view)
+            neg93 = {}
+            neg_specs = [
+                ("empty", lambda d: (d["views"][0]["containers"].append({"id": "emptybox", "label": "Empty"}), d["views"][0].__setitem__("tour", ["emptybox", "b"])),
+                 "tour stop 'emptybox' is not in nodeIds"),
+                ("offview", lambda d: (d["nodes"].append({"id": "off", "label": "Off"}), d["views"][0]["containers"].append({"id": "offbox", "label": "OffBox", "nodeIds": ["off"]}), d["views"][0].__setitem__("tour", ["offbox", "b"])),
+                 "tour stop 'offbox' is not in nodeIds"),
+                ("unknown", lambda d: d["views"][0].__setitem__("tour", ["ghost", "b"]),
+                 "tour stop 'ghost' is not in nodeIds"),
+                ("stepIds", lambda d: d["views"][0].__setitem__("stepIds", ["outer"]),
+                 "main step 'outer' is not in nodeIds"),
+            ]
+            for label93, mut93, want_err93 in neg_specs:
+                bad93 = json.loads(json.dumps(v2_map93))
+                mut93(bad93)
+                p_bad93 = t93 / f"bad_{label93}.json"
+                p_bad93.write_text(json.dumps(bad93), encoding="utf-8")
+                rb93 = run93("render", str(p_bad93), "--out", str(t93 / f"bad_{label93}.html"))
+                neg93[label93] = (rb93.returncode != 0 and want_err93 in rb93.stderr, rb93.returncode, rb93.stderr[-200:])
+
+            typed_bad93 = {
+                "schemaVersion": 2,
+                "nodes": [{"id": "a", "type": "uml.Class", "label": "A"}, {"id": "b", "type": "uml.Class", "label": "B"}],
+                "edges": [],
+                "views": [{"id": "v1", "diagram": "uml.class", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Box", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            p_tbad93 = t93 / "typed_bad.json"
+            p_tbad93.write_text(json.dumps(typed_bad93), encoding="utf-8")
+            rtbad93 = run93("render", str(p_tbad93), "--out", str(t93 / "typed_bad.html"))
+            neg93["typed"] = (
+                u.upstream_view(typed_bad93)["views"][0]["tour"] == ["box1", "b"]
+                and rtbad93.returncode != 0 and "tour stop 'box1' is not in nodeIds" in rtbad93.stderr,
+                rtbad93.returncode, rtbad93.stderr[-200:],
+            )
+
+            ok("upstream_view() allows validated non-empty container stops in map views' tour across render, diff, drift, and mcp while keeping invalid/typed cases rejected (audit 93 [19])",
+               all(v["up_ok"] and v["rcs"] == [0, 0, 0, 0] and v["mcp"] == [True, None] and v["has_orig_tour"] for v in results93.values())
+               and uv_v1_diag == ["b"] and uv_cyc == ["b"]
+               and all(val[0] for val in neg93.values()),
+               (results93, uv_v1_diag, uv_cyc, neg93))
+        finally:
+            mcp93.MODEL, mcp93.MAPID = keep93[:2]
+            mcp93.drawn[:] = keep93[2]
+            mcp93.tried, mcp93.why = keep93[3], keep93[4]
 
 part.done()
 sys.exit(1 if failed else 0)

@@ -1440,3 +1440,128 @@ test('audit 91 [14, 15]: remove breaks BPMN lane cycles cleanly and set_field cl
   assert.equal(clrBoth.model.edges.find(e => e.id === 'dock-charges-battery').props.itemFlow, undefined);
   assert.deepEqual(clrBoth.problems.filter(p => p.rule === 'item-flow'), []);
 });
+
+test('audit 93 [20]: pin() rejects unpinnable boxes, aside pools/lanes/groups, and host-attached BPMN boundary events', async () => {
+  const { layout } = await import('../lib/umlimator-all.js');
+
+  const boxCases = [
+    ['uml-package.json', 'packages', 'sales'],
+    ['uml-package.json', 'packages', 'payments'],
+    ['bookshop-c4.json', 'c4-containers', 'c4-bookshop'],
+    ['bookshop-c4.json', 'c4-components', 'c4-api'],
+    ['use-case-shop.json', 'shopping', 'bookshop'],
+    ['uml-component.json', 'components', 'shop-api'],
+    ['order-states.json', 'order-life', 'fulfilling'],
+    ['order-states.json', 'order-life', 'fulfilling.parcel'],
+    ['order-states.json', 'order-life', 'delivery'],
+    ['mcp-bpmn.json', 'order-to-shipment-expanded', 'pick-pack'],
+    ['bookshop-aws.json', 'aws-on-aws', 'aws-cloud'],
+    ['uml-composite-structure.json', 'inside', 'order-service'],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike'],
+  ];
+  for (const [file, viewId, id] of boxCases) {
+    const m = fixture(file);
+    for (const [col, row] of [[0, 0], [15, 15]]) {
+      const res = runEdit(m, [{ tool: 'pin', view: viewId, id, col, row }]);
+      assert.match(res.error || '', /is a box on view .* moves with its contents/, `${file} ${id} (${col},${row})`);
+      assert.equal(res.model, undefined, `${file} ${id} should not emit model`);
+    }
+  }
+
+  for (const [file, viewId, id] of [
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-bookshop'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-shopper'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-sales'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'dispatch'],
+    ['fulfil-activity.json', 'fulfil', 'lane-worker'],
+  ]) {
+    const m = fixture(file);
+    for (const [col, row] of [[0, 0], [15, 15]]) {
+      const res = runEdit(m, [{ tool: 'pin', view: viewId, id, col, row }]);
+      assert.match(res.error || '', /cannot be pinned to a cell on view/, `${file} ${id} (${col},${row})`);
+      assert.equal(res.model, undefined);
+    }
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'payment-timeout', col: 15, row: 15 }]);
+    assert.match(res.error || '', /is attached to .* and cannot be pinned to a cell/);
+    assert.equal(res.model, undefined);
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    m.nodes.push({ id: 'empty-grp', type: 'bpmn.Group', label: 'Empty group' });
+    m.views[0].nodeIds.push('empty-grp');
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'empty-grp', col: 5, row: 5 }]);
+    assert.match(res.error || '', /is not a card on view/);
+  }
+
+  {
+    const m = fixture('uml-component.json');
+    m.views[0].nodeIds.push('shop-api.orders');
+    const res = runEdit(m, [{ tool: 'pin', view: 'components', id: 'shop-api.orders', col: 1, row: 1 }]);
+    assert.match(res.error || '', /is not a card on view/);
+  }
+
+  // Regular leaf cards, detached boundary events, empty container types, collapsed subprocesses, map cards, and unpinning remain intact
+  for (const [file, viewId, id, col, row] of [
+    ['uml-package.json', 'packages', 'money', 4, 4],
+    ['bookshop-c4.json', 'c4-containers', 'c4-shopper', 4, 4],
+    ['uml-component.json', 'components', 'storefront', 4, 4],
+    ['order-states.json', 'order-life', 'created', 4, 4],
+    ['use-case-shop.json', 'shopping', 'browse', 1, 2],
+  ]) {
+    const res = runEdit(fixture(file), [{ tool: 'pin', view: viewId, id, col, row }]);
+    assert.equal(res.error, undefined, `${file} ${id}: ${res.error}`);
+    assert.deepEqual(res.model.views.find(v => v.id === viewId).layout[id], [col, row]);
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    m.nodes.push({ id: 'loose-be', type: 'bpmn.BoundaryEvent', label: 'Detached' });
+    m.views[1].nodeIds.push('loose-be');
+    const res = runEdit(m, [{ tool: 'pin', view: 'pick-and-pack', id: 'loose-be', col: 2, row: 2 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[1].layout['loose-be'], [2, 2]);
+  }
+
+  for (const [file, viewId, type] of [
+    ['uml-package.json', 'packages', 'uml.Package'],
+    ['order-states.json', 'order-life', 'uml.State'],
+  ]) {
+    const m = fixture(file);
+    m.nodes.push({ id: 'empty-card', type, label: 'EmptyCard' });
+    m.views[0].nodeIds.push('empty-card');
+    const res = runEdit(m, [{ tool: 'pin', view: viewId, id: 'empty-card', col: 4, row: 4 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['empty-card'], [4, 4]);
+  }
+
+  {
+    const m = fixture('mcp-bpmn.json');
+    const g0 = layout(m, 'order-to-shipment').byId['pick-pack'];
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'pick-pack', col: g0.col + 1, row: g0.row }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['pick-pack'], [g0.col + 1, g0.row]);
+  }
+
+  {
+    const res = runEdit(fixture('map-shop.json'), [{ tool: 'pin', view: 'shop', id: 'shoppers', col: 2, row: 2 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['shoppers'], [2, 2]);
+  }
+
+  for (const [file, viewId, id] of [
+    ['uml-package.json', 'packages', 'sales'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-bookshop'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'payment-timeout'],
+  ]) {
+    const m = fixture(file);
+    m.views.find(v => v.id === viewId).layout = { [id]: [2, 2] };
+    const res = runEdit(m, [{ tool: 'pin', view: viewId, id }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.equal(Object.hasOwn(res.model.views.find(v => v.id === viewId).layout || {}, id), false);
+  }
+});
