@@ -243,9 +243,9 @@ function clProblems(F, model) {
   CL_ARR(model && model.nodes).forEach((n, i) => { if (!CL_OBJ(n) || I.at.get(n.id) !== n) return; const path = `nodes[${i}]`, up = n.parent != null && I.at.get(n.parent);
     if (n.type === F.group) { const k = clKindOf(F, n);
       if (!k) say('error', 'group-kind', `${path}.props.${F.key}`, [n.id], (clProps(n)[F.key] == null ? `${q(n.id)} has no ${F.key}: give it one of ${Object.keys(F.kinds).join(', ')}` : `${q(n.id)}'s ${F.key} ${jsonText(clProps(n)[F.key])} is none of ${Object.keys(F.kinds).join(', ')}`));
-      else if (up && k !== 'generic') { const pk = isG(up.id) ? clKindOf(F, up) : null;
-        if (!isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, which is no group`);
-        else if (pk && pk !== 'generic' && !F.sits[k].includes(pk)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, ${clA(F.kinds[pk])} group: ${F.sits[k].length ? `it sits in ${F.sits[k].map(x => F.kinds[x]).join(' or ')}` : 'it sits in no group'}`); } }
+      else if (up) { const pk = isG(up.id) ? clKindOf(F, up) : null;
+        if (!isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${k === 'generic' ? 'a group' : `${clA(F.kinds[k])} group`}, sits in ${q(up.id)}, which is no group`);
+        else if (k !== 'generic' && pk && pk !== 'generic' && !F.sits[k].includes(pk)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, ${clA(F.kinds[pk])} group: ${F.sits[k].length ? `it sits in ${F.sits[k].map(x => F.kinds[x]).join(' or ')}` : 'it sits in no group'}`); } }
     if (Object.hasOwn(F.items, n.type) || clU(F, n)) {
       if (up && !isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)} sits in ${q(up.id)}, which is no group`);
       if (clU(F, n)) return;

@@ -581,8 +581,16 @@ function actRemove(model, view, ids, fromModel) {
     if (!hitCyc) for (let i = 0; i < path.length; i++) keepMemo.set(path[i], res);
     return res;
   };
+  const cyc = new Set(), cState = new Map();
+  for (const id0 of N.keys()) {
+    if (cState.has(id0)) continue;
+    const path = []; let p = id0;
+    for (; p != null && N.has(p) && !cState.has(p); p = N.get(p).parent) { cState.set(p, 1); path.push(p); }
+    if (p != null && cState.get(p) === 1) for (let k = path.indexOf(p); k < path.length; k++) cyc.add(path[k]);
+    for (let k = 0; k < path.length; k++) cState.set(path[k], 2);
+  }
   // the rest of a Delete as the canvas's: a model element is hidden, a model line only from a view that lists its lines, the subject never
-  const reparents = [...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) }));
+  const reparents = [...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: cyc.has(n.id) ? null : keep(n.parent) }));
   const delCascade = new Set(del);
   const allEdges = [...AC_ARR(model.edges), ...AC_ARR(view.edges)].filter(AC_OBJ);
   const vnKids = new Map(), edgeByEnd = new Map();

@@ -1032,3 +1032,130 @@ test('audit 88 [15]: rqRemove reparents cut containment children past all delete
   const aCyc = apply(mCyc, T.edits.remove(mCyc, mCyc.views[0], ['b->c', 'a', 'b'], true).commands);
   assert.deepEqual(aCyc.nodes.map(n => [n.id, n.parent ?? null]), [['c', null]]);
 });
+
+test('audit 92 [15]: rqRemove() lifts cyclic requirements and packages without self-parenting reparent commands', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  const node = (m, id) => m.nodes.find(n => n.id === id);
+
+  // 1) 2-node requirement cycle r1 <-> r2: Shift+Delete r1, Delete r1->r2, Shift+Delete r1->r2
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'] }],
+  };
+  const d2 = T.edits.remove(m2, m2.views[0], ['r1'], true);
+  assert.deepEqual(d2.commands, [{ op: 'reparent', id: 'r2', parent: null }, { op: 'delete', id: 'r1' }]);
+  const a2 = apply(m2, d2.commands);
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  assert.deepEqual(validate(a2), []);
+
+  for (const fm of [false, true]) {
+    const c2 = T.edits.remove(m2, m2.views[0], ['r1->r2'], fm);
+    assert.deepEqual(c2.commands, [{ op: 'reparent', id: 'r2', parent: null }]);
+    const ac2 = apply(m2, c2.commands);
+    assert.equal(node(ac2, 'r2').parent, undefined);
+    assert.equal(node(ac2, 'r1').parent, 'r2');
+    assert.deepEqual(validate(ac2), []);
+  }
+
+  // 2) 3-node cycle r1 -> r3 -> r2 -> r1: Shift+Delete r1, Delete r1->r2, and cutting both r1->r2 + r2->r3
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r3', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B'), R('r3', 'R3', 'r2', '3', 'C')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3'] }],
+  };
+  const a3del = apply(m3, T.edits.remove(m3, m3.views[0], ['r1'], true).commands);
+  assert.deepEqual(a3del.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a3del), []);
+
+  const a3cut = apply(m3, T.edits.remove(m3, m3.views[0], ['r1->r2'], false).commands);
+  assert.deepEqual(a3cut.nodes.map(n => [n.id, n.parent ?? null]), [['r1', 'r3'], ['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a3cut), []);
+
+  const a3cuts = apply(m3, T.edits.remove(m3, m3.views[0], ['r1->r2', 'r2->r3'], false).commands);
+  assert.deepEqual(a3cuts.nodes.map(n => [n.id, n.parent ?? null]), [['r1', 'r3'], ['r2', null], ['r3', null]]);
+  assert.deepEqual(validate(a3cuts), []);
+
+  // 3) 4-node cycle deleting two ancestors [r1, r4]
+  const m4 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r4', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B'), R('r3', 'R3', 'r2', '3', 'C'), R('r4', 'R4', 'r3', '4', 'D')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3', 'r4'] }],
+  };
+  const a4 = apply(m4, T.edits.remove(m4, m4.views[0], ['r1', 'r4'], true).commands);
+  assert.deepEqual(a4.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a4), []);
+
+  // 4) Package <-> Requirement 2-cycle
+  const mPkg = {
+    schemaVersion: 2,
+    nodes: [{ id: 'pk', type: 'uml.Package', label: 'P', parent: 'r1' }, R('r1', 'R1', 'pk', '1', 'A')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pk', 'r1'] }],
+  };
+  const aPkg = apply(mPkg, T.edits.remove(mPkg, mPkg.views[0], ['pk'], true).commands);
+  assert.deepEqual(aPkg.nodes.map(n => [n.id, n.parent ?? null]), [['r1', null]]);
+  assert.deepEqual(validate(aPkg), []);
+
+  // 5) View-own 2-cycle and mixed view-own + model cycle on Delete (fromModel=false)
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'], nodes: [R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')] }],
+  };
+  const aOwn = apply(mOwn, T.edits.remove(mOwn, mOwn.views[0], ['r1'], false).commands);
+  assert.deepEqual(aOwn.views[0].nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  assert.deepEqual(validate(aOwn), []);
+
+  const mMix = {
+    schemaVersion: 2,
+    nodes: [R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'], nodes: [R('r1', 'R1', 'r2', '1', 'A')] }],
+  };
+  const aMixCut = apply(mMix, T.edits.remove(mMix, mMix.views[0], ['r1->r2'], false).commands);
+  assert.equal(node(aMixCut, 'r2').parent, undefined);
+  assert.deepEqual(validate(aMixCut), []);
+  const aMixDel = apply(mMix, T.edits.remove(mMix, mMix.views[0], ['r1'], false).commands);
+  assert.equal(node(aMixDel, 'r2').parent, undefined);
+  assert.deepEqual(aMixDel.views[0].nodes, []);
+  assert.deepEqual(validate(aMixDel), []);
+
+  // 6) Non-cyclic child r3 hanging off cycle r1 <-> r2: Shift+Delete r1 lifts r2 to null and r3 to r2
+  const mTail = {
+    schemaVersion: 2,
+    nodes: [R('r3', 'R3', 'r1', '3', 'C'), R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3'] }],
+  };
+  const aTail = apply(mTail, T.edits.remove(mTail, mTail.views[0], ['r1'], true).commands);
+  assert.deepEqual(aTail.nodes.map(n => [n.id, n.parent ?? null]), [['r3', 'r2'], ['r2', null]]);
+  assert.deepEqual(validate(aTail), []);
+  const aTailCut = apply(mTail, T.edits.remove(mTail, mTail.views[0], ['r1->r3'], false).commands);
+  assert.equal(node(aTailCut, 'r3').parent, 'r2');
+
+  // 7) typedEditor & umlimator_edit.mjs integration
+  const got = [];
+  let cur = m2;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { got.push(...c); cur = apply(cur, c); },
+    view: () => 'vr', model: () => cur, picked: () => [{ type: 'edge', ids: ['r1->r2'], view: 'vr' }], sel: () => null,
+    geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false);
+  assert.deepEqual(got, [{ op: 'reparent', id: 'r2', parent: null }]);
+  assert.deepEqual(validate(cur), []);
+
+  const ed1 = runEdit(m2, [{ tool: 'remove', view: 'vr', ids: ['r1'], from_model: true }]);
+  assert.equal(ed1.error, undefined);
+  assert.deepEqual(ed1.model.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  const ed2 = runEdit(m3, [{ tool: 'remove', view: 'vr', ids: ['r1->r2'], from_model: false }]);
+  assert.equal(ed2.error, undefined);
+  assert.equal(node(ed2.model, 'r2').parent, undefined);
+});
