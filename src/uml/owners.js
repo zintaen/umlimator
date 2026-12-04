@@ -2,7 +2,7 @@ import { jsonText, labelOr } from '../core/model.js';
 import { TYPED, aKind, diagramOf } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
-import { brLines, goneIn, liveOf } from '../typed/draw.js'; // SHAPE.classifier, whose ports the closed package takes
+import { brLines, goneIn } from '../typed/draw.js'; // SHAPE.classifier, whose ports the closed package takes
 
 /* ---------- owners on the picture (work package 2.2, notes/stage-2.md §4 to §7) ----------
    What the class, package and object views share: which shown package is a box and what it holds (§4.1), the names drawn
@@ -66,7 +66,37 @@ function ownIndex(model, members = []) {
       for (let x = id; ; ) { if (memo.has(x)) { ans = memo.get(x); break; } const p = up.get(x); path.push(x);
         if (p == null || !at.has(p) || f(p)) { ans = p != null && at.has(p) ? p : undefined; break; } if (cyc.has(p)) break; x = p; }
       path.forEach(x => memo.set(x, ans)); return ans; }; };
-  return { at, chain, walk, firstUp, up, mems };
+  // hasAnc(x, p): p is a strict ancestor of x in walk(), found in O(1) via lazy cycle-safe Euler tour
+  let tin = null, tout = null, hitCyc = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map(); hitCyc = new Map();
+    const kids = new Map(), roots = [];
+    for (const id of at.keys()) {
+      if (cyc.has(id)) continue;
+      const p = up.get(id);
+      if (p != null && at.has(p) && !cyc.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+      else roots.push(id);
+    }
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      const p = up.get(r), cycRoot = p != null && at.has(p) && cyc.has(p) ? p : null;
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); if (cycRoot != null) hitCyc.set(u, cycRoot); stI[k] = 0; continue; }
+        const ks = kids.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; stN.push(ks[i]); stI.push(-1); }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  const hasAnc = (x, p) => {
+    if (x == null || p == null || x === p || !at.has(x) || !at.has(p) || cyc.has(x)) return false;
+    tour();
+    return !cyc.has(p) ? tin.get(p) < tin.get(x) && tout.get(x) <= tout.get(p) : hitCyc.get(x) === p;
+  };
+  return { at, chain, walk, firstUp, hasAnc, cyc, up, mems };
 }
 
 /* A view's picture of its owners: { ids, owner(id), holds(o), boxes, name(id), full(id) }. ids: the nodes it shows; owner(id): an
@@ -83,12 +113,25 @@ function ownIndex(model, members = []) {
    kind(x), the type boxTypes and qualifyBy test x as, its own by default (the component view's element of no type: a component, audit 31) */
 function ownersOn(model, view, look = {}) {
   const { boxTypes = OWN_BOXES, qualify = true, qualifyBy = null, members = [], shape = () => 'package', word = x => (x.type === 'uml.Profile' ? 'Profile' : 'Package'), kind = x => x.type } = look;
-  const { at, chain, walk, firstUp, up, mems } = ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
+  const { at, chain, walk, firstUp, hasAnc, cyc, up, mems } = ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
   // an owner's members read once: how many are of the member types, and each one's place (audit 81: a filter and an indexOf for
   // every member cost a state of n regions n * n)
   const memo = new Map(), memOf = o => { let r = memo.get(o); if (r) return r; const ms = OWN_ARR(at.get(o).members), pos = new Map();
     ms.forEach((x, i) => { if (!pos.has(x)) pos.set(x, i); }); r = { n: ms.filter(x => OWN_OBJ(x) && members.includes(x.type)).length, at: pos }; memo.set(o, r); return r; };
-  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
+  // visit each ancestor at most once across ids while preserving chain()-order insertion into live
+  const live = new Set();
+  if (mems.size) {
+    const visited = new Set();
+    for (const id of ids) {
+      if (cyc.has(id)) continue;
+      for (let p = up.get(id); p != null && at.has(p) && !visited.has(p); p = up.get(p)) {
+        visited.add(p);
+        if (mems.has(p) && seen.has(up.get(p))) live.add(p);
+        if (cyc.has(p)) break;
+      }
+    }
+  }
+  const place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
   const many = m => memOf(up.get(m)).n > 1; // §6.1, 2: two or more in the model
   const kept = [...live].filter(many).sort((a, b) => place(a) - place(b)), all = [...ids, ...kept], shown = new Set(all);
   const boxy = p => shown.has(p) && (mems.has(p) || boxTypes.includes(kind(at.get(p)))), gh = typeof look.ghost === 'function' ? id => look.ghost(id, at.get(id)) : null, boxUp = firstUp(boxy);
@@ -96,11 +139,11 @@ function ownersOn(model, view, look = {}) {
   // look.ghost(id, x): a card diff() draws back removed (C4's), which opens no box: in the nearest one something live opens, else
   // at the top, so its owner is drawn as the model after draws it (audit 54: a deployment node holding only a removed instance
   // was drawn a box, and the implied line the model after draws from it could not be)
-  if (gh) { const opened = new Set(ow.values()); all.forEach(id => { if (gh(id)) ow.set(id, walk(id, p => boxy(p) && opened.has(p)) ?? null); }); }
+  if (gh) { const opened = new Set(ow.values()), ghostUp = firstUp(p => boxy(p) && opened.has(p)); all.forEach(id => { if (gh(id)) ow.set(id, ghostUp(id) ?? null); }); }
   const over = (id, stop, by) => { const out = []; walk(id, p => { if (p === stop || (by && !by.includes(kind(at.get(p) || {})))) return true; out.push(p); return false; });
     return out; }; // the owners a name is qualified by, nearest first: to its stop, or to the first owner not of a `by` type
   const upTo = (id, stop, by) => [...over(id, stop, by).reverse(), id].map(x => ownName(ownAt(at, x))).join('::');
-  const full = id => upTo(id, null), subject = OWN_OBJ(view) ? view.subject : null, stopOf = id => { const o = owner(id); return o != null ? o : subject != null && walk(id, p => p === subject) !== undefined ? subject : null; };
+  const full = id => upTo(id, null), subject = OWN_OBJ(view) ? view.subject : null, stopOf = id => { const o = owner(id); return o != null ? o : subject != null && hasAnc(id, subject) ? subject : null; };
   const name = id => (!qualify ? ownName(ownAt(at, id)) : upTo(id, stopOf(id), qualifyBy));
   // the owners the drawn name is written through, which the view does not draw (audit 48: a shape's reads, so the diff page
   // marks a class whose package was renamed)
@@ -113,20 +156,32 @@ function ownersOn(model, view, look = {}) {
   // holding only such cards says no count, as the model after's card says none (audit 55, as the overview's since audit 53)
   // a removed box counts what it still holds live, which the model after holds in its owner (audit 56)
   // a member box (a state's region) is gone with the element it is a member of, which diff() alone marks (audit 57)
-  const gone0 = goneIn(view, id => at.get(id)), gone = id => { for (let p = id, k = 0; p != null && k < 64; p = mems.has(p) ? up.get(p) : null, k++) if ((gh ? gh(p) : false) || gone0(p)) return true; return false; }, liveHeld = id => liveOf(holds(id), gone, holds); // the live ones a box holds
+  const gone0 = goneIn(view, id => at.get(id)), goneMemo = new Map();
+  const gone = id => { if (goneMemo.has(id)) return goneMemo.get(id); let res = false;
+    for (let p = id, k = 0; p != null && k < 64; p = mems.has(p) ? up.get(p) : null, k++) if ((gh ? gh(p) : false) || gone0(p)) { res = true; break; }
+    goneMemo.set(id, res); return res; };
+  const liveCache = new Map();
+  const liveHeld = id => { if (liveCache.has(id)) return liveCache.get(id);
+    const out = [], hs0 = holds(id), st = [], seenLive = new Set();
+    for (let i = hs0.length - 1; i >= 0; i--) st.push(hs0[i]);
+    while (st.length) { const c = st.pop(); if (seenLive.has(c)) continue; seenLive.add(c);
+      if (gone(c)) { const hs = holds(c); for (let i = hs.length - 1; i >= 0; i--) st.push(hs[i]); } else out.push(c); }
+    liveCache.set(id, out); return out; }; // the live ones a box holds
   const counted = id => (gone(id) ? holds(id) : liveHeld(id)); // what its name counts: a removed box's, what it held, the model before's
-  const boxes = all.filter(id => open.has(id)).map(id => { const p = at.get(id), st = stereoOf(p), held = holds(id), o = owner(id), nm = name(id), rd = via(id), n = counted(id).length;
+  const boxes = all.filter(id => open.has(id)).map(id => { const p = at.get(id), st = stereoOf(p), held = holds(id), o = owner(id);
+    const rd = qualify ? over(id, stopOf(id), qualifyBy) : [], nm = qualify ? [...[...rd].reverse(), id].map(x => ownName(ownAt(at, x))).join('::') : ownName(p), n = counted(id).length;
     return boxHead({ id, label: ownName(p), title: [...(p.type === 'uml.Profile' ? ['«profile»'] : []), ...st.map(t => `«${t}»`), nm].join(' '), nodeIds: held.filter(x => !open.has(x)), ...(o != null ? { parent: o } : {}), shape: shape(p), ...(rd.length ? { reads: rd } : {}),
       aria: `${word(p)} ${nm}${st.length ? ` (${st.join(', ')})` : ''}${n ? `, holding ${n} element${n === 1 ? '' : 's'}` : ''}` }); });
-  // under(x, p): p owns x, at any depth, found by walking up from x only as far as p (audit 72)
-  const under = (x, p) => walk(x, q => q === p) !== undefined;
+  // under(x, p): p owns x, at any depth, in O(1) via Euler tour (audit 72, audit 91)
+  const under = hasAnc;
   return { ids, owner, holds, boxes, name, full, via, open, chain, under, at, gone, counted };
 }
 
 // the reading order of a view's elements (§5): each box, then what it holds, depth first; the rest in the view's order
 function readingOrder(pic) {
-  const out = [], st = [...pic.holds(null)].reverse(); // a stack, not recursion: boxes nested to any depth
-  while (st.length) { const id = st.pop(); out.push(id); if (pic.open.has(id)) st.push(...[...pic.holds(id)].reverse()); }
+  const out = [], top = pic.holds(null), st = []; // a stack, not recursion: boxes nested to any depth
+  for (let i = top.length - 1; i >= 0; i--) st.push(top[i]);
+  while (st.length) { const id = st.pop(); out.push(id); if (pic.open.has(id)) { const ch = pic.holds(id); for (let i = ch.length - 1; i >= 0; i--) st.push(ch[i]); } }
   return out;
 }
 

@@ -150,3 +150,28 @@ test('200 nodes in 10 lanes: rows and bands in under 5 ms (best of three) (timed
   assert.equal(out.bands.length, 10);
   assert.ok(best < 5, `${best.toFixed(2)} ms`);
 });
+
+test('audit 91 [9]: laneBands() scales near-linearly across deeply nested lanes (timed)', () => {
+  const mk = n => {
+    const lanes = Array.from({ length: n }, (_, i) => ({ id: 'p' + i, parent: i ? 'p' + (i - 1) : null, head: 22 + (i % 3) * 13 }));
+    const nodes = Array.from({ length: n }, (_, i) => ({ id: 'a' + i, col: 0, row: i, x: 0, y: i * 100, w: 80, h: 40 }));
+    const laneOf = id => 'p' + id.slice(1);
+    return { lanes, laneOf, g: { nodes, bounds: { x: -36, y: -36, w: 200, h: n * 100 + 40 } } };
+  };
+  const mq = mk(2000), mf = mk(8000);
+  laneBands(mq.g, mq.lanes, mq.laneOf, false);
+  laneBands(mf.g, mf.lanes, mf.laneOf, false);
+  laneBands(mq.g, mq.lanes, mq.laneOf, false);
+  laneBands(mf.g, mf.lanes, mf.laneOf, false);
+  let tq = Infinity, tf = Infinity, rq, rf;
+  for (let i = 0; i < 5; i++) {
+    let t0 = performance.now(); rf = laneBands(mf.g, mf.lanes, mf.laneOf, false); tf = Math.min(tf, performance.now() - t0);
+    t0 = performance.now(); rq = laneBands(mq.g, mq.lanes, mq.laneOf, false); tq = Math.min(tq, performance.now() - t0);
+  }
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# laneBands 2000=${tq.toFixed(2)}ms 8000=${tf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+  assert.equal(rq.bands.length, 2000);
+  assert.equal(rf.bands.length, 8000);
+  assert.ok(rf.bands[0].h > rf.bands[7999].h && rf.bands[0].x < rf.bands[7999].x);
+  assert.ok(ratio < 8, `expected < 8x for 4x nested lane depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+});

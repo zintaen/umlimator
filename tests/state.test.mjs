@@ -1576,3 +1576,156 @@ test('audit 90 [8]: stHide and canvas fallback emit hides before deletes and ski
     assert.deepEqual(errorsOf(cli.model), []);
   }
 });
+
+test('audit 91 [8]: stProblems(), describe(), ST_TYPE.boxes(), and stRemove() handle deep orthogonal regions, fork-join, cycles, and cascades', () => {
+  // Deep fork-join + region-cross + composite-inner across nested regions
+  const mkDeepOrtho = d => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < d; k++) {
+      const parent = k ? `r${k - 1}a` : undefined;
+      nodes.push({
+        id: `s${k}`, type: 'uml.State', label: `S${k}`, ...(parent ? { parent } : {}),
+        members: [{ id: `r${k}a`, type: 'uml.Region', label: `R${k}a` }, { id: `r${k}b`, type: 'uml.Region', label: `R${k}b` }],
+      });
+      nodes.push({ id: `ia${k}`, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: `r${k}a` });
+      nodes.push({ id: `ib${k}`, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: `r${k}b` });
+      nodes.push({ id: `la${k}`, type: 'uml.State', label: `LA${k}`, parent: `r${k}a` });
+      nodes.push({ id: `lb${k}`, type: 'uml.State', label: `LB${k}`, parent: `r${k}b` });
+      edges.push({ id: `ta${k}`, type: 'uml.Transition', from: `ia${k}`, to: `la${k}` });
+      edges.push({ id: `tb${k}`, type: 'uml.Transition', from: `ib${k}`, to: `lb${k}` });
+      nodeIds.push(`s${k}`, `ia${k}`, `ib${k}`, `la${k}`, `lb${k}`);
+    }
+    nodes.push({ id: 'fk', type: 'uml.Pseudostate', props: { kind: 'fork' } });
+    nodeIds.push('fk');
+    edges.push(
+      { id: 'fk0', type: 'uml.Transition', from: 'fk', to: `la${d - 1}` },
+      { id: 'fk1', type: 'uml.Transition', from: 'fk', to: `lb${d - 1}` },
+    );
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const deepBadFork = mkDeepOrtho(40);
+  // la39 is under r0a..r39a, lb39 is under r39b -> LCA is s39 (r39a vs r39b): valid orthogonal fork
+  assert.deepEqual(stProblems(deepBadFork, deepBadFork.views[0]).filter(p => p.rule === 'fork-join'), []);
+  // Adding a third branch into r0b (different state s0, not s39) breaks fork-join; cross-region edge warns region-cross
+  const bad = structuredClone(deepBadFork);
+  bad.edges.push(
+    { id: 'fk2', type: 'uml.Transition', from: 'fk', to: 'lb0' },
+    { id: 'cross', type: 'uml.Transition', from: 'la39', to: 'lb0' },
+    { id: 'inner', type: 'uml.Transition', from: 's0', to: 'la39' },
+  );
+  const probs = stProblems(bad, bad.views[0]);
+  assert.ok(probs.some(p => p.rule === 'fork-join' && p.ids.includes('fk')));
+  const rc = probs.find(p => p.rule === 'region-cross' && p.ids.includes('cross'));
+  assert.deepEqual(rc && rc.ids, ['cross', 'r0a', 'r0b']);
+  assert.ok(probs.some(p => p.rule === 'composite-inner' && p.ids.includes('inner')));
+  assert.equal(T.boxes(deepBadFork, deepBadFork.views[0]).length, 120); // 40 states + 80 regions
+
+  // Cyclic parent chain + stHide/stRemove cascade order
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'S1', parent: 'r2', members: [{ id: 'r1', type: 'uml.Region' }] },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1', members: [{ id: 'r2', type: 'uml.Region' }] },
+      { id: 'a', type: 'uml.State', label: 'A', parent: 'r1' },
+      { id: 'b', type: 'uml.State', label: 'B', parent: 'r2' },
+    ],
+    edges: [{ id: 't1', type: 'uml.Transition', from: 'a', to: 's1' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1', 's2', 'a', 'b'], edges: ['t1'] }],
+  };
+  assert.ok(stProblems(cyc, cyc.views[0]).some(p => p.rule === 'composite-inner'));
+  const rem = T.edits.remove(cyc, cyc.views[0], ['r1'], true);
+  assert.match(rem.say, /4 elements/);
+  const hideRes = T.edits.remove(deepBadFork, deepBadFork.views[0], ['s0', 's1'], false);
+  assert.ok(hideRes && hideRes.commands.length === 200);
+});
+
+test('audit 91 [8]: stProblems(), validate(), describe(), ST_TYPE.boxes(), and stRemove() scale near-linearly on deeply nested states and regions (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const measure = (fn, mk, qN, fN) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mq); fn(mf); fn(mq); fn(mf);
+    let tq = Infinity, tf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t0 = performance.now(); fn(mf); tf = Math.min(tf, performance.now() - t0);
+      t0 = performance.now(); fn(mq); tq = Math.min(tq, performance.now() - t0);
+    }
+    return [tq, tf, tf / Math.max(tq, 1)];
+  };
+
+  const mkReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const cid = 'c' + i, rid = 'r' + i, init = 'i' + i, leaf = 'l' + i;
+      nodes.push({ id: cid, type: 'uml.State', label: 'C' + i, ...(i ? { parent: 'r' + (i - 1) } : {}), members: [{ id: rid, type: 'uml.Region', label: 'R' + i }] });
+      nodes.push({ id: init, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: rid });
+      nodes.push({ id: leaf, type: 'uml.State', label: 'L' + i, parent: rid });
+      nodeIds.push(cid, init, leaf);
+      edges.push({ id: 't' + i, type: 'uml.Transition', from: init, to: leaf });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkNoReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const cid = 'c' + i, init = 'i' + i, leaf = 'l' + i;
+      nodes.push({ id: cid, type: 'uml.State', label: 'C' + i, ...(i ? { parent: 'c' + (i - 1) } : {}) });
+      nodes.push({ id: init, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: cid });
+      nodes.push({ id: leaf, type: 'uml.State', label: 'L' + i, parent: cid });
+      nodeIds.push(cid, init, leaf);
+      edges.push({ id: 't' + i, type: 'uml.Transition', from: init, to: leaf });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkTwoReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < n; k++) {
+      const parent = k ? 'r' + (k - 1) + 'a' : undefined;
+      nodes.push({ id: 's' + k, type: 'uml.State', label: 'S' + k, ...(parent ? { parent } : {}), members: [{ id: 'r' + k + 'a', type: 'uml.Region' }, { id: 'r' + k + 'b', type: 'uml.Region' }] });
+      nodes.push({ id: 'i' + k, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 'r' + k + 'b' });
+      nodes.push({ id: 'l' + k, type: 'uml.State', label: 'L' + k, parent: 'r' + k + 'b' });
+      edges.push({ id: 't' + k, type: 'uml.Transition', from: 'i' + k, to: 'l' + k });
+      nodeIds.push('s' + k, 'i' + k, 'l' + k);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkCompNoRegTrans = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < n; k++) {
+      const parent = k ? 's' + (k - 1) : undefined;
+      nodes.push({ id: 's' + k, type: 'uml.State', label: 'S' + k, ...(parent ? { parent } : {}) });
+      nodes.push({ id: 'i' + k, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 's' + k });
+      nodes.push({ id: 'l' + k, type: 'uml.State', label: 'L' + k, parent: 's' + k });
+      edges.push({ id: 't' + k, type: 'uml.Transition', from: 'i' + k, to: 'l' + k });
+      nodeIds.push('s' + k, 'i' + k, 'l' + k);
+      if (k + 1 < n) edges.push({ id: 'e' + k, type: 'uml.Transition', from: 'l' + k, to: 's' + (k + 1), props: { trigger: 'go' + k } });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkDeepHide = n => {
+    const nodes = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: 's' + i, type: 'uml.State', label: 'S' + i, ...(i ? { parent: 'r' + (i - 1) } : {}), members: [{ id: 'r' + i, type: 'uml.Region' }] });
+      nodes.push({ id: 'l' + i, type: 'uml.State', label: 'L' + i, parent: 'r' + i });
+      nodeIds.push('s' + i, 'l' + i);
+    }
+    return { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+
+  assert.deepEqual(validate(mkReg(1000)), []);
+  assert.deepEqual(validate(mkNoReg(1000)), []);
+  assert.deepEqual(validate(mkTwoReg(1000)), []);
+
+  for (const [label, fn, mk, qN, fN] of [
+    ['state(reg) validate()', validate, mkReg, 250, 1000],
+    ['state(reg) describe()', m => describe(m, 'v'), mkReg, 250, 1000],
+    ['state(no-reg) stProblems()', m => stProblems(m, m.views[0]), mkNoReg, 500, 2000],
+    ['state(no-reg) validate()', validate, mkNoReg, 250, 1000],
+    ['state(two-reg) boxes()', m => T.boxes(m, m.views[0]), mkTwoReg, 250, 1000],
+    ['state(comp-trans) describe()', m => describe(m, 'v'), mkCompNoRegTrans, 500, 2000],
+    ['state(deep-hide) stRemove()', m => T.edits.remove(m, m.views[0], m.views[0].nodeIds.filter((_, i) => i % 2 === 0), false), mkDeepHide, 1000, 4000],
+  ]) {
+    const [tq, tf, ratio] = measure(fn, mk, qN, fN);
+    console.log(`# ${label} ${qN}=${tq.toFixed(2)}ms ${fN}=${tf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(ratio < 8, `${label} expected < 8x for 4x depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+  }
+});
