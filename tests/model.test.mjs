@@ -1790,3 +1790,149 @@ test('audit 90 [11]: validate() checks view.parent and view.browserOrder on sche
     }
   }
 });
+
+test('audit 91 [0]: views[].lanes rejects non-object entries in validate() and ignores them in deriveLanes(), layout(), check(), describe()', async () => {
+  const { layout: layoutAll, check: checkAll, describe: describeAll } = await import('../lib/umlimator-all.js');
+  const hubBase = {
+    title: 'Hub with invalid lane entries',
+    nodes: [
+      { id: 'a', label: 'Entry', kind: 'verb' },
+      { id: 'b', label: 'Step 1' },
+      { id: 'c', label: 'Step 2' },
+      { id: 'd', label: 'Step 3' },
+    ],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', label: '1' },
+      { id: 'e2', from: 'a', to: 'c', label: '2' },
+      { id: 'e3', from: 'a', to: 'd', label: '3' },
+    ],
+  };
+  const badValues = [null, undefined, 42, 'bad', ['not-an-object']];
+  for (const badVal of badValues) {
+    const mOnlyBad = {
+      ...hubBase,
+      views: [{ id: 'v1', title: 'Flow', render: 'sequence', lanes: [badVal], nodeIds: ['a', 'b', 'c', 'd'] }],
+    };
+    for (const [tag, fn] of [['core', validate], ['all', validateAll]]) {
+      const errs = fn(mOnlyBad).filter(p => p.level === 'error');
+      assert.deepEqual(errs.map(p => [p.path, p.message]), [['views[0].lanes[0]', 'a lane is an object: left out']], `${tag} bad=${JSON.stringify(badVal)}`);
+    }
+    for (const [tag, fn] of [['core-layout', m => layout(m, 'v1')], ['all-layout', m => layoutAll(m, 'v1')], ['core-check', m => check(m, 'v1')], ['all-check', m => checkAll(m, 'v1')], ['describe', m => describe(m, 'v1')], ['describe-all', m => describeAll(m, 'v1')]]) {
+      assert.doesNotThrow(() => fn(mOnlyBad), `${tag} only-bad=${JSON.stringify(badVal)}`);
+    }
+  }
+
+  // Mixed array: keeps valid lane alongside invalid entries + checks non-array l.nodeIds + explicit lane validation warnings
+  const mMixed = {
+    ...hubBase,
+    views: [{
+      id: 'v1',
+      title: 'Mixed Flow',
+      render: 'sequence',
+      nodeIds: ['a', 'b', 'c', 'd'],
+      lanes: [null, 'bad', ['arr'], { title: 'Phase 1', nodeIds: ['b', 'c', 'missing'] }, { title: 'BadIds', nodeIds: 'b' }],
+    }],
+  };
+  const mixedProbs = validate(mMixed);
+  assert.deepEqual(
+    mixedProbs.filter(p => p.path.startsWith('views[0].lanes')).map(p => [p.level, p.path]),
+    [
+      ['error', 'views[0].lanes[0]'],
+      ['error', 'views[0].lanes[1]'],
+      ['error', 'views[0].lanes[2]'],
+      ['warning', 'views[0].lanes[3].nodeIds[2]'],
+    ],
+  );
+  const gMixed = layout(mMixed, 'v1');
+  assert.ok(gMixed.lanes.some(l => l.title === 'Phase 1'), 'keeps valid Phase 1 lane after filtering non-object entries');
+  assert.doesNotThrow(() => mapContext(structuredClone(mMixed)).buildView('v1'));
+
+  // Non-hub view with malformed lanes + explicit v.lanes = false must stay valid
+  const mNonHub = {
+    title: 'Plain seq',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }],
+    views: [
+      { id: 'v1', render: 'sequence', nodeIds: ['a', 'b'], lanes: [null, { label: 'Run', nodeIds: ['a', 'b'] }] },
+      { id: 'v2', render: 'sequence', nodeIds: ['a', 'b'], lanes: false },
+    ],
+  };
+  assert.deepEqual(validate(mNonHub).map(p => p.path), ['views[0].lanes[0]']);
+  assert.doesNotThrow(() => layout(mNonHub, 'v1'));
+  const mHubFalse = { ...hubBase, views: [{ id: 'v1', render: 'sequence', nodeIds: ['a', 'b', 'c', 'd'], lanes: false }] };
+  assert.deepEqual(validate(mHubFalse), []);
+  assert.ok(/^Steps?\b/.test(layout(mHubFalse, 'v1').lanes[0]?.title || ''), 'lanes: false falls back from explicit lanes to step groups');
+});
+
+test('audit 91 [1]: views[].intake ignores non-object entries across layoutGraph(), layout(), check(), describe() and storyFromFlow()', async () => {
+  const { layout: layoutAll, check: checkAll, describe: describeAll, storyFromFlow } = await import('../lib/umlimator-all.js');
+  const { layoutGraph } = await import('../src/layout/layered.js');
+  const nodes = [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }];
+  const edges = [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }];
+
+  for (const badVal of [null, undefined, 42, 'bad', ['arr']]) {
+    const mBad = { title: 'Bad intake', nodes, edges, views: [{ id: 'v1', nodeIds: ['a', 'b'], intake: [badVal] }] };
+    assert.ok(validate(mBad).some(p => p.level === 'error' && p.path === 'views[0].intake[0].to'));
+    const g = layout(mBad, 'v1');
+    assert.equal(g.intake.length, 0, `bad=${JSON.stringify(badVal)} produces 0 intake badges`);
+    assert.doesNotThrow(() => layoutAll(mBad, 'v1'));
+    assert.doesNotThrow(() => check(mBad, 'v1'));
+    assert.doesNotThrow(() => checkAll(mBad, 'v1'));
+    assert.doesNotThrow(() => describe(mBad, 'v1'));
+    assert.doesNotThrow(() => describeAll(mBad, 'v1'));
+    assert.doesNotThrow(() => storyFromFlow(mBad, 'v1'));
+    assert.doesNotThrow(() => mapContext(structuredClone(mBad)).buildView('v1'));
+  }
+
+  const mMixed = {
+    title: 'Mixed intake',
+    nodes,
+    edges,
+    views: [{ id: 'v1', nodeIds: ['a', 'b'], intake: [null, undefined, 7, 'x', [], { to: 'a', label: 'Webhook' }, { to: 'ghost', label: 'Ghost' }] }],
+  };
+  const gMixed = layout(mMixed, 'v1');
+  assert.deepEqual(gMixed.intake.map(i => [i.to, i.label]), [['a', 'Webhook']]);
+  assert.doesNotThrow(() => storyFromFlow(mMixed, 'v1'));
+
+  const direct = layoutGraph({ nodes, edges, intake: [null, 'bad', [], { to: 'a', label: 'Direct' }] }, true);
+  assert.deepEqual(direct.intake.map(i => [i.to, i.label]), [['a', 'Direct']]);
+});
+
+test('audit 91 [3]: svgOf() emits unique avatar clipPath IDs when distinct node IDs sanitize identically or repeat', async () => {
+  const { svgOf } = await import('../src/draw/svg.js');
+  const redPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+  const bluePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12NgYPgPAAEDAQAIicDTAAAAAElFTkSuQmCC';
+  const m = {
+    title: 'Colliding avatar IDs',
+    authors: {
+      u1: { name: 'Ada', avatar: redPng },
+      u2: { name: 'Bob', avatar: bluePng },
+    },
+    nodes: [
+      { id: 'a.b', label: 'Dot', author: 'u1' },
+      { id: 'a_b', label: 'Under', author: 'u2' },
+      { id: 'a:b', label: 'Colon', author: 'u1' },
+      { id: 'a/b', label: 'Slash', author: 'u2' },
+      { id: 'a b', label: 'Space', author: 'u1' },
+    ],
+    edges: [],
+    views: [{ id: 'v1', nodeIds: ['a.b', 'a_b', 'a:b', 'a/b', 'a b'] }],
+  };
+  assert.deepEqual(validate(m), []);
+  const g = layout(m, 'v1');
+  const s1 = svgOf(g), s2 = svgOf(g);
+  const clipIds1 = [...s1.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  const usedIds1 = [...s1.matchAll(/clip-path="url\(#([^)]+)\)"/g)].map(x => x[1]);
+  const clipIds2 = [...s2.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  assert.equal(clipIds1.length, 5);
+  assert.equal(new Set(clipIds1).size, 5, `duplicate clipPath ids in single SVG: ${clipIds1.join(', ')}`);
+  assert.deepEqual(usedIds1, clipIds1, 'every avatar image binds its own clipPath id');
+  assert.ok(clipIds1.every(cid => !clipIds2.includes(cid)), 'consecutive svgOf() calls do not collide');
+
+  // Same node ID listed twice in a view's nodeIds also gets distinct clipPath IDs
+  const mDup = { ...m, views: [{ id: 'v1', nodeIds: ['a.b', 'a.b', 'a_b'] }] };
+  const sDup = svgOf(layout(mDup, 'v1'));
+  const dupClipIds = [...sDup.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  assert.equal(new Set(dupClipIds).size, dupClipIds.length);
+  assert.ok(dupClipIds.length >= 2);
+});

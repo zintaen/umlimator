@@ -340,3 +340,47 @@ test('audit 82: mountPage() options.docs drops obfuscated javascript:, data: and
     }
   });
 });
+
+// audit 91 finding 2: render().update() withPlaces()/viewIn() must guard null/primitive/array views, non-array nodeIds, and non-object layout maps
+test('audit 91 [2]: render().update() survives non-object views, non-array nodeIds and bad layout maps in withPlaces()', async () => {
+  const { render: renderCore } = await import('../lib/umlimator.js');
+  const { render: renderAll } = await import('../lib/umlimator-all.js');
+  for (const [tag, renderFn] of [['core', renderCore], ['all', renderAll]]) {
+    await withDomShim(async (doc) => {
+      const mValid = {
+        title: 'T',
+        nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+        edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [{ id: 'v1', nodeIds: ['a', 'b'], layout: { a: [1, 1] } }],
+      };
+      const host = doc.createElement('div'); doc.body.appendChild(host);
+      const h = renderFn(host, mValid, { view: 'v1' });
+      const sr = host.firstElementChild.shadowRoot;
+      assert.equal(h.view, 'v1', `${tag}: initial view`);
+
+      // Mixed invalid view entries + non-object layout before/after
+      assert.doesNotThrow(() => h.update({
+        ...mValid,
+        views: [null, undefined, 42, 'bad', [], { id: 'v1', nodeIds: ['a', 'b'], layout: 'bad' }],
+      }), `${tag}: mixed invalid views + string layout`);
+      assert.equal(h.view, 'v1');
+      assert.equal(sr.querySelectorAll('.node').length, 2);
+
+      // Non-array nodeIds in views[0]
+      assert.doesNotThrow(() => h.update({
+        ...mValid,
+        views: [null, { id: 'v1', nodeIds: 'not-array', layout: ['bad'] }],
+      }), `${tag}: non-array nodeIds + array layout`);
+
+      // All-invalid views array recovers to empty state without crashing
+      assert.doesNotThrow(() => h.update({ ...mValid, views: [null] }), `${tag}: views=[null]`);
+      assert.equal(sr.querySelectorAll('.node').length, 0);
+
+      // Recovers back to a valid model after [null]
+      assert.doesNotThrow(() => h.update(mValid), `${tag}: recover to mValid`);
+      assert.equal(h.view, 'v1');
+      assert.equal(sr.querySelectorAll('.node').length, 2);
+      h.destroy(); host.remove();
+    });
+  }
+});

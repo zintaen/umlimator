@@ -507,7 +507,7 @@ export function render(container, model, options = {}) {
      puts the cards back where they were then */
   let pending = null; // the latest gesture's: { op, view, card, place, to, exact, label, ids, base, at }
   const moves = []; // { view, base, after, before, then }: places an update applied, and the ones before it
-  const viewIn = (m, vid) => arrOf(m && m.views).find(v => v && v.id === vid) || {};
+  const viewIn = (m, vid) => (vid != null && arrOf(m && m.views).find(v => v && typeof v === 'object' && !Array.isArray(v) && v.id === vid)) || {};
   const boxIdOf = (m, vid, id) => { const bs = arrOf(viewIn(m, vid).containers).filter(b => b && b.id != null && arrOf(b.nodeIds).includes(id)); // the innermost box listing it
     return ((bs.find(b => !bs.some(o => o.parent === b.id)) || bs[0]) || {}).id ?? null; };
   const norm = t => String(t ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -697,14 +697,16 @@ export function render(container, model, options = {}) {
   function withPlaces(m, use = null, prev = null, restored = null) { // use: an edit the update applied, { view, hv: id -> its place, ex: a reordered group's places }; prev: the model before; restored: view whose places came from moves undo/redo
     if (options.stableLayout === false) return m;
     const out = copyOf(m);
-    (out.views || []).forEach(v => {
+    arrOf(out.views).forEach(v => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return;
       const bx = boxesIn(out, v), pv = viewIn(prev, v.id), A = ownersOn(boxesIn(prev, pv)), B = ownersOn(bx);
       const shown = new Set(arrOf(pv.nodeIds)), again = A.size + B.size > 0 && arrOf(v.nodeIds).some(id => shown.has(id) && (A.get(id) ?? null) !== (B.get(id) ?? null));
-      const { hv = {}, ex = {} } = use && use.view === v.id && !again ? use : {}, was = again ? null : placed[v.id] && O(placed[v.id]), H = O(hv), E = O(ex);
+      const { hv = {}, ex = {} } = use && v.id != null && use.view === v.id && !again ? use : {}, was = again ? null : v.id != null && placed[v.id] && O(placed[v.id]), H = O(hv), E = O(ex);
       if (!was && !Object.keys(hv).length && !Object.keys(ex).length) return;
-      const ids = (v.nodeIds || []).filter(id => typeof id === 'string' && !bx.some(b => b.id === id)), mine = O(v.layout), L = O(), taken = new Set(), key = p => p[0] + ',' + p[1];
+      const layoutObj = o => (o && typeof o === 'object' && !Array.isArray(o) ? O(o) : O());
+      const ids = arrOf(v.nodeIds).filter(id => typeof id === 'string' && !bx.some(b => b.id === id)), mine = layoutObj(v.layout), L = O(), taken = new Set(), key = p => p[0] + ',' + p[1];
       // a card the model before pinned, its pin gone in this one: drop its saved slot so clamped or settled pins lay out afresh (audit 33, 85 #2)
-      const pins = O(pv.layout), unpinned = id => v.id !== restored && Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]);
+      const pins = layoutObj(pv.layout), unpinned = id => v.id !== restored && Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]);
       const put = (id, p) => { let [c, r] = p; while (taken.has(key([c, r]))) r++; L[id] = [c, r]; taken.add(key([c, r])); };
       // the host's pins of what the view draws as cards but does not list (a composite's parts): kept, as its own (audit 35)
       Object.keys(mine).forEach(id => { if (!ids.includes(id)) L[id] = mine[id]; });

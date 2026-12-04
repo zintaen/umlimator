@@ -779,7 +779,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const families = framesNow();
   families.forEach(f => (f.tabs || []).forEach(t => tagRects.push({ x: t.x - 2, y: f.y - 10, w: t.w + 4, h: 19 }))); // lines and labels keep off a box's tabs
   // intake sources: brand badges stacked left of the node they feed, each with its own short feeds line
-  const intake = map ? (dg.intake || []).filter(b => byId[b.to]).map((b, i, all) => {
+  const intake = map ? (Array.isArray(dg.intake) ? dg.intake : []).filter(b => b && typeof b === 'object' && !Array.isArray(b) && byId[b.to]).map((b, i, all) => {
     const n = byId[b.to], mine = all.filter(o => o.to === b.to), k = mine.indexOf(b), off = k - (mine.length - 1) / 2;
     const cx = n.x - 72, cy = n.y + n.h / 2 + off * 34, py = n.y + n.h / 2 + off * Math.min(16, (n.h - 20) / Math.max(1, mine.length - 1));
     const ex = n.x - 38 + Math.abs(off) * 6; // nested elbows: an outer badge turns nearer the card, so lines never cross

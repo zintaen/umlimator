@@ -114,9 +114,9 @@ function mapContext(model, opts = {}) {
   // a field that must be a list and is not (validate() says so) is left out, as a missing one is
   const lists = (o, ks) => o && ks.forEach(k => { if (o[k] != null && !Array.isArray(o[k])) delete o[k]; });
   // an entry that is no object (validate() says so) is left out, as a null view is: the rest draws (audit 9)
-  const objs = (o, k) => { if (o && Array.isArray(o[k])) o[k] = o[k].filter(x => x && typeof x === 'object'); };
+  const objs = (o, k) => { if (o && Array.isArray(o[k])) o[k] = o[k].filter(ob); };
   lists(D, ['nodes', 'edges', 'views']); ['nodes', 'edges', 'views'].forEach(k => objs(D, k)); D.views = D.views || [];
-  D.views.forEach(v => ['nodes', 'containers'].forEach(k => objs(v, k)));
+  D.views.forEach(v => ['nodes', 'containers', 'lanes', 'intake'].forEach(k => objs(v, k)));
   // a number is drawn as written (validate()'s label check): as text, so every later `label || id` reads 0 as a label, not as none (audit 30);
   // a boolean too, drawn "false": its card's tooltip and its lines' names said the id (audit 33)
   const written = x => { if (x && typeof x === 'object' && (typeof x.label === 'number' || typeof x.label === 'bigint' || typeof x.label === 'boolean')) x.label = String(x.label); };
@@ -204,7 +204,7 @@ function mapContext(model, opts = {}) {
     if (v.lanes === false) return null;
     const ids = (v.nodeIds || []).filter(i => N[i]), edges = viewEdges(v);
     if (Array.isArray(v.lanes)) {
-      const lanes = v.lanes.map(l => ({ title: [labelOr(labelOr(l.title, l.label), '')].map(t => typeof t === 'number' ? String(t) : t)[0], ids: (l.nodeIds || []).filter(i => ids.includes(i) && i !== hub) })).filter(l => l.ids.length);
+      const lanes = v.lanes.filter(ob).map(l => ({ title: [labelOr(labelOr(l.title, l.label), '')].map(t => typeof t === 'number' ? String(t) : t)[0], ids: (Array.isArray(l.nodeIds) ? l.nodeIds : []).filter(i => ids.includes(i) && i !== hub) })).filter(l => l.ids.length);
       return lanes.length ? { lanes, explicit: true } : null;
     }
     if (v.render !== 'sequence' || edges.length < 4) return null;
