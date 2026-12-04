@@ -181,7 +181,7 @@ try {
   for (const [vw, vh, hash] of [[375, 667, '#view=nope'], [320, 568, '#view=nope&lens=nope&story=nope'], [414, 896, '#view=nope']]) {
     const f = document.createElement('iframe');
     f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
-    f.src = `fixtures/integration.html${hash}`;
+    f.src = `fixtures/integration.html${hash}&shot=1`;
     await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
     for (let i = 0; i < 400 && !f.contentDocument?.getElementById('m-hint')?.classList.contains('msg'); i++) await wait(25);
     await wait(60);
@@ -198,10 +198,12 @@ try {
     // Tapping a lens in mountPage() on 375x667 shows both .um-lens (above .ctl) and #m-hint.msg: toast stays clear of .ctl and above .um-lens
     const f = document.createElement('iframe');
     f.style.cssText = 'width:375px;height:667px;border:0;display:block';
-    f.src = 'fixtures/integration.html#view=system';
+    f.src = 'fixtures/integration.html#view=system&shot=1';
     await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
-    for (let i = 0; i < 400 && !f.contentWindow?.umlimatorMap?.view; i++) await wait(25);
-    await wait(80);
+    for (let i = 0; i < 400 && !(f.contentWindow?.umlimatorMap?.view && !f.contentDocument?.getElementById('m-ghosts')); i++) await wait(25);
+    await wait(20);
+    f.contentWindow?.umlimatorMap?.select(null);
+    await wait(20);
     const fd = f.contentDocument;
     fd.getElementById('m-lenses')?.click();
     await wait(40);
@@ -211,9 +213,10 @@ try {
     const h = fd.getElementById('m-hint'), sr = fd.querySelector('#m-canvas .umlimator')?.shadowRoot;
     const ctl = sr?.querySelector('.ctl'), hr = h.getBoundingClientRect(), cr = ctl?.getBoundingClientRect();
     const { hitDoc, hitSh } = textHit(fd, sr, h);
+    const hasUmLens = !!sr?.querySelector('.um-lens');
     check('audit 92 [23]: mountPage() lens toast with .um-lens at 375x667 stays clear of .ctl and on top of .um-lens',
-      h.classList.contains('msg') && clearOf(hr, cr) && hitDoc === h && hitSh === h,
-      { hr: [hr.left, hr.top, hr.right, hr.bottom].map(Math.round), cr: cr && [cr.left, cr.top, cr.right, cr.bottom].map(Math.round), hitDoc: hitDoc?.id || hitDoc?.className, hitSh: hitSh?.className, cls: h?.className, txt: h?.textContent, opt: !!fd.querySelector('#m-lenses-pop [data-lens]:not([data-lens=""])'), lensNow: f.contentWindow?.umlimatorMap?.lens?.(), umLens: !!sr?.querySelector('.um-lens') });
+      h.classList.contains('msg') && hasUmLens && clearOf(hr, cr) && hitDoc === h && hitSh === h,
+      { hr: [hr.left, hr.top, hr.right, hr.bottom].map(Math.round), cr: cr && [cr.left, cr.top, cr.right, cr.bottom].map(Math.round), hitDoc: hitDoc?.id || hitDoc?.className, hitSh: hitSh?.className, cls: h?.className, txt: h?.textContent, opt: !!fd.querySelector('#m-lenses-pop [data-lens]:not([data-lens=""])'), lensBtn: fd.getElementById('m-lenses')?.textContent?.trim(), umLens: hasUmLens });
     f.remove();
   }
   const hintModel = JSON.stringify({
