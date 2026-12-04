@@ -517,9 +517,9 @@ function commAdd(model, view, entry, label, at) {
 }
 
 /* remove(model, view, ids, fromModel): Delete hides from this view, Shift + Delete deletes from the model. A connector takes
-   the messages it carries with it, deleted from every communication view that has no other connector for them; a hidden
-   call takes its replies in this view (a deleted one does by refs). A lifeline takes its connectors and messages (apply()
-   does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
+   the messages it carries with it when no other connector joins their lifelines in that view, deleted from every communication
+   view that has no other connector for them; a hidden call takes its replies in this view (a deleted one does by refs). A
+   lifeline takes its connectors and messages (apply() does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
 function commRemove(model, view, ids, fromModel) {
   if (!CM_OBJ(view)) return null;
   const I = cmIx(model, view), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
@@ -544,11 +544,11 @@ function commRemove(model, view, ids, fromModel) {
       }
     }
   };
-  const ixOf = (v, filterGone) => (!filterGone ? cmIx(model, v) : cmIx(model, {
+  const ixOf = (v, filterGone, extra) => (!filterGone ? cmIx(model, v) : cmIx(model, {
     ...v,
-    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id)),
-    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || !gone.has(n.id)) } : {}),
-    edges: CM_ARR(v.edges).filter(x => !gone.has(idOf(x))),
+    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id) && !(extra && extra.has(id))),
+    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || (!gone.has(n.id) && !(extra && extra.has(n.id)))) } : {}),
+    edges: CM_ARR(v.edges).filter(x => { const xid = idOf(x); return !gone.has(xid) && !(extra && extra.has(xid)); }),
   }));
   const carried = (w, m) => { const L = ixOf(w, true); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
   const ownIn = (v, id) => CM_ARR(v.nodes).some(x => CM_OBJ(x) && x.id === id) || CM_ARR(v.edges).some(x => CM_OBJ(x) && x.id === id);
@@ -592,26 +592,35 @@ function commRemove(model, view, ids, fromModel) {
   } else {
     expandGone();
     const hideSet = new Set(start.filter(id => !own.has(id) && !gone.has(id)));
+    const checkedCons = new Set();
     for (let more = true; more;) {
       more = false;
       const addedDel = [];
+      const mark = m => {
+        if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+        else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+      };
+      let left;
       for (const id of [...delCmd, ...hideSet]) {
         const ce = edgeById.get(id);
-        if (!ce || ce.type !== 'uml.Connector') continue;
+        if (!ce || ce.type !== 'uml.Connector' || checkedCons.has(id)) continue;
+        checkedCons.add(id);
+        left ||= ixOf(view, true, hideSet);
         for (const m of I.on.get(id) || []) {
-          if (gone.has(m.id)) continue;
-          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
-          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+          if (!gone.has(m.id) && !left.carrierOf(m.from, m.to)) mark(m);
         }
       }
       for (const id of [...hideSet]) {
         for (const m of I.messages) {
-          if (cmPropsOf(m).replyTo !== id || gone.has(m.id)) continue;
-          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
-          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+          if (cmPropsOf(m).replyTo === id && !gone.has(m.id)) mark(m);
         }
       }
-      if (addedDel.length) { addedDel.forEach(d => gone.add(d)); expandGone(); }
+      if (addedDel.length) {
+        const g0 = gone.size;
+        addedDel.forEach(d => gone.add(d));
+        expandGone();
+        if (gone.size !== g0) checkedCons.clear();
+      }
     }
     for (const id of hideSet) if (!gone.has(id)) hides.push({ op: 'hide', id, view: view.id });
   }
