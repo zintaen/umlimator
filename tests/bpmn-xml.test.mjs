@@ -1557,3 +1557,91 @@ test('audit 88 [23]: writeBpmnXml preserves lane cycle topology, SubProcess expa
   assert.deepEqual(v1Shapes.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fOuter', 'fSub']);
   assert.deepEqual(defs.diagrams[1].plane.planeElement.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fCol']);
 });
+
+test('audit 91 [16]: dropped boundary events preserve report, onceOf, firstLost.at, skipped, pending, and tagged order alongside fallback view collisions', needs, async () => {
+  const mk = (di, body) => `<?xml version="1.0"?><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:d="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:x="urn:x" id="defs" targetNamespace="x">
+    <category id="cat"><categoryValue id="cv" value="Grp"/></category>
+    <process id="p0" name="Loose">${body}</process>${di}</definitions>`;
+  const body = '<scriptTask id="calc"/><task id="t"/><dataObjectReference id="dr" dataObjectRef="o"/><dataObject id="o"/><group id="g" categoryValueRef="cv"/>'
+    + '<boundaryEvent id="b1" attachedToRef="calc" parallelMultiple="true" categoryValueRef="cv"><outputSet id="os1"/><dataOutput id="do1"/><property id="pr1"/><dataOutputAssociation id="da1"><targetRef>dr</targetRef></dataOutputAssociation><timerEventDefinition/></boundaryEvent>'
+    + '<boundaryEvent id="bKeep" attachedToRef="t" parallelMultiple="true" categoryValueRef="cv"><timerEventDefinition/></boundaryEvent>'
+    + '<boundaryEvent id="b2"><messageEventDefinition/></boundaryEvent>';
+  const diFull = Array.from({ length: 4 }, (_, i) => `<d:BPMNDiagram id="${i === 0 ? 'process' : `process-${i + 1}`}"><d:BPMNPlane/></d:BPMNDiagram>`).join('');
+  const r1 = await read(mk(diFull, body), BpmnModdle());
+  assert.deepEqual(validate(r1.model).filter(p => p.level === 'error'), []);
+  assert.deepEqual(r1.model.nodes.map(n => n.id), ['t', 'dr', 'bKeep', 'g']);
+  assert.deepEqual(r1.model.nodes.find(n => n.id === 'bKeep').props, { definition: 'timer', cancelActivity: true, attachedTo: 't', categoryValueRef: ['g'] });
+  assert.deepEqual(r1.model.edges, []);
+  assert.deepEqual(r1.model.ext.bpmn.skipped.map(s => [s.parent, s.element.id]), [[undefined, 'calc'], [undefined, 'b1'], [undefined, 'b2']]);
+  assert.equal(r1.report[0].line, 'p0');
+  assert.match(r1.report[0].message, /process p0 \("Loose"\), in no pool: .*its id and name not kept/);
+  const lines = r1.report.map(x => `${x.line}:${x.message}`);
+  const okIdx = lines.findIndex(s => s.startsWith('bKeep:the attribute parallelMultiple="true"'));
+  const b1Idx = lines.findIndex(s => s.startsWith('b1:BoundaryEvent whose host calc is not read'));
+  assert.ok(okIdx > 0 && b1Idx > okIdx, JSON.stringify(lines));
+
+  // when "process-3" is free between "process-2" and "process-4", fallback process id is "process-3"
+  const diGap = '<d:BPMNDiagram id="process"><d:BPMNPlane/></d:BPMNDiagram><d:BPMNDiagram id="process-2"><d:BPMNPlane/></d:BPMNDiagram><d:BPMNDiagram id="process-4"><d:BPMNPlane/></d:BPMNDiagram>';
+  const r2 = await read(mk(diGap, '<task id="t"/>').replace('id="p0"', 'id="process-3"'), BpmnModdle());
+  assert.deepEqual(r2.report.filter(x => x.line === 'process-3').map(x => x.message), ['process process-3 ("Loose"), in no pool: its elements are read in no pool, its name not kept']);
+
+  // droppedReport keeps effective report length at BX_MAX (1000) so skip() replaces dropped foreign lines
+  const manyTasks = Array.from({ length: 500 }, (_, i) => `<task id="t${i}" x:k="1"/>`).join('');
+  const manyBes = Array.from({ length: 600 }, (_, i) => `<boundaryEvent id="b${i}" x:k="1"><timerEventDefinition/></boundaryEvent>`).join('');
+  const rCap = await read(mk('', manyTasks + manyBes), BpmnModdle());
+  assert.equal(rCap.report.length, 1001);
+  assert.equal(rCap.report.filter(x => x.line.startsWith('t') && x.message.includes('the attribute x:k')).length, 500);
+  assert.equal(rCap.report.filter(x => x.line.startsWith('b') && x.message.includes('BoundaryEvent on no host')).length, 500);
+  assert.equal(rCap.report[1000].message, '202 more items like these: not listed');
+});
+
+test('audit 91 [16]: readBpmnXml scales linearly for dropped boundary events and colliding fallback process views (timed)', needs, async () => {
+  const D = 'xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:d="http://www.omg.org/spec/BPMN/20100524/DI" id="d" targetNamespace="x"';
+  const measure = async fn => {
+    await fn();
+    await fn();
+    let best = Infinity, out;
+    for (let k = 0; k < 4; k++) {
+      const t0 = performance.now();
+      out = await fn();
+      best = Math.min(best, performance.now() - t0);
+    }
+    return [best, out];
+  };
+
+  // 1) Dropped boundary events + tasks / properties / associations (parsed once by BpmnModdle to isolate readBpmnXml)
+  const mkBETask = (nb, nt) => `<definitions ${D}><process id="p">${
+    Array.from({ length: nb }, (_, i) => `<boundaryEvent id="b${i.toString(36)}"><timerEventDefinition/></boundaryEvent>`).join('')
+  }${Array.from({ length: nt }, (_, i) => `<task id="t${i.toString(36)}"/>`).join('')}</process></definitions>`;
+  const mkBEProp = n => `<definitions ${D}><process id="p">${
+    Array.from({ length: n }, (_, i) => `<boundaryEvent id="b${i.toString(36)}"><timerEventDefinition/><property id="p${i.toString(36)}"/><dataOutputAssociation id="a${i.toString(36)}"/></boundaryEvent>`).join('')
+  }</process></definitions>`;
+  const mk1BEProps = n => `<definitions ${D}><process id="p"><boundaryEvent id="b0"><timerEventDefinition/>${
+    Array.from({ length: n }, (_, i) => `<property id="p${i.toString(36)}"/>`).join('')
+  }</boundaryEvent></process></definitions>`;
+
+  for (const [label, qXml, fXml, checkFn] of [
+    ['dropped BEs + tasks', mkBETask(2000, 5000), mkBETask(8000, 20000), r => r.model.nodes.length === 20000 && r.model.ext.bpmn.skipped.length === 8000],
+    ['dropped BEs + properties + associations', mkBEProp(2200), mkBEProp(8800), r => r.model.nodes.length === 0 && r.model.ext.bpmn.skipped.length === 8800],
+    ['1 dropped BE + many properties', mk1BEProps(10000), mk1BEProps(40000), r => r.model.nodes.length === 0 && r.model.ext.bpmn.skipped[0].element.properties.length === 40000],
+  ]) {
+    assert.ok(fXml.length <= (1 << 20), `${label} exceeds BX_LIMIT: ${fXml.length}`);
+    const qParsed = await BpmnModdle().fromXML(qXml), fParsed = await BpmnModdle().fromXML(fXml);
+    const [qMs] = await measure(() => read(qXml, { async fromXML() { return qParsed; } }));
+    const [fMs, fOut] = await measure(() => read(fXml, { async fromXML() { return fParsed; } }));
+    assert.ok(checkFn(fOut), `${label}: unexpected model shape`);
+    assert.ok(fMs < 8.5 * Math.max(qMs, 2), `${label}: 4x size took ${(fMs / Math.max(qMs, 2)).toFixed(2)}x (${qMs.toFixed(2)}ms vs ${fMs.toFixed(2)}ms)`);
+  }
+
+  // 2) Colliding fallback process view IDs with real BpmnModdle() inside BX_LIMIT
+  const mkViews = n => `<definitions ${D}><process id="p0"><task id="t1"/></process>${
+    Array.from({ length: n }, (_, i) => `<d:BPMNDiagram id="${i === 0 ? 'process' : `process-${i + 1}`}"/>`).join('')
+  }</definitions>`;
+  const qViews = mkViews(7000), fViews = mkViews(28000);
+  assert.ok(fViews.length <= (1 << 20));
+  const [qvMs] = await measure(() => read(qViews, BpmnModdle()));
+  const [fvMs, fvOut] = await measure(() => read(fViews, BpmnModdle()));
+  assert.equal(fvOut.model.views.length, 28000);
+  assert.ok(fvOut.report[0].message.includes('its id not kept'));
+  assert.ok(fvMs < 8.5 * Math.max(qvMs, 2), `fallback views: 4x size took ${(fvMs / Math.max(qvMs, 2)).toFixed(2)}x (${qvMs.toFixed(2)}ms vs ${fvMs.toFixed(2)}ms)`);
+});

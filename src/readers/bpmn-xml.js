@@ -157,8 +157,8 @@ function bxRefs(xml, say) {
 
 async function readBpmnXml(xml, moddle) {
   const report = [], nodes = [], edges = [], views = [], skipped = [], byId = new Map();
-  let title = null, more = 0;
-  const say = (line, status, message) => { if (report.length < BX_MAX) report.push({ line: bxTxt(line), status, message }); else more++; };
+  let title = null, more = 0, droppedReport = 0;
+  const say = (line, status, message) => { if (report.length - droppedReport < BX_MAX) report.push({ line: bxTxt(line), status, message }); else more++; };
   const result = () => {
     if (more) report.push({ line: '', status: 'skipped', message: `${more} more items like these: not listed` });
     return { model: { schemaVersion: 2, ...(title ? { title } : {}), ...(views.length ? { root: views[0].id } : {}), nodes, edges, views,
@@ -377,18 +377,35 @@ async function readBpmnXml(xml, moddle) {
     // a boundary event's host is an activity read; else the event is kept whole under ext.bpmn, as a line to an end not read
     // is, and its lines go the same way: a boundary event on nothing is no model validate() takes (audit 63)
     const dropped = new Set(hosts.filter(([n, h]) => { const a = h && elOf.get(h); return !(a && BX_ACTIVITY.has(a.type)); }).map(x => x[2]));
-    for (const [n, h, el, at, lines, kept, links] of hosts) {
-      if (!dropped.has(el)) { n.props.attachedTo = elOf.get(h).id; continue; }
-      nodes.splice(nodes.indexOf(n), 1); byId.delete(n.id); elOf.delete(el); // what was said of it as read goes too
-      for (const x of lines) { const i = report.indexOf(x); if (i < 0) continue;
-        // an attribute said once for the file: said at the next element read with it, in the same place (audit 64)
-        const k = onceOf.get(x), next = k && (later.get(k) || []).find(([e]) => !dropped.has(e));
-        if (next) { const y = { line: next[1], status: 'skipped', message: once(`${k}="${next[2]}"`) }; onceOf.set(y, k); report.splice(i, 1, y); continue; }
-        report.splice(i, 1); if (firstLost && i < firstLost.at) firstLost.at--; }
-      for (const x of kept) skipped.splice(skipped.indexOf(x), 1);
-      for (const x of links) pending.splice(pending.indexOf(x), 1);
-      for (let i = tagged.length; i--;) if (tagged[i][1] === n) tagged.splice(i, 1);
-      skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
+    if (dropped.size) {
+      const dropNodes = new Set(), dropSkipped = new Set(), dropPending = new Set(), dropReport = new Set();
+      const reportAt = new Map(report.map((x, i) => [x, i])), firstAt = firstLost ? firstLost.at : -1;
+      const compact = (arr, drop, key = x => x) => {
+        if (!drop.size) return;
+        let w = 0;
+        for (let i = 0; i < arr.length; i++) if (!drop.has(key(arr[i]))) arr[w++] = arr[i];
+        arr.length = w;
+      };
+      for (const [n, h, el, at, lines, kept, links] of hosts) {
+        if (!dropped.has(el)) { n.props.attachedTo = elOf.get(h).id; continue; }
+        dropNodes.add(n); byId.delete(n.id); elOf.delete(el); // what was said of it as read goes too
+        for (const x of lines) { const i = reportAt.get(x); if (i === undefined) continue;
+          // an attribute said once for the file: said at the next element read with it, in the same place (audit 64)
+          const k = onceOf.get(x), next = k && (later.get(k) || []).find(([e]) => !dropped.has(e));
+          if (next) { const y = { line: next[1], status: 'skipped', message: once(`${k}="${next[2]}"`) }; onceOf.set(y, k); report[i] = y; reportAt.delete(x); reportAt.set(y, i); continue; }
+          dropReport.add(x); droppedReport++; reportAt.delete(x); if (firstLost && i < firstAt) firstLost.at--; }
+        for (const x of kept) dropSkipped.add(x);
+        for (const x of links) dropPending.add(x);
+        skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
+      }
+      compact(nodes, dropNodes);
+      compact(report, dropReport);
+      droppedReport = 0;
+      compact(skipped, dropSkipped);
+      compact(pending, dropPending);
+      compact(tagged, dropNodes, t => t[1]);
+    } else {
+      for (const [n, h] of hosts) n.props.attachedTo = elOf.get(h).id;
     }
     // a lane holds the lanes read after it up to its count, as they are read depth first (no walk up a chain per node)
     const laneCount = new Map(); for (let i = lanesRead.length; i--;) { const l = lanesRead[i], u = laneUp.get(l), k = (laneCount.get(l) || 0) + 1;
@@ -511,17 +528,17 @@ async function readBpmnXml(xml, moddle) {
       // say, nor the id of the process in no pool, which the writer then gives back to it (audit 48)
       let id = BX_VIEW;
       for (let k = 2; kept.has(id) || (firstLost && firstLost.id === id); k++) id = `${BX_VIEW}-${k}`;
-      views.push({ id, diagram: 'bpmn', parent: null, nodeIds: [] });
+      views.push({ id, diagram: 'bpmn', parent: null, nodeIds: [] }); seen.add(id);
       if (nodes.length) say('', 'skipped', `no diagram interchange: every element is in one view, ${id}`);
     }
     for (const n of nodes) if (!shown.has(n.id)) views[0].nodeIds.push(n.id);
     if (firstLost) { // the id the writer gives the process in no pool (writeBpmnXml's free('process')): taken by an id the model keeps?
-      const taken = id => kept.has(id) || views.some(v => v.id === id);
+      const taken = id => kept.has(id) || seen.has(id);
       const { at, id, nm, lost } = firstLost, remade = (() => { let r = 'process', k = 1; while (taken(r)) r = `process-${++k}`; return r; })(), idLost = id !== remade;
       if (idLost || lost.length) { const line = { line: id, status: 'skipped', message: `process ${id || '(no id)'}${nm}, in no pool: its elements are read in no pool, its ${both([...(idLost ? ['id'] : []), ...lost])} not kept` };
         if (report.length < BX_MAX) report.splice(at, 0, line); else more++; } }
   } catch (e) { // moddle's parser or handlers, or a getter, threw (a RangeError at depth among them): nothing is kept
-    nodes.length = edges.length = views.length = skipped.length = 0;
+    droppedReport = 0; nodes.length = edges.length = views.length = skipped.length = 0;
     say('', 'skipped', `the file could not be read (${bxWhy(e)}): nothing read`);
   }
   return result();

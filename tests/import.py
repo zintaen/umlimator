@@ -1719,4 +1719,87 @@ ok("structurizr · style lookup scales linearly under 1 MiB for 4x elements, tag
    and card(sz_mf, "last").get("shape") == "hexagon"
    and sz_unq == [] and sz_unf == [],
    (round(sz_q_dt, 3), round(sz_f_dt, 3), round(sz_f_dt / max(sz_q_dt, 1e-6), 1), len(sz_mf["nodes"]), card(sz_mf, "last")))
+
+# audit 91 #18: exact-case duplicate aliases in structurizr() report in unread and keep the first declaration
+m_dup_same, un_dup_same = imp.read("structurizr", """workspace {
+  model {
+    a = person "First"
+    a = person "Second"
+    b = person "Target"
+    a -> b "Uses"
+  }
+}
+""", "dup_same")
+ok("structurizr · exact-case duplicate top-level alias is reported and keeps references on the first (audit 91)",
+   [(e["from"], e["to"]) for e in m_dup_same["edges"]] == [("a", "b")]
+   and un_dup_same == [(4, "a: duplicate identifier; references name the first")]
+   and u.js("validate", m_dup_same) == [],
+   (m_dup_same["edges"], un_dup_same))
+
+m_dup_nest, un_dup_nest = imp.read("structurizr", """workspace {
+  model {
+    s = softwareSystem "S" {
+      c = container "FirstC"
+      c = container "SecondC"
+      c -> b "Inside"
+    }
+    b = person "Target"
+    s.c -> b "Uses"
+    c -> b "Bare"
+  }
+}
+""", "dup_nest")
+ok("structurizr · exact-case duplicate nested alias is reported and keeps hierarchical and bare references on the first (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_dup_nest["edges"]] == [("c", "b", "Inside"), ("c", "b", "Uses"), ("c", "b", "Bare"), ("s", "b", "Inside")]
+   and un_dup_nest == [(5, "s.c: duplicate identifier; references name the first")]
+   and u.js("validate", m_dup_nest) == [],
+   (m_dup_nest["edges"], un_dup_nest))
+
+m_dup_mix3, un_dup_mix3 = imp.read("structurizr", """workspace {
+  model {
+    a = person "First"
+    A = person "Second"
+    a = person "Third"
+    s1 = softwareSystem "S1" {
+      c = container "S1C"
+    }
+    s2 = softwareSystem "S2" {
+      c = container "S2C1"
+      c = container "S2C2"
+    }
+    b = person "Target"
+    a -> b "T1"
+    s2.c -> b "T2"
+    c -> b "Ambiguous"
+  }
+}
+""", "dup_mix3")
+ok("structurizr · mixed and exact-case duplicates report each collision and do not duplicate bare ambiguity candidates (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_dup_mix3["edges"]] == [("a", "b", "T1"), ("s2-c", "b", "T2"), ("s2", "b", "T2")]
+   and un_dup_mix3 == [
+       (4, "A: Structurizr reads identifiers ignoring case, so this is a again; references name a"),
+       (5, "a: duplicate identifier; references name the first"),
+       (11, "s2.c: duplicate identifier; references name the first"),
+       (16, "c -> b: c names s1.c, s2.c: write the one it means"),
+   ]
+   and u.js("validate", m_dup_mix3) == [],
+   (m_dup_mix3["edges"], un_dup_mix3))
+
+m_nondup, un_nondup = imp.read("structurizr", """workspace {
+  model {
+    s = softwareSystem "S" {
+      c = container "NestedC"
+    }
+    c = person "TopC"
+    b = person "Target"
+    s.c -> b "Nested"
+    c -> b "Top"
+  }
+}
+""", "nondup")
+ok("structurizr · top-level alias sharing a bare name with an earlier nested element is not flagged duplicate (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_nondup["edges"]] == [("c", "b", "Nested"), ("TopC", "b", "Top"), ("s", "b", "Nested")]
+   and un_nondup == []
+   and u.js("validate", m_nondup) == [],
+   (m_nondup["edges"], un_nondup))
 sys.exit(1 if failed else 0)

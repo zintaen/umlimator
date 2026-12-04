@@ -6153,3 +6153,11 @@ What changes for callers:
 - **Map container diff, ER inline edges, typed view validation, Structurizr styles, and Mermaid comments (audit 90 [0, 10, 11, 19, 20]).** `diff()` marks container `change` edits; cross-view ER inline edges track `readsIn`; `validate()` checks `parent`/`browserOrder` on typed views; Structurizr indexes styles in O(S); Mermaid writers quote non-text values with `jsonText()`.
 
 Size: `lib/umlimator.js`, what a map host loads, is 386.9 kB (386,899 B) with `gzip -9` (1,209,299 B raw), 134.55% over 0.16.0's 164,954 B and up 32,577 B from 0.46.1's 354,322 B (1,092,408 B raw). `lib/umlimator-all.js` is 1,024.4 kB (1,024,412 B; 3,247,090 B raw), up 92,034 B from 0.46.1's 932,378 B (2,933,074 B raw). The npm package is 1,478.2 kB (`npm pack --dry-run`; 1,352.5 kB at 0.46.1). There is no core size cap until 1.0.0 (the maintainer's decision of 15 Nov 2026): sizes are reported each release and a budget is set at 1.0.0.
+
+## After 0.47.0: changes not yet released
+
+Fixes and improvements after 0.47.0:
+
+- **`readBpmnXml()` linearizes dropped boundary-event cleanup and fallback `process` view collisions (audit 91 [16]).** Unattached `bpmn:BoundaryEvent` rollback (`hosts` loop) now compacts `nodes`, `report`, `skipped`, `pending`, and `tagged` in single linear passes using `Set`/`Map` lookups instead of repeated `indexOf`/`splice` scans, and unpooled fallback `process` ID resolution checks `seen.has(id)` instead of scanning `views` per candidate. Test: `tests/bpmn-xml.test.mjs`.
+- **`readStructurizr()` linearizes dynamic-view `impliedStep` and view element deduplication (audit 91 [17]).** `impliedStep()` now walks only the view's `shown` elements via `recById` rather than all model elements per dynamic view, and view reading deduplicates `wrong` and `owners` via `Set` instead of `Array.includes` scans. Test: `tests/structurizr.test.mjs`.
+- **`umlimator_import.py` `structurizr()` reports exact-case duplicate element aliases in `unread` (audit 91 [18]).** Exact-case duplicate identifiers (`a` and `a`, top-level or nested `s.c` and `s.c`) now emit a duplicate-identifier warning in `unread`, keep references pointing to the first declaration, and avoid adding duplicate entries to `bare` ambiguity lists. Test: `tests/import.py`.
