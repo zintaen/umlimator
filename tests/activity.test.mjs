@@ -1236,3 +1236,47 @@ test('audit 91 [9]: actProblems(), validate(), describe(), actGeo(), and layout(
     assert.ok(ratio < 8, `${label} expected < 8x for 4x partition depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
   }
 });
+
+test('audit 92 [15] sibling: actRemove() breaks partition parent cycles without self-parenting reparent commands', () => {
+  // 1) 2-partition cycle p1 <-> p2 with child action a1 under p1
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p2' },
+      { id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' },
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: 'p1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2', 'a1'] }],
+  };
+  const a2 = apply(m2, actRemove(m2, m2.views[0], ['p1'], true));
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null], ['a1', 'p2']]);
+  assert.deepEqual(errors(a2), []);
+
+  // 2) 3-partition cycle p1 -> p3 -> p2 -> p1
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p3' },
+      { id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' },
+      { id: 'p3', type: 'uml.ActivityPartition', label: 'P3', parent: 'p2' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2', 'p3'] }],
+  };
+  const a3 = apply(m3, actRemove(m3, m3.views[0], ['p1'], true));
+  assert.deepEqual(a3.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null], ['p3', 'p2']]);
+  assert.deepEqual(errors(a3), []);
+
+  // 3) Mixed view-own partition <-> model partition cycle with fromModel=false
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [{ id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2'], nodes: [{ id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p2' }] }],
+  };
+  const aOwn = apply(mOwn, actRemove(mOwn, mOwn.views[0], ['p1'], false));
+  assert.deepEqual(aOwn.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null]]);
+  assert.deepEqual(aOwn.views[0].nodes, []);
+  assert.deepEqual(errors(aOwn), []);
+});

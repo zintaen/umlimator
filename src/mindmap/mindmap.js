@@ -390,7 +390,17 @@ function mmRemove(model, view, ids, fromModel) {
   const dead = new Set(out.filter(id => own.has(id)));
   // apply()'s delete takes what is parented to it: a model topic under a deleted own topic, shown or not, first moves up to
   // its nearest ancestor not deleted (none: a root), so Delete deletes only what lives in this view (audit 22)
-  const lift = id => { let p = X.parentOf(id); for (const seen = new Set(); p != null && dead.has(p) && !seen.has(p); p = X.parentOf(p)) seen.add(p); return p != null && dead.has(p) ? null : p; };
+  const cyc = new Set(), cState = new Map();
+  if (dead.size) {
+    for (const id0 of X.N.keys()) {
+      if (cState.has(id0)) continue;
+      const path = []; let p = id0;
+      for (; p != null && X.topic(p) && !cState.has(p); p = X.parentOf(p)) { cState.set(p, 1); path.push(p); }
+      if (p != null && cState.get(p) === 1) for (let k = path.indexOf(p); k < path.length; k++) cyc.add(path[k]);
+      for (let k = 0; k < path.length; k++) cState.set(path[k], 2);
+    }
+  }
+  const lift = id => { if (cyc.has(id)) return null; let p = X.parentOf(id); for (const seen = new Set([id]); p != null && dead.has(p) && !seen.has(p); p = X.parentOf(p)) seen.add(p); return p != null && dead.has(p) ? null : p; };
   const keep = dead.size ? MM_ARR(model && model.nodes).filter(n => MM_OBJ(n) && typeof n.id === 'string' && !own.has(n.id) && X.topic(n.id) && dead.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: lift(n.id) })) : [];
   const outSet = new Set(out), outTop = keptSet.size ? out.filter(id => !outSet.has(X.up(id))) : top;
   const k = out.length - (keptSet.size ? outTop.length : top.filter(id => X.shown.has(id)).length), them = n => (n === 1 ? 'it' : 'them');

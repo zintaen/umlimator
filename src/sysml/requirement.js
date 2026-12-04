@@ -368,8 +368,17 @@ function rqRemove(model, view, ids, fromModel) {
     }
   }
   const gone = new Set(dels), canHold = (cid, pid) => !ownerView.has(pid) || ownerView.get(cid) === ownerView.get(pid);
-  const left = (cid, p) => { const seen = new Set(); while (p != null && (gone.has(p) || !canHold(cid, p)) && !seen.has(p)) { seen.add(p); p = (I.at.get(p) || {}).parent; }
-    return p != null && I.at.has(p) && !gone.has(p) && canHold(cid, p) ? p : null; };
+  const cyc = new Set(), cState = new Map();
+  for (const id0 of I.at.keys()) {
+    if (cState.has(id0)) continue;
+    const path = []; let p = id0;
+    for (; p != null && I.at.has(p) && !cState.has(p); p = I.at.get(p).parent) { cState.set(p, 1); path.push(p); }
+    if (p != null && cState.get(p) === 1) for (let k = path.indexOf(p); k < path.length; k++) cyc.add(path[k]);
+    for (let k = 0; k < path.length; k++) cState.set(path[k], 2);
+  }
+  const left = (cid, p) => { if (cyc.has(cid)) return null;
+    const seen = new Set([cid]); while (p != null && (gone.has(p) || !canHold(cid, p)) && !seen.has(p)) { seen.add(p); p = (I.at.get(p) || {}).parent; }
+    return p != null && I.at.has(p) && !gone.has(p) && canHold(cid, p) && !seen.has(p) ? p : null; };
   const cutActive = cut.filter(([c]) => !gone.has(c)), cutChild = new Set(cutActive.map(([c]) => c));
   const kept = [...I.at.values()].filter(x => x.from == null && !gone.has(x.id) && !cutChild.has(x.id) && gone.has(x.parent) && (I.is(x.parent, RQ) || I.is(x.parent, RQ_PKG)));
   const commands = [

@@ -2071,3 +2071,112 @@ test('audit 91 [14]: bzRemove() lifts surviving cyclic lanes and held nodes to t
   assert.equal(aDeepTop.nodes[1].parent, 'l69');
   assert.deepEqual(errors(aDeepTop), []);
 });
+
+test('audit 92 [14]: bzRemove() preserves lane order, held tasks, and multi-pool/wide/nested semantics', () => {
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+  // 1) 60-deep lane chain: deleting l0 keeps l1..l59 in order with l1 at top and t in l59
+  const deepMembers = Array.from({ length: 60 }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined));
+  const mDeep = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: deepMembers }), N('t', 'Task', 'T', { parent: 'l59' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  for (const fm of [false, true]) {
+    const r = bzRemove(mDeep, V(mDeep, 'v'), ['l0'], fm);
+    const a = apply(mDeep, r.commands);
+    assert.deepEqual(a.nodes[0].members.map(m => [m.id, m.parent ?? null]), deepMembers.slice(1).map((m, i) => [m.id, i ? `l${i}` : null]));
+    assert.equal(a.nodes[1].parent, 'l59');
+    assert.deepEqual(errors(a), []);
+  }
+
+  // 2) Wide depth-2 lane: l0 holds 100 sibling lanes, followed by tail lane after0
+  const wideMembers = [L('l0', 'L0'), ...Array.from({ length: 100 }, (_, i) => L(`s${i}`, `S${i}`, 'l0')), L('after0', 'After0')];
+  const mWide = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: wideMembers }), N('t', 'Task', 'T', { parent: 's42' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  const aWide = apply(mWide, bzRemove(mWide, V(mWide, 'v'), ['l0'], false).commands);
+  assert.deepEqual(aWide.nodes[0].members.map(m => m.id), [...Array.from({ length: 100 }, (_, i) => `s${i}`), 'after0']);
+  assert.ok(aWide.nodes[0].members.slice(0, 100).every(m => m.parent === undefined));
+  assert.equal(aWide.nodes[1].parent, 's42');
+  assert.deepEqual(errors(aWide), []);
+
+  // 3) Multi-pool and nested SubProcess removal + umlimator_edit.mjs path
+  const mMulti = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool 1', { members: [L('l0', 'L0'), L('l1', 'L1', 'l0'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l2')] }),
+      N('p2', 'Participant', 'Pool 2', { members: [L('q0', 'Q0'), L('q1', 'Q1', 'q0')] }),
+      N('sub0', 'SubProcess', 'Sub0', { parent: 'l1' }),
+      N('sub1', 'SubProcess', 'Sub1', { parent: 'sub0' }),
+      N('t1', 'Task', 'T1', { parent: 'sub1' }),
+      N('t2', 'Task', 'T2', { parent: 'q1' }),
+    ],
+    edges: [F('f1', 't1', 't2', 'MessageFlow')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'sub0', 'sub1', 't1', 't2'] }],
+  };
+  const aMulti = apply(mMulti, bzRemove(mMulti, V(mMulti, 'v'), ['l0', 'l2', 'q0'], false).commands);
+  assert.deepEqual(aMulti.nodes[0].members.map(m => [m.id, m.parent ?? null]), [['l1', null], ['l3', 'l1']]);
+  assert.deepEqual(aMulti.nodes[1].members.map(m => [m.id, m.parent ?? null]), [['q1', null]]);
+  assert.equal(aMulti.nodes.find(n => n.id === 'sub0').parent, 'l1');
+  assert.equal(aMulti.nodes.find(n => n.id === 't2').parent, 'q1');
+
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const ed = JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model: mDeep, steps: [{ tool: 'remove', view: 'v', ids: ['l0'], from_model: false }] }), encoding: 'utf8' }));
+  assert.equal(ed.error, undefined);
+  assert.equal(ed.model.nodes[0].members.length, 59);
+  assert.equal(ed.model.nodes[0].members[0].id, 'l1');
+});
+
+test('audit 92 [14]: bzRemove() scales near-linearly when removing a lane above deep and wide nested lanes (timed)', () => {
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+  const mkDeep = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: Array.from({ length: n }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined)) }), N('t', 'Task', 'T', { parent: `l${n - 1}` })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  });
+  const mkWide = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: [L('l0', 'L0'), ...Array.from({ length: n - 1 }, (_, i) => L(`s${i}`, `S${i}`, 'l0'))] }), N('t', 'Task', 'T', { parent: 's0' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  });
+  const mkPoolSubs = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool'), ...Array.from({ length: n }, (_, i) => N(`sub${i}`, 'SubProcess', `S${i}`, { parent: i ? `sub${i - 1}` : 'p1' }))],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1'] }],
+  });
+  const measure = (mk, qN, fN, fn, trials = 3) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mk(12)); fn(mk(12));
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < trials; i++) {
+      let t = performance.now(); fn(mq); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outF];
+  };
+
+  // First check 30 -> 120 so unfixed O(N^4) / O(N^3) fails cleanly before running larger sizes
+  const [dq30, df120, rDeepSmall] = measure(mkDeep, 30, 120, m => bzRemove(m, m.views[0], ['l0'], false));
+  assert.ok(rDeepSmall < 8, `deep bzRemove 30->120 grew ${rDeepSmall.toFixed(2)}x (${dq30.toFixed(2)}ms -> ${df120.toFixed(2)}ms)`);
+  const [wq30, wf120, rWideSmall] = measure(mkWide, 30, 120, m => bzRemove(m, m.views[0], ['l0'], false));
+  assert.ok(rWideSmall < 8, `wide bzRemove 30->120 grew ${rWideSmall.toFixed(2)}x (${wq30.toFixed(2)}ms -> ${wf120.toFixed(2)}ms)`);
+
+  // Larger sizes with >= 1 ms baseline to guard sub-ms jitter
+  const [dq, df, rDeep, outDeep] = measure(mkDeep, 1000, 4000, m => bzRemove(m, m.views[0], ['l0'], false), 4);
+  assert.ok(rDeep < 8, `deep bzRemove 1000->4000 grew ${rDeep.toFixed(2)}x (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms)`);
+  assert.equal(outDeep.commands.length, 8001);
+  const aDeep = apply(mkDeep(4000), outDeep.commands);
+  assert.equal(aDeep.nodes[0].members.length, 3999);
+  assert.deepEqual(errors(aDeep), []);
+
+  const [sq, sf, rSub, outSub] = measure(mkPoolSubs, 1500, 6000, m => bzRemove(m, m.views[0], ['p1'], true), 4);
+  assert.ok(rSub < 8, `pool-subs bzRemove 1500->6000 grew ${rSub.toFixed(2)}x (${sq.toFixed(2)}ms -> ${sf.toFixed(2)}ms)`);
+  assert.match(outSub.say, /and the 6000 elements it holds/);
+});

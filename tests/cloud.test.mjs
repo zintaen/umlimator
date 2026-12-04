@@ -945,3 +945,69 @@ test('audit 84 #20: cloud zoneOf, flowRole, tablesOf, deep-group validate and de
   assert.ok(validate(cyc).some(p => p.rule === 'line-inside'));
   assert.equal(D.zoneOf(cyc.nodes[0], cyc, cyc.views[0]), null); // cycle: gb is shown group ancestor of ga
 });
+
+test('audit 92 [16]: clProblems() warns group-nesting when a generic cloud group sits inside a non-group', () => {
+  const cases = [
+    ['gcp', 'gcp.Zone', 'zoneType', 'gcp.Product', { icon: 'Compute-Engine' }],
+    ['gcp', 'gcp.Zone', 'zoneType', 'gcp.User', undefined],
+    ['aws', 'aws.Group', 'groupType', 'aws.Service', { icon: 'Amazon-EC2' }],
+    ['aws', 'aws.Group', 'groupType', 'aws.Resource', { icon: 'Users' }],
+    ['azure', 'azure.Group', 'groupType', 'azure.Service', { icon: 'App-Services' }],
+  ];
+  for (const [fam, gType, gKey, svcType, svcProps] of cases) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'svc', type: svcType, label: 'Host', ...(svcProps ? { props: svcProps } : {}) },
+        { id: 'grp', type: gType, label: 'MyGeneric', parent: 'svc', props: { [gKey]: 'generic' } },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: fam, nodeIds: ['svc', 'grp'] }],
+    };
+    for (const got of [T[fam].validate(m), validate(m)]) {
+      const gn = got.filter(p => p.rule === 'group-nesting');
+      assert.equal(gn.length, 1, `${fam} ${svcType}: ${JSON.stringify(got)}`);
+      assert.equal(gn[0].level, 'warning');
+      assert.equal(gn[0].path, 'nodes[1].parent');
+      assert.deepEqual(gn[0].ids, ['grp', 'svc']);
+      assert.equal(gn[0].message, 'group-nesting: "MyGeneric", a group, sits in "Host", which is no group');
+    }
+    const detached = { ...m, nodes: m.nodes.map(n => (n.id === 'grp' ? { id: n.id, type: n.type, label: n.label, props: n.props } : n)) };
+    const ownErr = T[fam].edits.owner(detached, detached.views[0], 'grp', 'svc');
+    assert.deepEqual(ownErr, { error: 'Host is no group: a group sits in a group or in none' });
+  }
+
+  // View-own generic group inside a non-group
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [{ id: 'svc', type: 'gcp.Product', label: 'Compute', props: { icon: 'Compute-Engine' } }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'gcp', nodeIds: ['svc', 'grp'], nodes: [{ id: 'grp', type: 'gcp.Zone', label: 'OwnGen', parent: 'svc', props: { zoneType: 'generic' } }] }],
+  };
+  const gnOwn = validate(mOwn).filter(p => p.rule === 'group-nesting');
+  assert.equal(gnOwn.length, 1);
+  assert.equal(gnOwn[0].path, 'views[0].nodes[0].parent');
+  assert.deepEqual(gnOwn[0].ids, ['grp', 'svc']);
+
+  // Fixture check: reparenting a generic group into a non-group emits group-nesting matching clOwner() refusal
+  const awsFix = read('./fixtures/bookshop-aws.json');
+  const genInAws = apply(awsFix, [
+    { op: 'add', element: { id: 'gen', type: 'aws.Group', label: 'Workers', props: { groupType: 'generic' } }, view: 'aws-on-aws' },
+    { op: 'reparent', id: 'gen', parent: 'aws-dns' },
+  ]);
+  assert.ok(validate(genInAws).some(p => p.rule === 'group-nesting' && p.ids.includes('gen') && p.ids.includes('aws-dns')));
+
+  // Positive controls: generic group in any group, and any group in a generic group, still pass
+  const okM = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'reg', type: 'aws.Group', label: 'Reg', props: { groupType: 'region' } },
+      { id: 'gen1', type: 'aws.Group', label: 'Gen1', parent: 'reg', props: { groupType: 'generic' } },
+      { id: 'gen2', type: 'aws.Group', label: 'Gen2', parent: 'gen1', props: { groupType: 'generic' } },
+      { id: 'vpc', type: 'aws.Group', label: 'VPC', parent: 'gen2', props: { groupType: 'vpc' } },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'aws', nodeIds: ['reg', 'gen1', 'gen2', 'vpc'] }],
+  };
+  assert.deepEqual(validate(okM), []);
+});

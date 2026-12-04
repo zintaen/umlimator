@@ -1165,3 +1165,33 @@ test('audit 92 [20]: mindmap validate(), describe(), rows(), and edit hooks surv
     assert.doesNotThrow(() => MM_TYPE.edits.owner(m, m.views[0], 'child1', 'child2'), `${tag} owner`);
   }
 });
+
+test('audit 92 [15] sibling: mmRemove() lifts model topics out of view-own topic cycles without self-parenting reparent commands', () => {
+  const topic = (id, label, parent) => ({ id, type: T, label, ...(parent != null ? { parent } : {}) });
+  // 1) 2-node mixed cycle o1 (view-own) <-> m2 (model): Delete o1 lifts m2 to null cleanly
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [topic('m2', 'M2', 'o1')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['o1', 'm2'], nodes: [topic('o1', 'O1', 'm2')] }],
+  };
+  const r2 = mmRemove(m2, V(m2), ['o1'], false);
+  assert.deepEqual(r2.commands, [{ op: 'reparent', id: 'm2', parent: null }, { op: 'hide', id: 'm2', view: 'v' }, { op: 'delete', id: 'o1' }]);
+  const a2 = apply(m2, r2.commands);
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['m2', null]]);
+  assert.deepEqual(V(a2).nodes, []);
+  assert.deepEqual(errors(a2), []);
+
+  // 2) 3-node mixed cycle o1 (view-own) -> m3 -> m2 -> o1: Delete o1 lifts m2 to null cleanly
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [topic('m2', 'M2', 'o1'), topic('m3', 'M3', 'm2')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['o1', 'm2', 'm3'], nodes: [topic('o1', 'O1', 'm3')] }],
+  };
+  const r3 = mmRemove(m3, V(m3), ['o1'], false);
+  const a3 = apply(m3, r3.commands);
+  assert.deepEqual(a3.nodes.map(n => [n.id, n.parent ?? null]), [['m2', null], ['m3', 'm2']]);
+  assert.deepEqual(V(a3).nodes, []);
+  assert.deepEqual(errors(a3), []);
+});
