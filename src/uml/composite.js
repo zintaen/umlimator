@@ -35,6 +35,11 @@ const CS_WORD = { L: 'left', R: 'right', T: 'top', B: 'bottom' }, CS_SIDE = { le
 // a port on a part, by its geometry id (§6): no element id holds '->' (model.md rule 5)
 const csPortId = (part, port) => `${part}->${port}`;
 const csSplit = id => { const s = String(id), k = s.lastIndexOf('->'); return k < 0 ? null : [s.slice(0, k), s.slice(k + 2)]; };
+const csPartPort = (P, id) => {
+  if (P.at.has(id) || P.mem.has(id) || (P.edgeIds && P.edgeIds.has(id))) return null;
+  const s = csSplit(id);
+  return s && P.partOf.has(s[0]) && CS_ARR(P.partPorts.get(s[0])).some(q => q.id === s[1]) ? s : null;
+};
 
 /* ---- a part's text, `name : Type [multiplicity]`, both ways; a member row ---- */
 const csPartText = m => { const p = CS_PROPS(m); return `${m.label ?? ''}${CS_HAS(p.valueType) ? ' : ' + p.valueType : ''}${CS_HAS(p.multiplicity) ? ` [${p.multiplicity}]` : ''}`.trim(); };
@@ -134,6 +139,8 @@ function csPic(model, view) {
     return shown.has(x) || partOf.has(x) ? { node: x, id: x } : null; };
   const within = (b, n) => b === sid ? n !== sid && (partOf.get(n) === S || useSet.has(n)) : collabById.has(b) && partOf.get(n) === collabById.get(b).x;
   const E = new Map(); CS_ARR(model && model.edges).forEach(e => { if (CS_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
+  const edgeIds = new Set(E.keys());
+  for (const e of CS_ARR(view && view.edges)) if (CS_OBJ(e) && typeof e.id === 'string') edgeIds.add(e.id);
   const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => CS_LINES.includes(e.type));
   // connectors from a box, or from a port of a part or of the subject, to itself: not drawn (the router's loop on a node ignores
   // its ports, and a box has none), warned (audit 10)
@@ -165,13 +172,13 @@ function csPic(model, view) {
   const gone = goneIn(view, el), lost = new Set(lostPorts.map(([q, id]) => csPortId(q, id)));
   const lineGone = e => isGone(e) || CS_OWN(dm, e.id) === 'removed';
   const livePorts = p => partPorts.get(p).filter(m => !isGone(m) && !lost.has(csPortId(p, m.id)));
-  return { at, mem, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, collabByName, bindingsByTo, boxed, rest, partOf, typeOf, lines, loops, partPorts, kids, gone, lineGone, livePorts };
+  return { at, mem, edgeIds, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, collabByName, bindingsByTo, boxed, rest, partOf, typeOf, lines, loops, partPorts, kids, gone, lineGone, livePorts };
 }
 
 /* ---- names (§10.2, A1), reading order and the legend ---- */
 const csWord = snKindName; // 'uml.CollaborationUse': "Collaboration use"; no type: "Element" (audit 27)
 const csUseText = u => `${u.label ?? ''}${CS_HAS(CS_PROPS(u).collaboration) ? ' : ' + CS_PROPS(u).collaboration : ''}`.trim() || String(u.id);
-const csEndGone = (P, id) => { const s = csSplit(id); return s ? P.gone(s[0]) || P.gone(s[1]) : P.gone(id); };
+const csEndGone = (P, id) => { const s = csPartPort(P, id); return s ? P.gone(s[0]) || P.gone(s[1]) : P.gone(id); };
 const csLiveBindings = (P, u) => (P.bindingsByTo.get(u) || []).filter(l => P.gone(u) || (!P.lineGone(l.e) && !csEndGone(P, l.e.from) && !csEndGone(P, l.e.to)));
 // role bindings to a collaboration use: "publisher to checkout"
 const csBindings = (P, u) => csLiveBindings(P, u).map(l => `${CS_HAS(l.e.label) ? l.e.label : 'a role'} to ${csName(P.el(l.e.from))}`);
@@ -446,18 +453,18 @@ function csProblems(model, view) {
 function csDescribe(model, viewId) {
   const v = CS_ARR(model && model.views).find(x => CS_OBJ(x) && x.id === viewId); if (!v) throw new Error(`umlimator: no view ${jsonText(viewId)}`);
   const P = csPic(model, v), by = new Map(P.lines.map(l => [l.e.id, l])), order = csOrder(P), els = order.filter(id => !by.has(id));
-  const name = id => { const s = csSplit(id), q = P.mem.get(s ? s[1] : id); if (q && q.m.type === 'uml.Port') return SN_SAY.port(csName(q.m), csName(P.el(s ? s[0] : P.sid)), { valueType: CS_PROPS(q.m).valueType, stereotypes: csStereo(q.m) }); return csNodeName(P, id); };
+  const name = id => { const s = csPartPort(P, id), q = P.mem.get(s ? s[1] : id); if (q && q.m.type === 'uml.Port') return SN_SAY.port(csName(q.m), csName(P.el(s ? s[0] : P.sid)), { valueType: CS_PROPS(q.m).valueType, stereotypes: csStereo(q.m) }); return csNodeName(P, id); };
   return [`${labelOr(v.title, v.id)}: a composite structure diagram of ${csPlural(els.length, 'element')} and ${csPlural(P.lines.length, 'line')}.`,
     ...order.map(id => (by.has(id) ? csLineName(P, by.get(id)) : name(id)) + '.')].join('\n');
 }
 
 /* ---- editing (§6, §12) ---- */
-const csOwnerOf = (P, id) => { const s = csSplit(id); if (s) return s[0]; const q = P.mem.get(id); return q && q.m.type === 'uml.Port' ? q.owner.id : id; };
+const csOwnerOf = (P, id) => { const s = csPartPort(P, id); if (s) return s[0]; const q = P.mem.get(id); return q && q.m.type === 'uml.Port' ? q.owner.id : id; };
 // connect: a connector from a port on a part keeps the part in ends.<end>.part; a role binding from a part to a collaboration
 // use, its role picked from the collaboration the use names. Anything else: the default
 function csConnect(model, view, from, to, at, line) {
   if (!CS_OBJ(line)) return null;
-  const P = csPic(model, view), end = id => { const s = csSplit(id); return s ? { id: s[1], part: s[0] } : { id }; }, a = end(from), b = end(to);
+  const P = csPic(model, view), end = id => { const s = csPartPort(P, id); return s ? { id: s[1], part: s[0] } : { id }; }, a = end(from), b = end(to);
   if (line.type === 'uml.RoleBinding') {
     const isPart = id => P.parts.some(m => m.id === id), isUse = id => P.uses.includes(id);
     let [p, u] = [a.part ?? a.id, b.part ?? b.id]; if (isUse(p) && isPart(u)) [p, u] = [u, p];
@@ -489,7 +496,7 @@ function csConnect(model, view, from, to, at, line) {
 // moveTo: a port dropped, or Alt + an arrow on it, goes to the side nearest the drop, or in the arrow's direction (§4.5); its place
 // along its side is not stored (S3). Anything else, and a member's ↑ and ↓ in the panel (no geometry): the default
 function csMoveTo(model, view, id, at) {
-  const P = csPic(model, view), s = csSplit(id), mine = s ? P.partOf.has(s[0]) && CS_ARR(P.partPorts.get(s[0])).some(q => q.id === s[1]) : P.sPorts.some(q => q.id === id);
+  const P = csPic(model, view), s = csPartPort(P, id), mine = s ? true : P.sPorts.some(q => q.id === id);
   if (!mine || !CS_OBJ(at) || !CS_OBJ(at.geo)) return null;
   const g = at.geo, n = CS_OBJ(g.byId) && Object.hasOwn(g.byId, id) ? g.byId[id] : null, o = n && (Object.hasOwn(g.byId, n.owner) ? g.byId[n.owner] : CS_ARR(g.families).find(f => f.id === n.owner));
   let side = null;
@@ -536,15 +543,16 @@ const csHolds = (x, id) => { if (id == null) return false;
   for (const st = [x], seen = new Set(); st.length;) { const y = st.pop(); if (!CS_OBJ(y) || seen.has(y)) continue; seen.add(y); if (y.id === id) return true; for (const m of CS_ARR(y.members)) st.push(m); }
   return false; };
 function csRemove(model, view, ids, fromModel) {
+  const V = CS_OBJ(view) ? view : typeof view === 'string' ? csViewFor(model, view) : view || {};
   // with the view's own nodes and lines, as csProblems weighs them (remove gets the model as it is: registry.js), audit 24
-  const P = csPic(ownNodes(model, view).model, view); if (!CS_ARR(ids).some(id => csSplit(id) || P.mem.has(id))) return null;
-  const lines = viewLines(model, view).map(([e]) => e).filter(CS_OBJ), mine = new Set(CS_ARR(model.nodes).filter(CS_OBJ).map(n => n.id));
-  const own = id => CS_ARR(view.nodes).some(n => CS_OBJ(n) && n.id === id && !mine.has(id)) || CS_ARR(view.edges).some(x => CS_OBJ(x) && x.id === id);
+  const P = csPic(ownNodes(model, V).model, V); if (!CS_ARR(ids).some(id => csPartPort(P, id) || P.mem.has(id))) return null;
+  const lines = viewLines(model, V).map(([e]) => e).filter(CS_OBJ), mine = new Set(CS_ARR(model.nodes).filter(CS_OBJ).map(n => n.id));
+  const own = id => CS_ARR(V.nodes).some(n => CS_OBJ(n) && n.id === id && !mine.has(id)) || CS_ARR(V.edges).some(x => CS_OBJ(x) && x.id === id);
   const out = [], hide = [], said = [], kept = [], del = id => { if (!out.some(c => c.op === 'delete' && c.id === id)) out.push({ op: 'delete', id }); };
   // the other elements deleted with the members, said as the deployment type says them; told, what a member's own words count (audit 34)
   // notLine, the lines of a view listing none, said kept after the members: one a member or a port takes is not (audit 35)
   const more = new Set(), told = new Set(), notLine = [];
-  ids.forEach(id => { const s = csSplit(id), x = P.mem.get(s ? s[1] : id);
+  ids.forEach(id => { const s = csPartPort(P, id), x = P.mem.get(s ? s[1] : id);
     if (s && x && !fromModel) { const through = lines.filter(e => ['from', 'to'].some(k => e[k] === s[1] && CS_OBJ((CS_PROPS(e).ends || {})[k]) && CS_PROPS(e).ends[k].part === s[0]));
       // a connector between two selected ports is counted once: the second port says it is the same one (audit 35)
       const fresh = through.filter(e => !told.has(e.id)).length, was = through.length - fresh;
@@ -553,13 +561,13 @@ function csRemove(model, view, ids, fromModel) {
     else if (x) { const its = lines.filter(e => (e.from === x.m.id || e.to === x.m.id || ['from', 'to'].some(k => CS_OBJ((CS_PROPS(e).ends || {})[k]) && CS_PROPS(e).ends[k].part === x.m.id))), n = its.length;
       its.forEach(e => told.add(e.id)); told.add(x.m.id);
       del(x.m.id); said.push(`${x.m.type === 'uml.Port' ? 'port' : x.owner.type === 'uml.Collaboration' ? 'role' : 'part'} ${csName(x.m)} of ${csName(x.owner)}${n ? ` and its ${csPlural(n, 'line')}` : ''}${fromModel ? '' : ' (a member is not hidden: it goes from the model)'}`); }
-    else if (s) return;
+    else if (s || (!P.at.has(id) && !(P.edgeIds && P.edgeIds.has(id)) && csSplit(id))) return;
     else if (fromModel) { del(id); more.add(id); }
     else { const e = lines.find(x => x.id === id); // a node or a line selected with them: as the canvas does
       if (own(id)) { del(id); more.add(id); } // lives in this view only: hiding it is deleting it
-      else if (csHolds(P.el(id), view.subject)) kept.push(`kept ${csName(P.el(id))}, ${id === view.subject ? '' : 'which holds '}the view's subject: change the view's subject, or Shift + Delete deletes it`); // apply() refuses its hide (audit 18)
-      else if (e && !Array.isArray(view.edges)) notLine.push(e);
-      else if (e || P.at.has(id)) hide.push({ op: 'hide', id, view: view.id }); } });
+      else if (csHolds(P.el(id), V.subject)) kept.push(`kept ${csName(P.el(id))}, ${id === V.subject ? '' : 'which holds '}the view's subject: change the view's subject, or Shift + Delete deletes it`); // apply() refuses its hide (audit 18)
+      else if (e && !Array.isArray(V.edges)) notLine.push(e);
+      else if (e || P.at.has(id)) hide.push({ op: 'hide', id, view: V.id }); } });
   notLine.filter(e => !told.has(e.id)).forEach(e => said.push(`not the line ${csName(e)}: this view shows every line between its cards, and Shift + Delete deletes it`));
   // hidden first: a line hidden after the part it ends at is deleted would be gone with it
   // a line a selected member or port takes with it is not hidden first, nor counted hidden (audit 35)
@@ -576,11 +584,12 @@ function csRemove(model, view, ids, fromModel) {
 // label, its drawn «stereotypes» taken off (audit 15). Anything else: the default
 const csLineRename = lineRename(e => csLineText({ ...e, label: undefined }));
 function csRename(model, view, id, text) {
-  const P = csPic(model, view), s = csSplit(id), x = P.mem.get(s ? s[1] : id);
-  const ln = !x && lineIn(model, view, id);
+  const V = CS_OBJ(view) ? view : typeof view === 'string' ? csViewFor(model, view) : view || {};
+  const P = csPic(model, V), s = csPartPort(P, id), x = P.mem.get(s ? s[1] : id);
+  const ln = !x && lineIn(model, V, id);
   // a comment link's label is neither drawn nor said here (csLineText): F2 writes none (audit 22), as the panel offers no Name
   if (ln && ln.type === 'uml.CommentLink') return { error: 'A comment link has no name in this view' };
-  if (ln) return csLineRename(model, view, id, text);
+  if (ln) return csLineRename(model, V, id, text);
   const u = !x && P.at.get(id); if (u && u.type === 'uml.CollaborationUse') return csUseRename(u, text);
   if (!x || (!s && x.m.type !== 'uml.Property' && x.m.type !== 'uml.Port')) return null;
   if (!s && String(text ?? '').trim() === (x.m.type === 'uml.Property' ? csPartSaid(x.m) : csPartText(x.m) || x.m.id)) return []; // as drawn, unchanged (an anonymous part: ': Engine [1]', audit 17)
@@ -783,4 +792,4 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
   edits: { connect: csConnect, moveTo: csMoveTo, add: csClashing(csAdd), remove: csRemove, rename: csClashing(csRename), member: csClashing(csMember), field: csField, owner: csOwner },
 });
 
-export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csOwner, csOwners, csParse, csRow, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };
+export { CS_TYPE, CS_RULES, csGeo, csProblems, csDescribe, csConnect, csMoveTo, csAdd, csRemove, csRename, csMember, csOwner, csOwners, csParse, csRow, csPic, csPartPort, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo };

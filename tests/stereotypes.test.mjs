@@ -491,3 +491,75 @@ test('audit 92 [4]: stereotypes index excludes deleted profiles, stereotypes, re
   assert.deepEqual(appliedOf(mDelProf, 'dead').map(e => e.key), ['Entity']);
   assert.deepEqual(stereoProblems(mDelProf), []);
 });
+
+test('audit 93 [1]: styBuild indexes views[].nodes before resolving model.edges owners', () => {
+  const mk = ({ subPkgInView = false, fromMember = false, c1Gone = false, depGone = false } = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      N('prof', 'Profile', 'Gov'),
+      N('mc', 'MetaclassReference', 'Dependency', 'prof'),
+      N('st', 'Stereotype', 'reviewed', 'prof', { members: [P('st.by', 'reviewer', 'String')] }),
+      N('stAbs', 'Stereotype', 'baseDep', 'prof', { props: { isAbstract: true } }),
+      N('pkg', 'Package', 'App'),
+      ...(subPkgInView ? [] : [N('sub', 'Package', 'Sub', 'pkg')]),
+      N('c2', 'Class', 'B', 'pkg'),
+    ],
+    edges: [
+      E('ext1', 'Extension', 'st', 'mc', { parent: 'prof' }),
+      E('ext2', 'Extension', 'stAbs', 'mc', { parent: 'prof' }),
+      E('pa1', 'ProfileApplication', 'pkg', 'prof'),
+      E('dep1', 'Dependency', fromMember ? 'c1.a' : 'c1', 'c2', {
+        props: { stereotypes: ['reviewed'], tags: { reviewed: { reviewer: 'Alice' } } },
+        ...(depGone ? { change: 'removed' } : {}),
+      }),
+    ],
+    views: [
+      { id: 'vp', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'st', 'stAbs', 'pkg'] },
+      {
+        id: 'vc',
+        diagram: 'uml.class',
+        nodes: [
+          ...(subPkgInView ? [N('sub', 'Package', 'Sub', 'pkg')] : []),
+          N('c1', 'Class', 'A', subPkgInView ? 'sub' : 'pkg', {
+            ...(c1Gone ? { change: 'removed' } : {}),
+            members: [N('c1.a', 'Property', 'a')],
+          }),
+        ],
+        nodeIds: ['pkg', ...(subPkgInView ? ['sub'] : []), 'c1', 'c2'],
+      },
+    ],
+  });
+
+  // 1) Valid edge from view.nodes node inherits package profile scope across validate, appliedOf, and tagFields
+  for (const opts of [{}, { subPkgInView: true }, { fromMember: true }]) {
+    const mOk = mk(opts);
+    assert.deepEqual(validate(mOk), [], JSON.stringify(opts));
+    assert.deepEqual(appliedOf(mOk, 'dep1').map(a => ({ key: a.key, st: a.stereotype.id, prof: a.profile.id })), [
+      { key: 'reviewed', st: 'st', prof: 'prof' },
+    ], JSON.stringify(opts));
+    assert.deepEqual(tagFields(mOk, mOk.edges[3]).map(f => f.key), ['p:reviewed:reviewer'], JSON.stringify(opts));
+
+    // 2) Invalid abstract stereotype + missing required tag on edge from view.nodes emits real diagnostics, not stereotype-applied
+    const mBad = mk(opts);
+    mBad.edges[3].props = { stereotypes: ['reviewed', 'baseDep'] };
+    const probs = validate(mBad);
+    assert.deepEqual(probs.map(p => [p.level, p.rule, p.path]), [
+      ['error', 'stereotype-abstract', 'edges[3].props.stereotypes[1]'],
+      ['warning', 'tag-required', 'edges[3].props.tags'],
+    ], JSON.stringify(opts));
+  }
+
+  // 3) Removed view.nodes source keeps pre-deletion appliedOf when dep1 is also removed, while live validation skips removed c1
+  const mDiffGone = mk({ c1Gone: true, depGone: true });
+  assert.deepEqual(appliedOf(mDiffGone, 'dep1').map(a => a.key), ['reviewed']);
+  const mLiveWarn = mk({ c1Gone: true, depGone: false });
+  assert.deepEqual(validate(mLiveWarn).map(p => p.rule), ['stereotype-applied', 'tag-defined']);
+
+  // 4) View-local view.edges lines remain unscoped (audit 24/25)
+  const mOwnEdge = mk();
+  mOwnEdge.edges.pop();
+  mOwnEdge.views[1].edges = [E('vdep', 'Dependency', 'c1', 'c2', { props: { stereotypes: ['reviewed'] } })];
+  assert.deepEqual(validate(mOwnEdge).map(p => [p.rule, p.path]), [
+    ['stereotype-applied', 'views[1].edges[0].props.stereotypes[0]'],
+  ]);
+});

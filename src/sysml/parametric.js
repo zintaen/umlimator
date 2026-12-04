@@ -30,6 +30,7 @@ const SYS_PAR_SUBJ = { __proto__: null, 'sysml.Block': 'Block', 'sysml.Constrain
 
 /* ---- the model read: elements and members by id (the first of an id), the subject, a constraint block by its label ---- */
 function SYS_PAR_INDEX(model, view) {
+  const V = SYS_PAR_OBJ(view) ? view : typeof view === 'string' ? SYS_PAR_ARR(model && model.views).find(v => SYS_PAR_OBJ(v) && v.id === view) || null : null;
   const at = new Map(), mem = new Map(), nodeIdx = new Map(), blocksByName = new Map(), paramsCache = new Map();
   SYS_PAR_ARR(model && model.nodes).forEach((n, i) => {
     if (SYS_PAR_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) {
@@ -44,8 +45,8 @@ function SYS_PAR_INDEX(model, view) {
     }
   });
   at.forEach(n => SYS_PAR_ARR(n.members).forEach((m, j) => { if (SYS_PAR_OBJ(m) && typeof m.id === 'string' && !at.has(m.id) && !mem.has(m.id)) mem.set(m.id, { m, owner: n, j }); }));
-  const E = new Map(); SYS_LINES(model, view).forEach(([e]) => { if (SYS_PAR_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); // the view's own lines too (audit 23)
-  const S = view && at.has(view.subject) ? at.get(view.subject) : null;
+  const E = new Map(); SYS_LINES(model, V).forEach(([e]) => { if (SYS_PAR_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); // the view's own lines too (audit 23)
+  const S = V && at.has(V.subject) ? at.get(V.subject) : null;
   // the constraint block a constraint property's type names (exactly one, by label, else id, as the composite type finds a part's type)
   // its namesakes, all of them: what the constraint property reads, so one that comes or goes marks it (audit 53)
   const blocks = m => { const t = SYS_PAR_PROPS(m).valueType; return SYS_PAR_HAS(t) ? (blocksByName.get(t) || []) : []; }, block = m => oneNamed(blocks(m));
@@ -85,8 +86,8 @@ function SYS_PAR_END(I, e, k) {
 const SYS_PAR_LINE_SAY = (I, e) => `Binding from ${SYS_PAR_END(I, e, 'from')} to ${SYS_PAR_END(I, e, 'to')}`;
 function SYS_PAR_SAY(I, g, id, gone = () => false, portCounts = null) {
   const n = I.at.get(id); if (n && Object.hasOwn(SYS_PAR_SUBJ, n.type)) { const c = g.byId && Object.hasOwn(g.byId, id) && g.byId[id]; return c && c.aria ? String(c.aria).replace(/^Class\b/, SYS_PAR_SUBJ[n.type]) : null; }
-  const k = String(id).indexOf('->'), m = I.mem.get(k < 0 ? id : String(id).slice(k + 2));
-  if (m && m.m.type === 'sysml.ConstraintParameter') return SYS_PAR_PARAM_SAY(m.m, k < 0 ? m.owner : I.el(String(id).slice(0, k)));
+  const j = I.at.has(id) || I.mem.has(id) || I.E.has(id) ? -1 : String(id).lastIndexOf('->'), s = j >= 0 ? [String(id).slice(0, j), String(id).slice(j + 2)] : null, m = I.mem.get(s ? s[1] : id);
+  if (m && m.m.type === 'sysml.ConstraintParameter' && (!s || I.mem.has(s[0]))) return SYS_PAR_PARAM_SAY(m.m, s ? I.el(s[0]) : m.owner);
   if (m && I.S && m.owner === I.S && Object.hasOwn(SYS_PAR_PROP, m.m.type)) {
     const B = m.m.type === 'sysml.ConstraintProperty' ? I.block(m.m) : null;
     const ps = portCounts ? (portCounts.get(id) || []) : SYS_PAR_ARR(g.nodes).filter(x => x.owner === id && x.shape === 'port');
@@ -271,8 +272,8 @@ function SYS_PAR_DESCRIBE(model, viewId) {
   const addPort = (pid, q, owner) => {
     if (seen.has(pid)) return;
     seen.add(pid);
-    const k = String(pid).indexOf('->'), m = I.mem.get(k < 0 ? pid : String(pid).slice(k + 2));
-    if (m && m.m.type === 'sysml.ConstraintParameter') { said.set(pid, SYS_PAR_PARAM_SAY(m.m, k < 0 ? m.owner : I.el(String(pid).slice(0, k)))); return; }
+    const k = I.at.has(pid) || I.mem.has(pid) ? -1 : String(pid).lastIndexOf('->'), m = I.mem.get(k < 0 ? pid : String(pid).slice(k + 2));
+    if (m && m.m.type === 'sysml.ConstraintParameter' && (k < 0 || I.mem.has(String(pid).slice(0, k)))) { said.set(pid, SYS_PAR_PARAM_SAY(m.m, k < 0 ? m.owner : I.el(String(pid).slice(0, k)))); return; }
     const st = SYS_PAR_ARR(SYS_PAR_PROPS(q).stereotypes).filter(SYS_PAR_HAS).map(String), o = C.el(owner);
     said.set(pid, SN_SAY.port(elName(q), o ? csName(o) : '', { valueType: SYS_PAR_PROPS(q).valueType, stereotypes: st }));
   };
@@ -308,9 +309,10 @@ const SYS_PAR_RESAY = (r, model) => { const kept = [], names = [...SYS_PAR_ARR(m
   return SYS_PAR_OBJ(r) && typeof r.say === 'string' ? { ...r, say: re(r.say) } : SYS_PAR_OBJ(r) && typeof r.error === 'string' ? { ...r, error: re(r.error) } : r; };
 const SYS_PAR_ON = hook => (model, view, ...a) => { const P = SYS_AS_UML(model, view); return SYS_PAR_RESAY(SYS_BACK(hook(P.model, P.view, ...a), model, view), model); };
 function SYS_PAR_CONNECT(model, view, from, to, at, line) {
-  const box = [from, to].map(id => SYS_PAR_INDEX(model, view).el(id)).find(x => x && x.type === 'sysml.ConstraintProperty'); // a binding ends on a parameter of it, not its box
+  const I = SYS_PAR_INDEX(model, view);
+  const box = [from, to].map(id => I.el(id)).find(x => x && x.type === 'sysml.ConstraintProperty'); // a binding ends on a parameter of it, not its box
   if (box && SYS_PAR_OBJ(line) && line.type === 'sysml.BindingConnector') return { error: `A binding joins values and parameters: pick a parameter of ${SYS_PAR_NAME(box)}` };
-  const turn = SYS_PAR_OBJ(line) && line.type === 'sysml.BindingConnector' && String(from).includes('->') && !String(to).includes('->');
+  const turn = SYS_PAR_OBJ(line) && line.type === 'sysml.BindingConnector' && !I.el(from) && !I.E.has(from) && String(from).includes('->') && (I.el(to) || !String(to).includes('->'));
   return SYS_PAR_ON(csConnect)(model, view, turn ? to : from, turn ? from : to, at, SYS_PAR_ENTRY(line));
 }
 function SYS_PAR_ADD(model, view, entry, label, at) {

@@ -830,3 +830,40 @@ test('audit 90 [13]: sysml.parametric edits.field enforces SYS_PAR_KEEP across s
   assert.equal(okVal.error, undefined, okVal.error);
   assert.equal(mem(okVal.model, 'ebike.emptyRange').props.valueType, 'Real');
 });
+
+test('audit 93 [2] sibling: sysml.parametric remove, rename, owner, and describe guard arrow-containing IDs', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'blk', type: 'sysml.Block', label: 'Bike', members: [{ id: 'cp1', type: 'sysml.ConstraintProperty', label: 'eq', props: { valueType: 'Eq' } }] },
+      {
+        id: 'eq', type: 'sysml.ConstraintBlock', label: 'Eq',
+        members: [
+          { id: 'pm1', type: 'sysml.ConstraintParameter', label: 'x' },
+          { id: 'sub->pm1', type: 'sysml.ConstraintParameter', label: 'frameParam' },
+        ],
+      },
+      { id: 'ghost->pm1', type: 'uml.Comment', label: 'hello' },
+    ],
+    edges: [],
+    views: [
+      { id: 'vpar', diagram: 'sysml.parametric', subject: 'blk', nodeIds: ['blk', 'ghost->pm1'] },
+      { id: 'veq', diagram: 'sysml.parametric', subject: 'eq', nodeIds: ['eq', 'ghost->pm1'] },
+    ],
+  };
+  const v = m.views[0];
+  for (const id of ['v1->pm1', 'ghost->pm1']) {
+    assert.equal(T.edits.remove(m, v, [id], false), null, `remove(false) ${id}`);
+    assert.equal(T.edits.remove(m, v, [id], true), null, `remove(true) ${id}`);
+    assert.equal(T.edits.rename(m, v, id, 'New'), null, `rename ${id}`);
+  }
+  assert.equal(T.edits.owner(m, v, 'blk', 'v1->pm1').error, 'No owner "v1->pm1"');
+  const desc = describe(m, 'vpar');
+  assert.match(desc, /Comment: hello\./);
+  assert.equal((desc.match(/Parameter x of eq\./g) || []).length, 1);
+
+  const descEq = describe(m, 'veq');
+  assert.match(descEq, /Comment: hello\./);
+  assert.match(descEq, /Parameter frameParam of Eq\./);
+  assert.equal((descEq.match(/Parameter x of Eq\./g) || []).length, 1);
+});

@@ -795,3 +795,43 @@ test('audit 92 [7]: validate on uml.object deep inheritance chains and multi-vie
   ratioOf(mkMultiChain(250, 5), mkMultiChain(1000, 20), 'multi-chain 250x5->1000x20');
   ratioOf(mkMultiFlat(500, 10), mkMultiFlat(2000, 40), 'multi-flat 500x10->2000x40');
 });
+
+test('audit 93 [3]: obBuildModel and validate preserve raw members[j] indices past strings, non-objects, and sparse holes', () => {
+  const sparse = [];
+  sparse[0] = 'okString';
+  sparse[1] = null;
+  sparse[2] = ['not', 'slot'];
+  sparse[4] = { id: 'p1', type: 'uml.Property', label: 'x' };
+  sparse[5] = { id: 's1', type: 'uml.Slot', label: 'dup = 1' };
+  sparse[6] = { id: 's2', type: 'uml.Slot', label: 'dup = 1' };
+
+  const dirty = {
+    schemaVersion: 2,
+    nodes: [{ id: 'o1', type: 'uml.InstanceSpecification', label: 'inst', members: sparse }],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'uml.object', nodeIds: ['o1'] }],
+  };
+  const dirtyPaths = diagramOf({ diagram: 'uml.object' }).validate(dirty).map(e => [e.path, e.rule]);
+  assert.ok(dirtyPaths.some(([p, r]) => p === 'nodes[0].members[4]' && r === 'slot-kinds'), `expected nodes[0].members[4] slot-kinds in ${JSON.stringify(dirtyPaths)}`);
+  assert.ok(dirtyPaths.some(([p, r]) => p === 'nodes[0].members[6]' && r === 'member-names'), `expected nodes[0].members[6] member-names in ${JSON.stringify(dirtyPaths)}`);
+  assert.ok(!dirtyPaths.some(([p, r]) => /^nodes\[0\]\.members\[[0123]\]$/.test(p) && (r === 'slot-kinds' || r === 'member-names')), `unexpected shifted path in ${JSON.stringify(dirtyPaths)}`);
+
+  const untypedSparse = [];
+  untypedSparse[0] = null;
+  untypedSparse[2] = { id: 'm1', type: 'uml.Property', label: 'badKind' };
+  untypedSparse[3] = { id: 'm2', type: 'uml.Slot', label: 'missingAttr = 1' };
+  const mixed = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Box', members: [42, null, { id: 'badSlot', type: 'uml.Slot', label: 'a = 1' }] },
+      { id: 'u1', label: 'Untyped', props: { classifier: 'Box' }, members: untypedSparse },
+    ],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'uml.object', nodeIds: ['c1', 'u1'] }],
+  };
+  const mixedPaths = diagramOf({ diagram: 'uml.object' }).validate(mixed, mixed.views[0]).map(e => [e.path, e.rule]);
+  assert.ok(mixedPaths.some(([p, r]) => p === 'nodes[0].members[2]' && r === 'slot-kinds'), `expected nodes[0].members[2] slot-kinds in ${JSON.stringify(mixedPaths)}`);
+  assert.ok(mixedPaths.some(([p, r]) => p === 'nodes[1].members[2]' && r === 'slot-kinds'), `expected nodes[1].members[2] slot-kinds in ${JSON.stringify(mixedPaths)}`);
+  assert.ok(mixedPaths.some(([p, r]) => p === 'nodes[1].members[3]' && r === 'instance-of'), `expected nodes[1].members[3] instance-of in ${JSON.stringify(mixedPaths)}`);
+  assert.ok(!mixedPaths.some(([p]) => /^nodes\[[01]\]\.members\[0\]$/.test(p)), `unexpected shifted path at 0 in ${JSON.stringify(mixedPaths)}`);
+});

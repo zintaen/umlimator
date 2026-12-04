@@ -997,3 +997,41 @@ test('audit 92 [6] sibling: sysml.internal-block adds sysml.Port when subject po
   assert.deepEqual(validate(next), []);
   assert.ok(mem(next, cmds[0].element.id)?.label === 'aux');
 });
+
+test('audit 93 [2] sibling: sysml.internal-block rename, remove, and describe guard arrow-containing IDs', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'blk', type: 'sysml.Block', label: 'Bike',
+        members: [
+          { id: 'p1', type: 'sysml.PartProperty', label: 'bat', props: { valueType: 'Bat' } },
+          { id: 'p2', type: 'sysml.PartProperty', label: 'aux', props: { valueType: 'Aux' } },
+          { id: 'sub->pp1', type: 'sysml.Port', label: 'frameOut', props: { kind: 'proxy' } },
+        ],
+      },
+      { id: 'bat', type: 'sysml.Block', label: 'Bat', members: [{ id: 'pp1', type: 'sysml.Port', label: 'pwr', props: { valueType: 'Bat' } }] },
+      { id: 'aux', type: 'sysml.Block', label: 'Aux', members: [{ id: 'pp2', type: 'sysml.Port', label: 'sig' }] },
+      { id: 'ghost->pp1', type: 'uml.Comment', label: 'hello' },
+    ],
+    edges: [],
+    views: [{ id: 'vibd', diagram: 'sysml.internal-block', subject: 'blk', nodeIds: ['blk', 'ghost->pp1'] }],
+  };
+  const v = m.views[0];
+  for (const id of ['v1->pp1', 'p2->pp1', 'ghost->pp1']) {
+    assert.equal(T.edits.remove(m, v, [id], false), null, `remove(false) ${id}`);
+    assert.equal(T.edits.remove(m, v, [id], true), null, `remove(true) ${id}`);
+    assert.equal(T.edits.rename(m, v, id, '«full»'), null, `rename «full» ${id}`);
+    assert.equal(T.edits.rename(m, v, id, '«full» New'), null, `rename «full» New ${id}`);
+  }
+  const desc = describe(m, 'vibd');
+  assert.match(desc, /Comment: hello\./);
+  assert.match(desc, /Proxy port frameOut of Bike\./);
+  assert.equal((desc.match(/Port pwr\b/g) || []).length, 1);
+
+  // Real port on part still accepts kind keyword with either view object or string view ID
+  for (const vidArg of [v, v.id]) {
+    const res = T.edits.rename(m, vidArg, 'p1->pp1', '«full»');
+    assert.deepEqual(res.commands, [{ op: 'set', id: 'pp1', path: 'props.kind', value: 'full' }]);
+  }
+});

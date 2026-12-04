@@ -130,19 +130,19 @@ function styBuild(model, liveOnly) {
   const at = new Map(), up = new Map(), rec = new Map(), els = [], inside = new Set(); // up: an element's owner (§5.2); a view's own elements have none
   let anyGone = false;
   // on a stack of its own, in the order a recursion took (a null leaves the owner): thousands deep, never a stack overflow (audit 35)
-  const put = (x0, path0, own0, scoped, gone0 = false) => { for (const s = [[x0, path0, own0, gone0]]; s.length;) { const t = s.pop(); if (!t) { inside.delete(s.pop()); continue; } const [x, path, own, pg] = t;
+  const put = (x0, path0, own0, scoped, edge0 = false, gone0 = false) => { for (const s = [[x0, path0, own0, edge0, gone0]]; s.length;) { const t = s.pop(); if (!t) { inside.delete(s.pop()); continue; } const [x, path, own, edge, pg] = t;
     if (!STY_OBJ(x) || typeof x.id !== 'string' || inside.has(x)) continue;
     const gone = pg || isGone(x); if (gone) anyGone = true; if (liveOnly && gone) continue;
-    const r = { x, path, own: scoped ? own : undefined, line: scoped && (x.from != null || x.to != null), gone };
+    const r = { x, path, own: scoped ? own : undefined, line: scoped && edge && (x.from != null || x.to != null), gone };
     if (!at.has(x.id)) { at.set(x.id, x); rec.set(x.id, r); if (scoped) up.set(x.id, own); }
-    els.push(r); inside.add(x); s.push(x, null); const ms = STY_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], `${path}.members[${j}]`, x.id, gone]); } }; // inside: its owners, so a host's cycle ends (audit 28)
+    els.push(r); inside.add(x); s.push(x, null); const ms = STY_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], `${path}.members[${j}]`, x.id, false, gone]); } }; // inside: its owners, so a host's cycle ends (audit 28)
   STY_ARR(model.nodes).forEach((n, i) => put(n, `nodes[${i}]`, n && n.parent, true));
-  // a line's owner: its parent, else its from end's owner (§5.2), read once every node and member is in
-  STY_ARR(model.edges).forEach((e, i) => put(e, `edges[${i}]`, undefined, true));
-  els.forEach(r => { if (r.line) { r.own = r.x.parent != null ? r.x.parent : up.get(r.x.from); if (rec.get(r.x.id) === r) up.set(r.x.id, r.own); } });
+  STY_ARR(model.edges).forEach((e, i) => put(e, `edges[${i}]`, undefined, true, true));
   // a view's own lines and fragments (a sequence's inline message): no scope. A view's own node keeps the parent it names, as
   // ownMerge reads it (registry.js): a class added { in: 'view' } in a package applying a profile has its stereotypes (audit 24)
   STY_ARR(model.views).forEach((v, k) => { if (STY_OBJ(v)) ['nodes', 'edges', 'fragments'].forEach(f => STY_ARR(v[f]).forEach((x, j) => put(x, `views[${k}].${f}[${j}]`, f === 'nodes' && STY_OBJ(x) ? x.parent : undefined, f === 'nodes'))); });
+  // a line's owner: its parent, else its from end's owner (§5.2), read once every node (including view.nodes) and member is in (audit 93)
+  els.forEach(r => { if (r.line) { r.own = r.x.parent != null ? r.x.parent : up.get(r.x.from); if (rec.get(r.x.id) === r) up.set(r.x.id, r.own); } });
   const isT = (id, t) => (at.get(id) || {}).type === t, profiles = [...at.values()].filter(x => x.type === 'uml.Profile');
   // what each view draws an element of no type as, the first view that draws it as a UML kind (audit 30)
   const drawnAs = new Map(); STY_ARR(model.views).forEach(v => { if (!STY_OBJ(v) || v.diagram == null) return; const T = diagramOf(v), no = STY_OBJ(v.nodeOverrides) ? v.nodeOverrides : null;
