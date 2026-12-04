@@ -71,7 +71,9 @@ function laneBands(g, lanes, laneOf, turned, rgap, runs) {
   if (runs && typeof runs === 'object') { const ok = r => Array.isArray(r) && Number.isInteger(r[0]) && Number.isInteger(r[1]) && r[0] >= 0 && r[0] <= r[1], R = Object.values(runs).filter(ok);
     const run = id => (Object.hasOwn(runs, id) && ok(runs[id]) ? runs[id] : [Infinity, -Infinity]);
     first = order.map(l => run(l.id)[0]); last = order.map(l => run(l.id)[1]);
-    rows = Math.max(0, ...R.map(r => r[1] + 1), ...nodes.map(n => (Number.isInteger(n.row) ? n.row + 1 : 0))); }
+    rows = 0;
+    for (let i = 0; i < R.length; i++) if (R[i][1] + 1 > rows) rows = R[i][1] + 1;
+    for (let i = 0; i < nodes.length; i++) if (Number.isInteger(nodes[i].row) && nodes[i].row + 1 > rows) rows = nodes[i].row + 1; }
   else { const c = laneRuns(nodes.map(n => [n.id, n.col]), laneOf, order); rows = c.rows; first = c.start.slice(0, order.length); last = order.map((l, s) => c.start[s] + c.count[s] - 1); }
   // each row's extent across the flow: from its nodes, else between its neighbours; a gap is the narrowest between two rows
   const lo = [], hi = [];
@@ -89,19 +91,41 @@ function laneBands(g, lanes, laneOf, turned, rgap, runs) {
     else for (let k = r; k < e; k++) { lo[k] = k ? hi[k - 1] + gap : 0; hi[k] = lo[k] + end; }
     r = e; }
   const before = r => lo[r] - gap / 2 + LN.off, after = r => (r + 1 < rows ? before(r + 1) : hi[r] + gap / 2 - LN.off); // off the router's lines, which lie rgap / 2 from each row
-  // each lane's rows: its own and its nested lanes'
+  // each lane's rows: its own and its nested lanes' (order is DFS pre-order, so every parent precedes its children)
   const at = new Map(order.map((l, s) => [l.id, s]));
-  order.forEach((l, s) => { for (let p = order[at.get(l.parent)]; p; p = order[at.get(p.parent)]) { const q = at.get(p.id); first[q] = Math.min(first[q], first[s]); last[q] = Math.max(last[q], last[s]); } });
+  for (let s = order.length - 1; s >= 0; s--) {
+    const p = order[s].parent;
+    if (p == null) continue;
+    const q = at.get(p);
+    if (q != null) { if (first[s] < first[q]) first[q] = first[s]; if (last[s] > last[q]) last[q] = last[s]; }
+  }
   // each level's header strip: 22 px, or the most a lane of that level asks for (a lane's head: a name on two or more lines)
-  const levels = order.length ? 1 + Math.max(...order.map(l => l.depth)) : 0, asks = new Map((Array.isArray(lanes) ? lanes : []).filter(l => l && Number.isFinite(l.head)).map(l => [l.id, l.head]));
-  const th = Array.from({ length: levels }, (_, d) => Math.max(LN.head, ...order.filter(l => l.depth === d && asks.has(l.id)).map(l => asks.get(l.id))));
-  const off = d => th.slice(0, d).reduce((a, t) => a + t, 0), shift = { x: 0, y: 0, [L]: off(levels) };
+  let levels = 0;
+  for (let s = 0; s < order.length; s++) if (order[s].depth + 1 > levels) levels = order[s].depth + 1;
+  const asks = new Map();
+  if (Array.isArray(lanes)) for (let i = 0; i < lanes.length; i++) { const l = lanes[i]; if (l && Number.isFinite(l.head)) asks.set(l.id, l.head); }
+  const th = new Array(levels).fill(LN.head);
+  for (let s = 0; s < order.length; s++) { const l = order[s], h = asks.get(l.id); if (h !== undefined && h > th[l.depth]) th[l.depth] = h; }
+  const pref = new Array(levels + 1); pref[0] = 0;
+  for (let d = 0; d < levels; d++) pref[d + 1] = pref[d] + th[d];
+  const shift = { x: 0, y: 0, [L]: pref[levels] };
   const a0 = b[L] + LN.pad, a1 = b[L] + b[T] + shift[L] - LN.pad;
-  const bands = order.flatMap((l, s) => { if (!(first[s] <= last[s])) return []; const c0 = before(first[s]), c1 = after(last[s]), s0 = a0 + off(l.depth);
+  const bands = [];
+  for (let s = 0; s < order.length; s++) {
+    const l = order[s];
+    if (!(first[s] <= last[s])) continue;
+    const c0 = before(first[s]), c1 = after(last[s]), s0 = a0 + pref[l.depth];
     const box = len => ({ [L]: r2(s0), [T]: r2(len), [A]: r2(c0), [S]: r2(c1 - c0) });
-    return [{ id: l.id, parent: l.parent, depth: l.depth, ...box(a1 - s0), head: box(th[l.depth]) }]; });
-  const x0 = Math.min(b.x + shift.x, ...bands.map(d => d.x - LN.pad)), y0 = Math.min(b.y + shift.y, ...bands.map(d => d.y - LN.pad));
-  const x1 = Math.max(b.x + b.w + shift.x, ...bands.map(d => d.x + d.w + LN.pad)), y1 = Math.max(b.y + b.h + shift.y, ...bands.map(d => d.y + d.h + LN.pad));
+    bands.push({ id: l.id, parent: l.parent, depth: l.depth, ...box(a1 - s0), head: box(th[l.depth]) });
+  }
+  let x0 = b.x + shift.x, y0 = b.y + shift.y, x1 = b.x + b.w + shift.x, y1 = b.y + b.h + shift.y;
+  for (let i = 0; i < bands.length; i++) {
+    const d = bands[i];
+    if (d.x - LN.pad < x0) x0 = d.x - LN.pad;
+    if (d.y - LN.pad < y0) y0 = d.y - LN.pad;
+    if (d.x + d.w + LN.pad > x1) x1 = d.x + d.w + LN.pad;
+    if (d.y + d.h + LN.pad > y1) y1 = d.y + d.h + LN.pad;
+  }
   return { bands, shift, bounds: { x: r2(x0), y: r2(y0), w: r2(x1 - x0), h: r2(y1 - y0) } };
 }
 

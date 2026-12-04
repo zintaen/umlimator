@@ -88,12 +88,73 @@ function actIndex(model, view) {
   const boxes = AC_ARR(view && view.containers).filter(b => AC_OBJ(b) && b.unfolds != null && N.has(b.id) && !shown.has(b.id)), boxIds = new Set(boxes.map(b => b.id)), inBox = new Map();
   boxes.forEach(b => { AC_ARR(b.nodeIds).forEach(i => inBox.set(i, b.id)); if (boxIds.has(b.parent)) inBox.set(b.id, b.parent); });
   const isPart = id => N.has(id) && N.get(id).type === 'uml.ActivityPartition', parts = ids.filter(id => isPart(id) && !inBox.has(id)), lanes = new Set(parts);
-  // the nearest shown partition above an element (§9.2), or null; a cycle of owners stops where it closes
-  const once = f => { const c = new Map(); return id => (c.has(id) ? c.get(id) : c.set(id, f(id)).get(id)); }; // each worked out once: partitions nested to any depth
-  const up = once(id => { const seen = new Set([id]); for (let p = (N.get(id) || {}).parent; p != null && N.has(p) && !seen.has(p); p = N.get(p).parent) { if (lanes.has(p)) return p; seen.add(p); } return null; });
+  // the nearest shown partition above an element (§9.2), or null; cycles resolved in one O(N) pass
+  const cyc = new Set(), upMemo = new Map(), stMap = new Map();
+  for (const id0 of N.keys()) {
+    if (stMap.has(id0)) continue;
+    const path = [];
+    let p = id0;
+    while (p != null && N.has(p) && !stMap.has(p)) { stMap.set(p, 1); path.push(p); p = N.get(p).parent; }
+    if (p != null && stMap.get(p) === 1) {
+      const idx = path.indexOf(p), m = path.length - idx;
+      let nextLane = null;
+      for (let j = 2 * m - 1; j >= 0; j--) {
+        const c = path[idx + (j % m)];
+        cyc.add(c);
+        if (j < m) upMemo.set(c, nextLane === c ? null : nextLane);
+        if (lanes.has(c)) nextLane = c;
+      }
+    }
+    for (let k = 0; k < path.length; k++) stMap.set(path[k], 2);
+  }
+  const up = id => {
+    if (upMemo.has(id)) return upMemo.get(id);
+    const path = [];
+    let ans = null, p = (N.get(id) || {}).parent;
+    while (p != null && N.has(p)) {
+      if (lanes.has(p)) { ans = p; break; }
+      if (upMemo.has(p)) { ans = upMemo.get(p); break; }
+      path.push(p);
+      p = N.get(p).parent;
+    }
+    for (let k = 0; k < path.length; k++) upMemo.set(path[k], ans);
+    upMemo.set(id, ans);
+    return ans;
+  };
   // a lane's own owner lane, or null at the top: a lane whose chain of shown owners comes back to it is at the top (laneRows')
-  const outer = once(id => { const seen = new Set(); for (let l = up(id); l != null && !seen.has(l); l = up(l)) { if (l === id) return null; seen.add(l); } return up(id); });
-  const laneOf = once(id => { if (lanes.has(id) || (N.get(id) || {}).type === 'uml.Comment') return null; for (let x = id, k = 0; k <= boxes.length; k++, x = inBox.get(x)) { const u = up(x); if (u != null || !inBox.has(x)) return u; } return null; });
+  const upCyc = new Set(), uSt = new Map();
+  for (const id0 of parts) {
+    if (uSt.has(id0)) continue;
+    const path = [];
+    let l = id0;
+    while (l != null && !uSt.has(l)) { uSt.set(l, 1); path.push(l); l = up(l); }
+    if (l != null && uSt.get(l) === 1) for (let k = path.indexOf(l); k < path.length; k++) upCyc.add(path[k]);
+    for (let k = 0; k < path.length; k++) uSt.set(path[k], 2);
+  }
+  const outer = id => (upCyc.has(id) ? null : up(id));
+  const boxMemo = new Map();
+  const boxLane = b => {
+    if (boxMemo.has(b)) return boxMemo.get(b);
+    const path = [], seen = new Set();
+    let x = b, ans = null;
+    while (x != null && !seen.has(x)) {
+      const u = up(x);
+      if (u != null) { ans = u; break; }
+      if (!inBox.has(x)) break;
+      if (boxMemo.has(x)) { ans = boxMemo.get(x); break; }
+      seen.add(x); path.push(x); x = inBox.get(x);
+    }
+    for (let k = 0; k < path.length; k++) boxMemo.set(path[k], ans);
+    boxMemo.set(b, ans);
+    return ans;
+  };
+  const laneMemo = new Map();
+  const laneOf = id => {
+    if (laneMemo.has(id)) return laneMemo.get(id);
+    const res = lanes.has(id) || (N.get(id) || {}).type === 'uml.Comment' ? null : boxLane(id);
+    laneMemo.set(id, res);
+    return res;
+  };
   const drawn = ids.filter(id => !isPart(id)), on = new Set([...drawn, ...boxes.map(b => b.id)]);
   const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => AC_LINES.includes(e.type));
   const lines = list.filter(e => AC_OBJ(e) && typeof e.id === 'string' && on.has(e.from) && on.has(e.to));
@@ -101,7 +162,20 @@ function actIndex(model, view) {
   // on the diff page not one diff() drew back removed, so a partition says the model after's count (audit 55), nor one taken out
   // of the view (audit 56)
   const gone = goneIn(view, id => N.get(id));
-  drawn.forEach(id => { if (!gone(id)) for (let l = laneOf(id); l != null; l = outer(l)) n.set(l, under(l) + 1); });
+  for (const id of drawn) if (!gone(id)) { const l = laneOf(id); if (l != null) n.set(l, under(l) + 1); }
+  const indeg = new Map();
+  for (const l of parts) indeg.set(l, 0);
+  for (const l of parts) { const p = outer(l); if (p != null && indeg.has(p)) indeg.set(p, indeg.get(p) + 1); }
+  const q = [];
+  for (const [l, d] of indeg) if (d === 0) q.push(l);
+  for (let i = 0; i < q.length; i++) {
+    const l = q[i], p = outer(l);
+    if (p != null) {
+      const c = under(l);
+      if (c) n.set(p, under(p) + c);
+      if (indeg.has(p)) { const d = indeg.get(p) - 1; indeg.set(p, d); if (d === 0) q.push(p); }
+    }
+  }
   let views;
   const viewById = id => { if (!views) { views = new Map(); for (const w of AC_ARR(model && model.views)) if (AC_OBJ(w) && !views.has(w.id)) views.set(w.id, w); } return views.get(id); };
   // an unfolded call's box: its title a line each where the author broke it (svgOf, 14 px apart), its header room grown for them (audit 23)
@@ -331,8 +405,10 @@ function acFinish(model, g, I, down) {
   const rank = (a, b) => byId[a].col - byId[b].col || byId[a].row - byId[b].row, order = [];
   const kids = new Map(), own = new Map(), at = (m, k) => m.get(k) || m.set(k, []).get(k);
   I.lanes.forEach(l => at(kids, l.parent).push(l.id)); I.drawn.forEach(id => at(own, I.laneOf(id)).push(id));
-  const st = [...at(kids, null)].reverse(); // a stack, not recursion: [p] stands for p's own nodes, after its nested lanes
-  while (st.length) { const p = st.pop(); if (Array.isArray(p)) order.push(...at(own, p[0]).sort(rank)); else { order.push(p); st.push([p], ...[...at(kids, p)].reverse()); } }
+  const topKids = at(kids, null), st = []; // a stack, not recursion: [p] stands for p's own nodes, after its nested lanes
+  for (let i = topKids.length - 1; i >= 0; i--) st.push(topKids[i]);
+  while (st.length) { const p = st.pop(); if (Array.isArray(p)) order.push(...at(own, p[0]).sort(rank));
+    else { order.push(p); st.push([p]); const ks = at(kids, p); for (let i = ks.length - 1; i >= 0; i--) st.push(ks[i]); } }
   order.push(...at(own, null).sort(rank));
   const mid = n => ({ x: n.x + n.w / 2, y: n.y + n.h / 2 });
   const types = new Set([...g.edges.map(e => e.type), ...I.drawn.map(id => I.N.get(id).type)]);
@@ -491,15 +567,37 @@ function actRemove(model, view, ids, fromModel) {
   [...AC_ARR(view.nodes), ...AC_ARR(view.edges)].forEach(put);
   const del = fromModel ? gone : new Set([...gone].filter(id => own.has(id))), parts = [...del].filter(id => (N.get(id) || {}).type === 'uml.ActivityPartition'), partSet = new Set(parts);
   if (!parts.length) return null;
-  const keep = p => { const seen = new Set(); while (p != null && del.has(p) && !seen.has(p)) { seen.add(p); p = (N.get(p) || {}).parent; } return p != null && N.has(p) && !del.has(p) ? p : null; };
+  const keepMemo = new Map();
+  const keep = p0 => {
+    if (keepMemo.has(p0)) return keepMemo.get(p0);
+    const path = [], seen = new Set();
+    let p = p0, res = null, hitCyc = false;
+    while (p != null && del.has(p)) {
+      if (keepMemo.has(p)) { res = keepMemo.get(p); break; }
+      if (seen.has(p)) { hitCyc = true; break; }
+      seen.add(p); path.push(p); p = (N.get(p) || {}).parent;
+    }
+    if (!hitCyc && !(p != null && del.has(p))) res = p != null && N.has(p) && !del.has(p) ? p : null;
+    if (!hitCyc) for (let i = 0; i < path.length; i++) keepMemo.set(path[i], res);
+    return res;
+  };
   // the rest of a Delete as the canvas's: a model element is hidden, a model line only from a view that lists its lines, the subject never
   const reparents = [...N.values()].filter(n => !del.has(n.id) && partSet.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: keep(n.parent) }));
   const delCascade = new Set(del);
   const allEdges = [...AC_ARR(model.edges), ...AC_ARR(view.edges)].filter(AC_OBJ);
-  for (let more = true; more;) {
-    more = false;
-    for (const n of AC_ARR(view.nodes)) if (AC_OBJ(n) && typeof n.id === 'string' && !delCascade.has(n.id) && delCascade.has(n.parent) && !partSet.has(n.parent)) { delCascade.add(n.id); more = true; }
-    for (const e of allEdges) if (typeof e.id === 'string' && !delCascade.has(e.id) && (delCascade.has(e.from) || delCascade.has(e.to))) { delCascade.add(e.id); more = true; }
+  const vnKids = new Map(), edgeByEnd = new Map();
+  for (const n of AC_ARR(view.nodes)) if (AC_OBJ(n) && typeof n.id === 'string' && n.parent != null && !partSet.has(n.parent)) {
+    let a = vnKids.get(n.parent); if (!a) vnKids.set(n.parent, a = []); a.push(n.id);
+  }
+  for (const e of allEdges) if (typeof e.id === 'string') {
+    if (e.from != null) { let a = edgeByEnd.get(e.from); if (!a) edgeByEnd.set(e.from, a = []); a.push(e.id); }
+    if (e.to != null) { let a = edgeByEnd.get(e.to); if (!a) edgeByEnd.set(e.to, a = []); a.push(e.id); }
+  }
+  const dq = [...delCascade];
+  for (let i = 0; i < dq.length; i++) {
+    const d = dq[i];
+    for (const cid of vnKids.get(d) || []) if (!delCascade.has(cid)) { delCascade.add(cid); dq.push(cid); }
+    for (const eid of edgeByEnd.get(d) || []) if (!delCascade.has(eid)) delCascade.add(eid);
   }
   const lines = new Set(AC_ARR(model.edges).filter(AC_OBJ).map(e => e.id)), rest = fromModel ? [] : [...gone].filter(id => !del.has(id) && !delCascade.has(id) && id !== view.subject && (!lines.has(id) || Array.isArray(view.edges)));
   return [...reparents, ...rest.map(id => ({ op: 'hide', id, view: view.id })), ...[...del].map(id => ({ op: 'delete', id }))];
