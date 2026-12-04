@@ -1011,3 +1011,64 @@ test('audit 92 [16]: clProblems() warns group-nesting when a generic cloud group
   };
   assert.deepEqual(validate(okM), []);
 });
+
+test('audit 93 [14]: clIcon() accepts case-insensitive and whitespace-normalized data:image/ URLs kept by mapContext across gcp, aws, and azure', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const families = [
+    ['gcp', 'gcp.Product', 'Cloud-Run', GCP_LEGAL],
+    ['aws', 'aws.Service', 'Amazon-RDS', AWS_LEGAL],
+    ['azure', 'azure.Service', 'App-Services', null],
+  ];
+  const validUrls = [
+    ['lower', 'data:image/svg+xml;base64,PHN2Zy8+'],
+    ['upper_subtype', 'data:IMAGE/svg+xml;base64,PHN2Zy8+'],
+    ['upper_scheme', 'DATA:IMAGE/png;base64,iVBORw0KGgo='],
+    ['mixed_case', 'DaTa:ImAgE/webp;base64,UklGRg=='],
+    ['leading_space', '  data:IMAGE/svg+xml;base64,PHN2Zy8+'],
+    ['tab_scheme', 'data:ima\tge/svg+xml;base64,PHN2Zy8+'],
+    ['comma_only', 'DATA:IMAGE/svg+xml,<svg/>'],
+  ];
+  const badUrls = [
+    ['non_image', 'DATA:text/html;base64,PHNjcmlwdD4='],
+    ['remote', 'https://example.invalid/icon.svg'],
+    ['no_delim', 'data:IMAGE/svg+xml'],
+  ];
+
+  const mk = (fam, typ, iconId, src) => ({
+    schemaVersion: 2,
+    icons: { [`${fam}/${iconId}`]: { src, name: 'Test Icon' } },
+    nodes: [{ id: 'svc', type: typ, label: 'API', props: { icon: iconId } }],
+    edges: [],
+    views: [{ id: 'v', diagram: fam, nodeIds: ['svc'] }],
+  });
+
+  for (const [fam, typ, iconId, legal] of families) {
+    for (const [tag, src] of validUrls) {
+      const m = mk(fam, typ, iconId, src);
+      for (const api of [{ validate, layout, describe }, lib]) {
+        assert.deepEqual(api.validate(m), [], `${fam} ${tag}: no icon-missing`);
+        const g = api.layout(m, 'v');
+        const svg = svgOf(g);
+        const desc = api.describe(m, 'v');
+        assert.ok(svg.includes('<image class="cl-icon"'), `${fam} ${tag}: renders <image>`);
+        assert.ok(!svg.includes('cl-glyph'), `${fam} ${tag}: no glyph`);
+        assert.ok(!desc.includes('icon not available'), `${fam} ${tag}: describe omits icon not available`);
+        if (legal) {
+          assert.ok(desc.includes(legal), `${fam} ${tag}: describe includes legal line`);
+          assert.equal(g.legal?.text, legal, `${fam} ${tag}: layout includes legal line`);
+        }
+      }
+      const ctx = mapContext(m);
+      assert.ok(ctx.buildView('v').markup.includes('<image class="cl-icon"'), `${fam} ${tag}: buildView renders <image>`);
+      assert.deepEqual(T[fam].rows(m, m.views[0], 'svc'), ['Test Icon', `icon ${iconId}`]);
+    }
+    for (const [tag, src] of badUrls) {
+      const m = mk(fam, typ, iconId, src);
+      assert.equal(validate(m).filter(p => p.rule === 'icon-missing').length, 1, `${fam} ${tag}: warns icon-missing`);
+      const g = layout(m, 'v');
+      assert.ok(!svgOf(g).includes('<image'), `${fam} ${tag}: omits <image>`);
+      assert.ok(describe(m, 'v').includes('icon not available'), `${fam} ${tag}: describe marks unavailable`);
+      assert.ok(!mapContext(m, { images: 'remote' }).buildView('v').markup.includes('<image'), `${fam} ${tag}: rejected even with images: remote`);
+    }
+  }
+});

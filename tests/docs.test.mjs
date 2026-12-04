@@ -901,3 +901,30 @@ test('audit 91 [25]: lib/umlimator.schema.json credits descriptions match render
     assert.match(cred.description, /not read by the renderer|not .*shown in the details panel/i, `${defName}.credits states it is not rendered in the details panel`);
   }
 });
+
+test('audit 93 [21]: docs/editing.md qualifies BPMN refused message flows with "both ends pools", matching bzConnect and conformance/bpmn.md', async () => {
+  const { diagramOf } = await import('../src/core/registry.js');
+  await import('../src/map/typed.js'); await import('../src/bpmn/process.js');
+  const { apply, validate, layout } = await import('../lib/umlimator-all.js');
+  const fix = JSON.parse(readFileSync(new URL('./fixtures/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
+  const view = fix.views[0], bpm = diagramOf(view);
+
+  // Cross-pool flows where at least one end is an activity or eligible event are accepted and drawn
+  for (const [from, to] of [['place-order', 'bp-payment-provider'], ['place-order', 'bp-bookshop'], ['bp-payment-provider', 'cancel-order']]) {
+    const cmds = bpm.edits.connect(fix, view, from, to);
+    assert.ok(Array.isArray(cmds) && cmds[0].element?.type === 'bpmn.MessageFlow', `${from} -> ${to}`);
+    const after = apply(fix, cmds);
+    assert.deepEqual(validate(after).filter(p => p.level === 'error'), []);
+    assert.ok(layout(after, view.id).edges.some(e => e.id === cmds[0].element.id));
+  }
+  // Message flows where both ends are pools (bpmn.Participant) are refused
+  for (const [from, to] of [['bp-shopper', 'bp-bookshop'], ['bp-shopper', 'bp-payment-provider'], ['bp-payment-provider', 'bp-bookshop']]) {
+    assert.deepEqual(bpm.edits.connect(fix, view, from, to), { error: 'A message flow between two pools is not drawn: join an activity or event of one of them' }, `${from} -> ${to}`);
+  }
+
+  const read = p => readFileSync(new URL(p, import.meta.url), 'utf8');
+  const editing = read('../docs/editing.md'), conf = read('../docs/diagrams/conformance/bpmn.md'), types = read('../docs/types/bpmn.md');
+  assert.match(editing, /^A message flow between two pools, both ends pools, a flow from a boundary event back to its own activity/m);
+  assert.match(conf, /a message flow between two pools, both ends pools,/);
+  assert.match(types, /a message flow between two pools, both ends pools,/);
+});

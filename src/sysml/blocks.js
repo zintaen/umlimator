@@ -234,6 +234,8 @@ const bdField = (model, view, id, path, value) => {
   const clash = classNameField(model, view, id, path, value); if (clash) return clash;
   const r = SYS_FIELD(model, view, id, path, value);
   if (r != null || String(path) === 'label') return r; const g = bdTypeGuard(model, [{ op: 'set', id, path, value }]); return BD_OBJ(g) && g.error != null ? g : null; };
+// F2 on a frame (with no subject: the view's title, audit 19), a classifier, line, or SysML member: SysML members check SYS_CLASH and sync SYS_ROLES
+const bdRename = Object.assign((model, view, id, text) => SYS_FRAME_RENAME(view, id, text) ?? classRename(model, view, id, text) ?? SYS_FIELD(model, view, id, 'label', text), { empty: SYS_FRAME_EMPTY });
 // the panel's member rows (edits.member): a row of a block, interface block, constraint block or value type, read with the model
 function bdMember(model, view, ownerId, id, text) {
   const o = bdNodeOf(model, ownerId); if (!o || !BD_CLS.includes(o.type)) return null;
@@ -294,7 +296,7 @@ const BD_TYPE = registerDiagramType('sysml.block-definition', {
   word: (model, id) => { const x = bdNodeOf(model, id); return x && BD_CLS.includes(x.type) ? BD_WORD(x.type) : null; },
   rows: (model, view, id) => { const x = bdNodeOf(model, id); return x && BD_CLS.includes(x.type) ? bdRows(x) : null; },
   text: bdText,
-  edits: { add: classAdd, connect: bdConnect, member: bdMember, field: bdField, owner: classOwner, rename: Object.assign((model, view, id, text) => SYS_FRAME_RENAME(view, id, text) ?? classRename(model, view, id, text), { empty: SYS_FRAME_EMPTY }) }, // F2 on a frame with no subject: the view's title (audit 19)
+  edits: { add: classAdd, connect: bdConnect, member: bdMember, field: bdField, owner: classOwner, rename: bdRename },
 });
 
 export { BD_TYPE, BD_RULES, bdGeo, bdProblems, bdDescribe, bdParse, bdPrint, bdConnect, bdMember, bdTypeGuard, bdField };

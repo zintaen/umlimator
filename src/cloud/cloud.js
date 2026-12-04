@@ -60,7 +60,10 @@ function clIcon(F, D, n) {
   const T = CL_OBJ(D && D.icons) ? D.icons : {}, k = F.pack + '/' + id;
   let ev; try { ev = Object.hasOwn(T, k) ? T[k] : undefined; } catch {}
   const e = CL_OBJ(ev) ? ev : {};
-  return { id, src: typeof e.src === 'string' && /^data:image\//.test(e.src) ? e.src : null, dark: e.dark === true, name: CL_HAS(e.name) ? String(e.name) : CL_NAMES[k] || id.split(/[-_\s]+/).filter(Boolean).join(' ') };
+  const m = typeof e.src === 'string' ? /^([^;,]*[;,])([\s\S]*)$/.exec(e.src) : null;
+  const head = m ? m[1].replace(/[\t\n\r]/g, '').replace(/^[\0- ]+/, '') : '';
+  const src = /^data:image\/[\w.+-]+[;,]$/i.test(head) ? head + m[2] : null;
+  return { id, src, dark: e.dark === true, name: CL_HAS(e.name) ? String(e.name) : CL_NAMES[k] || id.split(/[-_\s]+/).filter(Boolean).join(' ') };
 }
 // the host gave this family's pack: its legal entry or any icon of it (icon-missing reads only then)
 const clGiven = (F, D) => CL_OBJ(D && D.icons) && Object.keys(D.icons).some(k => k.startsWith(F.pack + '/'));

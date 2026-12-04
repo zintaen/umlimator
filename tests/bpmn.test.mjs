@@ -1698,12 +1698,13 @@ test('audit 88 [16]: bzKey A on BoundaryEvent only offers pool activities listed
       N('be1', 'BoundaryEvent', 'BE1', { parent: 'l1', props: { attachedTo: 't_shown', definition: 'timer' } }),
       N('sub_be', 'BoundaryEvent', 'SubBE', { parent: 'sub1', props: { attachedTo: 'sub_in1', definition: 'timer' } }),
       N('esc', 'Task', 'Esc', { parent: 'l1' }),
+      N('e_end', 'EndEvent', 'Done', { parent: 'l1', props: { definition: 'none' } }),
     ],
     edges: [
-      F('e1', 'be1', 'esc'),
+      F('e1', 'be1', 'e_end'),
     ],
     views: [
-      { id: 'v1', diagram: 'bpmn', title: 'Main', nodeIds: ['p1', 't_shown', 'be1', 'esc', 'sub1'], present: { be1: { side: 'bottom' } } },
+      { id: 'v1', diagram: 'bpmn', title: 'Main', nodeIds: ['p1', 't_shown', 'be1', 'esc', 'sub1', 'e_end'], present: { be1: { side: 'bottom' } } },
       { id: 'vsub', diagram: 'bpmn', title: 'Sub View', subject: 'sub1', nodeIds: ['sub_in1', 'sub_be', 'sub_in2'] },
       { id: 'v_alone', diagram: 'bpmn', title: 'Alone', nodeIds: ['p1', 't_shown', 'be1'] },
     ],
@@ -1718,6 +1719,8 @@ test('audit 88 [16]: bzKey A on BoundaryEvent only offers pool activities listed
     const gEsc = layout(afterEsc, 'v1');
     assert.equal(gEsc.byId.be1.shape, 'bpmn-event');
     assert.equal(gEsc.byId.be1.owner, 'esc');
+    assert.ok(gEsc.edges.some(e => e.id === 'e1'));
+    assert.deepEqual(check(afterEsc, 'v1').filter(p => /not drawn/.test(p.message)), []);
 
     // SubProcess view excludes outer pool activities (ShownTask, HiddenTask, Esc)
     const rSub = bzKey(m, V(m, 'vsub'), ['sub_be'], k);
@@ -2179,4 +2182,160 @@ test('audit 92 [14]: bzRemove() scales near-linearly when removing a lane above 
   const [sq, sf, rSub, outSub] = measure(mkPoolSubs, 1500, 6000, m => bzRemove(m, m.views[0], ['p1'], true), 4);
   assert.ok(rSub < 8, `pool-subs bzRemove 1500->6000 grew ${rSub.toFixed(2)}x (${sq.toFixed(2)}ms -> ${sf.toFixed(2)}ms)`);
   assert.match(outSub.say, /and the 6000 elements it holds/);
+});
+
+test('audit 93 [12]: bzKey A and bzMoveTo on BoundaryEvent exclude activities targeted by an outgoing SequenceFlow', async () => {
+  const lib = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf };\n'
+  ).toString('base64'));
+  const base = {
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Participant', 'P'),
+      N('s', 'StartEvent', 'Start', { parent: 'p', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p' }),
+      N('t2', 'Task', 'T2', { parent: 'p' }),
+      N('t3', 'Task', 'T3', { parent: 'p' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } }),
+      N('e', 'EndEvent', 'End', { parent: 'p', props: { definition: 'none' } }),
+    ],
+    edges: [
+      F('f1', 's', 't1'), F('f2', 't1', 't2'), F('f3', 'be', 't2'), F('f4', 't2', 't3'), F('f5', 't3', 'e'),
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 't3', 'be', 'e'] }],
+  };
+  for (const k of ['a', 'A']) {
+    const r = bzKey(base, base.views[0], ['be'], k);
+    assert.deepEqual(r.pick, ['T3'], `key ${k} excludes T2`);
+  }
+  const gBase = layout(base, 'v'), t2Box = gBase.byId.t2, t3Box = gBase.byId.t3, t1Box = gBase.byId.t1;
+  assert.deepEqual(
+    bzMoveTo(base, base.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }),
+    { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' }
+  );
+  // Side change on current host t1 and drop onto t3 still succeed
+  assert.deepEqual(
+    bzMoveTo(base, base.views[0], 'be', { pt: [t1Box.x + t1Box.w / 2, t1Box.y], geo: gBase }),
+    [{ op: 'set', view: 'v', path: ['present', 'be', 'side'], value: 'top' }]
+  );
+  const okT3 = bzMoveTo(base, base.views[0], 'be', { pt: [t3Box.x + t3Box.w / 2, t3Box.y + t3Box.h], geo: gBase });
+  assert.ok(Array.isArray(okT3) && okT3[0].value === 't3');
+  assert.ok(layout(apply(base, okT3), 'v').edges.some(x => x.id === 'f3'));
+
+  // Inline view.edges in same view
+  const mInline = structuredClone(base);
+  mInline.edges = mInline.edges.filter(x => x.id !== 'f3');
+  mInline.views[0].edges = ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')];
+  assert.deepEqual(bzKey(mInline, mInline.views[0], ['be'], 'A').pick, ['T3']);
+  assert.ok('error' in bzMoveTo(mInline, mInline.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }));
+
+  // Sibling BPMN view v2 inline v2.edges when be is a model node
+  const mSib = structuredClone(base);
+  mSib.edges = mSib.edges.filter(x => x.id !== 'f3');
+  mSib.views.push({ id: 'v2', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 't3', 'be', 'e'], edges: ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')] });
+  assert.deepEqual(bzKey(mSib, mSib.views[0], ['be'], 'A').pick, ['T3']);
+  assert.ok('error' in bzMoveTo(mSib, mSib.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }));
+
+  // View-owned BE in v1.nodes checks v1's inline edges and ignores unrelated v2 inline edges colliding on id
+  const mOwn = structuredClone(base);
+  mOwn.nodes = mOwn.nodes.filter(n => n.id !== 'be');
+  mOwn.edges = mOwn.edges.filter(x => x.id !== 'f3');
+  mOwn.views[0].nodes = [N('be', 'BoundaryEvent', 'BE', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } })];
+  mOwn.views.push({ id: 'v2', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 'be', 'e'], nodes: [N('be', 'BoundaryEvent', 'Other', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } })], edges: [F('f3', 'be', 't2')] });
+  assert.deepEqual(bzKey(mOwn, mOwn.views[0], ['be'], 'A').pick, ['T2', 'T3']);
+  mOwn.views[0].edges = ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')];
+  assert.deepEqual(bzKey(mOwn, mOwn.views[0], ['be'], 'A').pick, ['T3']);
+
+  // Fixture + built bundle check
+  const fix = JSON.parse(readFileSync(new URL('./fixtures/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
+  fix.edges.push(F('f-to-cancel', 'payment-timeout', 'cancel-order'));
+  const fv = fix.views[0], Tlib = lib.diagramOf(fv), gFix = lib.layout(fix, fv.id), cBox = gFix.byId['cancel-order'];
+  const rFix = Tlib.edits.key(fix, fv, ['payment-timeout'], 'A');
+  assert.ok(rFix.pick.length > 0 && !rFix.pick.includes('Cancel order'), `bundle picker excludes Cancel order: ${rFix.pick}`);
+  assert.deepEqual(
+    Tlib.edits.moveTo(fix, fv, 'payment-timeout', { pt: [cBox.x + cBox.w / 2, cBox.y + cBox.h], geo: gFix }),
+    { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' }
+  );
+});
+
+test('audit 93 [13]: bzRemove() ownedCount counts elements inside cyclic lanes when deleting a pool', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+
+  // 1) 2-lane cycle l1 <-> l2 holding t1, t2
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['pool', 't1', 't2'] }],
+  };
+  const r2 = bzRemove(m2, m2.views[0], ['pool'], true);
+  assert.equal(r2.say, 'Deleted pool P and the 2 elements it holds');
+  assert.equal(apply(m2, r2.commands).nodes.length, 0);
+
+  const ed2 = JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model: m2, steps: [{ tool: 'remove', view: 'v', ids: ['pool'], from_model: true }] }), encoding: 'utf8' }));
+  assert.equal(ed2.error, undefined);
+  assert.deepEqual(ed2.steps[0].said, ['Deleted pool P and the 2 elements it holds']);
+  assert.equal(ed2.model.nodes.length, 0);
+
+  // 2) 3-lane cycle + tail lane + nested SubProcess + sibling-view-owned task
+  const mComplex = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l3'), L('l3', 'L3', 'l1'), L('l4', 'L4', 'l1')] }),
+      N('sub', 'SubProcess', 'Sub', { parent: 'l4' }),
+      N('t1', 'Task', 'T1', { parent: 'sub' }),
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'bpmn', nodeIds: ['pool', 'sub', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['pool', 'tOwn'], nodes: [N('tOwn', 'Task', 'Own', { parent: 'l2' })] },
+    ],
+  };
+  const rC = bzRemove(mComplex, mComplex.views[0], ['pool'], true);
+  assert.equal(rC.say, 'Deleted pool P and the 3 elements it holds');
+  const aC = apply(mComplex, rC.commands);
+  assert.equal(aC.nodes.length, 0);
+  assert.equal(aC.views[1].nodes.length, 0);
+
+  // 3) Disjoint lane cycles in the same pool
+  const mDisjoint = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l4'), L('l4', 'L4', 'l3')] }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t3', 'Task', 'T3', { parent: 'l3' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['pool', 't1', 't3'] }],
+  };
+  assert.equal(bzRemove(mDisjoint, mDisjoint.views[0], ['pool'], true).say, 'Deleted pool P and the 2 elements it holds');
+
+  // 4) View-owned pool holding cyclic lanes lifts model task and counts only view-owned tasks
+  const mViewOwn = {
+    schemaVersion: 2,
+    nodes: [N('tModel', 'Task', 'Model', { parent: 'l1' })],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'bpmn',
+      nodeIds: ['pool', 't1', 't2', 'tModel'],
+      nodes: [
+        N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+        N('t1', 'Task', 'T1', { parent: 'l1' }),
+        N('t2', 'Task', 'T2', { parent: 'l2' }),
+      ],
+    }],
+  };
+  const rVO = bzRemove(mViewOwn, mViewOwn.views[0], ['pool'], true);
+  assert.equal(rVO.say, 'Deleted pool P and the 2 elements it holds');
+  const aVO = apply(mViewOwn, rVO.commands);
+  assert.deepEqual(aVO.nodes.map(n => [n.id, n.parent]), [['tModel', undefined]]);
+  assert.equal(aVO.views[0].nodes.length, 0);
 });

@@ -801,7 +801,9 @@ function bzMoveTo(model, view, id, at) {
       .map(n => { const d = { L: Math.abs(px - n.x), R: Math.abs(px - n.x - n.w), T: Math.abs(py - n.y), B: Math.abs(py - n.y - n.h) }, s = Object.keys(d).reduce((a, b) => (d[b] < d[a] ? b : a)); return { n, s, d: d[s] }; })
       .filter(o => o.d <= 24).sort((a, b) => a.d - b.d)[0];
     if (!near) return { error: 'Drop a boundary event on an activity\'s border' };
-    return near.n.id === bzProps(x).attachedTo ? set(near.s) : bzGuard(model, view, [{ op: 'set', id, path: 'props.attachedTo', value: near.n.id }, ...bzOwnerTo(I, id, I.N.get(near.n.id).parent), ...set(near.s)]); }
+    if (near.n.id === bzProps(x).attachedTo) return set(near.s);
+    if (bzBeSeqTargets(model, view, I, id).has(near.n.id)) return { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' };
+    return bzGuard(model, view, [{ op: 'set', id, path: 'props.attachedTo', value: near.n.id }, ...bzOwnerTo(I, id, I.N.get(near.n.id).parent), ...set(near.s)]); }
   const bands = BZ_ARR(geo.bands);
   if (!Array.isArray(at && at.pt) || !bands.length || !BZ_ARR(view.nodeIds).includes(id) || I.ty(x.parent) === BZ_SUB) return null;
   const [px, py] = at.pt, hit = bands.filter(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h).sort((a, b) => b.depth - a.depth)[0];
@@ -838,6 +840,15 @@ function bzSiblingScope(model, view, I, id) {
     if (vBes.length || vEdges.length) views.push({ v, vBes, vEdges });
   }
   return { bes, otherBes, modelBeIds, views, baseModel };
+}
+// activities targeted by an outgoing sequence flow from boundary event id (attaching there would make the flow undrawn)
+function bzBeSeqTargets(model, view, I, id) {
+  const out = new Set();
+  for (const e of I.E.values()) if (e.type === BZ_SEQ && e.from === id) out.add(e.to);
+  for (const { vEdges } of bzSiblingScope(model, view, I, id).views) {
+    for (const e of vEdges) if (e.type === BZ_SEQ && e.from === id) out.add(e.to);
+  }
+  return out;
 }
 // a flow node or data to a new owner (a lane, a pool, a sub-process, or none), by a drop in a band or the Owner field (audit 18):
 // its boundary events with it, its pin removed, another pool refused while it has sequence flows, all through bzGuard
@@ -1024,7 +1035,8 @@ function bzRemove(model, view, ids, fromModel) {
       const nodesAll = [...J.N.keys(), ...J.L.keys()];
       for (const u of nodesAll) cnt.set(u, J.N.has(u) ? 1 : 0);
       for (const u of nodesAll) {
-        const upId = J.up(u);
+        // Every lane in a pool's members is deleted with the pool in apply(), even when lane parents form a cycle
+        const upId = J.L.has(u) ? J.L.get(u).pool : J.up(u);
         if (upId != null && upId !== u && J.el(upId) && !(mine.has(upId) && !mine.has(u))) {
           upU.set(u, upId); indeg.set(upId, (indeg.get(upId) || 0) + 1);
         }
@@ -1088,7 +1100,8 @@ function bzKey(model, view, ids, key) {
     // its pool's shown activities it can move to with its lines: the event goes to the activity's owner, and bzGuard keeps those that bring no problem
     // a model event is not offered an activity the view alone holds (registry.js ownGuard, audit 58)
     const own = new Set(BZ_ARR(view.nodes).filter(BZ_OBJ).map(n => n.id)), mineOnly = n => own.has(n.id) && !own.has(id);
-    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && shown.has(n.id) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
+    const badTargets = bzBeSeqTargets(model, view, I, id);
+    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && shown.has(n.id) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !badTargets.has(n.id) && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
     return { pick: acts.map(n => bzLabel(n)), then: i => to(acts[i]) }; }
   if ((key === 'x' || key === 'X') && x.type === BZ_SUB) { const now = BZ_ARR(view.nodeIds), inside = n => I.chain(n).includes(id);
     const shownIn = now.filter(n => inside(n) || (I.ty(n) === BZ_BE && inside(bzProps(I.el(n)).attachedTo)));
