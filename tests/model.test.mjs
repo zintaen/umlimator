@@ -2165,3 +2165,162 @@ test('audit 92 [3]: validate() warns and mapContext()/layout() ignore non-array 
     assert.deepEqual(validate(mOk), []);
   }
 });
+
+test('sparse huge arrays and huge Array Proxies fail closed fast without hanging across core, map, and Mermaid writers (audit 93)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const child = `
+    import assert from 'node:assert/strict';
+    const root = process.argv[1];
+    const [bundle, bundleAll, core, applyMod, insight, ctx, stories, convert, mf, mSeq, mCls, mSt, mEr, mFl, mRq, mMm] = await Promise.all([
+      import(new URL('lib/umlimator.js', root).href),
+      import(new URL('lib/umlimator-all.js', root).href),
+      import(new URL('src/core/model.js', root).href),
+      import(new URL('src/core/apply.js', root).href),
+      import(new URL('src/map/insight.js', root).href),
+      import(new URL('src/map/context.js', root).href),
+      import(new URL('src/map/stories.js', root).href),
+      import(new URL('src/uml/convert.js', root).href),
+      import(new URL('src/readers/mermaid-front.js', root).href),
+      import(new URL('src/readers/mermaid-sequence.js', root).href),
+      import(new URL('src/readers/mermaid-class.js', root).href),
+      import(new URL('src/readers/mermaid-state.js', root).href),
+      import(new URL('src/readers/mermaid-er.js', root).href),
+      import(new URL('src/readers/mermaid-flowchart.js', root).href),
+      import(new URL('src/readers/mermaid-requirement.js', root).href),
+      import(new URL('src/readers/mermaid-mindmap.js', root).href),
+    ]);
+
+    const mkSparse = (n, first, tail) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      if (tail !== undefined) a[n - 2] = tail;
+      return a;
+    };
+    const mkProxy = (n, first) => new Proxy(first !== undefined ? [first] : [], {
+      get(t, k, r) { return k === 'length' ? n : Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) {
+        return k === 'length'
+          ? { value: n, writable: true, enumerable: false, configurable: false }
+          : Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys: () => first !== undefined ? ['0', 'length'] : ['length'],
+    });
+
+    const cardA = { id: 'a', type: 'map.Card', label: 'A' };
+    const cardB = { id: 'b', type: 'map.Card', label: 'B' };
+    const edgeA = { id: 'e', from: 'a', to: 'b', kind: 'calls' };
+
+    // unreadable() and copyOf() drop sparse arrays (including bad[0], tail entry, 1e7, 1e6 empty, Proxy, getter TOCTOU)
+    for (const [label, badArr] of [
+      ['0xffffffff', mkSparse(0xffffffff, cardA)],
+      ['1e7', mkSparse(1e7, cardA)],
+      ['1e6-empty', mkSparse(1e6)],
+      ['bad0', mkSparse(0xffffffff, mkSparse(0xffffffff, cardA))],
+      ['tail', mkSparse(0xffffffff, undefined, cardA)],
+      ['hugeProxy', mkProxy(1e9, cardA)],
+    ]) {
+      const u = core.unreadable({ schemaVersion: 2, nodes: badArr, views: [] });
+      assert.ok(u.paths.includes('nodes'), label + ' unreadable path');
+      assert.equal('nodes' in u.model, false, label + ' dropped from model');
+      const cp = core.copyOf({ schemaVersion: 2, nodes: badArr, views: [] });
+      assert.equal('nodes' in cp, false, label + ' dropped from copyOf');
+    }
+
+    // Helpers reject huge/sparse/invalid arrays but allow small holey arrays
+    assert.equal(core.tooBigList(mkSparse(0xffffffff, cardA)), true);
+    assert.equal(core.tooBigList(mkSparse(1e7, cardA)), true);
+    assert.equal(core.tooBigList(mkSparse(1e6)), true);
+    assert.equal(core.tooBigList(mkProxy(1e9, cardA), true), true);
+    assert.equal(core.tooBigList(mkProxy(-1, cardA), true), true);
+    assert.equal(core.tooBigList(mkProxy(Number.NaN, cardA), true), true);
+    assert.equal(core.tooBigList([cardA, , cardB]), false);
+    const smallLen = [cardA]; smallLen.length = 100;
+    assert.equal(core.tooBigList(smallLen), false);
+    assert.equal(core.hasBadList({ nodes: [cardA, , cardB], views: [] }), false);
+    assert.equal(core.hasBadList({ nodes: mkSparse(0xffffffff, cardA), views: [] }), true);
+
+    let getterReads = 0;
+    const toctou = {
+      schemaVersion: 2,
+      get nodes() { return getterReads++ ? mkSparse(0xffffffff, cardA) : [cardA]; },
+      views: [],
+    };
+    assert.equal('nodes' in core.copyOf(toctou), false, 'post-clone check catches TOCTOU getter');
+
+    assert.equal(typeof core.jsonText({ nodes: mkSparse(0xffffffff, cardA), views: [] }), 'string');
+    assert.equal(typeof core.textOf(mkSparse(0xffffffff, cardA)), 'string');
+
+    // Bundle + bundleAll APIs handle sparse & huge Proxy arrays without hanging or throwing unexpectedly
+    const flowEdge = { id: 'e', from: 'a', to: 'b', kind: 'flow' };
+    const baseValid = { schemaVersion: 2, nodes: [cardA, cardB], edges: [flowEdge], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    for (const badNodes of [
+      mkSparse(0xffffffff, cardA),
+      mkSparse(1e7, cardA),
+      mkSparse(1e6),
+      mkSparse(0xffffffff, undefined, cardA),
+      mkProxy(1e9, cardA),
+    ]) {
+      const mBad = { schemaVersion: 2, nodes: badNodes, edges: mkSparse(0xffffffff, edgeA), views: [{ id: 'v', nodeIds: ['a'] }] };
+      const mFlowWithSparseExtra = { ...baseValid, extra: badNodes };
+      for (const api of [bundle, bundleAll]) {
+        assert.ok(Array.isArray(api.validate(mBad)));
+        assert.ok(Array.isArray(api.rules(mBad)));
+        assert.equal(typeof api.describe(mBad, 'v'), 'string');
+        assert.equal(typeof api.diff(mBad, baseValid), 'object');
+        assert.equal(typeof api.drift(mBad, baseValid), 'object');
+        assert.equal(typeof api.layout(mBad, 'v'), 'object');
+        assert.ok(Array.isArray(api.check(mBad, 'v')));
+        assert.equal(typeof api.paths(mBad, 'v', 'a', 'b'), 'object');
+        assert.equal(typeof api.reach(mBad, 'v', 'a'), 'object');
+        assert.equal(typeof api.critical(mBad, 'v'), 'object');
+        assert.equal(typeof api.whatIf(mBad, 'v', { remove: ['a'] }), 'object');
+        assert.throws(() => api.apply(mBad, [{ op: 'delete', id: 'a' }]), /is not an element/);
+        assert.equal(typeof api.apply(mBad, [{ op: 'add', element: { id: 'x', type: 'map.Card', label: 'X' } }]), 'object');
+        assert.ok(Array.isArray(api.references(mBad, 'a')));
+        assert.throws(() => api.storyFromFlow(mBad, 'v'), /has no main flow/);
+        assert.equal(typeof api.storyFromFlow(mFlowWithSparseExtra, 'v'), 'object');
+        assert.equal(typeof api.storyFromDiff(mBad, baseValid, 'v'), 'object');
+      }
+    }
+
+    // Sibling entrypoints guarding args before arrayification / copying
+    assert.throws(() => applyMod.apply(baseValid, mkSparse(0xffffffff, { op: 'delete', id: 'a' })), /list of commands/);
+    assert.equal(typeof applyMod.apply(baseValid, [{ op: 'add', element: { id: 'g', type: 'map.Group', label: 'G', members: mkSparse(0xffffffff, 'a') } }]), 'object');
+    assert.equal(typeof insight.whatIf(baseValid, 'v', { remove: mkProxy(1e9, 'a') }), 'object');
+    assert.equal(typeof insight.sequenceFromTrace(baseValid, mkProxy(1e9, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.equal(typeof insight.sequenceFromTrace(baseValid, mkSparse(0xffffffff, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.equal(typeof convert.sequenceFromSpans(mkProxy(1e9, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.throws(() => stories.storyFromFlow({ schemaVersion: 2, nodes: mkSparse(0xffffffff, cardA), edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }, 'v'), /has no main flow/);
+    assert.equal(typeof ctx.mapContext({ schemaVersion: 2, nodes: [cardA], edges: [], views: [] }, { expand: mkProxy(1e9, 'a') }), 'object');
+
+    // Mermaid helpers and all 7 Mermaid writers handle huge sparse arrays cleanly
+    assert.equal(typeof mf.mermaidTxt(mkSparse(0xffffffff, 'hello')), 'string');
+    for (const [writer, diagram] of [
+      [mSeq.writeMermaidSequence, 'uml.sequence'],
+      [mCls.writeMermaidClass, 'uml.class'],
+      [mSt.writeMermaidState, 'uml.state-machine'],
+      [mEr.writeMermaidEr, 'er'],
+      [mFl.writeMermaidFlowchart, 'flowchart'],
+      [mRq.writeMermaidRequirement, null],
+      [mMm.writeMermaidMindmap, 'mindmap'],
+    ]) {
+      const mMer = {
+        schemaVersion: 2,
+        nodes: mkSparse(0xffffffff, cardA),
+        edges: mkSparse(1e7, edgeA),
+        views: diagram ? [{ id: 'v', diagram, nodeIds: [] }] : mkSparse(0xffffffff, { id: 'v', nodeIds: [] }),
+      };
+      const out = writer(mMer, diagram ? 'v' : undefined);
+      assert.equal(typeof out, 'string');
+    }
+
+    // Normal small holey sparse arrays still validate cleanly
+    const holeyOk = { schemaVersion: 2, nodes: [cardA, , cardB], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    assert.equal(core.unreadable(holeyOk).paths.length, 0);
+    assert.deepEqual(bundle.validate(holeyOk), []);
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
+  assert.equal(run.status, 0, `sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});

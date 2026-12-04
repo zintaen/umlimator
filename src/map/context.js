@@ -1678,7 +1678,10 @@ function mapContext(model, opts = {}) {
     return true;
   }
   const unfolded = O(); // per view: the cards opts.expand named that did unfold, in order (one inside another unfolds after it)
-  withM(() => Object.entries(opts.expand || {}).forEach(([vid, ids]) => { let todo = V[vid] ? [...new Set([].concat(ids || []))] : [];
+  withM(() => Object.entries(opts.expand || {}).forEach(([vid, rawIds]) => {
+    const cleanIds = rawIds != null ? unreadable(rawIds) : null;
+    const ids = !cleanIds || cleanIds.thrown.has('') || cleanIds.mute.has('') ? [] : Array.isArray(cleanIds.model) ? cleanIds.model : [cleanIds.model];
+    let todo = V[vid] ? [...new Set(ids)] : [];
     for (let more = true; more && todo.length;) { more = false; todo = todo.filter(nid => { if (!unfold(vid, nid)) return true; (unfolded[vid] ||= []).push(nid); return !(more = true); }); } }))();
   const geoCache = O();
   /* what a plain view's picture takes from the order of its cards, before routing (diff, audit 43): its grid slots, each way

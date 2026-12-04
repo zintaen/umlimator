@@ -135,7 +135,12 @@ function cvOverlaps(model, spans, match) {
 
 function sequenceFromSpans(model, spans, options = {}) {
   // read as sequenceFromTrace() reads them: no text String() throws on, and match a table by name (audit 21)
-  const match = options && options.match; [model, spans, options] = [model, [].concat(spans || []), { ...options, match: null }].map(x => unreadable(x).model); options.match = match;
+  let match; try { match = options && options.match; } catch {}
+  const sp = unreadable(spans);
+  spans = sp.thrown.has('') || sp.mute.has('') || sp.model == null ? [] : Array.isArray(sp.model) ? sp.model : [sp.model];
+  [model, options] = [model, options && typeof options === 'object' && !Array.isArray(options) ? options : {}].map(x => unreadable(x).model);
+  if (!options || typeof options !== 'object') options = {};
+  if (match !== undefined) options = { ...options, match };
   const id = String(options.view ?? 'trace'), M = migrate(model), was = CV_ARR(M.views).find(x => CV_OBJ(x) && x.id === id && x.diagram === 'uml.sequence');
   const m = sequenceFromTrace(M, spans, { ...options, view: id }), r = sequenceFromView(m, id, { ...options, view: id });
   // the UML sequence view replaced takes its lifelines and model messages and connectors with it, those no view of the result

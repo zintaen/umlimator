@@ -33,6 +33,7 @@
    `__proto__` and `constructor` are ordinary names. It never throws. */
 const DB_MAX = 10000; // tables, columns, refs and report items each (§8)
 const DB_NAMES = 10 * DB_MAX; // column names in ref ends and [pk] indexes, all together
+const DB_WORK = 500000; // total list entries walked across the Database (R2)
 const DB_VIEW = 'schema'; // the view's id (views keep their own ids, model.md rule 5)
 const DB_SCHEMA = 'public'; // @dbml/core's default schema
 const dbObj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
@@ -87,12 +88,25 @@ function readDbml(database) {
       return n >= DB_MAX;
     };
     const names = (n, at) => { // n more column names in a ref or a key index: over DB_NAMES, it and the rest not read
+      if (!Number.isInteger(n) || n < 0) { say(at, 'skipped', 'a column list with an invalid length: not read'); return true; }
       if (count.names + n <= DB_NAMES) { count.names += n; return false; }
       if (count.names <= DB_NAMES) {
         say(at, 'skipped', `over ${DB_NAMES} column names in refs and keys: the rest are not read`);
       }
       count.names = DB_NAMES + 1;
       return true;
+    };
+    let work = DB_WORK, spent = false;
+    const over = at => { if (!spent) { spent = true; say(at, 'skipped', `over ${DB_WORK} list entries: the rest are not read`); } };
+    const list = (v, at, fn) => {
+      const n = v.length;
+      if (!Number.isInteger(n) || n < 0) { say(at, 'skipped', 'a list with an invalid length: not read'); return; }
+      for (let i = 0; i < n; i++) {
+        if (work <= 0) { over(`${at}[${i}]`); return; }
+        work--;
+        if (!(i in v)) continue;
+        fn(v[i], i);
+      }
     };
     const extra = (x, at, what, keys) => {
       for (const [k, word] of keys) {
@@ -103,14 +117,14 @@ function readDbml(database) {
     };
     extra(database, '', 'the database', [['notes', 'its sticky notes are'], ['records', 'its records are'],
       ['note', 'its note is'], ['databaseType', 'its database type is'], ['diagramViews', 'its diagram views are']]);
-    database.schemas.forEach((s, si) => {
+    list(database.schemas, 'schemas', (s, si) => {
       const sat = `schemas[${si}]`;
       if (!dbObj(s)) return say(sat, 'skipped', 'a schema that is not an object');
       const sname = dbName(s.name) || DB_SCHEMA, safeSname = clean(sname);
       for (const [k, word] of [['enums', 'enum'], ['tableGroups', 'table group']]) {
         if (s[k] == null) continue;
         if (!Array.isArray(s[k])) { say(`${sat}.${k}`, 'skipped', `${k} is not a list`); continue; }
-        s[k].forEach((x, i) => {
+        list(s[k], `${sat}.${k}`, (x, i) => {
           const ename = dbName(x && x.name);
           say(`${sat}.${k}[${i}]`, 'skipped', `${word} ${ename ? clean(ename) : '(unnamed)'}: not read`);
         });
@@ -119,10 +133,10 @@ function readDbml(database) {
         say(`${sat}.deps`, 'skipped', `schema ${safeSname}: its dependencies are not read`);
       }
       if (s.refs != null && !Array.isArray(s.refs)) say(`${sat}.refs`, 'skipped', 'refs is not a list');
-      else (s.refs || []).forEach((r, i) => refs.push([r, `${sat}.refs[${i}]`]));
+      else if (s.refs != null) list(s.refs, `${sat}.refs`, (r, i) => refs.push([r, `${sat}.refs[${i}]`]));
       if (s.tables == null) return;
       if (!Array.isArray(s.tables)) return say(`${sat}.tables`, 'skipped', 'tables is not a list');
-      s.tables.forEach((t, ti) => {
+      list(s.tables, `${sat}.tables`, (t, ti) => {
         const at = `${sat}.tables[${ti}]`, name = dbObj(t) && dbName(t.name);
         if (!name) return say(at, 'skipped', 'a table with no name');
         if (full('tables', at)) return;
@@ -144,7 +158,7 @@ function readDbml(database) {
         if (!Array.isArray(t.fields)) {
           if (t.fields != null) say(`${at}.fields`, 'skipped', `table ${safeName}: fields is not a list`);
         }
-        else t.fields.forEach((f, fi) => {
+        else list(t.fields, `${at}.fields`, (f, fi) => {
           const fat = `${at}.fields[${fi}]`, fname = dbObj(f) && dbName(f.name);
           if (!fname) return say(fat, 'skipped', `table ${safeName}: a field with no name`);
           if (full('columns', fat)) return;
@@ -166,10 +180,14 @@ function readDbml(database) {
         if (t.indexes != null && !Array.isArray(t.indexes)) {
           say(`${at}.indexes`, 'skipped', `table ${safeName}: indexes is not a list`);
         }
-        else (t.indexes || []).forEach((x, xi) => { // a [pk] index is the table's key; any other index is not read
+        else if (t.indexes != null) list(t.indexes, `${at}.indexes`, (x, xi) => { // a [pk] index is the table's key; any other index is not read
           const xat = `${at}.indexes[${xi}]`, pk = dbObj(x) && x.pk === true;
-          const list = pk && Array.isArray(x.columns) && !names(x.columns.length, xat) ? x.columns : null;
-          const picked = list && list.map(c => (dbObj(c) && c.type === 'column' ? cols.get(c.value) : undefined));
+          const rawCols = pk && Array.isArray(x.columns) ? x.columns : null, colLen = rawCols ? rawCols.length : 0;
+          const colsList = rawCols && !names(colLen, xat) ? rawCols : null;
+          const picked = colsList && Array.from({ length: colLen }, (_, j) => {
+            const c = j in colsList ? colsList[j] : undefined;
+            return dbObj(c) && c.type === 'column' ? cols.get(c.value) : undefined;
+          });
           if (!picked || !picked.length || picked.includes(undefined)) {
             const what = pk ? 'a primary key index not of its columns' : 'an index';
             return say(xat, 'skipped', `table ${safeName}: ${what} is not read`);
@@ -181,20 +199,27 @@ function readDbml(database) {
     });
     named();
     const end = e => { // a ref's end: { rec, cols, one, name } or null
-      if (!dbObj(e) || !dbName(e.tableName) || !Array.isArray(e.fieldNames) || !e.fieldNames.length) return null;
+      if (!dbObj(e) || !dbName(e.tableName) || !Array.isArray(e.fieldNames)) return null;
+      const fn = e.fieldNames, flen = fn.length;
+      if (!Number.isInteger(flen) || flen < 1 || flen > DB_NAMES) return null;
       if ((e.relation !== '1' && e.relation !== '*') || (e.schemaName != null && !dbName(e.schemaName))) return null;
       const rec = tables.get(`${dbName(e.schemaName) || DB_SCHEMA}.${e.tableName}`)
         || (e.schemaName == null ? aliases.get(e.tableName) : undefined);
-      const cols = rec && e.fieldNames.map(n => rec.cols.get(n));
+      const fnames = Array.from({ length: flen }, (_, j) => (j in fn ? fn[j] : undefined));
+      const cols = rec && fnames.map(n => rec.cols.get(n));
       if (!cols || cols.includes(undefined)) return null;
-      return { rec, cols, one: e.relation === '1', name: clean(`${e.tableName}.(${e.fieldNames.join(', ')})`) };
+      return { rec, cols, one: e.relation === '1', name: clean(`${e.tableName}.(${fnames.join(', ')})`) };
     };
-    const width = e => (dbObj(e) && Array.isArray(e.fieldNames) ? e.fieldNames.length : 0);
+    const width = e => {
+      if (!dbObj(e) || !Array.isArray(e.fieldNames)) return 0;
+      const n = e.fieldNames.length;
+      return Number.isInteger(n) && n >= 0 ? n : NaN;
+    };
     for (const [r, at] of refs) {
       if (full('refs', at)) continue;
-      const eps = dbObj(r) && Array.isArray(r.endpoints) && r.endpoints.length === 2 ? r.endpoints : null;
+      const eps = dbObj(r) && Array.isArray(r.endpoints) && r.endpoints.length === 2 && 0 in r.endpoints && 1 in r.endpoints ? r.endpoints : null;
       if (eps && names(width(eps[0]) + width(eps[1]), at)) continue;
-      const ends = eps ? eps.map(end) : [null];
+      const ends = eps ? [end(eps[0]), end(eps[1])] : [null];
       if (ends.includes(null)) {
         say(at, 'skipped', 'a ref whose ends are not two columns of tables read: not read');
         continue;

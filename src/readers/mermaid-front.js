@@ -1,4 +1,4 @@
-import { jsonText } from '../core/model.js';
+import { jsonText, tooBigList } from '../core/model.js';
 /* ---------- What the seven Mermaid readers share (audit 24): a front-matter title, and text cut to a length ----------
    They share one scope in lib/umlimator-all.js, so this file is loaded before them.
    Mermaid reads front matter with js-yaml: a value is plain, "double quoted" (with backslash escapes) or 'single quoted'
@@ -158,7 +158,7 @@ const mermaidClip = s => (s.length > 60 ? mermaidCut(s, 57) + '...' : s);
 // any other value is returned as it is, for the writer to refuse
 const mermaidText = x => (typeof x === 'number' || typeof x === 'boolean' ? String(x) : x);
 // text of any value for writer comments: an object whose String() and Symbol.toStringTag throw gives '(unreadable)'
-const mermaidTxt = s => { try { return String(s); } catch { try { return Object.prototype.toString.call(s); } catch { return '(unreadable)'; } } };
+const mermaidTxt = s => { try { if (Array.isArray(s) && tooBigList(s, false)) return Object.prototype.toString.call(s); return String(s); } catch { try { return Object.prototype.toString.call(s); } catch { return '(unreadable)'; } } };
 // a value quoted for a writer's %% not written: comment: strings as they are, non-text via jsonText (never [object Object])
 const mermaidSaid = v => (typeof v === 'string' ? v : jsonText(v) ?? mermaidTxt(v));
 const MERMAID_REPORT_MAX = 1000, MERMAID_TAILS = new WeakSet();

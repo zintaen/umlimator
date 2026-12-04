@@ -84,7 +84,7 @@ const bxOdd = x => x != null && typeof x !== 'string';
 // draws it (String(), as labelOr's callers do; validate() warns of one that is not a number). moddle escapes a body's text
 // with String.prototype.search, so a number or true as an annotation's text threw and the whole export was lost (audit 45)
 const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { return String(x); } catch { return ''; } };
-const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
+const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { if (Array.isArray(x) && bxTooBig(x, false)) return Object.prototype.toString.call(x); return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
 const bxMsg = e => { try { return String(e && e.message || e).split('\n')[0]; } catch { return 'an error'; } };
 // moddle's warning or error with its cause: the first line, and the "nested error:" line it ends with when that says more than
 // the first (audit 31: a duplicate id was said only as "unparsable content <bpmn:task> detected")
@@ -546,6 +546,8 @@ async function readBpmnXml(xml, moddle) {
 
 const BX_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype]);
 const BX_IS_PROXY = (() => { try { const p = globalThis['process'], u = p && typeof p.getBuiltinModule === 'function' ? p.getBuiltinModule('node:util') : null; return u && u.types && typeof u.types.isProxy === 'function' ? u.types.isProxy : null; } catch { return null; } })();
+const BX_MAX_ARR = 1e6;
+const bxTooBig = (x, proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x))) => { const n = x.length; return !Number.isInteger(n) || n < 0 || n > BX_MAX_ARR || (!proxy && n - Object.keys(x).length > 65536); };
 const BX_PROBE = ['id', 'type', 'label', 'parent', 'props', 'members', 'opensView', 'ext', 'from', 'to', 'diagram', 'title', 'subject', 'nodeIds', 'nodes', 'edges', 'views', 'root', 'documentation', 'taskType', 'default', 'processRef', 'calledElement', 'direction', 'definition', 'attachedTo', 'cancelActivity', 'dataStoreRef', 'categoryValueRef', 'pts', 'x', 'y', 'w', 'h', 'bpmn'];
 const BX_COLL = new Set(['nodes', 'members', 'edges', 'views']);
 const bxOwnKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
@@ -556,8 +558,12 @@ function bxNeedsCopy(root) {
     const o = todo.pop();
     if (seen.has(o)) continue; seen.add(o);
     let list, keys, names, proto, len = 0, proxy = false;
-    try { list = Array.isArray(o); keys = Object.keys(o); names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); proxy = !!(BX_IS_PROXY && BX_IS_PROXY(o)); if (list) { len = o.length; void o[Symbol.iterator]; } } catch { return true; }
-    if (list && (!Number.isInteger(len) || len < 0 || len > (proxy ? 1e6 : 0xffffffff))) return true;
+    try { list = Array.isArray(o);
+      if (list) { len = o.length; void o[Symbol.iterator]; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(o)); if (!Number.isInteger(len) || len < 0 || len > BX_MAX_ARR) return true; }
+      keys = Object.keys(o);
+      if (list && !proxy && len - keys.length > 65536) return true;
+      names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o);
+    } catch { return true; }
     const keySet = keys.length > 12 ? new Set(keys) : null;
     const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
     if (names.length > keys.length + (list ? 1 : 0)) {
@@ -622,19 +628,18 @@ function bxSnap(root, say, isModel) {
   const take = (x, elId, path) => {
     if (!obj(x)) return x;
     if (made.has(x)) return made.get(x);
-    let list, keys, proto, n, scan = false, proxy = false;
-    try { list = Array.isArray(x); proto = Object.getPrototypeOf(x); keys = Object.keys(x); n = list ? x.length : 0;
+    let list, keys, proto, n = 0, scan = false, proxy = false;
+    try { list = Array.isArray(x);
+      if (list) { n = x.length; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x));
+        if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) { if (path) say(elId, `${path} (array too large)`); return DROP; } }
+      proto = Object.getPrototypeOf(x); keys = Object.keys(x);
+      if (list && !proxy && n - keys.length > 65536) { if (path) say(elId, `${path} (array too large)`); return DROP; }
       if (list && n > 0) {
-        proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x));
         const namesLen = proxy ? keys.length + 1 : Object.getOwnPropertyNames(x).length;
         scan = proxy || namesLen > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && n <= 65536 && (n > keys.length || !keys.includes('0')));
       }
     } catch (e) {
       if (path) say(elId, `${path} (${bxMsg(e)})`);
-      return DROP;
-    }
-    if (list && (!Number.isInteger(n) || n < 0 || n > (proxy ? 1e6 : 0xffffffff))) {
-      if (path) say(elId, `${path} (array too large)`);
       return DROP;
     }
     if (!list) {
@@ -665,7 +670,7 @@ function bxSnap(root, say, isModel) {
         }
         let eid = ''; try { eid = obj(el) && typeof el.id === 'string' ? el.id : ''; } catch {}
         const v = take(el, eid, '');
-        if (v === DROP) { off++; return; }
+        if (v === DROP) { off++; if (Array.isArray(el)) say('', `${path}[${k}] (array too large)`); return; }
         bxOwnKey(y, off ? String(+k - off) : k, v);
         return;
       }

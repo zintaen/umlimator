@@ -79,6 +79,7 @@ function storyView(model, viewId) {
  *  tour and caption; branches as chapters offered at the step they leave from. options: id, title, chapters (false: none),
  *  audience. Throws when the view has no main flow. */
 export function storyFromFlow(model, viewId, options = {}) {
+  model = unreadable(model).model;
   const { ctx, v, T, TF, g, mine, byId, box, at, kindOf, modelLine, name, lines, joined, bpmn, dep, cards, back, idOf, words, verbal, verb, lineSays } = storyView(model, viewId);
   const id = typeof options.id === 'string' && options.id ? options.id : `flow-${viewId}`;
   const title = typeof options.title === 'string' && options.title.trim() ? options.title : `${String(labelOr(v.title, viewId))}: the main flow`;

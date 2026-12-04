@@ -1724,3 +1724,94 @@ test('audit 92 [21]: bxNeedsCopy() and bxSnap() handle hidden and throwing Proxy
   const wp = defsValid.diagrams[0].plane.planeElement.find(x => x.$type === 'bpmndi:BPMNEdge').waypoint;
   assert.deepEqual(wp.map(p => [p.x, p.y]), [[10, 20], [310, 40]]);
 });
+
+test('write rejects huge sparse arrays and huge Proxies cleanly without hanging, while keeping small holey arrays (audit 93)', needs, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const moddleDir = process.env.UMLIMATOR_BPMN_MODDLE || process.cwd();
+  const child = `
+    import assert from 'node:assert/strict';
+    import { createRequire } from 'node:module';
+    import path from 'node:path';
+    const root = process.argv[1];
+    const moddleDir = process.argv[2];
+    const req = createRequire(path.join(moddleDir, 'x.js'));
+    const { BpmnModdle } = req('bpmn-moddle');
+    const { writeBpmnXml } = await import(new URL('src/readers/bpmn-xml.js', root).href);
+
+    const mkSparse = (n, first, tail) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      if (tail !== undefined) a[n - 2] = tail;
+      return a;
+    };
+    const mkProxy = (n, first) => new Proxy(first !== undefined ? [first] : [], {
+      get(t, k, r) { return k === 'length' ? n : Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) {
+        return k === 'length'
+          ? { value: n, writable: true, enumerable: false, configurable: false }
+          : Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys: () => first !== undefined ? ['0', 'length'] : ['length'],
+    });
+
+    const t1 = { id: 't1', type: 'bpmn.Task', label: 'KeepTask' };
+    const t2 = { id: 't2', type: 'bpmn.Task', label: 'NextTask' };
+
+    // 1) Huge sparse arrays & huge Proxy in model.nodes / model.edges / views[].nodeIds / members
+    for (const [label, bad] of [
+      ['nodes-0xffffffff', mkSparse(0xffffffff, t1)],
+      ['nodes-1e7', mkSparse(1e7, t1)],
+      ['nodes-1e6-empty', mkSparse(1e6)],
+      ['nodes-tail', mkSparse(0xffffffff, undefined, t1)],
+      ['nodes-proxy', mkProxy(1e9, t1)],
+    ]) {
+      const m = { schemaVersion: 2, root: 'v', nodes: bad, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] };
+      const r = await writeBpmnXml(m, 'v', null, new BpmnModdle());
+      assert.equal(typeof r.xml, 'string', label);
+      assert.ok(r.report.some(x => x.message.includes('(array too large)')), label + ': ' + JSON.stringify(r.report));
+    }
+
+    // 2) Nested sparse arrays in BX_COLL elements (Participant.members) and Array element in model.nodes
+    const rMembers = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [t1, { id: 'p1', type: 'bpmn.Participant', label: 'P', members: mkSparse(0xffffffff, 't1') }],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't1'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rMembers.xml.includes('KeepTask'));
+    assert.ok(rMembers.report.some(x => x.message.includes('(array too large)')));
+
+    const rElem = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [mkSparse(0xffffffff, 'bad'), t1],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rElem.xml.includes('KeepTask'));
+    assert.ok(rElem.report.some(x => x.message.includes('(array too large)')));
+
+    // 3) Huge sparse arrays in geo.nodes, geo.edges, and geo.edges[0].pts fallback cleanly while keeping model nodes
+    const validModel = { schemaVersion: 2, root: 'v', nodes: [t1, t2], edges: [{ id: 'e1', from: 't1', to: 't2', kind: 'sequence' }], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }] };
+    const rGeo = await writeBpmnXml(validModel, 'v', {
+      nodes: mkSparse(0xffffffff, { id: 't1', x: 0, y: 0, w: 100, h: 80 }),
+      edges: mkSparse(1e7, { id: 'e1', pts: mkSparse(0xffffffff, [0, 0]) }),
+    }, new BpmnModdle());
+    assert.ok(rGeo.xml.includes('KeepTask') && rGeo.xml.includes('NextTask'));
+    assert.deepEqual(rGeo.report, []);
+
+    // 4) Huge sparse viewId in bxTxt does not hang or throw RangeError
+    const rView = await writeBpmnXml(validModel, mkSparse(0xffffffff, 'v'), null, new BpmnModdle());
+    assert.equal(typeof rView.xml, 'string');
+
+    // 5) Normal small holey sparse array still exports all present nodes
+    const rSmall = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [t1, , t2],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rSmall.xml.includes('KeepTask') && rSmall.xml.includes('NextTask'));
+    assert.equal(rSmall.report.some(x => x.message.includes('(array too large)')), false);
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl, moddleDir], { timeout: 6000, env: process.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, `bpmn sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});

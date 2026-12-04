@@ -302,3 +302,75 @@ test('audit 86 [17]: readDbml scrubs XML-1.0-illegal characters from schema, tab
   checkClean(r3, 'catch');
   assert.ok(r3.report.some(x => x.message.includes('(boom\uFFFD\uFFFD)')));
 });
+
+test('readDbml caps huge sparse arrays and Proxy arrays across all collections without hanging (audit 93)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const child = `
+    import assert from 'node:assert/strict';
+    const root = process.argv[1];
+    const { readDbml } = await import(new URL('src/readers/dbml.js', root).href);
+
+    const mkSparse = (n, first) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      return a;
+    };
+    const mkProxy = (n, first) => new Proxy(first !== undefined ? [first] : [], {
+      get(t, k, r) { return k === 'length' ? n : Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) {
+        return k === 'length'
+          ? { value: n, writable: true, enumerable: false, configurable: false }
+          : Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys: () => first !== undefined ? ['0', 'length'] : ['length'],
+    });
+
+    const fId = { name: 'id', type: { type_name: 'int' } };
+    const tUsers = { name: 'users', fields: [fId] };
+    const tOrders = { name: 'orders', fields: [fId, { name: 'uid', type: { type_name: 'int' } }] };
+    const sItem = { name: 'pub', tables: [tUsers], enums: [], tableGroups: [], refs: [] };
+    const rItem = { endpoints: [{ tableName: 'orders', fieldNames: ['uid'], relation: '*' }, { tableName: 'users', fieldNames: ['id'], relation: '1' }] };
+    const eItem = { name: 'status', values: [{ name: 'open' }] };
+    const gItem = { name: 'core', tables: [{ tableName: 'users' }] };
+    const iItem = { columns: ['id'], type: 'btree' };
+
+    const schema = (over = {}) => ({ schemas: [{ name: 'public', tables: [tUsers], enums: [], tableGroups: [], refs: [], ...over }] });
+
+    for (const make of [mkSparse, mkProxy]) {
+      const cases = [
+        ['schemas', { schemas: make(0xffffffff, sItem) }, res => assert.ok(res.model.nodes.some(n => n.id === 'users'))],
+        ['tables', schema({ tables: make(0xffffffff, tUsers) }), res => assert.ok(res.model.nodes.some(n => n.id === 'users'))],
+        ['fields', schema({ tables: [{ name: 'users', fields: make(0xffffffff, fId) }] }), res => assert.ok(res.model.nodes.some(n => n.id === 'users'))],
+        ['refs', schema({ tables: [tUsers, tOrders], refs: make(0xffffffff, rItem) }), res => assert.ok(res.report.some(r => r.line.includes('refs[0]')))],
+        ['enums', schema({ enums: make(0xffffffff, eItem) }), res => assert.ok(res.report.some(r => r.line.includes('enums[0]')))],
+        ['tableGroups', schema({ tableGroups: make(0xffffffff, gItem) }), res => assert.ok(res.report.some(r => r.line.includes('tableGroups[0]')))],
+        ['indexes', schema({ tables: [{ name: 'users', fields: [fId], indexes: make(0xffffffff, iItem) }] }), res => assert.ok(res.model.nodes.some(n => n.id === 'users') && res.report.some(r => r.line.includes('indexes[0]')))],
+      ];
+      for (const [label, input, verify] of cases) {
+        const res = readDbml(input);
+        verify(res);
+        assert.ok(res.report.some(r => r.message.includes('over 500000 list entries')), label + ': cap reported: ' + JSON.stringify(res.report));
+      }
+    }
+
+    // Invalid/negative/NaN Proxy lengths and sparse endpoints do not throw or hang
+    for (const badLen of [-5, Number.NaN, 1.5, 0xffffffff]) {
+      const rNames = readDbml(schema({
+        tables: [{ name: 'users', fields: [fId], indexes: [{ columns: mkProxy(badLen, 'id'), unique: true }] }],
+        refs: [{ endpoints: [{ tableName: 'users', fieldNames: mkProxy(badLen, 'id'), relation: '1' }, ,] }],
+      }));
+      assert.equal(typeof rNames.model, 'object');
+      assert.ok(rNames.model.nodes.some(n => n.id === 'users'));
+    }
+
+    // Small normal sparse holey array still imports both tables cleanly
+    const holey = readDbml({ schemas: [{ tables: [tUsers, , tOrders], enums: [], tableGroups: [], refs: [] }] });
+    assert.ok(holey.model.nodes.some(n => n.id === 'users'));
+    assert.ok(holey.model.nodes.some(n => n.id === 'orders'));
+    assert.deepEqual(holey.report, []);
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
+  assert.equal(run.status, 0, `dbml sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});

@@ -1,5 +1,5 @@
 import { diagramOf, propRefs } from './registry.js';
-import { copyOf, lineNames, namesOf, listOf, jsonText } from './model.js';
+import { copyOf, hasBadList, lineNames, namesOf, listOf, jsonText } from './model.js';
 /* ---------- commands: apply() and references() (work package 1.6) ----------
    apply(model, commands) runs a transaction, one command or a list run in order, on a copy of the model and returns the
    new model; the one given is never changed. A command that cannot run throws, and none of the transaction is applied.
@@ -226,6 +226,7 @@ function refs(m, ids, only, top = !only) {
 export function references(model, id) {
   const ids = new Set([id]);
   if (!isObj(model)) return refs({}, ids);
+  if (hasBadList(model)) return refs(copyOf(model, {}), ids);
   // a host's getter or Proxy that throws: read again in a copy where each value that cannot be read is an empty object in
   // its place, so every path still names the model's own place (audit 25: the host's error was thrown)
   try { return refs(model, ids); } catch { return refs(copyOf(model, {}), ids); }
@@ -282,6 +283,7 @@ function checkNew(x, at) { // an element to add: an object with a new id that is
     if (y.id.includes('->')) throw new Error(`add: id "${y.id}" contains "->"`);
     if (at.has(y.id) || seen.has(y.id)) throw new Error(`add: id "${y.id}" is used already`);
     seen.add(y.id); if (y.members != null && !Array.isArray(y.members)) throw new Error(`add: members of "${y.id}" is not a list`);
+    if (Array.isArray(y.members) && hasBadList(y.members)) throw new Error(`add: members of "${y.id}" is too large`);
     const ms = arr(y.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], () => `member ${j} of "${y.id}"`]); }
 }
 
@@ -450,8 +452,10 @@ function run(m, c, gone) {
 /* apply(model, commands): the model after a transaction (a command, or a list of them run in order). See above. */
 export function apply(model, commands) {
   if (!isObj(model)) throw new TypeError('apply() needs a model');
+  const cmds = Array.isArray(commands) ? copyOf(commands) : [commands];
+  if (!Array.isArray(cmds)) throw new TypeError('apply() needs a command or a list of commands');
   const m = copyOf(model), gone = new Set(); // a host's function stays as it is (audit 24)
-  for (const c of Array.isArray(commands) ? commands : [commands]) {
+  for (const c of cmds) {
     // a command that can make a card a drawn box, or empty a box (add, reparent, move, set): the drawn boxes of each view a
     // story or tour is on, before and after, and what names them follows (delete and hide look for themselves; audit 88, 89)
     const before = isObj(c) && BOXY.has(c.op) ? boxCheckViews(m) : [];

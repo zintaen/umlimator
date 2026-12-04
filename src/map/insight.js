@@ -268,7 +268,9 @@ export function critical(model, viewId, options = {}) {
  *  view (backward, as reach() finds it: for calls, what depends on them), each with its distance in lines from the nearest,
  *  the cards themselves at 0. No rule breaks: rules only forbid lines and cycles, which taking cards out never adds. */
 export function whatIf(model, viewId, options = {}) {
-  const gone = new Set([].concat(options.remove ?? []).map(String));
+  const cleanOpt = unreadable(options).model;
+  const rem = cleanOpt && typeof cleanOpt === 'object' && !Array.isArray(cleanOpt) ? cleanOpt.remove : undefined;
+  const gone = new Set((Array.isArray(rem) ? rem : rem != null ? [rem] : []).map(String));
   if (!gone.size) return { unreachable: [] };
   model = unreadable(model).model; // as paths() (audit 25)
   const { stops, boxes, edges } = lineGraph(model, viewId), stopSet = new Set(stops);
@@ -284,7 +286,11 @@ export function whatIf(model, viewId, options = {}) {
  *  with its id, else comes last, under the view that shows the most of its cards. The model passed in is not changed. */
 export function sequenceFromTrace(model, spans, options = {}) {
   // read as mapContext reads a model (audit 20); the match table by name, where a service may be named toString (audit 21)
-  const match = options && options.match; [model, spans, options] = [model, [].concat(spans || []), { ...options, match: null }].map(x => unreadable(x).model);
+  let match; try { match = options && options.match; } catch {}
+  const sp = unreadable(spans);
+  spans = sp.thrown.has('') || sp.mute.has('') || sp.model == null ? [] : Array.isArray(sp.model) ? sp.model : [sp.model];
+  [model, options] = [model, options && typeof options === 'object' && !Array.isArray(options) ? options : {}].map(x => unreadable(x).model);
+  if (!options || typeof options !== 'object') options = {};
   const out = copyOf(model || {}), id = String(options.view ?? 'trace'), views = arrOf(out.views);
   const cards = [...arrOf(out.nodes), ...views.flatMap(v => arrOf(v && v.nodes))].filter(n => n && n.id != null);
   const list = [].concat(spans || []).filter(s => s && Number.isFinite(+s.start) && Number.isFinite(+s.end));
