@@ -1296,3 +1296,94 @@ test('Finding [1]: CS_TYPE.owners, cross-view RoleBinding guards, full csOwner c
   assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 's', box: 'other' }]).error || '', /cannot be owned by/);
   assert.match(edit([{ tool: 'add_card', view: 'v1', type: 'Part', label: 'p2 : Pay', box: 'col' }]).error || '', /Parts belong in Checkout/);
 });
+
+test('audit 91 [5]: csOwner and csOwners allow repairing a bound CollaborationUse from a non-subject parent into view.subject', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+
+  const mk = (parent, extra = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'uml.Class', label: 'S', members: [P('p1', 'pay', { props: { valueType: 'Pay' } }), { id: 'pt1', type: 'uml.Port', label: 'api' }] },
+      { id: 'pay', type: 'uml.Class', label: 'Pay' },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [P('r1', 'buyer')] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'ev', ...(parent !== undefined ? { parent } : {}), props: { collaboration: 'Sale' } },
+      ...(extra.nodes || []),
+    ],
+    edges: extra.edges ?? [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'buyer' }],
+    views: extra.views ?? [{ id: 'v', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'other', 'pkg', 'col', 'cu'] }],
+  });
+
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = makeEl('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+
+  for (const parent of ['other', 'pkg', 'missing']) {
+    const m = mk(parent), v = m.views[0], cu = m.nodes.find(n => n.id === 'cu');
+    assert.ok(validate(m).some(p => p.rule === 'binding-ends'));
+    assert.deepEqual(csOwners(m, cu, v), [{ id: 's', label: 'S' }]);
+    assert.deepEqual(T.owners(m, cu, v), [{ id: 's', label: 'S' }]);
+    assert.equal(csOwner(m, v, 'cu', 's'), null);
+    assert.equal(T.edits.owner(m, v, 'cu', 's'), null);
+    assert.equal(csOwner(m, v, 'cu', null), null);
+    assert.match(csOwner(m, v, 'cu', parent === 'pkg' ? 'other' : 'pkg')?.error || '', /binding-ends/);
+
+    const repaired = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+      input: JSON.stringify({ model: m, steps: [{ tool: 'move_to_box', view: 'v', id: 'cu', box: 's' }] }),
+      encoding: 'utf8',
+    }));
+    assert.equal(repaired.error, undefined);
+    assert.deepEqual(validate(repaired.model), []);
+
+    if (parent !== 'missing') {
+      const prevDoc = globalThis.document;
+      globalThis.document = { createElement: makeEl };
+      try {
+        const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+        typedEditor({
+          root: host, stage: st, can: () => true, model: () => m, view: () => 'v',
+          sel: () => ({ type: 'node', id: 'cu', view: 'v' }), picked: () => [{ type: 'node', id: 'cu', view: 'v' }],
+          geo: () => layout(m, 'v'), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+          emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+        }).mount();
+        const html = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+        assert.match(html, /<select data-f="owner" data-owner>.*<option value="s">S<\/option>/);
+      } finally {
+        globalThis.document = prevDoc;
+      }
+    }
+  }
+
+  // Two-subject model & cross-view binding: cu bound to s1 must NOT move to s2 or null
+  const mTwo = mk('s1', {
+    nodes: [{ id: 's1', type: 'uml.Class', label: 'S1', members: [P('p1b', 'pay1', { props: { valueType: 'Pay' } })] },
+      { id: 's2', type: 'uml.Class', label: 'S2', members: [P('p2b', 'pay2', { props: { valueType: 'Pay' } })] }],
+    edges: [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1b', to: 'cu', label: 'buyer' }],
+    views: [
+      { id: 'v1', diagram: 'uml.composite-structure', subject: 's1', nodeIds: ['s1', 'col', 'cu'] },
+      { id: 'v2', diagram: 'uml.composite-structure', subject: 's2', nodeIds: ['s2', 'col', 'cu'] },
+    ],
+  });
+  assert.deepEqual(csOwners(mTwo, mTwo.nodes.find(n => n.id === 'cu'), mTwo.views[1]), []);
+  assert.match(csOwner(mTwo, mTwo.views[1], 'cu', 's2')?.error || '', /binding-ends/);
+  assert.match(csOwner(mTwo, mTwo.views[1], 'cu', null)?.error || '', /binding-ends/);
+
+  const mCrossOwn = structuredClone(mTwo);
+  mCrossOwn.edges = [];
+  mCrossOwn.views[0].edges = [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1b', to: 'cu', label: 'buyer' }];
+  assert.match(csOwner(mCrossOwn, mCrossOwn.views[1], 'cu', 's2')?.error || '', /binding-ends/);
+
+  // Non-part binding (from a port) or binding from another class does not falsely lock cu inside s
+  const mPortBind = mk('s', { edges: [{ id: 'rb_pt', type: 'uml.RoleBinding', from: 'pt1', to: 'cu', label: 'buyer' }] });
+  assert.equal(csOwner(mPortBind, mPortBind.views[0], 'cu', null), null);
+});

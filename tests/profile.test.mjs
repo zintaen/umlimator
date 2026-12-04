@@ -1011,3 +1011,73 @@ test('Finding [2]: uml.Profile with applied stereotypes includes stereotype and 
   assert.equal(gClosed.byId.subP.aria, 'Profile Web (closed), «domain» team = core, «route»');
   assert.ok(describe(m, 'vClosed').includes('Profile Web (closed), «domain» team = core, «route».'));
 });
+
+test('audit 91 [7]: prAdd honors at.box and at.parent for Stereotype, MetaclassReference, and Enumeration including uml.Package', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Profile', 'P1'),
+      N('s1', 'Stereotype', 'Foo', 'p1'),
+      N('e1', 'Enumeration', 'Color', 'p1'),
+      N('p2', 'Profile', 'P2'),
+      N('pkg', 'Package', 'Pkg'),
+      N('cls', 'Class', 'Cls', 'p1'),
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['p1', 's1', 'e1', 'p2', 'pkg', 'cls'] }],
+  };
+  const v = m.views[0], E = t => ({ type: 'uml.' + t });
+
+  // at.box and at.parent override at.sel and view.nodeIds[0] for Stereotype, MetaclassReference, and Enumeration
+  for (const at of [{ box: 'p2' }, { parent: 'p2' }, { sel: ['p1'], box: 'p2' }, { sel: ['p1'], parent: 'p2' }]) {
+    assert.deepEqual(T.edits.add(m, v, E('Stereotype'), 'Foo', at), [{ op: 'add', element: { id: 'stereotype1', type: 'uml.Stereotype', label: 'Foo', parent: 'p2' }, view: 'vp' }]);
+    assert.deepEqual(T.edits.add(m, v, E('MetaclassReference'), 'Class', at), [{ op: 'add', element: { id: 'metaclass1', type: 'uml.MetaclassReference', label: 'Class', parent: 'p2' }, view: 'vp' }]);
+    assert.deepEqual(T.edits.add(m, v, E('Enumeration'), 'Color', at), [{ op: 'add', element: { id: 'enumeration1', type: 'uml.Enumeration', label: 'Color', parent: 'p2' }, view: 'vp' }]);
+  }
+  const fuzzy = T.edits.add(m, v, E('MetaclassReference'), 'Clas', { box: 'p2' });
+  assert.equal(fuzzy.pick[0], 'Class');
+  assert.equal(fuzzy.then(0)[0].element.parent, 'p2');
+
+  // Canvas slots pass parent: null without box: still resolves via at.sel / view.nodeIds
+  assert.equal(T.edits.add(m, v, E('Stereotype'), 'Bar', { sel: ['p2'], parent: null })[0].element.parent, 'p2');
+
+  // Stereotype and MetaclassReference reject non-profile boxes before checking p1 clashes; missing owner rejected cleanly
+  for (const bad of ['pkg', 'cls']) {
+    assert.equal(T.edits.add(m, v, E('Stereotype'), 'Foo', { box: bad }).error, 'A stereotype is owned by a profile');
+    assert.equal(T.edits.add(m, v, E('MetaclassReference'), 'Class', { box: bad }).error, 'A metaclass is owned by a profile');
+  }
+  assert.equal(T.edits.add(m, v, E('Stereotype'), 'Foo', { box: 'missing' }).error, 'No owner "missing"');
+
+  // Enumeration accepts uml.Package (checking clashes in pkg, not p1) and rejects non-package/non-profile boxes
+  const addEnumPkg = T.edits.add(m, v, E('Enumeration'), 'Color', { box: 'pkg' });
+  assert.deepEqual(addEnumPkg, [{ op: 'add', element: { id: 'enumeration1', type: 'uml.Enumeration', label: 'Color', parent: 'pkg' }, view: 'vp' }]);
+  assert.deepEqual(validate(apply(m, addEnumPkg)), []);
+  assert.equal(T.edits.add(m, v, E('Enumeration'), 'Color', { box: 'cls' }).error, 'owner-kinds: "Color" cannot be owned by "Cls", a class: not a package');
+
+  const pkgHasColor = structuredClone(m);
+  pkgHasColor.nodes[4].parent = 'p1';
+  pkgHasColor.nodes[2].parent = 'pkg';
+  assert.equal(T.edits.add(pkgHasColor, pkgHasColor.views[0], E('Enumeration'), 'Color', { box: 'pkg' }).error, 'Pkg has a classifier named Color already');
+
+  // umlimator_edit.mjs integration: Package Enumeration works even when p1 has Color or no profile is in vp.nodeIds
+  const cliEnum = edit(m, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'pkg' });
+  assert.equal(cliEnum.error, undefined);
+  assert.deepEqual(validate(cliEnum.model), []);
+  assert.equal(cliEnum.model.nodes.find(n => n.label === 'Color' && n.parent === 'pkg')?.type, 'uml.Enumeration');
+
+  const noProfM = { schemaVersion: 2, nodes: [N('pkg', 'Package', 'Pkg')], edges: [], views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['pkg'] }] };
+  const cliNoProf = edit(noProfM, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'pkg' });
+  assert.equal(cliNoProf.error, undefined);
+  assert.equal(cliNoProf.model.nodes.find(n => n.label === 'Color')?.parent, 'pkg');
+
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Stereotype', label: 'Foo', box: 'pkg' }).error, /A stereotype is owned by a profile/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Metaclass', label: 'Class', box: 'pkg' }).error, /A metaclass is owned by a profile/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'cls' }).error, /owner-kinds:/);
+});

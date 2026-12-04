@@ -319,8 +319,13 @@ function lineName(e, at, pic) {
 /* a view's lines: { at, pic, lines: [{ e, from, to }] }, each line the view lists (or, with no list, each model line of the
    look's own types) whose ends, a member's taken to its owner, the view both shows. A line between a package and something it
    holds is among them: it is drawn by none (holdsLine), and rule line-inside warns of it */
+function ownerTop(at, id) {
+  let c = id;
+  for (let r = at.get(c), seen = new Set(); r && r.owner && !seen.has(c); r = at.get(c)) { seen.add(c); c = r.owner.id; }
+  return c;
+}
 function drawnLines(model, view, own) {
-  const at = classIndex(model), pic = ownersOn(model, view), shown = new Set(pic.ids), top = id => { let c = id; for (let r = at.get(c); r && r.owner; r = at.get(c)) c = r.owner.id; return c; }; // a loop: members thousands deep (audit 62)
+  const at = classIndex(model), pic = ownersOn(model, view), shown = new Set(pic.ids), top = id => ownerTop(at, id); // a loop: members thousands deep (audit 62)
   const list = Array.isArray(view.edges) ? [...new Set(view.edges.map(e => (typeof e === 'string' ? (at.get(e) || {}).x : e)))] : UML_ARR(model.edges).filter(e => !own || (UML_OBJ(e) && own.includes(e.type)));
   const lines = list.map(e => (typeof e === 'string' ? (at.get(e) || {}).x : e)).filter(e => UML_OBJ(e) && typeof e.id === 'string')
     .map(e => ({ e, from: top(e.from), to: top(e.to) })).filter(({ e, from, to }) => shown.has(from) && shown.has(to) && !(from === to && e.from !== e.to)); // two members of one owner: no loop on it
@@ -622,7 +627,7 @@ function assocClassProblems(model, view) {
     if (typeof a !== 'string' || !a) return say('error', p, [x.id], `${q(x.id)} names ${jsonText(a)}, which is not an association's id`);
     if ((x.type || 'uml.Class') !== 'uml.Class') return say('error', p, [x.id], `${q(x.id)} is ${aWord(typeWord(x.type).toLowerCase())}: only a class is an association class`);
     if (!e || e.kind !== 'edge' || e.x.type !== 'uml.Association') return say('error', p, [x.id, a], `${q(x.id)} names ${q(a)}, which is ${!e ? 'not in the model' : `${aWord(typeWord(e.x.type).toLowerCase())}, not an association`}`);
-    if (e.x.from === x.id || e.x.to === x.id) return say('error', p, [x.id, a], `${q(x.id)} is an end of its own association ${a}`);
+    if (ownerTop(at, e.x.from) === x.id || ownerTop(at, e.x.to) === x.id) return say('error', p, [x.id, a], `${q(x.id)} is an end of its own association ${a}`);
     if (first.has(a)) return say('error', p, [x.id, first.get(a), a], `${q(x.id)} and ${q(first.get(a))} both name association ${a}, which has one class`);
     first.set(a, x.id); });
   if (!UML_OBJ(view)) return out;
@@ -644,7 +649,7 @@ function classField(model, view, id, path, value) {
   // the model's associations, and the view's own (an object in its edges), which it draws (audit 65)
   const t = String(value).trim();
   if (!t) return [{ op: 'set', id, path: 'props.associationClass', value: undefined }];
-  const r = classIndex(UML_OBJ(model) ? model : {}).get(id);
+  const at = classIndex(UML_OBJ(model) ? model : {}), r = at.get(id);
   if (!r || r.kind !== 'node' || (r.x.type || 'uml.Class') !== 'uml.Class') {
     const what = !r ? 'not a node' : r.kind === 'node' ? aWord(typeWord(r.x.type).toLowerCase()) : r.x.type ? aWord(typeWord(r.x.type).toLowerCase()) : aWord(r.kind);
     return { error: `association-class: ${r ? JSON.stringify(nameOfEl(r.x)) : JSON.stringify(String(id))} is ${what}: only a class is an association class` };
@@ -652,9 +657,9 @@ function classField(model, view, id, path, value) {
   const es = [...UML_ARR(model && model.edges), ...UML_ARR(UML_OBJ(view) && view.edges)].filter(e => UML_OBJ(e) && e.type === 'uml.Association');
   const e = es.find(x => x.id === t) || (es.filter(x => String(x.label ?? '') === t).length === 1 ? es.find(x => String(x.label ?? '') === t) : null);
   if (!e) return { error: `association-class: no association has the id or the one name ${JSON.stringify(t)}` };
-  if (e.from === id || e.to === id) return { error: 'association-class: a class is not the association class of an association it is an end of' };
+  if (ownerTop(at, e.from) === id || ownerTop(at, e.to) === id) return { error: 'association-class: a class is not the association class of an association it is an end of' };
   // another class already names it, which the rule counts (a class of the model's, at neither end): an association has one class (audit 72)
-  const other = UML_ARR(model && model.nodes).find(n => UML_OBJ(n) && n.id !== id && (n.type || 'uml.Class') === 'uml.Class' && UML_OBJ(n.props) && n.props.associationClass === e.id && n.id !== e.from && n.id !== e.to);
+  const other = UML_ARR(model && model.nodes).find(n => UML_OBJ(n) && n.id !== id && (n.type || 'uml.Class') === 'uml.Class' && UML_OBJ(n.props) && n.props.associationClass === e.id && n.id !== ownerTop(at, e.from) && n.id !== ownerTop(at, e.to));
   if (other) return { error: `association-class: association ${e.id} has its class already (${JSON.stringify(nameOfEl(other))}), and an association has one class` };
   return [{ op: 'set', id, path: 'props.associationClass', value: e.id }];
 }

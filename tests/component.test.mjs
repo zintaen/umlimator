@@ -250,7 +250,7 @@ test('B on an interface: a ball, and back; other keys and elements are the canva
   assert.ok(!T.owners(CM, CM.nodes.find(n => n.id === 'shop-api')).some(o => ['shop-api', 'checkout-component'].includes(o.id)), 'nor what it holds');
   // a selection of a port and more: the port deleted, the rest hidden (Delete) or deleted (Shift + Delete), both said
   const mix = T.edits.remove(CM, v, ['shop-api.orders', 'storefront-component'], false);
-  assert.deepEqual(mix.commands, [{ op: 'delete', id: 'shop-api.orders' }, { op: 'hide', id: 'storefront-component', view: V }]); assert.match(mix.say, /^Deleted port orders from the model: a port is not hidden from a view; hid 1 element$/);
+  assert.deepEqual(mix.commands, [{ op: 'hide', id: 'storefront-component', view: V }, { op: 'delete', id: 'shop-api.orders' }]); assert.match(mix.say, /^Deleted port orders from the model: a port is not hidden from a view; hid 1 element$/);
   assert.deepEqual(T.edits.remove(CM, v, ['shop-api.orders', 'storefront-component'], true).commands, [{ op: 'delete', id: 'shop-api.orders' }, { op: 'delete', id: 'storefront-component' }]);
   assert.equal(T.owners(CM, CM.edges[0]), null);
 });
@@ -1294,4 +1294,95 @@ test('audit 88 [5]: cpOwner enforces component and package owner kinds matching 
   assert.match(T.edits.rename(m, v, 'iface.m2', 'list').error, /^member-names:/);
   assert.match(T.edits.rename(m, v, 'cls.b', 'x').error, /^member-names:/);
   assert.deepEqual(T.edits.rename(m, v, 'comp1.p2', 'in'), [{ op: 'set', id: 'comp1.p2', path: 'label', value: 'in' }]);
+});
+
+test('audit 91 [4]: cpRemove emits hide before delete and omits cascaded edges from hides and kept-line hints', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  // 1. View listing view.edges: hides precede deletes and cascaded incident model lines are never hidden
+  const m1 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'API', members: [{ id: 'p1', type: 'uml.Port', label: 'orders' }] },
+      { id: 'c2', type: 'uml.Component', label: 'Worker' },
+      { id: 'i1', type: 'uml.Interface', label: 'Orders' },
+    ],
+    edges: [
+      E('e1', 'InterfaceRealization', 'p1', 'i1'),
+      E('e2', 'Usage', 'c2', 'i1'),
+    ],
+    views: [{ id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'i1'], edges: ['e1', 'e2'] }],
+  };
+  for (const ids of [['p1', 'e1'], ['e1', 'p1']]) {
+    const r = T.edits.remove(m1, m1.views[0], ids, false);
+    assert.deepEqual(r.commands, [{ op: 'delete', id: 'p1' }]);
+    assert.equal(r.say, 'Deleted port orders from the model: a port is not hidden from a view');
+    const after = apply(m1, r.commands);
+    assert.equal(after.edges.some(e => e.id === 'e1'), false);
+    assert.equal(after.edges.some(e => e.id === 'e2'), true);
+    const cli = edit(m1, { tool: 'remove', view: 'vc', ids, from_model: false });
+    assert.equal(cli.error, undefined);
+    assert.deepEqual(cli.commands, [{ op: 'delete', id: 'p1' }]);
+  }
+
+  const rMixed = T.edits.remove(m1, m1.views[0], ['p1', 'e1', 'e2', 'c2'], false);
+  assert.deepEqual(rMixed.commands, [
+    { op: 'hide', id: 'e2', view: 'vc' },
+    { op: 'hide', id: 'c2', view: 'vc' },
+    { op: 'delete', id: 'p1' },
+  ]);
+  assert.equal(rMixed.say, 'Deleted port orders from the model: a port is not hidden from a view; hid 2 elements');
+  const mAfterMixed = apply(m1, rMixed.commands);
+  assert.equal(mAfterMixed.edges.some(e => e.id === 'e1'), false);
+  assert.equal(mAfterMixed.edges.some(e => e.id === 'e2'), true);
+  assert.deepEqual(mAfterMixed.views[0].nodeIds, ['c1', 'i1']);
+  assert.deepEqual(mAfterMixed.views[0].edges, []);
+
+  // 2. View without view.edges: view-own component and nested view-own child cascade to ports/edges; model child is lifted
+  const m2Base = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'C1', members: [{ id: 'p2', type: 'uml.Port', label: 'p2' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'I1' },
+      { id: 'mChild', type: 'uml.Component', label: 'ModelChild', parent: 'vcOwn', members: [{ id: 'mChild.p', type: 'uml.Port', label: 'mp' }] },
+    ],
+    edges: [
+      E('e3', 'InterfaceRealization', 'vcOwn.p', 'i1'),
+      E('e4', 'InterfaceRealization', 'vcChild.p', 'i1'),
+      E('e5', 'Usage', 'c1', 'i1'),
+      E('e6', 'InterfaceRealization', 'mChild.p', 'i1'),
+    ],
+    views: [{
+      id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'i1', 'vcOwn', 'vcChild', 'mChild'],
+      nodes: [
+        { id: 'vcOwn', type: 'uml.Component', label: 'Own', members: [{ id: 'vcOwn.p', type: 'uml.Port', label: 'vp' }] },
+        { id: 'vcChild', type: 'uml.Component', label: 'OwnChild', parent: 'vcOwn', members: [{ id: 'vcChild.p', type: 'uml.Port', label: 'cp' }] },
+      ],
+    }],
+  });
+  const m2 = m2Base();
+  const r2 = T.edits.remove(m2, m2.views[0], ['p2', 'vcOwn', 'e3', 'e4', 'e5', 'e6'], false);
+  assert.deepEqual(r2.commands, [{ op: 'delete', id: 'p2' }, { op: 'delete', id: 'vcOwn' }]);
+  assert.equal(r2.say, 'Deleted port p2 from the model: a port is not hidden from a view, and 1 other element; not the lines e5, e6: this view shows every line between its cards, and Shift + Delete deletes them');
+  const m2After = apply(m2, r2.commands);
+  assert.deepEqual(m2After.edges.map(e => e.id), ['e5', 'e6']);
+  assert.equal(m2After.nodes.find(n => n.id === 'mChild').parent, undefined);
+
+  // Same selection when view.edges lists all lines: e3/e4 omitted from hides, e5/e6 hidden before deletes
+  const m2Listed = m2Base();
+  m2Listed.views[0].edges = ['e3', 'e4', 'e5', 'e6'];
+  const r2L = T.edits.remove(m2Listed, m2Listed.views[0], ['p2', 'vcOwn', 'e3', 'e4', 'e5', 'e6'], false);
+  assert.deepEqual(r2L.commands, [
+    { op: 'hide', id: 'e5', view: 'vc' },
+    { op: 'hide', id: 'e6', view: 'vc' },
+    { op: 'delete', id: 'p2' },
+    { op: 'delete', id: 'vcOwn' },
+  ]);
+  assert.equal(r2L.say, 'Deleted port p2 from the model: a port is not hidden from a view, and 1 other element; hid 2 elements');
+  assert.deepEqual(apply(m2Listed, r2L.commands).edges.map(e => e.id), ['e5', 'e6']);
 });
