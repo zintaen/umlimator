@@ -731,7 +731,7 @@ def structurizr(text, name):
         if twice(t):
             return None
         return (ref.get(t.lower()) or ("", None))[1] or (t if t in els else None)
-    lines = []
+    lines, twice_clip = [], {}
     for r in rels:
         if r["src"] is None or r["dst"] is None:  # this -> x or x -> this with no element around it, in the model or a group there (audits 25, 68)
             m.say(r["line"], f"{r['src'] or 'this'} -> {r['dst'] or 'this'}: this names no element here")
@@ -740,10 +740,16 @@ def structurizr(text, name):
         b = r["dst"] if r.get("this_dst") else find(r["dst"], r["scope"])
         if not (a and b):
             t = r["src"] if not a else r["dst"]
-            m.say(r["line"], f"{r['src']} -> {r['dst']}: " + (f"{t} names {clip(', '.join(twice(t)), 80)}: write the one it means" if twice(t) else f"{t} is not an element"))
+            ts = twice(t)
+            if ts:
+                k = t.lower()
+                msg = twice_clip.get(k)
+                if msg is None:
+                    msg = twice_clip[k] = clip(", ".join(ts[:42]), 80)  # <= 42 items already exceeds 80 chars after stripping spaces
+            m.say(r["line"], f"{r['src']} -> {r['dst']}: " + (f"{t} names {msg}: write the one it means" if ts else f"{t} is not an element"))
             continue
         if r["tags"]:  # a relationship's tags style it in Structurizr; nothing here reads them, so they are said (audit 20)
-            m.say(r["line"], f"{r['src']} -> {r['dst']}: tags {clip(', '.join(r['tags']), 60)} are not imported")
+            m.say(r["line"], f"{r['src']} -> {r['dst']}: tags {clip(', '.join(r['tags'][:32]), 60)} are not imported")
         if eid := m.line(a, b, r["desc"], r["tech"], where=r["line"], loop=els[b]["type"] == "person"):
             lines.append((a, b, eid, r))
     holders = {e["parent"] for e in els.values()}
@@ -1647,7 +1653,9 @@ def kubernetes(d, name):
                     if to and to not in seen:
                         seen.add(to)
                         m.line(cid, to, word(env.get("name")))
-    spaces = sorted({ns for _, _, ns, _, _, _ in objs})
-    boxes = [{"id": m.uniq(f"namespace-{ns}"), "label": ns, "nodeIds": [c for _, _, n, _, _, c in objs if n == ns]} for ns in spaces] if len(spaces) > 1 else []
+    spaces = {}
+    for _, _, ns, _, _, c in objs:
+        spaces.setdefault(ns, []).append(c)
+    boxes = [{"id": m.uniq(f"namespace-{ns}"), "label": ns, "nodeIds": spaces[ns]} for ns in sorted(spaces)] if len(spaces) > 1 else []
     m.view("cluster", [c for *_, c in objs], boxes)
     return m

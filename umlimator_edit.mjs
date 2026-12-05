@@ -427,9 +427,23 @@ const STEPS = {
         if (g && g.owner != null && g.shape !== 'port') throw new Refused(`pin: ${who} is attached to ${text(nameOf(m, g.owner))} on view ${text(v.id)} and cannot be pinned to a cell`);
         throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
       }
-      // the type's rule on a card's rank and row, as Alt + arrows ask it (layout.keepsRank across ranks, keepsRow along them)
-      const ask = (k, d) => typeof L[k] === 'function' && L[k](m, v, a.id, geo, d);
-      const why = g && Number.isFinite(g.col) && (g.col !== a.col && ask('keepsRank', [Math.sign(a.col - g.col), 0]) || g.row !== a.row && ask('keepsRow', [0, Math.sign(a.row - g.row)]));
+      // the type's rule on a card's rank and row, as Alt + arrows ask it (layout.keepsRank across ranks, keepsRow along them;
+      // when moving across columns, re-check keepsRow against geoCol after applying the column pin so row rules see the target column)
+      const ask = (k, m0, v0, geo0, d) => typeof L[k] === 'function' && L[k](m0, v0, a.id, geo0, d);
+      let why = g && Number.isFinite(g.col) && Number.isFinite(g.row) && g.col !== a.col && ask('keepsRank', m, v, geo, [a.col - g.col, 0]);
+      if (!why && g && Number.isFinite(g.col) && Number.isFinite(g.row)) {
+        let mCol = m, vCol = v, geoCol = geo, gCol = g;
+        if (g.col !== a.col && typeof L.keepsRow === 'function') {
+          try {
+            mCol = u.apply(m, [{ op: 'set', view: v.id, path: ['layout', a.id], value: [a.col, g.row] }]);
+            vCol = viewOf(mCol, v.id); geoCol = u.layout(mCol, v.id);
+            gCol = geoCol && Object.hasOwn(geoCol.byId || {}, a.id) ? geoCol.byId[a.id] : null;
+          } catch { geoCol = null; gCol = null; }
+        }
+        if (gCol && Number.isFinite(gCol.col) && Number.isFinite(gCol.row) && gCol.row !== a.row) {
+          why = ask('keepsRow', mCol, vCol, geoCol, [typeof L.keepsRank === 'function' ? a.col - gCol.col : 0, a.row - gCol.row]);
+        }
+      }
       if (why) throw new Refused(`pin: ${typeof why === 'string' ? why : `${nameOf(m, a.id)} keeps its place along this axis`}`);
     }
     return { commands: [{ op: 'set', view: v.id, path: ['layout', a.id], value: [a.col, a.row] }], said: [] };
