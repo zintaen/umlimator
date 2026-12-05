@@ -356,6 +356,26 @@ with tempfile.TemporaryDirectory() as tmp:
                             "--diagram", "uml.sequence", "--out", str(t / "bare" / "out.json")], capture_output=True, text=True)
         ok("trace --diagram uml.sequence · with no src/, it says it needs a full clone and writes nothing",
            r.returncode != 0 and "src/uml/convert.js" in r.stderr and not (t / "bare" / "out.json").exists(), (r.returncode, r.stderr[-300:]))
+        # audit 94 [6]: trace --diagram uml.sequence avoids overwriting existing nodes/edges named <view>.<card> / <view>.m<n>
+        (t / "collide.json").write_text(json.dumps({
+            "schemaVersion": 2,
+            "nodes": [{"id": "s1", "kind": "service", "label": "Web"}, {"id": "s2", "kind": "database", "label": "Auth"},
+                      {"id": "tr.s1", "kind": "service", "label": "ImportantCard"}],
+            "edges": [{"id": "tr.m1", "from": "s1", "to": "tr.s1", "label": "ImportantEdge"}],
+            "views": [{"id": "arch", "nodeIds": ["s1", "s2", "tr.s1"], "edges": ["tr.m1"]}],
+        }))
+        (t / "collide-trace.json").write_text(json.dumps({"resourceSpans": [
+            span("s1", "sp1", "", "req", 0, 10000000),
+            span("s2", "sp2", "sp1", "auth", 1000000, 5000000),
+        ]}))
+        r = cli("trace", str(t / "collide.json"), str(t / "collide-trace.json"), "--view", "tr", "--diagram", "uml.sequence", "--out", str(t / "collide-out.json")) or {}
+        got_c = json.loads((t / "collide-out.json").read_text(encoding="utf-8")) if (t / "collide-out.json").is_file() else {}
+        tr_c = next((w for w in got_c.get("views", []) if w.get("id") == "tr"), {})
+        ok("trace --diagram uml.sequence · target-prefixed existing nodes and edges are preserved without duplicate IDs (audit 94 [6])",
+           next((n for n in got_c.get("nodes", []) if n.get("id") == "tr.s1"), {}) == {"id": "tr.s1", "kind": "service", "label": "ImportantCard"}
+           and next((e for e in got_c.get("edges", []) if e.get("id") == "tr.m1"), {}) == {"id": "tr.m1", "from": "s1", "to": "tr.s1", "label": "ImportantEdge"}
+           and tr_c.get("nodeIds") == ["tr.s1~2", "tr.s2"]
+           and [e.get("id") for e in tr_c.get("edges", [])] == ["tr.m1~2"], (r, tr_c))
 
     if part("timelapse"):
         # a repository with three versions of a map, then an edit in the working tree: a time-lapse, and what a pull request changes
