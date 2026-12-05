@@ -83,7 +83,7 @@ const bxOdd = x => x != null && typeof x !== 'string';
 // a label, a view's title or the model's title as the writer gives it to moddle: text as it is, any other value as the picture
 // draws it (String(), as labelOr's callers do; validate() warns of one that is not a number). moddle escapes a body's text
 // with String.prototype.search, so a number or true as an annotation's text threw and the whole export was lost (audit 45)
-const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { return String(x); } catch { return ''; } };
+const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { if (Array.isArray(x) && bxTooBig(x, false)) return Object.prototype.toString.call(x); return String(x); } catch { return ''; } };
 const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { if (Array.isArray(x) && bxTooBig(x, false)) return Object.prototype.toString.call(x); return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
 const bxMsg = e => { try { return String(e && e.message || e).split('\n')[0]; } catch { return 'an error'; } };
 // moddle's warning or error with its cause: the first line, and the "nested error:" line it ends with when that says more than
@@ -547,7 +547,20 @@ async function readBpmnXml(xml, moddle) {
 const BX_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype]);
 const BX_IS_PROXY = (() => { try { const p = globalThis['process'], u = p && typeof p.getBuiltinModule === 'function' ? p.getBuiltinModule('node:util') : null; return u && u.types && typeof u.types.isProxy === 'function' ? u.types.isProxy : null; } catch { return null; } })();
 const BX_MAX_ARR = 1e6;
-const bxTooBig = (x, proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x))) => { const n = x.length; return !Number.isInteger(n) || n < 0 || n > BX_MAX_ARR || (!proxy && n - Object.keys(x).length > 65536); };
+const BX_INDEX = /^(?:0|[1-9]\d*)$/;
+const bxTooBig = (x, proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x)), keys = null, len = null) => {
+  try {
+    const n = len ?? x.length;
+    if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) return true;
+    if (n <= 65536) return false;
+    const ks = keys ?? Object.keys(x), minIdx = n - 65536;
+    if (ks.length < minIdx) return true;
+    if (!proxy && BX_INDEX.test(ks[minIdx - 1]) && +ks[minIdx - 1] < n) return false;
+    let idx = 0;
+    for (let i = 0; i < ks.length; i++) { const k = ks[i]; if (BX_INDEX.test(k) && +k < n) idx++; }
+    return idx < minIdx;
+  } catch { return true; }
+};
 const BX_PROBE = ['id', 'type', 'label', 'parent', 'props', 'members', 'opensView', 'ext', 'from', 'to', 'diagram', 'title', 'subject', 'nodeIds', 'nodes', 'edges', 'views', 'root', 'documentation', 'taskType', 'default', 'processRef', 'calledElement', 'direction', 'definition', 'attachedTo', 'cancelActivity', 'dataStoreRef', 'categoryValueRef', 'pts', 'x', 'y', 'w', 'h', 'bpmn'];
 const BX_COLL = new Set(['nodes', 'members', 'edges', 'views']);
 const bxOwnKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
@@ -561,7 +574,7 @@ function bxNeedsCopy(root) {
     try { list = Array.isArray(o);
       if (list) { len = o.length; void o[Symbol.iterator]; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(o)); if (!Number.isInteger(len) || len < 0 || len > BX_MAX_ARR) return true; }
       keys = Object.keys(o);
-      if (list && !proxy && len - keys.length > 65536) return true;
+      if (list && bxTooBig(o, proxy, keys, len)) return true;
       names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o);
     } catch { return true; }
     const keySet = keys.length > 12 ? new Set(keys) : null;
@@ -601,6 +614,7 @@ function bxNeedsCopy(root) {
         if (hasKey(k)) continue;
         let v; try { v = o[i]; } catch { return true; }
         if (v !== undefined) return true;
+        try { if (k in o) return true; } catch { return true; }
       }
     }
     for (let i = keys.length - 1; i >= 0; i--) {
@@ -616,7 +630,7 @@ function bxSnap(root, say, isModel) {
     Array.isArray(root); Object.keys(root); Object.getPrototypeOf(root);
     void root.nodes; void root.edges; void root.views;
   }
-  const obj = x => x !== null && typeof x === 'object', made = new Map(), todo = [], DROP = {}, index = /^(?:0|[1-9]\d*)$/;
+  const obj = x => x !== null && typeof x === 'object', made = new Map(), badArr = new Set(), todo = [], DROP = {};
   const badElem = (x, coll) => {
     try {
       if (Array.isArray(x)) return null;
@@ -628,12 +642,13 @@ function bxSnap(root, say, isModel) {
   const take = (x, elId, path) => {
     if (!obj(x)) return x;
     if (made.has(x)) return made.get(x);
+    if (badArr.has(x)) { if (path) say(elId, `${path} (array too large)`); return DROP; }
     let list, keys, proto, n = 0, scan = false, proxy = false;
     try { list = Array.isArray(x);
       if (list) { n = x.length; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x));
-        if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) { if (path) say(elId, `${path} (array too large)`); return DROP; } }
+        if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) { badArr.add(x); if (path) say(elId, `${path} (array too large)`); return DROP; } }
       proto = Object.getPrototypeOf(x); keys = Object.keys(x);
-      if (list && !proxy && n - keys.length > 65536) { if (path) say(elId, `${path} (array too large)`); return DROP; }
+      if (list && bxTooBig(x, proxy, keys, n)) { badArr.add(x); if (path) say(elId, `${path} (array too large)`); return DROP; }
       if (list && n > 0) {
         const namesLen = proxy ? keys.length + 1 : Object.getOwnPropertyNames(x).length;
         scan = proxy || namesLen > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && n <= 65536 && (n > keys.length || !keys.includes('0')));
@@ -684,9 +699,9 @@ function bxSnap(root, say, isModel) {
     };
     if (sn >= 0) {
       for (let i = 0; i < sn; i++) step(String(i), true, i);
-      for (const k of keys) if (!(index.test(k) && +k < sn)) step(k, index.test(k), null);
+      for (const k of keys) if (!(BX_INDEX.test(k) && +k < sn)) step(k, BX_INDEX.test(k), null);
     } else {
-      for (const k of keys) step(k, list && index.test(k), null);
+      for (const k of keys) step(k, list && BX_INDEX.test(k), null);
     }
     if (off) y.length -= off;
   }
