@@ -3003,6 +3003,25 @@ try:
             r_unpin93 = ed("pin", view="packages", id="sales")
             r_leaf93 = ed("pin", view="packages", id="money", col=4, row=4)
             after93_unpin = json.loads(p93_unpin.read_text(encoding="utf-8"))["views"][0].get("layout") or {}
+
+            # audit 94 [20]: mcp pin, dry_run, preview, and apply handle cross-column and multi-cell pins against post-column-move geoCol
+            p94_act_ok = edit_on("pin94_act_ok.json", ROOT / "tests" / "fixtures" / "fulfil-activity.json")
+            r94_act_prev = ed("preview", edits=[{"tool": "pin", "view": "fulfil", "id": "ship", "col": 10, "row": 0}])
+            r94_act_ok = ed("pin", view="fulfil", id="ship", col=10, row=0)
+            after94_act = json.loads(p94_act_ok.read_text(encoding="utf-8"))["views"][0].get("layout") or {}
+
+            p94_act_bad = edit_on("pin94_act_bad.json", ROOT / "tests" / "fixtures" / "fulfil-activity.json")
+            before94_bad = p94_act_bad.read_bytes()
+            r94_bad_pin = ed("pin", view="fulfil", id="packed-and-paid", col=0, row=5)
+            r94_bad_dry = ed("pin", view="fulfil", id="packed-and-paid", col=0, row=5, dry_run=True)
+            r94_bad_prev = ed("preview", edits=[{"tool": "pin", "view": "fulfil", "id": "packed-and-paid", "col": 0, "row": 5}])
+            r94_bad_app = ed("apply", edits=[{"tool": "pin", "view": "fulfil", "id": "packed-and-paid", "col": 0, "row": 5}])
+            unchanged94_bad = p94_act_bad.read_bytes() == before94_bad
+
+            p94_bp = edit_on("pin94_bp.json", ROOT / "tests" / "fixtures" / "bookshop-order-to-shipment.json")
+            r94_bp_pay = ed("pin", view="order-to-shipment", id="bp-take-payment", col=5, row=7)
+            r94_bp_cancel = ed("pin", view="order-to-shipment", id="cancel-order", col=6, row=0)
+            after94_bp = json.loads(p94_bp.read_text(encoding="utf-8"))["views"][0].get("layout") or {}
         finally:
             mcp.page = keep93_page
 
@@ -3012,6 +3031,16 @@ try:
            and isinstance(r_leaf93, dict) and r_leaf93.get("written") is True
            and "sales" not in after93_unpin and after93_unpin.get("money") == [4, 4],
            (pin93_res, r_unpin93, r_leaf93, after93_unpin))
+
+        ok("audit 94 [20] · mcp pin, dry_run, preview, and apply allow movable cross-axis/multi-cell pins and refuse dead row pins without writing disk",
+           isinstance(r94_act_prev, dict) and isinstance(r94_act_ok, dict) and r94_act_ok.get("written") is True
+           and after94_act.get("ship") == [10, 0]
+           and all(isinstance(x, str) and x.startswith("FAIL ") and "only node of Warehouse" in x for x in (r94_bad_pin, r94_bad_dry, r94_bad_prev, r94_bad_app))
+           and unchanged94_bad
+           and isinstance(r94_bp_pay, dict) and r94_bp_pay.get("written") is True
+           and isinstance(r94_bp_cancel, dict) and r94_bp_cancel.get("written") is True
+           and after94_bp.get("bp-take-payment") == [5, 7] and after94_bp.get("cancel-order") == [6, 0],
+           (r94_act_prev, r94_act_ok, r94_bad_pin, r94_bad_dry, r94_bad_prev, r94_bad_app, unchanged94_bad, r94_bp_pay, r94_bp_cancel))
 finally:
     mcp.MODEL, mcp.page = keep85[:2]
     mcp.want.clear(); mcp.want.update(keep85[2])

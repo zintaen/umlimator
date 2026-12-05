@@ -1862,4 +1862,104 @@ with tempfile.TemporaryDirectory() as tmp93:
        and ':2: skipped: note: "class B" is not read' in r_cls.stderr
        and ':3: skipped: <<interface>> A: "class C" is not read' in r_cls.stderr,
        (r_cls.stdout, r_cls.stderr, m_cls_cli))
+
+# audit 94 [17]: structurizr() ambiguous bare-alias and tag clip messages match full join while scaling linearly under 1 MiB
+def best_warm(fn, warmup=2, k=3):
+    for _ in range(warmup):
+        fn()
+    return best_of(fn, k=k)
+
+
+def sz_twice_dsl(n):
+    return (
+        'workspace {\n  model {\n    u = person "U"\n'
+        + "".join(f'    s{i} = softwareSystem "S{i}" {{\n      api = container "A{i}"\n    }}\n' for i in range(n))
+        + ('    u -> api "x"\n' * n)
+        + '  }\n  views {\n    systemLandscape "all" {\n      include *\n    }\n  }\n}\n'
+    )
+
+
+sz94_q, sz94_f = sz_twice_dsl(1250), sz_twice_dsl(5000)
+assert len(sz94_f) <= imp.LIMIT
+sz94_qt = best_warm(lambda: imp.read("structurizr", sz94_q, "q94"))
+sz94_ft = best_warm(lambda: imp.read("structurizr", sz94_f, "f94"))
+sz94_full_expected = imp.clip(", ".join(f"s{i}.api" for i in range(5000)), 80)
+_, sz94_run = imp.read("structurizr", sz94_f, "f94")
+ok("structurizr · ambiguous bare-alias relationships report exact clipped candidates and scale linearly under 1 MiB (timed)",
+   sz94_ft < 8 * max(sz94_qt, 0.002)
+   and len(sz94_run) == 5000
+   and sz94_run[0][1] == f"u -> api: api names {sz94_full_expected}: write the one it means"
+   and sz94_run[-1][1] == f"u -> api: api names {sz94_full_expected}: write the one it means",
+   (round(sz94_qt, 4), round(sz94_ft, 4), round(sz94_ft / max(sz94_qt, 1e-6), 2), len(sz94_run), sz94_run[-1]))
+
+sz94_edge = (
+    'workspace {\n  model {\n    u = person "U"\n'
+    + "".join(f'    sys{i} = softwareSystem "S{i}" {{\n      api = container "A{i}"\n      db = container "B{i}"\n    }}\n' for i in range(55))
+    + '    p0 = softwareSystem "P0" {\n      svc = container "Svc0"\n    }\n'
+    + '    p1 = softwareSystem "P1" {\n      svc = container "Svc1"\n    }\n'
+    + '    u -> Api "dst"\n'
+    + '    API -> u "src"\n'
+    + '    u -> db "other"\n'
+    + '    u -> svc "two"\n'
+    + '    sys0.api -> sys1.db "Call" "HTTP" "' + ",".join(f"tag{j}" for j in range(45)) + '"\n'
+    + "  }\n}\n"
+)
+_, un94_edge = imp.read("structurizr", sz94_edge, "e94")
+api_clip = imp.clip(", ".join(f"sys{i}.api" for i in range(55)), 80)
+db_clip = imp.clip(", ".join(f"sys{i}.db" for i in range(55)), 80)
+tags_clip = imp.clip(", ".join(f"tag{j}" for j in range(45)), 60)
+ok("structurizr · ambiguous bare-alias cache keeps written alias case, distinct aliases, short lists, and long tag lists exact",
+   [t for _, t in un94_edge] == [
+       f"u -> Api: Api names {api_clip}: write the one it means",
+       f"API -> u: API names {api_clip}: write the one it means",
+       f"u -> db: db names {db_clip}: write the one it means",
+       "u -> svc: svc names p0.svc, p1.svc: write the one it means",
+       f"sys0.api -> sys1.db: tags {tags_clip} are not imported",
+   ],
+   un94_edge)
+
+# audit 94 [18]: kubernetes() namespace box grouping runs in O(N) while preserving sorted namespace order and nodeIds order
+def k8s_ns_doc(n):
+    return json.dumps({
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "svc", "namespace": f"ns{i}"}} for i in range(n)],
+    }, separators=(",", ":"))
+
+
+k94_q, k94_f = k8s_ns_doc(3000), k8s_ns_doc(12000)
+assert len(k94_f) <= imp.LIMIT
+k94_qt = best_warm(lambda: imp.read("kubernetes", k94_q, "kq94"))
+k94_ft = best_warm(lambda: imp.read("kubernetes", k94_f, "kf94"))
+m_k94, un_k94 = imp.read("kubernetes", k94_f, "kf94")
+ok("kubernetes · distinct-namespace cluster boxes scale linearly under 1 MiB (timed)",
+   k94_ft < 8 * max(k94_qt, 0.002)
+   and un_k94 == []
+   and len(m_k94["nodes"]) == 12000
+   and len(m_k94["views"][0]["containers"]) == 12000
+   and m_k94["views"][0]["containers"][0] == {"id": "namespace-ns0", "label": "ns0", "nodeIds": ["svc-svc"]}
+   and m_k94["views"][0]["containers"][-1] == {"id": "namespace-ns9999", "label": "ns9999", "nodeIds": ["svc-svc-ns9999"]},
+   (round(k94_qt, 4), round(k94_ft, 4), round(k94_ft / max(k94_qt, 1e-6), 2)))
+
+k94_order_doc = json.dumps({
+    "apiVersion": "v1",
+    "kind": "List",
+    "items": [
+        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "a1", "namespace": "ns-b"}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "s1", "namespace": "ns-a"}},
+        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "a2", "namespace": "ns-b"}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "s2", "namespace": "ns-a"}},
+    ],
+})
+m_k94_ord, un_k94_ord = imp.read("kubernetes", k94_order_doc, "ko94")
+m_k94_one, un_k94_one = imp.read("kubernetes", json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "solo", "namespace": "only"}}), "k194")
+ok("kubernetes · namespace boxes keep sorted container order, per-namespace nodeIds order, and omit single-namespace box",
+   un_k94_ord == [] and un_k94_one == []
+   and u.js("validate", m_k94_ord) == [] and u.js("validate", m_k94_one) == []
+   and m_k94_ord["views"][0]["containers"] == [
+       {"id": "namespace-ns-a", "label": "ns-a", "nodeIds": ["svc-s1", "svc-s2"]},
+       {"id": "namespace-ns-b", "label": "ns-b", "nodeIds": ["deploy-a1", "deploy-a2"]},
+   ]
+   and m_k94_one["views"][0].get("containers", []) == [],
+   (m_k94_ord["views"][0]["containers"], m_k94_one["views"][0].get("containers")))
 sys.exit(1 if failed else 0)

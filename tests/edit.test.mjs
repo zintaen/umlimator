@@ -1565,3 +1565,72 @@ test('audit 93 [20]: pin() rejects unpinnable boxes, aside pools/lanes/groups, a
     assert.equal(Object.hasOwn(res.model.views.find(v => v.id === viewId).layout || {}, id), false);
   }
 });
+
+test('audit 94 [20]: pin() validates keepsRank and full-delta keepsRow against post-column-move geoCol', async () => {
+  const { layout } = await import('../lib/umlimator-all.js');
+
+  // Partitioned uml.activity: cross-column target sees siblings in target column, not starting column
+  for (const [id, col, row, wantCell] of [
+    ['ship', 10, 0, [10, 1]],
+    ['stock', 12, 0, [12, 1]],
+    ['stock', 12, 2, [12, 2]],
+  ]) {
+    const res = runEdit(fixture('fulfil-activity.json'), [{ tool: 'pin', view: 'fulfil', id, col, row }]);
+    assert.equal(res.error, undefined, `${id} -> [${col},${row}]: ${res.error}`);
+    const g = layout(res.model, 'fulfil').byId[id];
+    assert.deepEqual([g.col, g.row], wantCell);
+  }
+  for (const [id, col, row, msg] of [
+    ['packed-and-paid', 0, 5, /only node of Warehouse/],
+    ['packed-and-paid', 12, 5, /last node of Warehouse/],
+    ['stock', 12, 5, /last node of Warehouse/],
+    ['stock', 0, 2, /only node of Warehouse/],
+  ]) {
+    const res = runEdit(fixture('fulfil-activity.json'), [{ tool: 'pin', view: 'fulfil', id, col, row }]);
+    assert.match(res.error || '', msg, `${id} -> [${col},${row}]`);
+    assert.equal(res.model, undefined);
+  }
+
+  // Down-directed partitioned activity keeps the same logical (col, row) validation
+  {
+    const mDown = fixture('fulfil-activity.json');
+    mDown.views[0].dir = 'down';
+    const okShip = runEdit(mDown, [{ tool: 'pin', view: 'fulfil', id: 'ship', col: 10, row: 0 }]);
+    assert.equal(okShip.error, undefined, okShip.error);
+    const badDead = runEdit(mDown, [{ tool: 'pin', view: 'fulfil', id: 'packed-and-paid', col: 0, row: 5 }]);
+    assert.match(badDead.error || '', /only node of Warehouse/);
+    assert.equal(badDead.model, undefined);
+  }
+
+  // Lane-based bpmn: cross-column and multi-cell row deltas use full deltas against geoCol
+  for (const [id, col, row, wantCell] of [
+    ['bp-take-payment', 5, 7, [5, 4]],
+    ['cancel-order', 6, 0, [6, 2]],
+    ['send-invoice', 11, 0, [11, 2]],
+    ['send-invoice', 11, 2, [11, 3]],
+  ]) {
+    const res = runEdit(fixture('bookshop-order-to-shipment.json'), [{ tool: 'pin', view: 'order-to-shipment', id, col, row }]);
+    assert.equal(res.error, undefined, `${id} -> [${col},${row}]: ${res.error}`);
+    const g = layout(res.model, 'order-to-shipment').byId[id];
+    assert.deepEqual([g.col, g.row], wantCell);
+  }
+  for (const [id, col, row] of [
+    ['cancel-order', 6, 7],
+    ['send-invoice', 11, 5],
+    ['pick-pack', 11, 5],
+    ['pick-pack', 11, 0],
+    ['bp-stock', 3, 0],
+    ['bp-stock', 11, 7],
+  ]) {
+    const res = runEdit(fixture('bookshop-order-to-shipment.json'), [{ tool: 'pin', view: 'order-to-shipment', id, col, row }]);
+    assert.match(res.error || '', /^pin: /, `${id} -> [${col},${row}]`);
+    assert.equal(res.model, undefined);
+  }
+
+  // uml.use-case keepsRank only (keepsRank runs against geo with full rank delta)
+  {
+    const res = runEdit(fixture('use-case-shop.json'), [{ tool: 'pin', view: 'shopping', id: 'shopper', col: 2, row: 0 }]);
+    assert.match(res.error || '', /actors' row/);
+    assert.equal(res.model, undefined);
+  }
+});
