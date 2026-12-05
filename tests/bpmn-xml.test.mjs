@@ -1646,7 +1646,7 @@ test('audit 91 [16]: readBpmnXml scales linearly for dropped boundary events and
   assert.ok(fvMs < 8.5 * Math.max(qvMs, 2), `fallback views: 4x size took ${(fvMs / Math.max(qvMs, 2)).toFixed(2)}x (${qvMs.toFixed(2)}ms vs ${fvMs.toFixed(2)}ms)`);
 });
 
-test('audit 92 [21]: bxNeedsCopy() and bxSnap() handle hidden and throwing Proxy array indices beyond index 0 in model and geo', async () => {
+test('audit 92 [21]: bxNeedsCopy() and bxSnap() handle hidden and throwing Proxy array indices beyond index 0 in model and geo', needs, async () => {
   // 1) model.nodes Proxy with ownKeys omitting index 1, nodes[1] throwing
   for (const [label, keys] of [['omits index 1', ['0', 'length']], ['omits all indices', ['length']]]) {
     const nodesProxy = new Proxy(
@@ -1814,4 +1814,101 @@ test('write rejects huge sparse arrays and huge Proxies cleanly without hanging,
   `;
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl, moddleDir], { timeout: 6000, env: process.env, encoding: 'utf8' });
   assert.equal(run.status, 0, `bpmn sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});
+
+test('audit 94 [19]: every BpmnModdle() test passes needs and skips cleanly when UMLIMATOR_BPMN_MODDLE is unset', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const src = file('./bpmn-xml.test.mjs');
+  for (const block of src.split(/(?=^test\()/m)) {
+    if (!block.startsWith('test(')) continue;
+    const header = block.slice(0, block.indexOf('\n'));
+    if (header.includes('bpmn-moddle is found') || header.includes('audit 94 [19]')) continue;
+    if (/\bBpmnModdle\(\)/.test(block)) assert.match(header, /,\s*needs\s*,/, `missing needs guard on: ${header}`);
+  }
+  const env = { ...process.env };
+  delete env.UMLIMATOR_BPMN_MODDLE;
+  delete env.CI;
+  const testPath = path.resolve(new URL(import.meta.url).pathname);
+  const run = spawnSync(process.execPath, ['--test', '--test-name-pattern=^audit 92 \\[21\\]:', testPath], { env, encoding: 'utf8', timeout: 6000 });
+  assert.equal(run.status, 0, `expected audit 92 [21] to skip cleanly without UMLIMATOR_BPMN_MODDLE:\n${run.stdout}\n${run.stderr}`);
+});
+
+test('writeBpmnXml enforces the 65,536-hole cap on sparse Proxy arrays across bxTooBig, bxNeedsCopy, bxSnap, and bxText (audit 94 [16])', needs, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const moddleDir = process.env.UMLIMATOR_BPMN_MODDLE || process.cwd();
+  const child = `
+    import assert from 'node:assert/strict';
+    import { createRequire } from 'node:module';
+    import path from 'node:path';
+    const root = process.argv[1];
+    const moddleDir = process.argv[2];
+    const req = createRequire(path.join(moddleDir, 'x.js'));
+    const { BpmnModdle } = req('bpmn-moddle');
+    const { writeBpmnXml } = await import(new URL('src/readers/bpmn-xml.js', root).href);
+
+    const mkSparse = (n, first) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      return a;
+    };
+    const mkProxy = (n, keys = ['length'], first) => new Proxy(mkSparse(n, first), { ownKeys: () => keys });
+
+    const t1 = { id: 't1', type: 'bpmn.Task', label: 'KeepTask' };
+    const t2 = { id: 't2', type: 'bpmn.Task', label: 'NextTask' };
+    const base = { schemaVersion: 2, root: 'v', nodes: [t1, t2], edges: [{ id: 'e1', type: 'bpmn.SequenceFlow', from: 't1', to: 't2' }], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }] };
+
+    // 1) Sparse Proxy nodes <= 1,000,000 stops at ~65,537 probes instead of walking 1M elements
+    let gets = 0;
+    const countedNodes = new Proxy(mkSparse(1_000_000), {
+      get(t, k, r) { gets++; return Reflect.get(t, k, r); },
+    });
+    const rNodes = await writeBpmnXml({ ...base, nodes: countedNodes }, 'v', null, new BpmnModdle());
+    assert.ok(gets < 100, 'should stop before probing 65,536+ elements, saw gets=' + gets);
+    assert.ok(rNodes.report.some(r => r.message.includes('nodes (array too large)')), JSON.stringify(rNodes.report));
+    assert.equal(rNodes.report.some(r => r.message.includes('elements of other diagrams (1000000)')), false);
+
+    // 2) Sparse Proxy in label / title / members / nodeIds / element / geo / viewId / root is dropped cleanly without 999,999 commas
+    const sp = mkProxy(1_000_000);
+    const amp = new Proxy([], {
+      get: (t, k, r) => (k === 'length' ? 1_000_000 : /^\\d+$/.test(String(k)) ? 0 : Reflect.get(t, k, r)),
+      has: (t, k) => (/^\\d+$/.test(String(k)) ? true : Reflect.has(t, k)),
+      ownKeys: () => ['length'],
+    });
+    for (const badLabel of [sp, amp]) {
+      const rLab = await writeBpmnXml({ ...base, nodes: [{ id: 't1', type: 'bpmn.Task', label: badLabel }, t2] }, 'v', null, new BpmnModdle());
+      assert.ok(rLab.xml.includes('NextTask'));
+      assert.equal(rLab.xml.includes(',,,,'), false);
+      assert.ok(rLab.xml.length < 5000, 'unexpected XML amplification len=' + rLab.xml.length);
+      assert.ok(rLab.report.some(r => r.line === 't1' && r.message.includes('(array too large)')), JSON.stringify(rLab.report));
+    }
+
+    const rElem = await writeBpmnXml({ ...base, nodes: [sp, t1] }, 'v', null, new BpmnModdle());
+    assert.ok(rElem.xml.includes('KeepTask') && rElem.report.some(r => r.message.includes('nodes[0] (array too large)')));
+
+    const rTitle = await writeBpmnXml({ ...base, title: sp, views: [{ id: 'v', diagram: 'bpmn', title: sp, nodeIds: ['t1', 't2'] }] }, 'v', null, new BpmnModdle());
+    assert.ok(rTitle.xml.includes('KeepTask') && rTitle.xml.length < 5000);
+    assert.ok(rTitle.report.some(r => r.message.includes('title (array too large)')));
+
+    const rGeo = await writeBpmnXml(base, 'v', { nodes: sp, edges: [{ id: 'e1', pts: sp }] }, new BpmnModdle());
+    assert.ok(rGeo.xml.includes('KeepTask') && rGeo.xml.includes('NextTask'));
+    assert.deepEqual(rGeo.report, []);
+
+    const rRoot = await writeBpmnXml(sp, 'v', null, new BpmnModdle());
+    assert.equal(rRoot.xml, '');
+    assert.ok(rRoot.report.some(r => r.message.includes('the model cannot be read')));
+
+    // 3) Exact 65,536-hole boundary parity for Proxy arrays
+    const rOk = await writeBpmnXml({ schemaVersion: 2, root: 'v', nodes: mkProxy(65537, ['0', 'length'], t1), edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, new BpmnModdle());
+    assert.ok(rOk.xml.includes('KeepTask'));
+    assert.equal(rOk.report.some(r => r.message.includes('(array too large)')), false);
+
+    for (const over of [mkProxy(65537, ['length']), mkProxy(65538, ['0', 'length'], t1)]) {
+      const rOver = await writeBpmnXml({ schemaVersion: 2, root: 'v', nodes: over, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, new BpmnModdle());
+      assert.ok(rOver.report.some(r => r.message.includes('nodes (array too large)')));
+    }
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl, moddleDir], { timeout: 6000, env: process.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, `bpmn sparse proxy guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
 });

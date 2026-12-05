@@ -2324,3 +2324,136 @@ test('sparse huge arrays and huge Array Proxies fail closed fast without hanging
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
   assert.equal(run.status, 0, `sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
 });
+
+test('sparse Proxy arrays > 65,536 holes are rejected across core helpers, diff/canon, validate, and Mermaid writers (audit 94 [16])', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const child = `
+    import assert from 'node:assert/strict';
+    const root = process.argv[1];
+    const [bundle, bundleAll, core, diffMod, mf, mSeq, mCls, mSt, mEr, mFl, mRq, mMm] = await Promise.all([
+      import(new URL('lib/umlimator.js', root).href),
+      import(new URL('lib/umlimator-all.js', root).href),
+      import(new URL('src/core/model.js', root).href),
+      import(new URL('src/map/diff.js', root).href),
+      import(new URL('src/readers/mermaid-front.js', root).href),
+      import(new URL('src/readers/mermaid-sequence.js', root).href),
+      import(new URL('src/readers/mermaid-class.js', root).href),
+      import(new URL('src/readers/mermaid-state.js', root).href),
+      import(new URL('src/readers/mermaid-er.js', root).href),
+      import(new URL('src/readers/mermaid-flowchart.js', root).href),
+      import(new URL('src/readers/mermaid-requirement.js', root).href),
+      import(new URL('src/readers/mermaid-mindmap.js', root).href),
+    ]);
+
+    const mkSparse = (n, ...at) => {
+      const a = [];
+      a.length = n;
+      for (const [i, v] of at) a[i] = v;
+      return a;
+    };
+    const mkProxy = (n, keys = ['length'], ...at) => new Proxy(mkSparse(n, ...at), { ownKeys: () => keys });
+
+    const sp = mkProxy(1_000_000);
+    const spWith0 = mkProxy(1_000_000, ['0', 'length'], [0, { id: 'x' }]);
+    const spTail = mkProxy(1_000_000, ['999999', 'length'], [999999, { id: 'x' }]);
+
+    // 1) Boundary parity (65,536 holes allowed, 65,537 holes rejected) + non-index string keys + dense hidden Proxy
+    assert.equal(core.tooBigList(mkProxy(65536)), false);
+    assert.equal(core.tooBigList(mkProxy(65537)), true);
+    assert.equal(core.tooBigList(mkProxy(65537, ['0', 'length'], [0, 'x'])), false);
+    const denseTransparent = new Proxy(Array.from({ length: 70_000 }, (_, i) => i), {});
+    assert.equal(core.tooBigList(denseTransparent), false);
+    assert.equal(core.tooBigList(mkProxy(65537, ['length'], [0, 'x'])), true);
+    assert.equal(core.tooBigList(mkProxy(65538, ['0', 'length'], [0, 'x'])), true);
+    assert.equal(core.tooBigList(sp), true);
+    assert.equal(core.tooBigList(spWith0), true);
+    assert.equal(core.tooBigList(spTail), true);
+
+    const strKeys = mkSparse(100_000);
+    for (let i = 0; i < 40_000; i++) strKeys['k' + i] = 1;
+    assert.equal(core.tooBigList(strKeys), true);
+    assert.equal(core.tooBigList(new Proxy(strKeys, {})), true);
+
+    // 2) hasBadList, unreadable, copyOf, jsonText, textOf, canon
+    assert.equal(core.hasBadList({ a: sp }), true);
+    const hiddenWrap = new Proxy([sp], {
+      ownKeys: () => ['length'],
+      getOwnPropertyDescriptor: (t, k) => (k === '0' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    });
+    assert.equal(core.hasBadList({ a: hiddenWrap }), true);
+    const stealthNode = new Proxy({ id: 'a', type: 'uml.Class' }, {
+      ownKeys: () => ['id', 'type'],
+      getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+      get: (t, k, r) => (k === 'label' ? sp : Reflect.get(t, k, r)),
+    });
+    assert.equal(core.hasBadList({ nodes: [stealthNode] }), true);
+
+    const mTwoBad = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Class', label: 'A', extra: sp }, { id: 'b', type: 'uml.Class', label: { toString: 1 } }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a', 'b'] }],
+    };
+    const uTwo = core.unreadable(mTwoBad);
+    assert.deepEqual(uTwo.paths, ['nodes[0].extra', 'nodes[1].label']);
+    assert.equal(core.hasBadList(uTwo.model), false);
+    assert.equal(core.hasBadList(core.copyOf(mTwoBad)), false);
+
+    assert.equal(core.jsonText(sp), '[unreadable]');
+    assert.equal(core.jsonText({ a: sp }), '[unreadable]');
+    assert.equal(core.textOf(sp), 'undefined');
+
+    const amp = new Proxy([], {
+      get: (t, k, r) => (k === 'length' ? 1_000_000 : /^\\d+$/.test(String(k)) ? 0 : Reflect.get(t, k, r)),
+      has: (t, k) => (/^\\d+$/.test(String(k)) ? true : Reflect.has(t, k)),
+      ownKeys: () => ['length'],
+    });
+    assert.equal(core.jsonText(amp), '[unreadable]');
+    assert.equal(mf.mermaidTxt(amp), '[object Array]');
+    assert.equal(mf.mermaidSaid(amp), '[unreadable]');
+
+    const toJsonHost = { toJSON() { return sp; } };
+    assert.equal(core.canon(toJsonHost), core.canonDeep(toJsonHost));
+    assert.equal(core.jsonText(toJsonHost), '[unreadable]');
+
+    // 3) k=200 shared references to sparseProxy do not amplify or OOM in validate, diff, apply, or Mermaid writers
+    const nodes200 = Array.from({ length: 200 }, (_, i) => ({ id: 'c' + i, type: 'uml.Class', label: sp, extra: sp }));
+    const m200 = { schemaVersion: 2, nodes: nodes200, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: nodes200.map(n => n.id) }] };
+    const mOther = { schemaVersion: 2, nodes: [{ id: 'c0', type: 'uml.Class', label: 'C0' }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c0'] }] };
+
+    for (const api of [bundle, bundleAll]) {
+      const ps = api.validate(m200);
+      assert.ok(ps.some(p => p.path === 'nodes[0].label'));
+      assert.ok(JSON.stringify(ps).length < 10000);
+      const d = api.diff(m200, mOther);
+      assert.ok(Array.isArray(d.summary));
+      const ap = api.apply(m200, [{ op: 'add', element: { id: 'x', type: 'uml.Class', label: 'X', extra: sp } }]);
+      assert.equal(core.hasBadList(ap), false);
+      assert.ok(Array.isArray(api.references(m200, 'c0')));
+      assert.equal(typeof api.describe(m200, 'v'), 'string');
+      assert.equal(typeof api.layout(m200, 'v'), 'object');
+      assert.ok(Array.isArray(api.check(m200, 'v')));
+    }
+    assert.deepEqual(diffMod.diff(
+      { schemaVersion: 2, nodes: [{ id: 'a', label: 'A', extra: sp }], views: [{ id: 'v', nodeIds: ['a'] }] },
+      { schemaVersion: 2, nodes: [{ id: 'a', label: 'A2', extra: sp }], views: [{ id: 'v', nodeIds: ['a'] }] }
+    ).summary, ['renames A to A2']);
+
+    for (const [writer, diagram, type] of [
+      [mCls.writeMermaidClass, 'uml.class', 'uml.Class'],
+      [mSeq.writeMermaidSequence, 'uml.sequence', 'uml.Lifeline'],
+      [mSt.writeMermaidState, 'uml.state-machine', 'uml.State'],
+      [mEr.writeMermaidEr, 'er', 'er.Entity'],
+      [mFl.writeMermaidFlowchart, 'flowchart', 'flow.Process'],
+      [mRq.writeMermaidRequirement, 'sysml.requirement', 'sysml.Requirement'],
+      [mMm.writeMermaidMindmap, 'mindmap', 'mindmap.Topic'],
+    ]) {
+      const mm = { schemaVersion: 2, nodes: nodes200.map(n => ({ ...n, type })), edges: [], views: [{ id: 'v', diagram, nodeIds: nodes200.map(n => n.id) }] };
+      const out = writer(mm, 'v');
+      assert.equal(typeof out, 'string');
+      assert.ok(out.length < 50000, diagram + ' amplified len=' + out.length);
+    }
+  `;
+  const run = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
+  assert.equal(run.status, 0, `sparse proxy guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});
