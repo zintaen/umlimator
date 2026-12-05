@@ -2,7 +2,7 @@ import { everyOwn, ownNodes, registerDiagramType } from '../core/registry.js';
 import { apply } from '../core/apply.js';
 import { brLines, esc, fit } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
-import { layoutTyped, typedLines } from '../typed/layout.js';
+import { extraEnds, layoutTyped, typedLines } from '../typed/layout.js';
 import { LINE_SAYS, commentConnect, commentLinkProblems, legendItem, umlModelMemo } from './class.js'; // SHAPE.classifier and SHAPE.note too
 import { snKindName, snLineName } from './structure.js'; // SHAPE.component too
 import './usecase.js'; // SHAPE.actor
@@ -140,16 +140,36 @@ const IF_RULES = {
 };
 function ifProblems(model) {
   const out = [], I = ifIndex(model), say = (rule, path, ids, msg) => out.push({ level: 'error', rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const q = id => JSON.stringify(I.nm(id)), kind = id => { if (!I.at.has(id)) return 'nothing'; const t = I.at.get(id).type; // "an actor", "a data type", "a use case" (audit 24); no type "an element", as named (audit 29)
-    return (typeof t === 'string' && t !== '' && !t.includes('.') && !Object.hasOwn(IF_WORD, t) ? t : ifKindName(t)).toLowerCase(); };
+  const wordOf = t => (typeof t === 'string' && t !== '' && !t.includes('.') && !Object.hasOwn(IF_WORD, t) ? t : ifKindName(t)).toLowerCase();
+  const q = id => JSON.stringify(I.nm(id)), kind = id => { if (!I.at.has(id)) return 'nothing'; return wordOf(I.at.get(id).type); }; // "an actor", "a data type", "a use case" (audit 24); no type "an element", as named (audit 29)
   const a = w => (/^(?!us|uni)[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
+  let extra = null;
+  const known = () => (extra ||= extraEnds(model, I.at));
   typedLines(model, v => v.diagram === 'uml.information-flow').forEach(([e, path]) => { if (!IF_OBJ(e) || e.type !== 'uml.InformationFlow') return; const c = I.conveyed(e), seen = new Set();
     if (!c.length) say('conveyed-some', path, [e.id], `${e.id} conveys nothing: a flow conveys one element at least`);
     c.forEach((id, j) => { if (seen.has(id)) say('conveyed-once', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], `${e.id} conveys ${q(id)} twice: a flow conveys each element once`);
       else { seen.add(id); if (!I.at.has(id) || !IF_CONVEY.includes(I.at.get(id).type))
       say('conveyed-kind', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], I.at.has(id) ? `${e.id} conveys ${q(id)}, ${a(kind(id))}: it conveys information items, classes, interfaces, components and signals` : `${e.id} conveys ${jsonText(id)}, which the model does not hold`); } });
-    if (!IF_ENDS.includes((I.at.get(e.from) || {}).type) || !IF_ENDS.includes((I.at.get(e.to) || {}).type))
-      say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): a flow joins two classes, interfaces, components or actors`); });
+    const fa = I.at.get(e.from), fb = I.at.get(e.to);
+    if (fa && fb) {
+      if (!IF_ENDS.includes(fa.type) || !IF_ENDS.includes(fb.type))
+        say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): a flow joins two classes, interfaces, components or actors`);
+      return;
+    }
+    const K = known(), vm = /^views\[(\d+)\]\./.exec(path), boxes = vm ? (K.viewBoxes.get(+vm[1]) || new Map()) : K.allBoxes;
+    const ea = fa || K.at.get(e.from) || boxes.get(e.from), eb = fb || K.at.get(e.to) || boxes.get(e.to);
+    if (!ea || !eb) return;
+    const nonNode = id => K.mem.has(id) || K.edge.has(id) || K.frag.has(id) || (boxes.has(id) && !K.at.has(id));
+    if ((!I.at.has(e.from) && nonNode(e.from)) || !IF_ENDS.includes(ea.type) || (!I.at.has(e.to) && nonNode(e.to)) || !IF_ENDS.includes(eb.type)) {
+      const qEnd = (id, x) => JSON.stringify(I.at.has(id) ? I.nm(id) : ifName({ ...x, label: x.label ?? x.title ?? x.name }));
+      const kEnd = (id, x) => I.at.has(id) ? kind(id)
+        : K.mem.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'member')
+          : K.edge.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'line')
+            : K.frag.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'fragment')
+              : boxes.has(id) && !K.at.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'box')
+                : wordOf(x.type);
+      say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${qEnd(e.from, ea)} (${kEnd(e.from, ea)}) to ${qEnd(e.to, eb)} (${kEnd(e.to, eb)}): a flow joins two classes, interfaces, components or actors`);
+    } });
   // a comment link with no comment at either end, a warning, of the lines an information flow view draws (connect refuses one,
   // audit 45): as the use case and state machine views warn (audit 50)
   const drawn = new Set(IF_ARR(model && model.views).filter(v => IF_OBJ(v) && v.diagram === 'uml.information-flow').flatMap(v => ifLines(I, v, new Set(ifShown(I, v)))));

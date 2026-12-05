@@ -822,3 +822,107 @@ test('audit 92 [12]: ifRemove handles mixed plain-Delete selections of view-owne
   assert.deepEqual(afterD.edges.map(e => e.id), ['f_keep']);
   assert.match(rD.say, /kept "C3"/);
 });
+
+test('audit 94 [8]: ifProblems avoids duplicate missing-ID flow-ends errors and resolves non-node endpoints via extraEnds', async () => {
+  const { ifProblems } = await import('../src/uml/information.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'API' },
+      { id: 'c2', type: 'uml.Component', label: 'Billing' },
+      { id: 'tbl', type: 'er.Entity', label: 'Orders' },
+      { id: 'col', type: 'er.Column', parent: 'tbl', label: 'total' },
+      { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'mem1', type: 'uml.Property', label: 'amount' }] },
+      { id: 'prop', type: 'uml.Property', parent: 'cls', label: 'status' },
+      { id: 'assoc', type: 'uml.Association', from: 'cls', to: 'c1' },
+      { id: 'item', type: 'uml.InformationItem', label: 'OrderPlaced' },
+      { id: 'note', type: 'uml.Comment', label: 'Audit' },
+    ],
+    edges: [
+      { id: 'f_ok', type: 'uml.InformationFlow', from: 'c1', to: 'c2', props: { conveyed: ['item'] } },
+      { id: 'f_both_miss', type: 'uml.InformationFlow', from: 'ghost_a', to: 'ghost_b', props: { conveyed: ['item'] } },
+      { id: 'f_half_miss', type: 'uml.InformationFlow', from: 'c1', to: 'ghost_c', props: { conveyed: ['item'] } },
+      { id: 'f_col_prop', type: 'uml.InformationFlow', from: 'col', to: 'prop', props: { conveyed: ['item'] } },
+      { id: 'f_mem', type: 'uml.InformationFlow', from: 'mem1', to: 'c2', props: { conveyed: ['item'] } },
+      { id: 'f_other_box', type: 'uml.InformationFlow', from: 'box_shared', to: 'c2', props: { conveyed: ['item'] } },
+    ],
+    views: [
+      {
+        id: 'if1',
+        title: 'IF 1',
+        diagram: 'uml.information-flow',
+        nodeIds: ['c1', 'c2', 'item', 'tbl', 'col', 'cls', 'prop'],
+        edges: [
+          'f_ok', 'f_both_miss', 'f_half_miss', 'f_col_prop', 'f_mem', 'f_other_box',
+          { id: 'f_inline_miss', type: 'uml.InformationFlow', from: 'ghost_inline', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_frag', type: 'uml.InformationFlow', from: 'frag1', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_edge', type: 'uml.InformationFlow', from: 'e_seq', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_box', type: 'uml.InformationFlow', from: 'box_shared', to: 'c1', props: { conveyed: ['item'] } },
+          { id: 'f_bad_node', type: 'uml.InformationFlow', from: 'note', to: 'c1', props: { conveyed: ['item'] } },
+        ],
+        containers: [{ id: 'box_shared', title: 'Zone IF1', nodeIds: ['c1'] }],
+      },
+      {
+        id: 'seq1',
+        title: 'Seq',
+        diagram: 'uml.sequence',
+        nodeIds: ['c1', 'c2'],
+        edges: [{ id: 'e_seq', type: 'uml.Message', from: 'c1', to: 'c2', label: 'send' }],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', operator: 'opt' }],
+        containers: [{ id: 'box_shared', title: 'Zone Seq', nodeIds: ['c2'] }],
+      },
+      {
+        id: 'if2',
+        title: 'IF 2',
+        diagram: 'uml.information-flow',
+        nodeIds: ['c1', 'c2', 'item'],
+        edges: [{ id: 'f_if2_miss', type: 'uml.InformationFlow', from: 'e_info_miss', to: 'c1', props: { conveyed: ['item'] } }],
+        nodes: [{ id: 'local_cls', type: 'uml.Class', label: 'LocalClass', members: [{ id: 'local_mem', label: 'lm' }] }],
+        containers: [{ id: 'box_shared', title: 'Zone IF2', nodeIds: ['c2'] }],
+      },
+    ],
+  };
+
+  // Validate both full validate(m) and direct ifProblems(m)
+  const vp = validate(m);
+  const dp = ifProblems(m);
+
+  // 1) Missing IDs never produce duplicate flow-ends errors with "(nothing)"
+  assert.deepEqual(dp.filter(p => p.message.includes('(nothing)')), []);
+  assert.deepEqual(vp.filter(p => p.rule === 'flow-ends' && p.message.includes('(nothing)')), []);
+  for (const missId of ['f_both_miss', 'f_half_miss', 'f_inline_miss', 'f_if2_miss']) {
+    assert.equal(vp.filter(p => p.rule === 'flow-ends' && p.ids.includes(missId)).length, 0, `${missId} must not duplicate missing-ID error`);
+  }
+  assert.ok(vp.some(p => /ghost_a/.test(p.message)), 'core missing-ID check still reports missing endpoints');
+  assert.ok(vp.some(p => /e_info_miss/.test(p.message)), 'core missing-ID check still reports e_info_miss');
+
+  // 2) Non-node endpoints resolve via extraEnds with real labels & kinds
+  const colMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_col_prop'))?.message;
+  assert.match(colMsg, /^flow-ends: f_col_prop runs from "total" \(column\) to "status" \(property\):/);
+  const memMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_mem'))?.message;
+  assert.match(memMsg, /^flow-ends: f_mem runs from "amount" \(property\) to "Billing" \(component\):/);
+  const fragMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_frag'))?.message;
+  assert.match(fragMsg, /\(combined fragment\)/);
+  const edgeMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_edge'))?.message;
+  assert.match(edgeMsg, /"send" \(message\)/);
+  // Inline edge uses its own view's container box title ("Zone IF1"), not seq1's or if2's
+  const boxInlineMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_box'))?.message;
+  assert.match(boxInlineMsg, /^flow-ends: f_inline_box runs from "Zone IF1" \(box\) to "API" \(component\):/);
+  // Invalid top-level node & valid flow still behave cleanly
+  const badNodeMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_bad_node'))?.message;
+  assert.match(badNodeMsg, /^flow-ends: f_bad_node runs from "Audit" \(comment\) to "API" \(component\):/);
+  assert.equal(dp.filter(p => p.ids.includes('f_ok')).length, 0);
+
+  // 3) Model flow referencing a member inside view.nodes still resolves under validate(m)
+  const mViewMem = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Component', label: 'API' }, { id: 'item', type: 'uml.InformationItem', label: 'Payload' }],
+    edges: [{ id: 'f_vm', type: 'uml.InformationFlow', from: 'local_mem', to: 'c1', props: { conveyed: ['item'] } }],
+    views: [
+      { id: 'if1', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['c1', 'item'], edges: ['f_vm'] },
+      { id: 'cview', title: 'Cls', diagram: 'uml.class', nodeIds: ['local_cls'], nodes: [{ id: 'local_cls', type: 'uml.Class', label: 'Local', members: [{ id: 'local_mem', label: 'lm' }] }] },
+    ],
+  };
+  const vmMsg = validate(mViewMem).find(p => p.rule === 'flow-ends' && p.ids.includes('f_vm'))?.message;
+  assert.match(vmMsg, /^flow-ends: f_vm runs from "lm" \(member\) to "API" \(component\):/);
+});
