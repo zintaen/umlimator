@@ -5,7 +5,7 @@ import { ENDS, brLines } from '../typed/draw.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
 import { commentConnect, multBounds, umlModelMemo } from '../uml/class.js'; // SHAPE.note too, a comment's look
 import { snKindName, snLineName } from '../uml/structure.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
 /* ---------- the entity-relationship diagram, er (work package M2.2, notes/milestone-2.md §4, §7.1) ----------
    Entities (tables) with their columns as rows, the key columns first under a divider; relationships from the referenced
@@ -289,9 +289,11 @@ function erFkMap(I) {
   if (byB) return byB;
   byB = new Map();
   I.at.forEach((ent, b) => {
+    if (isGone(ent)) return;
     const byA = new Map();
     for (const c of erCols(ent)) {
-      const r = I.col.get(erProps(c).references); if (!r) continue;
+      if (isGone(c)) continue;
+      const r = I.col.get(erProps(c).references); if (!r || isGone(r.e) || isGone(r.c)) continue;
       let rec = byA.get(r.e.id); if (!rec) byA.set(r.e.id, rec = { fks: [], nonPk: [] });
       rec.fks.push(c);
       if (erProps(c).primaryKey !== true) rec.nonPk.push(c);
@@ -331,14 +333,14 @@ function erProblems(model) {
   const q = id => JSON.stringify(I.at.has(id) ? erName(I.at.get(id)) : String(id)), qc = r => JSON.stringify(`${erName(r.e)}.${erName(r.c)}`);
   // a node with no type is a table here when it holds a column or an er view shows it: one only other views show is theirs
   const onEr = new Set(views.filter(v => ER_OBJ(v) && v.diagram === 'er').flatMap(v => ER_ARR(v.nodeIds)));
-  entries.forEach(([n, entPath, srcScope]) => { if (!erTable(n) || (!n.type && !erCols(n).length && !onEr.has(n.id))) return;
+  entries.forEach(([n, entPath, srcScope]) => { if (isGone(n) || !erTable(n) || (!n.type && !erCols(n).length && !onEr.has(n.id))) return;
     const seen = new Map();
-    if (!erCols(n).some(c => erProps(c).primaryKey === true)) say('warning', 'pk-exists', entPath, [n.id], `${q(n.id)} has no primary key column`);
-    ER_ARR(n.members).forEach((c, j) => { if (!ER_OBJ(c) || c.type !== 'er.Column') return;
+    if (!erCols(n).some(c => !isGone(c) && erProps(c).primaryKey === true)) say('warning', 'pk-exists', entPath, [n.id], `${q(n.id)} has no primary key column`);
+    ER_ARR(n.members).forEach((c, j) => { if (!ER_OBJ(c) || isGone(c) || c.type !== 'er.Column') return;
       const path = `${entPath}.members[${j}]`, p = erProps(c), me = qc({ e: n, c }), was = seen.get(erName(c));
       if (was) say('error', 'column-names', path, [n.id, was, c.id], `${q(n.id)} has two columns named ${jsonText(erName(c))} (${was}, ${c.id})`); else seen.set(erName(c), c.id);
       if (ER_HAS(p.references)) { const r = I.col.get(p.references);
-        if (!r) say('error', 'fk-target', `${path}.props.references`, [c.id], `${me} references ${jsonText(String(p.references))}, which is no column of an entity`);
+        if (!r || isGone(r.e) || isGone(r.c)) say('error', 'fk-target', `${path}.props.references`, [c.id], `${me} references ${jsonText(String(p.references))}, which is no column of an entity`);
         else {
           const dst = scope.get(r.e);
           if (dst != null && dst !== srcScope) {
@@ -354,7 +356,7 @@ function erProblems(model) {
       if (p.foreignKey === true && !ER_HAS(p.references)) say('warning', 'fk-flag', path, [c.id], `${me} is a foreign key that references no column`); }); });
   // the pairs a non-identifying relationship runs between, found once (audit 81: R.some for every identifying one cost n * n)
   const R = erRels(model), loose = new Map();
-  R.forEach(x => { if (!erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
+  R.forEach(x => { if (!isGone(x) && !erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
   let extra = null;
   const known = () => {
     if (extra) return extra;
@@ -395,8 +397,8 @@ function erProblems(model) {
     });
     return (extra = { mem, other, allBoxes, viewBoxes });
   };
-  typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || e.type !== 'er.Relationship') return;
-    const A = e.from, B = e.to, ent = id => erTable(I.at.get(id));
+  typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || isGone(e) || e.type !== 'er.Relationship') return;
+    const A = e.from, B = e.to, ent = id => { const n = I.at.get(id); return !isGone(n) && erTable(n); };
     ['from', 'to'].forEach(w => { const t = erMult(e, w), b = erBounds(t);
       if (!b) say('error', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has ${ER_HAS(t) ? `multiplicity ${jsonText(String(t))}, which is not readable` : 'no multiplicity'}`);
       else if (!erForm(b)) say('warning', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has multiplicity ${jsonText(String(t))}, none of 1, 0..1, 1..* and 0..*: drawn as the nearest, with its text`); });

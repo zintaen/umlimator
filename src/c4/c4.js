@@ -193,7 +193,7 @@ function c4EdgeMeta(I) {
     if (e.type === 'c4.Relationship' || e.type === 'uml.CommentLink') {
       const rec = [e, idx];
       let of = ownByFrom.get(e.from); if (!of) ownByFrom.set(e.from, of = []); of.push(rec);
-      if (e.to !== e.from) { let ot = ownByTo.get(e.to); if (!ot) ownByTo.set(e.to, ot = []); ot.push(rec); }
+      let ot = ownByTo.get(e.to); if (!ot) ownByTo.set(e.to, ot = []); ot.push(rec);
     }
   }
   meta = { byId, firstEdge, relIds, relSet, noteIds, ownByFrom, ownByTo, clByEnd, clCount };
@@ -376,7 +376,7 @@ const C4_DYN_LEVEL = { __proto__: null, 'c4.SoftwareSystem': 'container', 'c4.Co
 const c4A = w => (/^(?!us|uni)[aeiou]/i.test(w) ? 'an ' : 'a ') + w; // "a use case", "an untyped"
 const c4IdxMap = list => { const m = new Map(); list.forEach((x, i) => { if (!m.has(x)) m.set(x, i); }); return m; };
 const c4CheckRel = (I, q, kind, known, say) => (e, path, viewBoxes, viewArg = null) => {
-  if (!C4_OBJ(e) || e.type !== 'c4.Relationship') return;
+  if (!C4_OBJ(e) || isGone(e) || e.type !== 'c4.Relationship') return;
   const a = I.at.get(e.from), b = I.at.get(e.to), st = x => x && C4_STATIC.includes(x.type), dp = x => x && C4_DEPLOY.includes(x.type);
   if (a && b) {
     if (!(st(a) && st(b)) && !(dp(a) && dp(b))) say('error', 'c4-relationship', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)}, ${c4A(kind(e.from))}, and ${q(e.to)}, ${c4A(kind(e.to))}: ${(st(a) || dp(a)) && (st(b) || dp(b)) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`);
@@ -398,6 +398,14 @@ const c4CheckRel = (I, q, kind, known, say) => (e, path, viewBoxes, viewArg = nu
   if (!(sa && sb) && !(da && db))
     say('error', 'c4-relationship', path, [e.id, e.from, e.to], `${e.id} joins ${qEnd(e.from, ea)}, ${c4A(kEnd(e.from, ea))}, and ${qEnd(e.to, eb)}, ${c4A(kEnd(e.to, eb))}: ${(sa || da) && (sb || db) ? 'a static element and a deployment one' : 'a relationship joins two static elements or two deployment elements'}`);
 };
+const c4Read = (o, k) => (C4_OBJ(o) && typeof k === 'string' && Object.hasOwn(o, k) ? o[k] : null);
+const c4OvGone = (view, id) => {
+  if (!C4_OBJ(view)) return false;
+  const ov = c4Read(view.nodeOverrides, id);
+  if (ov && isGone(ov)) return true;
+  return C4_OBJ(view.diffMarks) && c4Read(view.diffMarks.marks, id) === 'removed';
+};
+const c4LineRemoved = (view, e) => isGone(e) || (C4_OBJ(e) && typeof e.id === 'string' && C4_OBJ(view) && C4_OBJ(view.diffMarks) && c4Read(view.diffMarks.marks, e.id) === 'removed');
 const C4_CTX_SEEN = new WeakMap(), C4_NULL_VIEW = Symbol('null-view');
 function c4BuildCtx(model) {
   const I = c4Index(model), ownIdx = ownIndex(model, []), meta = c4EdgeMeta(I);
@@ -413,27 +421,29 @@ function c4BuildCtx(model) {
   const pushTo = arr => (level, rule, path, ids, msg) => arr.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const sayN = pushTo(nodeProbs), sayR = pushTo(relProbs);
   // the model's rules: said once, whichever view asks (validate() keeps one of each path and message)
-  nodes.forEach((n, i) => { if (!C4_OBJ(n)) return;
-    if (typeof n.type === 'string' && Object.hasOwn(C4_OWNER, n.type) && (I.at.get(n.parent) || {}).type !== C4_OWNER[n.type])
-      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, ${c4A(kind(n.id))}, is owned by ${n.parent != null && I.at.has(n.parent) ? `${q(n.parent)}, ${c4A(kind(n.parent))}` : 'nothing'}: its owner is ${c4A(C4_WORD[C4_OWNER[n.type]].toLowerCase())}`);
+  nodes.forEach((n, i) => { if (!C4_OBJ(n) || isGone(n)) return;
+    const par = I.at.get(n.parent), livePar = par && !isGone(par) ? par : null;
+    if (typeof n.type === 'string' && Object.hasOwn(C4_OWNER, n.type) && (livePar || {}).type !== C4_OWNER[n.type])
+      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, ${c4A(kind(n.id))}, is owned by ${n.parent != null && livePar ? `${q(n.parent)}, ${c4A(kind(n.parent))}` : 'nothing'}: its owner is ${c4A(C4_WORD[C4_OWNER[n.type]].toLowerCase())}`);
     if ((n.type === 'c4.Person' || n.type === 'c4.SoftwareSystem') && n.parent != null)
-      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, ${c4A(kind(n.id))}, is owned by ${q(n.parent)}${I.at.has(n.parent) ? `, ${c4A(kind(n.parent))}` : ''}: it is owned by nothing`);
-    if (n.type === 'c4.DeploymentNode' && n.parent != null && (I.at.get(n.parent) || {}).type !== 'c4.DeploymentNode')
-      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, a deployment node, is owned by ${q(n.parent)}, ${c4A(kind(n.parent))}: its owner is a deployment node or none`);
+      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, ${c4A(kind(n.id))}, is owned by ${q(n.parent)}${livePar ? `, ${c4A(kind(n.parent))}` : ''}: it is owned by nothing`);
+    if (n.type === 'c4.DeploymentNode' && n.parent != null && (livePar || {}).type !== 'c4.DeploymentNode')
+      sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, a deployment node, is owned by ${q(n.parent)}, ${livePar ? c4A(kind(n.parent)) : 'nothing'}: its owner is a deployment node or none`);
     // a comment is owned by no C4 element: under a card's it made the card a box, its lines then not drawn (audit 89 [13])
-    if (n.type === 'uml.Comment' && n.parent != null && I.at.has(n.parent) && Object.hasOwn(C4_WORD, I.at.get(n.parent).type))
+    if (n.type === 'uml.Comment' && n.parent != null && livePar && Object.hasOwn(C4_WORD, livePar.type))
       sayN('error', 'c4-owner', `nodes[${i}].parent`, [n.id, n.parent], `${q(n.id)}, a comment, is owned by ${q(n.parent)}, ${c4A(kind(n.parent))}: a comment is owned by no C4 element`);
-    if (n.type === 'c4.ContainerInstance' && (I.at.get(C4_P(n).container) || {}).type !== 'c4.Container')
-      sayN('error', 'c4-instance', `nodes[${i}].props.container`, [n.id, C4_P(n).container], `${q(n.id)} is an instance of ${!C4_HAS(C4_P(n).container) ? 'nothing' : I.at.has(C4_P(n).container) ? `${q(C4_P(n).container)}, ${c4A(kind(C4_P(n).container))}` : `${jsonText(String(C4_P(n).container))}, which is no element`}: it names a container`);
+    const inst = I.at.get(C4_P(n).container), liveInst = inst && !isGone(inst) ? inst : null;
+    if (n.type === 'c4.ContainerInstance' && (liveInst || {}).type !== 'c4.Container')
+      sayN('error', 'c4-instance', `nodes[${i}].props.container`, [n.id, C4_P(n).container], `${q(n.id)} is an instance of ${!C4_HAS(C4_P(n).container) ? 'nothing' : liveInst ? `${q(C4_P(n).container)}, ${c4A(kind(C4_P(n).container))}` : `${jsonText(String(C4_P(n).container))}, which is no element`}: it names a container`);
     // §6.5: a system's or container's opensView, when it names a C4 view, has that element as its subject
     const ov = (n.type === 'c4.SoftwareSystem' || n.type === 'c4.Container') && n.opensView != null && viewById.get(n.opensView);
-    if (ov && /^c4\./.test(String(ov.diagram)) && ov.subject !== n.id)
+    if (ov && !isGone(ov) && /^c4\./.test(String(ov.diagram)) && ov.subject !== n.id)
       sayN('warning', 'c4-zoom', `nodes[${i}].opensView`, [n.id, ov.subject], `${q(n.id)} opens view ${jsonText(labelOr(ov.title, ov.id))}, whose subject is ${ov.subject != null ? q(ov.subject) : 'none'}: it zooms into ${q(n.id)}`); });
   let extra = null, hasMissingModelRel = false;
   const known = () => (extra ||= extraEnds(model, I.at));
   const checkModelRel = c4CheckRel(I, q, kind, known, sayR);
   edges.forEach((e, i) => {
-    if (!C4_OBJ(e) || e.type !== 'c4.Relationship') return;
+    if (!C4_OBJ(e) || isGone(e) || e.type !== 'c4.Relationship') return;
     if (!I.at.has(e.from) || !I.at.has(e.to)) hasMissingModelRel = true;
     checkModelRel(e, `edges[${i}]`, null);
   });
@@ -503,21 +513,24 @@ function c4StaticProblems(ctx, model, view, vi, picOpt = null) {
     const checkInline = c4CheckRel(I, q, kind, viewExtra, say), seenV = new Set();
     const viewBoxes = Ex => Ex.viewBoxes.get(vi) || new Map();
     vEdges.forEach((e, j) => {
-      if (!C4_OBJ(e) || seenV.has(e) || mAt.has(e)) return;
+      if (!C4_OBJ(e) || seenV.has(e) || mAt.has(e) || c4LineRemoved(view, e)) return;
       seenV.add(e);
       checkInline(e, `${at}.edges[${j}]`, viewBoxes, view);
     });
   }
   if (!K) return out;
   // the view's rules (§5.1)
-  const ids = C4_ARR(view.nodeIds), idSet = new Set(ids), nearOwner = c4NearIn(I, idSet), S = C4_SUBJECT[K], subj = view.subject != null ? I.at.get(view.subject) : null;
-  // none or not shown: a warning; one of the wrong kind, or naming no element: an error, as on a container or component view (audit 35)
-  if (K === 'context' && !(subj && subj.type === S && idSet.has(view.subject)))
-    say(view.subject == null || (subj && subj.type === S) ? 'warning' : 'error', 'c4-subject', `${at}.subject`, [view.subject], view.subject == null ? 'a context view names the software system it is about as its subject' : `${q(view.subject)} is ${!subj || subj.type !== S ? 'not a software system' : 'not shown'}: a context view shows its software system`);
-  // none (its subject deleted, as composite structure's subject-shown, audit 18): a warning; one of the wrong kind: an error
-  if ((K === 'container' || K === 'component') && !(subj && subj.type === S))
-    say(view.subject == null ? 'warning' : 'error', 'c4-subject', `${at}.subject`, [view.subject], `${view.subject == null ? 'the view has no subject' : I.at.has(view.subject) ? `its subject ${q(view.subject)} is ${c4A(kind(view.subject))}` : `its subject ${q(view.subject)} names no element`}: a ${K} view zooms into ${c4A(C4_WORD[S].toLowerCase())}`);
-  ids.forEach((id, k) => { const x = I.at.get(id); if (!x || x.type === 'uml.Comment') return;
+  const ids = C4_ARR(view.nodeIds), liveIds = ids.filter(id => !isGone(I.at.get(id)) && !c4OvGone(view, id)), idSet = new Set(liveIds), nearOwner = c4NearIn(I, idSet), S = C4_SUBJECT[K], rawSubj = view.subject != null ? I.at.get(view.subject) : null, subj = rawSubj && !isGone(rawSubj) ? rawSubj : null;
+  const viewRemoved = isGone(view) || (ids.length > 0 && !liveIds.length);
+  if (!viewRemoved) {
+    // none or not shown: a warning; one of the wrong kind, or naming no element: an error, as on a container or component view (audit 35)
+    if (K === 'context' && !(subj && subj.type === S && idSet.has(view.subject)))
+      say(view.subject == null || (subj && subj.type === S) ? 'warning' : 'error', 'c4-subject', `${at}.subject`, [view.subject], view.subject == null || rawSubj && isGone(rawSubj) ? 'a context view names the software system it is about as its subject' : `${q(view.subject)} is ${!subj || subj.type !== S ? 'not a software system' : 'not shown'}: a context view shows its software system`);
+    // none (its subject deleted, as composite structure's subject-shown, audit 18): a warning; one of the wrong kind: an error
+    if ((K === 'container' || K === 'component') && !(subj && subj.type === S))
+      say(view.subject == null || rawSubj && isGone(rawSubj) ? 'warning' : 'error', 'c4-subject', `${at}.subject`, [view.subject], `${view.subject == null || rawSubj && isGone(rawSubj) ? 'the view has no subject' : I.at.has(view.subject) ? `its subject ${q(view.subject)} is ${c4A(kind(view.subject))}` : `its subject ${q(view.subject)} names no element`}: a ${K} view zooms into ${c4A(C4_WORD[S].toLowerCase())}`);
+  }
+  ids.forEach((id, k) => { const x = I.at.get(id); if (!x || isGone(x) || c4OvGone(view, id) || x.type === 'uml.Comment') return;
     const ok = Object.hasOwn(C4_SHOWS, K) && C4_SHOWS[K].includes(x.type) && !(K === 'component' && x.type === 'c4.Component' && x.parent !== view.subject);
     // a component owned by nothing says so, not "of \"undefined\"" (audit 77)
     if (!ok) say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id], `${q(id)}, ${c4A(kind(id))}${x.type === 'c4.Component' && K === 'component' ? (x.parent != null ? ` of ${q(x.parent)}` : ' owned by nothing') : ''}, is not drawn in a ${K} view`);
@@ -532,8 +545,8 @@ function c4StaticProblems(ctx, model, view, vi, picOpt = null) {
   const pic = picOpt || c4Pic(model, view, I, ctx.ownIdx);
   c4NoteBox(model, view, pic, say, q, ctx, vi);
   c4OwnLines(model, view, pic).own.forEach(e => {
-    if (e.type === 'c4.Relationship' && !C4_HAS(e.label)) say('warning', 'c4-label', `${pathOf(e)}.label`, [e.id, e.from, e.to], `${e.id}, from ${q(e.from)} to ${q(e.to)}, has no description`); });
-  if (!C4_HAS(view.title)) say('warning', 'c4-title', `${at}.title`, [], `view ${jsonText(view.id)} has no title`);
+    if (!c4LineRemoved(view, e) && e.type === 'c4.Relationship' && !C4_HAS(e.label)) say('warning', 'c4-label', `${pathOf(e)}.label`, [e.id, e.from, e.to], `${e.id}, from ${q(e.from)} to ${q(e.to)}, has no description`); });
+  if (!viewRemoved && !C4_HAS(view.title)) say('warning', 'c4-title', `${at}.title`, [], `view ${jsonText(view.id)} has no title`);
   return out;
 }
 function c4Problems(model, view) {
@@ -548,6 +561,7 @@ function c4NoteBox(model, view, pic, say, q, _ctx = null, _vi = -2) {
   const shown = new Set(pic.ids), mAt = _ctx ? _ctx.mAt : c4IdxMap(C4_ARR(model && model.edges));
   let vAt = null, vi = _vi >= -1 ? _vi : _ctx ? (_ctx.viewIdx.get(view) ?? -1) : -1;
   const emit = e => {
+    if (c4LineRemoved(view, e) || c4OvGone(view, e.from) || c4OvGone(view, e.to) || isGone(pic.I.at.get(e.from)) || isGone(pic.I.at.get(e.to))) return;
     const box = [e.from, e.to].filter(id => pic.open.has(id)); if (box.length !== 1) return;
     const p = mAt.has(e) ? `edges[${mAt.get(e)}]` : `views[${vi >= 0 ? vi : (vi = C4_ARR(model.views).indexOf(view))}].edges[${(vAt ||= c4IdxMap(vE)).get(e) ?? -1}]`;
     say('warning', 'c4-note-box', p, [e.id, ...box],
@@ -787,4 +801,4 @@ const C4_DEF = {
 };
 const C4_TYPES = Object.keys(C4_KIND).map(name => registerDiagramType(name, C4_DEF));
 
-export { c4FlowRole, c4ZoneOf, c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4OwnLines, c4Lines, c4Keys, c4Geo, c4Ctx, c4StaticProblems, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename, c4RelProblem };
+export { c4FlowRole, c4ZoneOf, c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, C4_TYPES, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, C4_SHAPES, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lift, c4OwnLines, c4Lines, c4Keys, c4Geo, c4Ctx, c4StaticProblems, c4Problems, c4Describe, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Zoom, c4Key, c4Add, c4Owners, c4Blocks, c4Rename, c4RelProblem, c4OvGone, c4LineRemoved };

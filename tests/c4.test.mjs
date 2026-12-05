@@ -18,6 +18,7 @@ import { throughIssues } from '../src/layout/audit.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
+import { diff } from '../src/map/diff.js';
 import { tablesOf } from '../src/page/print.js';
 import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe, c4ImpliedProps } from '../src/c4/c4.js';
 import '../src/dfd/dfd.js';
@@ -1408,4 +1409,107 @@ test('audit 92 [13]: c4Problems flags c4-relationship on nested member, edge, fr
   assert.ok(!msgs.has('r_miss'), 'missing id is core error, not duplicated by c4-relationship');
   const direct = c4Problems(m, m.views[0]).filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
   assert.ok(direct.includes('r_mem') && direct.includes('r_in_mem') && direct.includes('r_in_box'));
+});
+
+test('audit 95 [7]: self-loop c4.Relationship and uml.CommentLink keep drawing, validating, describing, printing and diffing when view.edges is omitted and degF > degT', () => {
+  for (const [diagram, nodes, rels] of [
+    [
+      'c4.landscape',
+      [
+        El('p', 'Person', 'User'),
+        El('sys', 'SoftwareSystem', 'Core'),
+        El('s2', 'SoftwareSystem', 'Audit'),
+        El('c', 'Comment', 'Note'),
+      ],
+      [
+        Rel('r_out', 'sys', 's2', 'Sends events', 'HTTPS'),
+        Rel('r_out2', 'sys', 'p', 'Notifies', 'Email'),
+        Rel('r_loop', 'sys', 'sys', 'Reconciles state', 'Worker'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'p', to: 'p' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 's2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.context',
+      [
+        El('u', 'Person', 'Buyer'),
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('ext', 'SoftwareSystem', 'Pay'),
+        El('c', 'Comment', 'Retry rule'),
+      ],
+      [
+        Rel('r_u', 'u', 'sys', 'Browses', 'HTTPS'),
+        Rel('r_ext', 'sys', 'ext', 'Charges', 'REST'),
+        Rel('r_ext2', 'sys', 'u', 'Emails', 'SMTP'),
+        Rel('r_loop', 'sys', 'sys', 'Compacts ledger', 'Cron'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'ext', to: 'ext' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'ext' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.container',
+      [
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('api', 'Container', 'API', { technology: 'Go' }, 'sys'),
+        El('db1', 'Container', 'DB1', { technology: 'PG' }, 'sys'),
+        El('db2', 'Container', 'DB2', { technology: 'Redis' }, 'sys'),
+        { id: 'c', type: 'uml.Comment', label: 'Self note' },
+      ],
+      [
+        Rel('r1', 'api', 'db1', 'Reads', 'SQL'),
+        Rel('r2', 'api', 'db2', 'Caches', 'RESP'),
+        Rel('r_loop', 'api', 'api', 'Refreshes cache', 'In-proc'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'db1', to: 'db1' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'db2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.component',
+      [
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('api', 'Container', 'API', { technology: 'Go' }, 'sys'),
+        El('ctrl', 'Component', 'Controller', { technology: 'HTTP' }, 'api'),
+        El('svc1', 'Component', 'AuthSvc', { technology: 'Go' }, 'api'),
+        El('svc2', 'Component', 'OrderSvc', { technology: 'Go' }, 'api'),
+        { id: 'c', type: 'uml.Comment', label: 'Self note' },
+      ],
+      [
+        Rel('r1', 'ctrl', 'svc1', 'Checks', 'Call'),
+        Rel('r2', 'ctrl', 'svc2', 'Places', 'Call'),
+        Rel('r_loop', 'ctrl', 'ctrl', 'Retries internally', 'Loop'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'svc1', to: 'svc1' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'svc2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+  ]) {
+    const view = {
+      id: 'v',
+      diagram,
+      ...(diagram === 'c4.context' || diagram === 'c4.container' ? { subject: 'sys' } : diagram === 'c4.component' ? { subject: 'api' } : {}),
+      nodeIds: nodes.map(n => n.id),
+    };
+    const m = { schemaVersion: 2, nodes, edges: rels, views: [view] };
+    const ctx = mapContext(m);
+    const g = layout(m, 'v');
+    const edgeIds = new Set(g.edges.map(e => e.id));
+    assert.ok(edgeIds.has('r_loop'), `${diagram}: self-loop c4.Relationship laid out`);
+    assert.ok(edgeIds.has('r_unlabelled'), `${diagram}: lone self-loop laid out`);
+    assert.ok(edgeIds.has('cl_loop'), `${diagram}: self-loop uml.CommentLink (degF > degT) laid out`);
+    const loopEdge = rels.find(e => e.id === 'r_loop');
+    const markup = ctx.buildView('v').markup;
+    assert.match(markup, new RegExp(loopEdge.label), `${diagram}: svg markup draws self-loop`);
+    assert.match(svgOf(g), new RegExp(loopEdge.label), `${diagram}: svgOf draws self-loop`);
+    const linesTable = tablesOf(ctx, ctx.V.v, g).find(t => t.cls === 'lines');
+    assert.ok(linesTable && linesTable.rows.some(r => r.includes(loopEdge.label)), `${diagram}: PDF table includes self-loop`);
+    assert.match(describe(m, 'v'), new RegExp(loopEdge.label), `${diagram}: describe() mentions self-loop`);
+    const labelErrs = mine(m, 'c4-label').flatMap(p => p.ids);
+    assert.ok(labelErrs.includes('r_unlabelled'), `${diagram}: validate() checks c4-label on lone self-loop`);
+    const m2 = structuredClone(m);
+    m2.edges.find(e => e.id === 'r_loop').label = 'Changed loop';
+    assert.deepEqual(diff(m, m2).views, ['v'], `${diagram}: diff() lists view when omitted self-loop changes`);
+  }
 });

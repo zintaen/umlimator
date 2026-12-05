@@ -175,3 +175,63 @@ test('audit 52: a label of only spaces or a line break names an element by its i
   assert.match(layout(m, 'checkout').nodes.find(n => n.id === 'api').aria, /^Lifeline api : ShopApi/);
   assert.equal(elName({ id: 'x', label: ' \n ' }), 'x'); assert.equal(elName({ id: 'x', label: ' a ' }), ' a '); assert.equal(elName({ id: 'x', label: 0 }), '0');
 });
+
+test('audit 95 [8]: validate() warns on non-text props of self-loop edges when view.edges is omitted and degF > degT', () => {
+  const cases = [
+    [
+      'c4 lone self-loop',
+      {
+        schemaVersion: 2,
+        nodes: [
+          { id: 's', type: 'c4.SoftwareSystem', label: 'Core' },
+          { id: 'a', type: 'c4.Container', label: 'Worker', parent: 's', props: { technology: 'Node', description: 'Worker' } },
+        ],
+        edges: [{ id: 'e1', type: 'c4.Relationship', from: 'a', to: 'a', label: 'Ticks', props: { technology: { bad: 1 } } }],
+        views: [{ id: 'v', diagram: 'c4.container', subject: 's', nodeIds: ['a'] }],
+      },
+      'edges[0].props.technology',
+    ],
+    [
+      'c4 mixed degF > degT self-loop',
+      {
+        schemaVersion: 2,
+        nodes: [
+          { id: 's', type: 'c4.SoftwareSystem', label: 'Core' },
+          { id: 'a', type: 'c4.Container', label: 'API', parent: 's', props: { technology: 'Go', description: 'API' } },
+          { id: 'b', type: 'c4.Container', label: 'DB', parent: 's', props: { technology: 'PG', description: 'DB' } },
+        ],
+        edges: [
+          { id: 'e0', type: 'c4.Relationship', from: 'a', to: 'b', label: 'Queries', props: { technology: 'SQL' } },
+          { id: 'e1', type: 'c4.Relationship', from: 'a', to: 'a', label: 'Retries', props: { technology: { bad: 1 } } },
+        ],
+        views: [{ id: 'v', diagram: 'c4.container', subject: 's', nodeIds: ['a', 'b'] }],
+      },
+      'edges[1].props.technology',
+    ],
+    [
+      'uml.state-machine degF > degT self-loop',
+      {
+        schemaVersion: 2,
+        nodes: [
+          { id: 's1', type: 'uml.State', label: 'Idle' },
+          { id: 's2', type: 'uml.State', label: 'Done' },
+        ],
+        edges: [
+          { id: 't0', type: 'uml.Transition', from: 's1', to: 's2', label: 'finish' },
+          { id: 't1', type: 'uml.Transition', from: 's1', to: 's1', label: 'poll', props: { guard: { bad: 1 } } },
+        ],
+        views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1', 's2'] }],
+      },
+      'edges[1].props.guard',
+    ],
+  ];
+  for (const [name, model, edgePath] of cases) {
+    const warnings = validate(model).filter(p => !p.rule && p.level === 'warning' && String(p.path || '').startsWith('edges['));
+    assert.equal(warnings.length, 1, `${name}: expected 1 field-text warning, got ${JSON.stringify(warnings)}`);
+    assert.equal(warnings[0].path, edgePath, `${name}: wrong path`);
+    assert.match(warnings[0].message, /is not text/, `${name}: unexpected message`);
+  }
+  const smOk = structuredClone(cases[2][1]);
+  smOk.edges[1].props.guard = 'ready';
+  assert.deepEqual(validate(smOk).filter(p => !p.rule && p.level === 'warning' && String(p.path || '').startsWith('edges[')), []);
+});

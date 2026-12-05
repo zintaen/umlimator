@@ -1316,3 +1316,34 @@ test('audit 94 [9]: multi-view C4 validation (c4Problems, dynProblems, depProble
   assert.ok(dynProblems(mut, mut.views[3]).some(p => p.rule === 'c4-relationship' && p.ids.includes('r_bad')));
   assert.ok(depProblems(mut, mut.views[4]).some(p => p.rule === 'c4-relationship' && p.ids.includes('r_bad')));
 });
+
+test('audit 95 [7]: c4.deployment keeps self-loop c4.Relationship and uml.CommentLink when view.edges is omitted and degF > degT', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop' },
+      { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Go' } },
+      { id: 'd1', type: 'c4.DeploymentNode', label: 'Primary', props: { technology: 'VM' } },
+      { id: 'd2', type: 'c4.DeploymentNode', label: 'Replica', props: { technology: 'VM' } },
+      { id: 'i1', type: 'c4.ContainerInstance', label: 'API 1', parent: 'd1', props: { container: 'API' } },
+      { id: 'c', type: 'uml.Comment', label: 'Ping loop' },
+    ],
+    edges: [
+      { id: 'ed1', type: 'c4.Relationship', from: 'd2', to: 'i1', label: 'Replicates', props: { technology: 'TLS' } },
+      { id: 'ed_loop', type: 'c4.Relationship', from: 'd2', to: 'd2', label: 'Health probe', props: { technology: 'Local' } },
+      { id: 'ed_unlabelled', type: 'c4.Relationship', from: 'i1', to: 'i1' },
+      { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'd2' },
+      { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+    ],
+    views: [{ id: 'dep', diagram: 'c4.deployment', subject: 'sys', nodeIds: ['d1', 'd2', 'i1', 'c'] }],
+  };
+  const g = layout(m, 'dep');
+  const ids = new Set(g.edges.map(e => e.id));
+  assert.ok(ids.has('ed_loop'), 'degF > degT self-loop laid out');
+  assert.ok(ids.has('ed_unlabelled'), 'lone instance self-loop laid out');
+  assert.ok(ids.has('cl_loop'), 'degF > degT comment self-loop laid out');
+  assert.match(svgOf(g), /Health probe/);
+  assert.match(describe(m, 'dep'), /Health probe/);
+  const errs = validate(m).filter(p => p.rule === 'c4-label').flatMap(p => p.ids);
+  assert.ok(errs.includes('ed_unlabelled'), 'validate() flags unlabelled deployment self-loop');
+});
