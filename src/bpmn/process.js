@@ -804,11 +804,18 @@ function bzMoveTo(model, view, id, at) {
     if (near.n.id === bzProps(x).attachedTo) return set(near.s);
     if (bzBeSeqTargets(model, view, I, id).has(near.n.id)) return { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' };
     return bzGuard(model, view, [{ op: 'set', id, path: 'props.attachedTo', value: near.n.id }, ...bzOwnerTo(I, id, I.N.get(near.n.id).parent), ...set(near.s)]); }
-  const bands = BZ_ARR(geo.bands);
-  if (!Array.isArray(at && at.pt) || !bands.length || !BZ_ARR(view.nodeIds).includes(id) || I.ty(x.parent) === BZ_SUB) return null;
-  const [px, py] = at.pt, hit = bands.filter(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h).sort((a, b) => b.depth - a.depth)[0];
-  const to = hit ? hit.id : null, data = BZ_DATA.includes(x.type), dest = data ? (to == null ? null : I.poolOf(to)) : to;
-  if (dest === (x.parent ?? null) || (!data && to === I.laneIn(id))) return null;
+  if (!Array.isArray(at && at.pt) || !BZ_ARR(view.nodeIds).includes(id)) return null;
+  const [px, py] = at.pt, bands = BZ_ARR(geo.bands), fams = BZ_ARR(geo.families).filter(f => BZ_OBJ(f) && I.ty(f.id) === BZ_SUB);
+  const famIds = new Set(fams.map(f => f.id));
+  const curFam = fams.filter(f => BZ_ARR(f.nodeIds).includes(id)).sort((a, b) => a.w * a.h - b.w * b.h)[0]?.id
+    ?? I.chain(id).find(p => famIds.has(p)) ?? null;
+  const fam = fams.filter(f => f.id !== id && !I.chain(f.id).includes(id) && px >= f.x && px <= f.x + f.w && py >= f.y && py <= f.y + f.h)
+    .sort((a, b) => a.w * a.h - b.w * b.h)[0] || null;
+  if (!bands.length && !fam && curFam == null) return null;
+  const hit = fam ? null : bands.filter(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h).sort((a, b) => b.depth - a.depth)[0];
+  const to = fam ? fam.id : hit ? hit.id : (bands.length ? null : view.subject ?? null);
+  const data = BZ_DATA.includes(x.type), dest = !fam && data ? (to == null ? null : I.poolOf(to)) : to;
+  if (dest === (x.parent ?? null) || (fam && fam.id === curFam) || (!fam && curFam == null && !data && to === I.laneIn(id))) return null;
   return bzReown(model, view, I, id, dest);
 }
 // sibling BPMN views' inline view.edges and view.nodes BoundaryEvents for a model node (audit 90 [14])

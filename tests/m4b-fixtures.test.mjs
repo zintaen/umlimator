@@ -204,8 +204,9 @@ test('§14\'s budgets on bpmn-stress.json\'s all: a full layout and its SVG unde
   const edits = { documentation: [{ op: 'set', id: 'P0n1', path: 'props.documentation', value: 'Checked twice.' }],
     'a task renamed': [{ op: 'set', id: 'P1n7', path: 'label', value: 'Check the order against the stock ledger' }],
     'a sequence flow\'s name': [{ op: 'set', id: 's-P0n3', path: 'label', value: 'when the stock is short' }],
-    'a flow node moved to another lane': bzMoveTo(M, v, 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }),
+    'a flow node moved to another lane': bzMoveTo(M, v, 'P0n13', { pt: [g0.byId.P0n13.x + g0.byId.P0n13.w / 2, band('c').y + band('c').h / 2], geo: g0 }),
     'a boundary event\'s side': bzMoveTo(M, v, 'be0', { by: [0, -1], geo: g0 }) };
+  assert.match(bzMoveTo(M, v, 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }).error, /^sequence-scope:/);
   const draw = (m, memos) => mapContext(m, { memos }).buildView('all').markup;
   const memos = {}; draw(M, memos); Object.values(edits).forEach(c => { draw(apply(M, c), memos); draw(M, memos); });
   const best = { 'full layout and SVG': Math.min(...[0, 1, 2, 3, 4].map(() => cpu(() => draw(M, {})))) };
