@@ -1159,3 +1159,157 @@ test('audit 92 [15]: rqRemove() lifts cyclic requirements and packages without s
   assert.equal(ed2.error, undefined);
   assert.equal(node(ed2.model, 'r2').parent, undefined);
 });
+
+test('audit 94 [13]: RQ_TYPE.owners exposes eligible package and requirement owners for the Properties Owner selector', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  assert.equal(typeof T.owners, 'function');
+  assert.deepEqual(T.ownerRequired, ['uml.Stereotype', 'uml.MetaclassReference']);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg1', type: 'uml.Package', label: 'Safety' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Brakes', parent: 'pkg1' },
+      R('r1', 'Stop distance', 'pkg1', 'R-1', 'Stop within 3m'),
+      R('r1a', 'Wet stop', 'r1', 'R-1.1', 'Stop within 5m'),
+      R('r2', 'Brake torque', null, 'R-2', '40 Nm'),
+      { id: 'tc1', type: 'sysml.TestCase', label: 'Brake test', parent: 'pkg1' },
+      { id: 'b1', type: 'sysml.Block', label: 'Caliper', parent: 'pkg1' },
+      { id: 'c1', type: 'uml.Comment', label: 'Note', parent: 'r1' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'st', type: 'uml.Stereotype', label: 'ReqExt', parent: 'prof' },
+    ],
+    edges: [{ id: 'v1', type: 'sysml.Verify', from: 'tc1', to: 'r1' }],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pkg1', 'pkg2', 'r1', 'r1a', 'r2', 'tc1', 'b1', 'c1'] }],
+  };
+
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'r1'), m.views[0]), [
+    { id: 'pkg1', label: 'Safety' },
+    { id: 'pkg2', label: 'Safety::Brakes' },
+    { id: 'r2', label: 'Brake torque' },
+  ]);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'c1'), m.views[0]), [
+    { id: 'pkg1', label: 'Safety' },
+    { id: 'pkg2', label: 'Safety::Brakes' },
+    { id: 'r1', label: 'Safety::Stop distance' },
+    { id: 'r1a', label: 'Safety::Stop distance::Wet stop' },
+    { id: 'r2', label: 'Brake torque' },
+  ]);
+  for (const id of ['tc1', 'b1']) {
+    assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === id), m.views[0]), [
+      { id: 'pkg1', label: 'Safety' },
+      { id: 'pkg2', label: 'Safety::Brakes' },
+    ]);
+  }
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'pkg1'), m.views[0]), []);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'pkg2'), m.views[0]), [{ id: 'pkg1', label: 'Safety' }]);
+  assert.equal(T.owners(m, m.edges[0], m.views[0]), null);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'st'), m.views[0]), [{ id: 'prof', label: 'P' }]);
+
+  // Cycle safety in rqOwners
+  const mCyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pa', type: 'uml.Package', label: 'PA', parent: 'pb' },
+      { id: 'pb', type: 'uml.Package', label: 'PB', parent: 'pa' },
+      R('rx', 'RX', null, 'R-X', 'Text'),
+    ],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pa', 'pb', 'rx'] }],
+  };
+  assert.deepEqual(T.owners(mCyc, mCyc.nodes[2], mCyc.views[0]).map(o => o.id), ['pa', 'pb']);
+  assert.deepEqual(T.owners(mCyc, mCyc.nodes[0], mCyc.views[0]), []);
+
+  // Props panel HTML & fixture check
+  const renderProps = (mod, viewId, nodeId) => {
+    const sections = {};
+    const mk = cls => ({ className: cls, hidden: false, _html: '', set innerHTML(v) { this._html = String(v); }, get innerHTML() { return this._html; }, querySelectorAll: () => [], contains: () => false });
+    for (const s of ['um-pal', 'um-props', 'um-probs', 'um-els']) sections['.' + s] = mk(s);
+    const panel = { className: 'um-editor', setAttribute() {}, addEventListener() {}, remove() {}, querySelector: q => sections[q] || null };
+    const prevDoc = globalThis.document;
+    globalThis.document = { createElement: () => panel };
+    try {
+      const root = { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false, appendChild() {} };
+      const stage = { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], parentNode: root };
+      const sel = { type: 'node', id: nodeId };
+      const ed = typedEditor({
+        root, stage, model: () => mod, view: () => viewId, geo: () => ({ nodes: [], edges: [], byId: {} }),
+        sel: () => sel, picked: () => [sel], drawn: () => true, can: () => true,
+        emit() {}, status() {}, say() {}, nameOf: id => id, focus() {}, touch() {}, nearest: () => null, selectId() {}, editor() {}, rename() {}, svg: () => null,
+        cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+      });
+      ed.mount();
+      ed.paint();
+      return sections['.um-props'].innerHTML;
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  };
+  for (const id of ['r1', 'pkg2', 'tc1', 'b1', 'c1']) {
+    const html = renderProps(m, 'vr', id);
+    assert.ok(html.includes('data-owner'), `${id} renders Owner <select>`);
+  }
+  const stHtml = renderProps(m, 'vr', 'st');
+  assert.ok(stHtml.includes('data-owner') && !stHtml.includes('<option value="">none</option>'), 'owned stereotype omits none');
+  assert.ok(!renderProps(m, 'vr', 'v1').includes('data-owner'), 'edge has no Owner <select>');
+
+  const fix = JSON.parse(readFileSync(new URL('fixtures/sysml-requirement.json', import.meta.url), 'utf8'));
+  const fixV = fix.views.find(v => v.diagram === 'sysml.requirement');
+  assert.ok(renderProps(fix, fixV.id, fixV.nodeIds[0]).includes('data-owner'), 'typedEditor renders Owner <select> on fixture');
+  assert.ok(lib.layout(fix, fixV.id).nodes.length > 0, 'bundle layouts fixture');
+});
+
+test('audit 94 [15]: rqRank() buckets links by LCA, handles >64 deep packages, and scales near-linearly (timed)', async () => {
+  const { ownersOn } = await import('../src/uml/owners.js');
+  const lib = await import('../lib/umlimator-all.js');
+
+  // Functional check: deep >64 nested packages preserve cross-package ranking
+  const deepNodes = [];
+  for (let i = 0; i < 80; i++) deepNodes.push({ id: `dp${i}`, type: 'uml.Package', label: `DP${i}`, ...(i ? { parent: `dp${i - 1}` } : {}) });
+  deepNodes.push(
+    R('dr1', 'DR1', 'dp79', 'D-1', 'One'),
+    { id: 'otherPkg', type: 'uml.Package', label: 'Other' },
+    R('dr2', 'DR2', 'otherPkg', 'D-2', 'Two')
+  );
+  const deepM = {
+    schemaVersion: 2,
+    nodes: deepNodes,
+    edges: [{ id: 'de1', type: 'sysml.DeriveReqt', from: 'dr2', to: 'dr1' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: deepNodes.map(n => n.id) }],
+  };
+  const deepPic = ownersOn(deepM, deepM.views[0], { qualify: false });
+  const deepFrame = { id: 'v->frame', nodeIds: deepPic.holds(null).filter(id => !deepPic.open.has(id)) };
+  const deepBoxes = deepPic.boxes.map(x => ({ ...x, parent: x.parent == null ? deepFrame.id : x.parent }));
+  const deepPos = rqRank(deepFrame, deepBoxes, [['dr1', 'dr2']]);
+  assert.ok(deepPos.dr1[0] < deepPos.dr2[0], 'link >64 deep orders supplier dr1 before dr2');
+  const deepGeo = lib.layout(deepM, 'v');
+  assert.ok(deepGeo.byId.dr1.col < deepGeo.byId.dr2.col && deepGeo.byId.dr1.y < deepGeo.byId.dr2.y);
+
+  // Scaling check: flat depth-1 sibling packages (quarter vs full)
+  const mkFlat = (b, l) => {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        ...Array.from({ length: b }, (_, i) => ({ id: `pkg${i}`, type: 'uml.Package', label: `Pkg${i}` })),
+        ...Array.from({ length: b }, (_, i) => R(`r${i}`, `R${i}`, `pkg${i}`, `R-${i}`, 'X')),
+      ],
+      edges: Array.from({ length: l }, (_, i) => ({ id: `d${i}`, type: 'sysml.DeriveReqt', from: `r${(i + 1) % b}`, to: `r${i % b}` })),
+      views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: [...Array.from({ length: b }, (_, i) => `pkg${i}`), ...Array.from({ length: b }, (_, i) => `r${i}`)] }],
+    };
+    const pic = ownersOn(m, m.views[0], { qualify: false });
+    const frame = { id: 'v->frame', nodeIds: pic.holds(null).filter(id => !pic.open.has(id)) };
+    const boxes = pic.boxes.map(x => ({ ...x, parent: x.parent == null ? frame.id : x.parent }));
+    const links = m.edges.map(e => [e.to, e.from]);
+    return { frame, boxes, links };
+  };
+  const qIn = mkFlat(500, 1000), fIn = mkFlat(2000, 4000);
+  for (let w = 0; w < 2; w++) { rqRank(qIn.frame, qIn.boxes, qIn.links); rqRank(fIn.frame, fIn.boxes, fIn.links); }
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); rqRank(qIn.frame, qIn.boxes, qIn.links); bq = Math.min(bq, performance.now() - t);
+    t = performance.now(); rqRank(fIn.frame, fIn.boxes, fIn.links); bf = Math.min(bf, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 1);
+  assert.ok(ratio < 8, `rqRank 4x flat scaling: B=500,L=1000=${bq.toFixed(2)}ms, B=2000,L=4000=${bf.toFixed(2)}ms, ratio=${ratio.toFixed(2)}x`);
+});

@@ -4,7 +4,7 @@ import { SHAPE } from '../draw/shapes.js';
 import { labelW, pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { goneLines, layoutTyped } from '../typed/layout.js';
 import { commentConnect, drawnLines, legendItem, lineRename } from '../uml/class.js'; // and SHAPE.note, a comment's look
-import { holdsLine, ownersOn, placeTabs } from '../uml/owners.js';
+import { PROFILE_OWNED, holdsLine, ownerChoices, ownersOn, placeTabs } from '../uml/owners.js';
 import { SYS_FRAME, SYS_FRAME_EMPTY, SYS_FRAME_RENAME, SYS_HEAD, SYS_TABLE } from './sysml.js';
 import { isGone, usedIds, jsonText, labelOr, elName, propTextProblems } from '../core/model.js';
 
@@ -120,15 +120,65 @@ function rqBoxes(model, view) {
    and rows as it needs, are ranked by the links between them (a box by what it holds), then ordered and given rows as the
    layered layout's own (untangle, rowsFor); what no link reaches goes in rows under the rest. links: [first, then] ---- */
 function rqRank(frame, boxes, links) {
-  const kids = new Map(), cards = new Map([[frame.id, frame.nodeIds], ...boxes.map(b => [b.id, b.nodeIds])]), home = new Map(), up = new Map(boxes.map(b => [b.id, b.parent]));
+  const kids = new Map(), cards = new Map([[frame.id, frame.nodeIds], ...boxes.map(b => [b.id, b.nodeIds])]), home = new Map();
   boxes.forEach(b => { let a = kids.get(b.parent); if (!a) kids.set(b.parent, a = []); a.push(b.id); });
   cards.forEach((ids, g) => ids.forEach(id => home.set(id, g)));
-  const itemIn = (x, g) => { for (let y = x, k = 0; y != null && k < 64; k++) { const u = home.has(y) ? home.get(y) : up.get(y); if (u === g) return y; y = u; } return null; };
   // each box placed after the boxes it holds, and flattened, with no recursion: packages from an import can nest deep
-  const done = new Map(), order = [frame.id]; for (let i = 0; i < order.length; i++) (kids.get(order[i]) || []).forEach(b => order.push(b));
+  const done = new Map(), order = [frame.id], boxSeen = new Set([frame.id]);
+  for (let i = 0; i < order.length; i++) for (const b of kids.get(order[i]) || []) if (!boxSeen.has(b)) { boxSeen.add(b); order.push(b); }
+  // group each link [a, b] once by its lowest common ancestor box g in O(B + C + L log D)
+  const buckets = new Map();
+  if (links.length) {
+    const nodes = [], idx = new Map(), parList = [], depList = [];
+    const addNode = (id, pIdx, d) => { const k = nodes.length; nodes.push(id); idx.set(id, k); parList.push(pIdx); depList.push(d); };
+    addNode(frame.id, 0, 0);
+    for (const g of order) { const gi = idx.get(g), d = depList[gi] + 1; for (const b of kids.get(g) || []) if (!idx.has(b)) addNode(b, gi, d); }
+    for (const g of order) { const gi = idx.get(g), d = depList[gi] + 1; for (const id of cards.get(g) || []) if (home.get(id) === g && !idx.has(id)) addNode(id, gi, d); }
+    const M = nodes.length, par = new Int32Array(M), dep = new Int32Array(M);
+    let maxD = 0;
+    for (let i = 0; i < M; i++) { par[i] = parList[i]; if ((dep[i] = depList[i]) > maxD) maxD = dep[i]; }
+    const push = (g, u, v) => { let a = buckets.get(g); if (!a) buckets.set(g, a = []); a.push([nodes[u], nodes[v]]); };
+    if (maxD <= 32 || links.length <= 4) {
+      for (const [a, b] of links) {
+        if (a === b) continue;
+        let ui = idx.get(a), vi = idx.get(b);
+        if (ui === undefined || vi === undefined) continue;
+        let du = dep[ui], dv = dep[vi];
+        while (du > dv) { ui = par[ui]; du--; }
+        while (dv > du) { vi = par[vi]; dv--; }
+        if (ui === vi) continue;
+        while (par[ui] !== par[vi]) { ui = par[ui]; vi = par[vi]; }
+        push(nodes[par[ui]], ui, vi);
+      }
+    } else {
+      let LOG = 1;
+      while ((1 << LOG) <= maxD) LOG++;
+      const jump = [par];
+      for (let k = 1; k < LOG; k++) {
+        const prev = jump[k - 1], cur = new Int32Array(M);
+        for (let i = 0; i < M; i++) cur[i] = prev[prev[i]];
+        jump.push(cur);
+      }
+      const lift = (u, steps) => { for (let k = 0; steps > 0; k++, steps >>= 1) if (steps & 1) u = jump[k][u]; return u; };
+      for (const [a, b] of links) {
+        if (a === b) continue;
+        let ui = idx.get(a), vi = idx.get(b);
+        if (ui === undefined || vi === undefined) continue;
+        const du = dep[ui], dv = dep[vi];
+        if (du > dv) ui = lift(ui, du - dv);
+        else if (dv > du) vi = lift(vi, dv - du);
+        if (ui === vi) continue;
+        for (let k = LOG - 1; k >= 0; k--) {
+          const ju = jump[k][ui], jv = jump[k][vi];
+          if (ju !== jv) { ui = ju; vi = jv; }
+        }
+        push(nodes[par[ui]], ui, vi);
+      }
+    }
+  }
   const place = g => {
     const subs = new Map((kids.get(g) || []).map(b => [b, done.get(b)])), items = [...(cards.get(g) || []), ...subs.keys()], sz = id => subs.get(id) || { w: 1, h: 1, at: null };
-    const ls = links.map(([a, b]) => [itemIn(a, g), itemIn(b, g)]).filter(([a, b]) => a != null && b != null && a !== b);
+    const ls = buckets.get(g) || [];
     const outs = new Map(items.map(id => [id, []])), st = new Map(), back = new Set(), rank = new Map(items.map(id => [id, 0]));
     ls.forEach((l, k) => outs.get(l[0]).push(k));
     const dfs = s => { const path = [[s, 0]]; st.set(s, 1); // depth first with its own stack, so a long chain of links does not overflow
@@ -316,6 +366,41 @@ function rqOwner(model, view, id, parent) {
   if (x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ)) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
   return x && x.type === RQ && parent != null && I.at.has(parent) && !I.is(parent, RQ) && !I.is(parent, RQ_PKG) ? { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` } : null;
 }
+// owners: the Owner field's choices, matching rqOwner() and rqProblems() (uml.Package for all nodes; sysml.Requirement
+// additionally for sysml.Requirement and uml.Comment), excluding self and descendants
+function rqOwners(model, x) {
+  if (!RQ_OBJ(x) || x.from != null) return null;
+  if (PROFILE_OWNED.includes(x.type)) return ownerChoices(model, x);
+  const I = rqIndex(model), kids = new Map();
+  for (const [id, n] of I.at) {
+    if (n.from != null) continue;
+    const p = n.parent;
+    if (p != null && p !== id && I.at.has(p) && I.at.get(p).from == null) {
+      let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id);
+    }
+  }
+  const bad = new Set(), st = typeof x.id === 'string' ? [x.id] : [];
+  if (st.length) bad.add(x.id);
+  for (let i = 0; i < st.length; i++) for (const c of kids.get(st[i]) || []) if (!bad.has(c)) { bad.add(c); st.push(c); }
+  const fullMemo = new Map(), full = id => {
+    if (fullMemo.has(id)) return fullMemo.get(id);
+    const chain = [], seen = new Set();
+    let p = id, base = '';
+    while (p != null && I.at.has(p) && I.at.get(p).from == null && !seen.has(p)) {
+      if (fullMemo.has(p)) { base = fullMemo.get(p); break; }
+      seen.add(p); const e = I.at.get(p); chain.push([p, rqName(e)]); p = e.parent;
+    }
+    const hitCyc = p != null && I.at.has(p) && I.at.get(p).from == null && seen.has(p);
+    let cur = base;
+    for (let i = chain.length - 1; i >= 0; i--) { cur = cur ? `${cur}::${chain[i][1]}` : chain[i][1]; if (!hitCyc) fullMemo.set(chain[i][0], cur); }
+    return cur;
+  };
+  const allowReq = x.type === RQ || x.type === 'uml.Comment', out = [];
+  for (const n of I.at.values()) {
+    if (n.from == null && (n.type === RQ_PKG || (allowReq && n.type === RQ)) && !bad.has(n.id)) out.push({ id: n.id, label: full(n.id) });
+  }
+  return out;
+}
 // Delete or Shift + Delete on a containment line (§6.2): the child goes to its owner's nearest surviving owner, so one in a
 // package stays in it. Shift + Delete (or Delete on a view's own) on a requirement or a package (§6.4): what it holds goes to
 // its nearest owner left, then it is deleted (the core's delete would take it along). Anything else, and Delete on a model card, the canvas's
@@ -456,6 +541,8 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   [RQ_TC]: [RQ_STEREO], 'sysml.Block': [RQ_STEREO], [RQ_PKG]: [RQ_STEREO], 'uml.Comment': [RQ_STEREO], ...Object.fromEntries(Object.keys(RQ_REL).map(t => [t, [RQ_STEREO]])), [RQ_LINK]: [] },
   layout: Object.assign(rqGeo, { rank: false }), // rqGeo ranks the view itself, containment among its links: the host passes only the pins
   boxes: (model, view) => { const B = rqBoxes(model, view); return [B.frame, ...B.boxes]; },
+  owners: rqOwners,
+  ownerRequired: PROFILE_OWNED,
   validate: rqProblems,
   rules: RQ_RULES,
   describe: rqDescribe,
@@ -467,4 +554,4 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   text: (model, view, id) => { const e = rqViewIdx(model, view).at.get(id); return e && Object.hasOwn(RQ_REL, e.type) ? rqLabel(e) : null; },
 });
 
-export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqWrap, rqRank };
+export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqOwners, rqWrap, rqRank };

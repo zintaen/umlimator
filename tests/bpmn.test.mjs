@@ -513,8 +513,9 @@ test('performance (§14, S16): the stress view\'s full layout and the common edi
   const M = stress(), g0 = layout(M, 'all'), band = id => g0.bands.find(b => b.id === id);
   const edits = { documentation: [{ op: 'set', id: 'P0n1', path: 'props.documentation', value: 'Checked twice.' }], 'a task renamed': [{ op: 'set', id: 'P1n7', path: 'label', value: 'Check the order against the stock ledger' }],
     'a sequence flow\'s name': [{ op: 'set', id: 's-P0n3', path: 'label', value: 'when the stock is short' }],
-    'a flow node moved to another lane': bzMoveTo(M, M.views[0], 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }),
+    'a flow node moved to another lane': bzMoveTo(M, M.views[0], 'P0n13', { pt: [g0.byId.P0n13.x + g0.byId.P0n13.w / 2, band('c').y + band('c').h / 2], geo: g0 }),
     'a boundary event\'s side': bzMoveTo(M, M.views[0], 'be0', { by: [0, -1], geo: g0 }) };
+  assert.match(bzMoveTo(M, M.views[0], 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }).error, /^sequence-scope:/);
   assert.deepEqual(edits['a flow node moved to another lane'], [{ op: 'reparent', id: 'P0n13', parent: 'c' }]);
   const draw = (m, memos) => mapContext(m, { memos }).buildView('all').markup;
   const memos = {}; draw(M, memos); Object.values(edits).forEach(c => { draw(apply(M, c), memos); draw(M, memos); }); // the warm-up
@@ -2338,4 +2339,147 @@ test('audit 93 [13]: bzRemove() ownedCount counts elements inside cyclic lanes w
   const aVO = apply(mViewOwn, rVO.commands);
   assert.deepEqual(aVO.nodes.map(n => [n.id, n.parent]), [['tModel', undefined]]);
   assert.equal(aVO.views[0].nodes.length, 0);
+});
+
+test('audit 94 [12]: bzMoveTo() and typedEditor.drop() reparent nodes out of and into expanded SubProcesses across lanes, nested SubProcesses, and view.subject', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const POOL = (id, lanes, more = {}) => N(id, 'Participant', id.toUpperCase(), {
+    members: lanes.map(l => (typeof l === 'string' ? { id: l, type: 'bpmn.Lane', label: l.toUpperCase() } : l)),
+    ...more,
+  });
+  const area = f => f.w * f.h;
+  const boxAt = (geo, x, y) => (geo.families || []).filter(f => x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h).sort((a, b) => area(a) - area(b))[0] || null;
+  const boxOf = (geo, id) => (geo.families || []).filter(f => (f.nodeIds || []).includes(id)).sort((a, b) => area(a) - area(b))[0] || null;
+  const simDrop = (m, vid, nodeId, dropPt) => {
+    let emitted = null;
+    const msgs = [], geo = layout(m, vid), n = geo.byId[nodeId];
+    const pt = typeof dropPt === 'function' ? dropPt(geo) : dropPt;
+    const from = boxOf(geo, n.id), into = boxAt(geo, pt[0], pt[1]);
+    const hint = { x: pt[0], y: pt[1], col: n.col, row: n.row };
+    const ed = typedEditor({
+      root: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false },
+      stage: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+      can: () => true, model: () => m, view: () => vid, geo: () => geo,
+      sel: () => ({ type: 'node', id: nodeId }), picked: () => [{ type: 'node', id: nodeId }],
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+      emit: cs => { emitted = cs; return true; },
+      status: s => msgs.push(s), say: s => msgs.push(s),
+      nameOf: id => id, drawn: () => true, focus() {}, touch() {}, nearest: () => null, selectId() {}, editor() {}, rename() {}, svg: () => null,
+    });
+    const ok = ed.drop(n, hint, into ? into.id : null, from ? from.id : null);
+    return { ok, emitted, msgs };
+  };
+
+  // 1) Pool p (lanes a, b) with expanded S (in a), nested S_in (in S), expanded S2 (in b), loose t_out (in a), and DataObject
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      POOL('p', ['a', 'b']),
+      POOL('q', ['c']),
+      N('s', 'StartEvent', 'Go', { parent: 'a' }),
+      N('S', 'SubProcess', 'Pack', { parent: 'a' }),
+      N('t_in', 'Task', 'Inside', { parent: 'S' }),
+      N('S_in', 'SubProcess', 'Inner', { parent: 'S' }),
+      N('t_deep', 'Task', 'Deep', { parent: 'S_in' }),
+      N('S2', 'SubProcess', 'Ship', { parent: 'b' }),
+      N('t_in2', 'Task', 'Ship Inner', { parent: 'S2' }),
+      N('t_out', 'Task', 'Loose A', { parent: 'a' }),
+      N('e', 'EndEvent', 'Done', { parent: 'b' }),
+      N('d_bad', 'DataObject', 'BadData', { parent: 'S' }),
+      N('d_ok', 'DataObject', 'OkData', { parent: 'p' }),
+      N('qc', 'Task', 'OtherPool', { parent: 'c' }),
+    ],
+    edges: [F('f1', 's', 'S'), F('f2', 'S', 'S2'), F('f3', 'S2', 'e')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p', 'q', 's', 'S', 't_in', 'S_in', 't_deep', 'S2', 't_in2', 't_out', 'e', 'd_bad', 'd_ok', 'qc'] }],
+  };
+  const g = layout(m, 'v');
+  const band = (id, geo = g) => geo.bands.find(b => b.id === id);
+  const fam = (id, geo = g) => geo.families.find(f => f.id === id);
+  const ptOutInLane = (id, geo = g) => { const b = band(id, geo); return [b.x + b.w - 4, b.y + b.h - 4]; };
+  const mid = r => [r.x + r.w / 2, r.y + r.h / 2];
+
+  // Drag t_in out of S onto lane b -> parent 'b' (and clears any pin)
+  const pinnedIn = apply(m, [{ op: 'set', view: 'v', path: ['layout', 't_in'], value: [2, 1] }]);
+  const outB = simDrop(pinnedIn, 'v', 't_in', geo => ptOutInLane('b', geo));
+  assert.equal(outB.ok, true);
+  assert.deepEqual(outB.emitted, [{ op: 'reparent', id: 't_in', parent: 'b' }, { op: 'set', view: 'v', path: ['layout', 't_in'], value: undefined }]);
+  assert.equal(apply(pinnedIn, outB.emitted).nodes.find(n => n.id === 't_in').parent, 'b');
+
+  // Drag t_in out of S onto enclosing lane a -> parent 'a' (not null and not blocked by laneIn)
+  const outA = simDrop(m, 'v', 't_in', ptOutInLane('a'));
+  assert.equal(outA.ok, true);
+  assert.deepEqual(outA.emitted, [{ op: 'reparent', id: 't_in', parent: 'a' }]);
+
+  // Drag t_out from lane a into expanded S2 in lane b -> parent 'S2' (not intercepted by lane band 'b')
+  const intoS2 = simDrop(m, 'v', 't_out', mid(fam('S2')));
+  assert.equal(intoS2.ok, true);
+  assert.deepEqual(intoS2.emitted, [{ op: 'reparent', id: 't_out', parent: 'S2' }]);
+
+  // Drag t_out from lane a into S in lane a -> parent 'S'
+  const intoS = simDrop(m, 'v', 't_out', [fam('S').x + 12, fam('S').y + fam('S').h - 8]);
+  assert.equal(intoS.ok, true);
+  assert.deepEqual(intoS.emitted, [{ op: 'reparent', id: 't_out', parent: 'S' }]);
+
+  // Drag t_deep out of inner S_in into outer S -> parent 'S'; and into lane b -> parent 'b'
+  const deepToOuter = simDrop(m, 'v', 't_deep', [fam('S').x + 12, fam('S').y + fam('S').h - 8]);
+  assert.deepEqual(deepToOuter.emitted, [{ op: 'reparent', id: 't_deep', parent: 'S' }]);
+  const deepToB = simDrop(m, 'v', 't_deep', ptOutInLane('b'));
+  assert.deepEqual(deepToB.emitted, [{ op: 'reparent', id: 't_deep', parent: 'b' }]);
+
+  // Drag t_in within S (outside inner S_in) -> bzMoveTo returns null, stays inside S
+  assert.equal(bzMoveTo(m, m.views[0], 't_in', { pt: [fam('S').x + 12, fam('S').y + fam('S').h - 8], geo: g }), null);
+  const tInNode = g.byId['t_in'];
+  const stayPin = simDrop(m, 'v', 't_in', [tInNode.x + tInNode.w / 2 + 10, tInNode.y + tInNode.h / 2 + 10]);
+  assert.equal(stayPin.emitted?.[0]?.op === 'reparent', false, 'drop inside same SubProcess never emits reparent');
+
+  // Drag t_in with internal sequence flow in S onto lane b -> same-pool sequence-scope error (not cross-pool)
+  const mFlow = structuredClone(m);
+  mFlow.nodes.push(N('si', 'StartEvent', 'In', { parent: 'S' }), N('so', 'EndEvent', 'Out', { parent: 'S' }));
+  mFlow.edges.push(F('sf1', 'si', 't_in'), F('sf2', 't_in', 'so'));
+  mFlow.views[0].nodeIds.push('si', 'so');
+  const gFlow = layout(mFlow, 'v');
+  const seqSamePool = simDrop(mFlow, 'v', 't_in', [gFlow.bands.find(b => b.id === 'b').x + gFlow.bands.find(b => b.id === 'b').w - 4, gFlow.bands.find(b => b.id === 'b').y + gFlow.bands.find(b => b.id === 'b').h - 4]);
+  assert.equal(seqSamePool.ok, false);
+  assert.match(seqSamePool.msgs[0], /^sequence-scope: .*different sub-processes/);
+  const seqCrossPool = simDrop(mFlow, 'v', 't_in', [gFlow.bands.find(b => b.id === 'c').x + 20, gFlow.bands.find(b => b.id === 'c').y + 20]);
+  assert.equal(seqCrossPool.ok, false);
+  assert.equal(seqCrossPool.msgs[0], 'Move its sequence flows first: a sequence flow stays in its pool');
+
+  // DataObject invalidly inside S dragged onto lane b repairs to pool 'p'; DataObject in 'p' dragged into S2 is refused (lane-owner)
+  assert.deepEqual(bzMoveTo(m, m.views[0], 'd_bad', { pt: ptOutInLane('b'), geo: g }), [{ op: 'reparent', id: 'd_bad', parent: 'p' }]);
+  assert.match(bzMoveTo(m, m.views[0], 'd_ok', { pt: mid(fam('S2')), geo: g }).error, /^lane-owner:/);
+
+  // 2) Pool-less view with view.subject = 'S_outer' and expanded inner S_in: drag into S_in and back out to view.subject
+  const mSub = {
+    schemaVersion: 2,
+    nodes: [
+      N('S_outer', 'SubProcess', 'Outer'),
+      N('t_top', 'Task', 'Top', { parent: 'S_outer' }),
+      N('S_in', 'SubProcess', 'Inner', { parent: 'S_outer' }),
+      N('t_in', 'Task', 'InnerTask', { parent: 'S_in' }),
+    ],
+    edges: [],
+    views: [{ id: 'vsub', diagram: 'bpmn', subject: 'S_outer', nodeIds: ['t_top', 'S_in', 't_in'] }],
+  };
+  const gSub = layout(mSub, 'vsub'), fSub = gSub.families.find(f => f.id === 'S_in');
+  assert.deepEqual(bzMoveTo(mSub, mSub.views[0], 't_top', { pt: mid(fSub), geo: gSub }), [{ op: 'reparent', id: 't_top', parent: 'S_in' }]);
+  assert.deepEqual(bzMoveTo(mSub, mSub.views[0], 't_in', { pt: [fSub.x + fSub.w + 80, fSub.y + fSub.h + 80], geo: gSub }), [{ op: 'reparent', id: 't_in', parent: 'S_outer' }]);
+
+  // 3) Fixture & built bundle check: bookshop-order-to-shipment with pick-pack expanded
+  const fix = JSON.parse(readFileSync(new URL('./fixtures/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
+  const xp = apply(fix, [
+    ...bzKey(fix, fix.views[0], ['pick-pack'], 'X'),
+    { op: 'add', element: { id: 'loose-pp', type: 'bpmn.Task', label: 'Count', parent: 'pick-pack' }, view: 'order-to-shipment' },
+    { op: 'add', element: { id: 'loose-sales', type: 'bpmn.Task', label: 'Audit', parent: 'bp-sales' }, view: 'order-to-shipment' },
+  ]);
+  const fv = xp.views[0], gFix = lib.layout(xp, fv.id), Tfix = diagramOf(fv);
+  const bSales = gFix.bands.find(b => b.id === 'bp-sales'), fPack = gFix.families.find(f => f.id === 'pick-pack');
+  assert.deepEqual(
+    Tfix.edits.moveTo(xp, fv, 'loose-pp', { pt: [bSales.x + bSales.w - 6, bSales.y + bSales.h - 6], geo: gFix }),
+    [{ op: 'reparent', id: 'loose-pp', parent: 'bp-sales' }]
+  );
+  assert.deepEqual(
+    Tfix.edits.moveTo(xp, fv, 'loose-sales', { pt: [fPack.x + fPack.w / 2, fPack.y + fPack.h / 2], geo: gFix }),
+    [{ op: 'reparent', id: 'loose-sales', parent: 'pick-pack' }]
+  );
 });

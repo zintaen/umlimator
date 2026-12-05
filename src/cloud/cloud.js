@@ -312,6 +312,36 @@ function clOwner(F, model, view, id, parent) {
   const g = clBlocks(F, I, id, parent, model);
   return g == null ? null : { error: clInsideSay(F, I.at.get(g)) };
 }
+// O(N + E) computation of eligible parent groups for x, matching clBlocks(F, I, x.id, n.id, model) == null and excluding x's subtree
+function clOwners(F, model, x, mine) {
+  if (!(mine(x) && x.from == null)) return null;
+  const I = clIndex(model), kids = new Map();
+  for (const [id, n] of I.at) {
+    const p = n.parent;
+    if (p != null && p !== id && I.at.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+  }
+  const subtree = new Set(), subQ = I.at.has(x.id) ? [x.id] : [];
+  if (subQ.length) subtree.add(x.id);
+  for (let i = 0; i < subQ.length; i++) for (const c of kids.get(subQ[i]) || []) if (!subtree.has(c)) { subtree.add(c); subQ.push(c); }
+  const blocked = new Set(), bq = [];
+  if (subtree.size) {
+    for (const e of [...I.E, ...clOwnLines(F, model, I).map(o => o.e)]) {
+      if (e.type !== F.line[0]) continue;
+      const aIn = subtree.has(e.from), bIn = subtree.has(e.to);
+      if (aIn === bIn) continue;
+      const other = aIn ? e.to : e.from;
+      if (I.at.has(other) && !blocked.has(other)) { blocked.add(other); bq.push(other); }
+    }
+    for (let i = 0; i < bq.length; i++) {
+      for (const c of kids.get(bq[i]) || []) if (!blocked.has(c) && !subtree.has(c)) { blocked.add(c); bq.push(c); }
+    }
+  }
+  const out = [];
+  for (const n of I.at.values()) {
+    if (n.type === F.group && !subtree.has(n.id) && !blocked.has(n.id)) out.push({ id: n.id, label: `${clName(n)} [${clKindWord(F, n)}]` });
+  }
+  return out;
+}
 // add: the palette's entry (a group's kind in its props) into the group selected, else at the top
 function clAdd(F, model, view, entry, label, at) {
   const I = clIndex(model), sel = CL_ARR(at && at.sel).find(id => (I.at.get(id) || {}).type === F.group);
@@ -398,8 +428,7 @@ function clDef(pack, F) {
     draw: clDraw,
     boxes: (model, view) => clPic(F, model, view).boxes,
     // the Owner field: every group of the family, its kind in brackets, but one a line of it would join it to (line-inside, audit 19)
-    owners: (model, x) => { if (!(mine(x) && x.from == null)) return null; const I = clIndex(model);
-      return CL_ARR(model.nodes).filter(n => CL_OBJ(n) && n.type === F.group && clBlocks(F, I, x.id, n.id, model) == null).map(n => ({ id: n.id, label: `${clName(n)} [${clKindWord(F, n)}]` })); },
+    owners: (model, x) => clOwners(F, model, x, mine),
     validate: model => clProblems(F, model),
     rules: CL_RULES,
     describe: (model, viewId) => clDescribe(F, model, viewId),

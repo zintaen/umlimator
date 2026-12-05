@@ -1072,3 +1072,83 @@ test('audit 93 [14]: clIcon() accepts case-insensitive and whitespace-normalized
     }
   }
 });
+
+test('audit 94 [14]: cloud owners() excludes blocked group subtrees and cycles accurately in O(N + E) time (timed)', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+
+  // 1) Functional correctness: ancestor connection blocks group + all descendants; sibling group allowed; group own subtree excluded
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'outer', type: 'aws.Group', label: 'Outer', props: { groupType: 'cloud' } },
+      { id: 'g0', type: 'aws.Group', label: 'G0', parent: 'outer', props: { groupType: 'account' } },
+      { id: 'g1', type: 'aws.Group', label: 'G1', parent: 'g0', props: { groupType: 'region' } },
+      { id: 'g2', type: 'aws.Group', label: 'G2', parent: 'g1', props: { groupType: 'vpc' } },
+      { id: 'sib', type: 'aws.Group', label: 'Sib', parent: 'outer', props: { groupType: 'account' } },
+      { id: 'svc', type: 'aws.Service', label: 'Svc', props: { icon: 'Amazon-EC2' } },
+      { id: 'c_grp', type: 'aws.Group', label: 'ChildGrp', props: { groupType: 'generic' } },
+      { id: 'c_sub', type: 'aws.Group', label: 'ChildSub', parent: 'c_grp', props: { groupType: 'generic' } },
+      { id: 'c_svc', type: 'aws.Service', label: 'ChildSvc', parent: 'c_sub', props: { icon: 'Amazon-S3' } },
+    ],
+    edges: [
+      { id: 'e1', type: 'aws.Connection', from: 'svc', to: 'g1' },
+      { id: 'e2', type: 'aws.Connection', from: 'c_svc', to: 'sib' },
+    ],
+    views: [{ id: 'v', diagram: 'aws', nodeIds: ['outer', 'g0', 'g1', 'g2', 'sib', 'svc', 'c_grp', 'c_sub', 'c_svc'] }],
+  };
+  const awsDef = T.aws;
+  assert.deepEqual(awsDef.owners(m, m.nodes.find(n => n.id === 'svc'), m.views[0]).map(o => o.id), ['outer', 'g0', 'sib', 'c_grp', 'c_sub']);
+  assert.deepEqual(awsDef.owners(m, m.nodes.find(n => n.id === 'c_grp'), m.views[0]).map(o => o.id), ['outer', 'g0', 'g1', 'g2']);
+  assert.ok(lib.layout(m, 'v').nodes.length > 0);
+
+  // Fixture check: owners() on bookshop-aws fixture
+  const awsFix = read('./fixtures/bookshop-aws.json');
+  assert.ok(awsDef.owners(awsFix, awsFix.nodes.find(n => n.id === 'aws-worker'), awsFix.views[0]).length > 0);
+
+  // 2) Scaling check across AWS, GCP, Azure (both E=n dense-from-target and nested depth-1000 E=0)
+  for (const diagram of ['aws', 'gcp', 'azure']) {
+    const def = T[diagram];
+    const grpType = def.elements[0].type;
+    const key = diagram === 'gcp' ? 'zoneType' : 'groupType';
+    const svcType = def.elements.find(e => e.type !== grpType && !e.props).type;
+    const lineType = def.lines[0].type;
+
+    const mkEdges = n => {
+      const mE = {
+        schemaVersion: 2,
+        nodes: [...Array.from({ length: n }, (_, i) => ({ id: `g${i}`, type: grpType, label: `G${i}` })), { id: 's0', type: svcType, label: 'S0' }],
+        edges: Array.from({ length: n }, (_, i) => ({ id: `e${i}`, type: lineType, from: 's0', to: `g${i}` })),
+        views: [{ id: 'v', diagram, nodeIds: ['s0', ...Array.from({ length: n }, (_, i) => `g${i}`)] }],
+      };
+      return { m: mE, x: mE.nodes.at(-1), v: mE.views[0] };
+    };
+    const mkNested = n => {
+      const nodes = [
+        ...Array.from({ length: n }, (_, i) => ({ id: `g${i}`, type: grpType, label: `G${i}`, props: { [key]: 'generic' }, ...(i > 0 ? { parent: `g${i - 1}` } : {}) })),
+        { id: 's0', type: svcType, label: 'S0' },
+      ];
+      const mN = { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram, nodeIds: nodes.map(x => x.id) }] };
+      return { m: mN, x: mN.nodes.at(-1), v: mN.views[0] };
+    };
+
+    const qE = mkEdges(1000), fE = mkEdges(4000);
+    for (let w = 0; w < 2; w++) { def.owners(qE.m, qE.x, qE.v); def.owners(fE.m, fE.x, fE.v); }
+    let bq = Infinity, bf = Infinity;
+    for (let i = 0; i < 4; i++) {
+      let t = performance.now(); for (let r = 0; r < 10; r++) assert.equal(def.owners(qE.m, qE.x, qE.v).length, 0); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); for (let r = 0; r < 10; r++) assert.equal(def.owners(fE.m, fE.x, fE.v).length, 0); bf = Math.min(bf, performance.now() - t);
+    }
+    const rE = bf / Math.max(bq, 1);
+    assert.ok(rE < 8, `${diagram} owners() E=n 4x scaling: n=1000=${bq.toFixed(2)}ms, n=4000=${bf.toFixed(2)}ms, ratio=${rE.toFixed(2)}x`);
+
+    const qN = mkNested(400), fN = mkNested(1600);
+    for (let w = 0; w < 2; w++) { def.owners(qN.m, qN.x, qN.v); def.owners(fN.m, fN.x, fN.v); }
+    let bqn = Infinity, bfn = Infinity;
+    for (let i = 0; i < 4; i++) {
+      let t = performance.now(); for (let r = 0; r < 30; r++) assert.equal(def.owners(qN.m, qN.x, qN.v).length, 400); bqn = Math.min(bqn, performance.now() - t);
+      t = performance.now(); for (let r = 0; r < 30; r++) assert.equal(def.owners(fN.m, fN.x, fN.v).length, 1600); bfn = Math.min(bfn, performance.now() - t);
+    }
+    const rN = bfn / Math.max(bqn, 1);
+    assert.ok(rN < 8, `${diagram} owners() nested 4x scaling: n=400=${bqn.toFixed(2)}ms, n=1600=${bfn.toFixed(2)}ms, ratio=${rN.toFixed(2)}x`);
+  }
+});
