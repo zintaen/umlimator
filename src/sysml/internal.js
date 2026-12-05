@@ -198,18 +198,21 @@ function SYS_IB_PROBLEMS(model, view) {
   out.push(...SYS_CS_PROBLEMS(model, view));
   if (!S) return out;
   const part = (e, k) => { const p = (SYS_IB_PROPS(e).ends || {})[k]; return SYS_IB_OBJ(p) && p.part != null ? p.part : null; };
-  const inS = id => id != null && (I.mem.get(id) || {}).owner === S;
+  const inS = id => { const x = id != null ? I.mem.get(id) : null; return !!x && x.owner === S && !isGone(x.m); };
   SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_IB_OBJ(e) || isGone(e) || e.type !== 'sysml.Connector' || !['from', 'to'].some(k => inS(part(e, k)) || inS(e[k]))) return;
     const f = SYS_IB_PROPS(e).itemFlow;
     if (f !== undefined && !SYS_IB_IF(e)) say('warning', 'item-flow', path + '.props.itemFlow', [e.id], `${e.id}'s item flow ${jsonText(f)} is not { item, direction }: its item is text and its direction from-to or to-from`);
-    const ends = ['from', 'to'].map(k => ({ k, part: part(e, k), m: (I.mem.get(e[k]) || {}).m })).filter(x => x.m && x.m.type === 'sysml.Port');
+    const ends = ['from', 'to'].map(k => ({ k, part: part(e, k), m: (I.mem.get(e[k]) || {}).m })).filter(x => x.m && !isGone(x.m) && x.m.type === 'sysml.Port');
     if (ends.length < 2) return;
     const [a, b] = ends, [ta, tb] = [a, b].map(x => SYS_IB_TYPE(x.m)), raw = x => String(SYS_IB_PROPS(x.m).valueType).trim();
     if (a.part != null && b.part != null) { // assembly: two parts' proxy ports of one interface block meet conjugate, or flowing opposite ways (inout both ways)
-      const B = ta.name && ta.name === tb.name ? SYS_IB_IFACE(I, ta.name) : null;
+      const B = ta.name && ta.name === tb.name ? oneNamed(SYS_IB_IFACES(I, ta.name).filter(n => !isGone(n))) : null;
       if (![a, b].every(x => SYS_IB_PROPS(x.m).kind === 'proxy') || !B) return;
+      const ds = new Set();
+      SYS_IB_ARR(B.members).forEach(m => { if (SYS_IB_OBJ(m) && !isGone(m) && m.type === 'sysml.FlowProperty') ds.add(SYS_IB_PROPS(m).direction); });
+      const allInout = ds.size === 1 && ds.has('inout');
       // conjugated alike, each flow property flows the same way at both ends: opposite only when every one is inout (SysML 1.7)
-      if (ta.conj === tb.conj && !SYS_IB_IFACE_INFO(I, B).allInout)
+      if (ta.conj === tb.conj && !allInout)
         say('warning', 'port-compatible', path, [e.id, a.m.id, b.m.id], `${e.id} joins ${q(a.m.id)} of ${q(a.part)} and ${q(b.m.id)} of ${q(b.part)}, proxy ports typed ${ta.name} ${ta.conj ? 'both conjugated' : 'neither conjugated'}: one end is conjugated (~), so what flows out of one flows into the other`);
     } else if ((a.part == null) !== (b.part == null)) { // delegation: the frame's port to a part's port
       const [fr, pt] = a.part == null ? [a, b] : [b, a];

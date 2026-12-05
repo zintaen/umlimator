@@ -95,18 +95,18 @@ const BD_MWORD = { __proto__: null, 'sysml.PartProperty': 'part', 'sysml.Referen
   'sysml.FlowProperty': 'flow property', 'sysml.ConstraintParameter': 'parameter', 'sysml.Port': 'port', 'uml.Operation': 'operation' };
 const bdMWord = m => (m.type === 'sysml.Port' && Object.hasOwn(BD_KIND, BD_PROPS(m).kind) ? BD_PROPS(m).kind + ' port' : BD_MWORD[m.type] || BD_WORD(m.type).toLowerCase());
 // the types of the nodes a type name names by label (else id, as drawn), its ~ (conjugation) left off; none: undefined
-function bdLabels(model) {
-  const by = new Map(); BD_ARR(model && model.nodes).forEach(n => { if (BD_OBJ(n) && labelOr(n.label, n.id) != null) { const k = elName(n); if (!by.has(k)) by.set(k, []); by.get(k).push(n.type); } });
+function bdLabels(model, live = false) {
+  const by = new Map(); BD_ARR(model && model.nodes).forEach(n => { if (BD_OBJ(n) && (!live || !isGone(n)) && labelOr(n.label, n.id) != null) { const k = elName(n); if (!by.has(k)) by.set(k, []); by.get(k).push(n.type); } });
   return t => (BD_HAS(t) ? by.get(String(t).replace(/^~\s*/, '')) : undefined);
 }
 function bdProblems(model, view) {
-  const out = [], nodes = BD_ARR(model && model.nodes), at = new Map(), named = bdLabels(model);
-  nodes.forEach(n => { if (BD_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
+  const out = [], nodes = BD_ARR(model && model.nodes), at = new Map(), named = bdLabels(model, true);
+  nodes.forEach(n => { if (BD_OBJ(n) && !isGone(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
   const q = x => JSON.stringify(elName(x)), say = (rule, path, ids, msg, level = 'error') => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const is = ts => (ts ? ts.map(t => BD_WORD(t).toLowerCase()).join(' and ') : 'nothing');
   const aIs = ts => aWord(is(ts)); // "an enumeration", "a block", "a use case" (audit 32: "an use case")
-  nodes.forEach((n, i) => { if (!BD_OBJ(n)) return; const seen = new Map();
-    BD_ARR(n.members).forEach((m, j) => { if (!BD_OBJ(m)) return;
+  nodes.forEach((n, i) => { if (!BD_OBJ(n) || isGone(n)) return; const seen = new Map();
+    BD_ARR(n.members).forEach((m, j) => { if (!BD_OBJ(m) || isGone(m)) return;
       const path = `nodes[${i}].members[${j}]`, p = BD_PROPS(m), T = named(p.valueType), of = `${q(n)}.${elName(m)}`, ids = [n.id, m.id], typed = `typed by ${jsonText(String(p.valueType))}`;
       // member-names on a SysML classifier, as classProblems judges a uml one's (it walks uml.* nodes only): an operation by its parameters' types too
       const k = m.type === 'uml.Operation' ? `${m.label}(${BD_ARR(p.parameters).map(a => (BD_OBJ(a) ? a.valueType ?? '' : '')).join(',')})` : `${m.label}`;
@@ -133,7 +133,7 @@ function bdProblems(model, view) {
     const E = BD_OBJ(BD_PROPS(e).ends) ? BD_PROPS(e).ends : {}, end = w => (BD_OBJ(E[w]) ? E[w] : {});
     [['from', 'to'], ['to', 'from']].forEach(([w, f]) => { const whole = at.get(e[w]), far = at.get(e[f]), role = end(f).role;
       if (end(w).aggregation !== 'composite' || !whole || !BD_CLS.includes(whole.type)) return;
-      const part = BD_HAS(role) ? BD_ARR(whole.members).find(m => BD_OBJ(m) && (m.type === 'sysml.PartProperty' || m.type === 'sysml.ConstraintProperty') && m.label === role) : null;
+      const part = BD_HAS(role) ? BD_ARR(whole.members).find(m => BD_OBJ(m) && !isGone(m) && (m.type === 'sysml.PartProperty' || m.type === 'sysml.ConstraintProperty') && m.label === role) : null;
       if (!part) return say('part-unlisted', `${path}.props.ends.${f}`, [e.id, whole.id], `${e.id}'s part end ${BD_HAS(role) ? `${jsonText(role)} names no part of ${q(whole)}` : `has no role: it names no part of ${q(whole)}`}, so no internal block view of it shows the part`, 'warning');
       const pp = BD_PROPS(part), ty = far ? elName(far) : null, pm = String(pp.multiplicity ?? '1'), em = String(end(f).multiplicity ?? '1');
       if ((ty != null && pp.valueType !== ty) || pm !== em) say('part-agrees', `${path}.props.ends.${f}`, [e.id, part.id],

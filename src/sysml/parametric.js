@@ -206,13 +206,13 @@ function SYS_PAR_PROBLEMS(model, view) {
   // the subject's properties typed as their kind says, as the block definition view judges them: a model with a parametric
   // view only says so too (audit 20); with both views validate() says each once
   out.push(...bdProblems(model).filter(p => (p.rule === 'value-type' || p.rule === 'constraint-type') && p.ids[0] === S.id));
-  const ofS = id => id != null && I.owner(id) === S, kind = id => (I.el(id) || {}).type;
+  const ofS = id => id != null && I.owner(id) === S && !isGone(I.el(id)), kind = id => { const x = I.el(id); return x && !isGone(x) ? x.type : undefined; };
   // a binding's type: its end's valueType, when it names an element of the model by label (else id, as drawn)
-  const named = new Map(); I.at.forEach(n => { const k = elName(n); if (SYS_PAR_HAS(k) && !named.has(k)) named.set(k, n); });
+  const named = new Map(); I.at.forEach(n => { if (isGone(n)) return; const k = elName(n); if (SYS_PAR_HAS(k) && !named.has(k)) named.set(k, n); });
   // a generalization this view draws, or the model's, or one another view (a block definition view) draws as its own (audit 30)
   const genOut = new Map();
   [...I.E.values(), ...modelLines(model)].forEach(e => {
-    if (SYS_PAR_OBJ(e) && !isGone(e) && e.type === 'uml.Generalization' && I.at.has(e.to)) {
+    if (SYS_PAR_OBJ(e) && !isGone(e) && e.type === 'uml.Generalization' && I.at.has(e.to) && !isGone(I.at.get(e.to))) {
       let a = genOut.get(e.from); if (!a) genOut.set(e.from, a = []); a.push(I.at.get(e.to));
     }
   });
@@ -227,7 +227,7 @@ function SYS_PAR_PROBLEMS(model, view) {
         if (!ofS(p) || kind(p) !== 'sysml.ConstraintProperty') { ok = false; return say('error', 'binding-ends', `${path}.props.ends.${k}.part`, [e.id, p], `${e.id}'s ${k} end goes through ${q(p)}, not a constraint property of ${q(S.id)}: a binding reaches a parameter through a constraint property`); }
         if (kind(x) !== 'sysml.ConstraintParameter') { ok = false; return say('error', 'binding-ends', `${path}.${k}`, [e.id, x], `${e.id}'s ${k} end ${q(x)} is not a parameter: through ${q(p)} a binding reaches one of its parameters`); }
         const B = I.block(I.el(p));
-        if (!B || I.owner(x) !== B) { ok = false; say('error', 'binding-parameter', `${path}.${k}`, [e.id, x, p], (B || SYS_PAR_HAS(SYS_PAR_PROPS(I.el(p)).valueType) ? `${e.id}'s ${k} end ${q(x)} is not a parameter of ${B ? q(B.id) : JSON.stringify(String(SYS_PAR_PROPS(I.el(p)).valueType))}, the type of ${q(p)}` : `${e.id}'s ${k} end ${q(x)} is not a parameter of ${q(p)}, which has no type: type it by a constraint block`)); }
+        if (!B || isGone(B) || I.owner(x) !== B) { ok = false; say('error', 'binding-parameter', `${path}.${k}`, [e.id, x, p], (B && !isGone(B)) || SYS_PAR_HAS(SYS_PAR_PROPS(I.el(p)).valueType) ? `${e.id}'s ${k} end ${q(x)} is not a parameter of ${B && !isGone(B) ? q(B.id) : JSON.stringify(String(SYS_PAR_PROPS(I.el(p)).valueType))}, the type of ${q(p)}` : `${e.id}'s ${k} end ${q(x)} is not a parameter of ${q(p)}, which has no type: type it by a constraint block`); }
       } else if (!(ofS(x) && (kind(x) === 'sysml.ValueProperty' || kind(x) === 'sysml.ConstraintParameter'))) { ok = false;
         say('error', 'binding-ends', `${path}.${k}`, [e.id, x], `${e.id}'s ${k} end ${q(x)} is not a value property or a parameter of ${q(S.id)}: a binding joins those, or a parameter through a constraint property`); } });
     const [ta, tb] = ['from', 'to'].map(k => SYS_PAR_PROPS(I.el(e[k])).valueType).map(t => (SYS_PAR_HAS(t) ? named.get(t) : null));
@@ -235,8 +235,8 @@ function SYS_PAR_PROBLEMS(model, view) {
       say('warning', 'binding-types', path, [e.id, e.from, e.to], `${e.id} binds ${q(e.from)} of type ${SYS_PAR_NAME(ta)} to ${q(e.to)} of type ${SYS_PAR_NAME(tb)}: the two ends' types are equal, or one specializes the other`); });
   const nodeAt = n => { const idx = I.nodeIdx.get(n); return idx !== undefined ? idx : SYS_PAR_ARR(model.nodes).indexOf(n); };
   const paramAt = (B, x) => { const entry = I.mem.get(x.id); return entry && entry.m === x ? entry.j : SYS_PAR_ARR(B.members).indexOf(x); };
-  SYS_PAR_SHOWN(I).filter(m => m.type === 'sysml.ConstraintProperty').forEach(m => { const B = I.block(m);
-    I.params(B).forEach(x => { if (!bound.has(`${m.id}|${x.id}`)) say('warning', 'parameter-bound', `nodes[${nodeAt(B)}].members[${paramAt(B, x)}]`, [x.id, m.id],
+  if (!isGone(S)) SYS_PAR_SHOWN(I).filter(m => !isGone(m) && m.type === 'sysml.ConstraintProperty').forEach(m => { const B = I.block(m);
+    if (B && !isGone(B)) I.params(B).forEach(x => { if (!isGone(x) && !bound.has(`${m.id}|${x.id}`)) say('warning', 'parameter-bound', `nodes[${nodeAt(B)}].members[${paramAt(B, x)}]`, [x.id, m.id],
       `parameter ${q(x.id)} of ${q(m.id)} has no binding: nothing gives it a value`); }); });
   return out;
 }
