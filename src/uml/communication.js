@@ -144,7 +144,7 @@ SHAPE['message-row'] = {
     const { x, y, w, h } = n, t = String(n.label ?? ''), ls = brLines(t), cy = y + h / 2, ty = cy - (ls.length - 1) * CM_ROW.lh / 2; // the arrow by the first line
     return `<g class="node message-row" data-id="${esc(n.id)}" data-shape="message-row" data-sort="${esc(n.sort)}" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Message ' + t)}">`
       + `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" class="mr-back" fill="var(--um-stage-bg)"/>${cmArrowOf(n.sort, x + CM_ROW.pad + 6, ty, n.dir)}`
-      + ls.map((l, i) => `<text x="${r2(x + CM_ROW.pad + CM_ROW.arrow)}" y="${r2(ty + i * CM_ROW.lh + 3.8)}" fill="var(--um-text)" style="font:500 ${CM_ROW.px}px var(--um-sans)">${esc(fit(l, CM_ROW.px, w - CM_ROW.arrow - 2 * CM_ROW.pad))}</text>`).join('') + '</g>';
+      + ls.map((l, i) => `<text x="${r2(x + CM_ROW.pad + CM_ROW.arrow)}" y="${r2(ty + i * CM_ROW.lh + 3.8)}" fill="var(--um-text)" style="font:500 ${CM_ROW.px}px var(--um-sans, sans-serif)">${esc(fit(l, CM_ROW.px, w - CM_ROW.arrow - 2 * CM_ROW.pad))}</text>`).join('') + '</g>';
   },
 };
 

@@ -37,7 +37,7 @@ const dpParts = n => { const st = [...(DP_KW[n.type] ? [DP_KW[n.type]] : []), ..
     h: Math.max(DP.minH, DP.d + 16 + st.length * DP.sth + name.length * DP.nlh) }; };
 const dpOut = (n, g = 0) => { const p = DP.d, x = n.x - g, y = n.y - g, w = n.w + 2 * g, h = n.h + 2 * g;
   return `M${r2(x)} ${r2(y + p)}L${r2(x + p)} ${r2(y)}H${r2(x + w)}V${r2(y + h - p)}L${r2(x + w - p)} ${r2(y + h)}H${r2(x)}Z`; };
-const dpText = (x, y, t, px, wt, fill, cls, more = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const dpText = (x, y, t, px, wt, fill, cls, more = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 SHAPE.cube = {
   size: n => { const p = dpParts(n); return { w: p.w, h: p.h }; },
   out: dpOut, face: n => [n.y + DP.d, n.y + n.h],
@@ -56,7 +56,7 @@ SHAPE.cube = {
   // right faces inside the frame; the box's title at the top left of its header room: the keyword and stereotypes (f.kw) on
   // a line above the name, as UML 2.5.1 draws them, in 24 px and the box's head more (dpPic); with neither, the name alone. A name
   // the author broke: a line each, 16 px apart, in the head dpPic grew for them (audit 23)
-  frame: f => { const p = DP.d, { x, y, w, h } = f, line = (t, dy) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(x + 12)}" y="${r2(y + p + dy + i * DP.nlh)}" fill="var(--um-text)" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w - p - 24))}</text>`).join('');
+  frame: f => { const p = DP.d, { x, y, w, h } = f, line = (t, dy) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(x + 12)}" y="${r2(y + p + dy + i * DP.nlh)}" fill="var(--um-text)" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w - p - 24))}</text>`).join('');
     return `<rect class="family-box" x="${x}" y="${r2(y + p)}" width="${r2(w - p)}" height="${r2(h - p)}" stroke="var(--um-muted)"/>`
       + `<path d="M${r2(x)} ${r2(y + p)}L${r2(x + p)} ${r2(y)}H${r2(x + w)}V${r2(y + h - p)}L${r2(x + w - p)} ${r2(y + h)}M${r2(x + w - p)} ${r2(y + p)}L${r2(x + w)} ${r2(y)}" class="dp-face" fill="none" stroke="var(--um-muted)"/>`
       + (f.kw ? line(f.kw, 17) + line(f.name, 17 + DP.head) : line(f.title ?? f.label ?? f.id, 17)); },

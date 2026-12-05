@@ -69,8 +69,8 @@ SHAPE['sysml-constraint'] = { ...SHAPE.part,
   draw(n, c, f) { const { x, y, w, h } = n, e = n.expr ? fit(n.expr, 11, w - 20) : '';
     return `<g class="node part constraint" data-id="${esc(n.id)}" data-shape="part" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Constraint ' + (n.label ?? ''))}">`
       + `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" class="n-mask"/><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" class="n-body" fill="${f}" stroke="${c}"/>`
-      + `<text x="${r2(x + w / 2)}" y="${r2(e ? y + h / 2 - 4 : y + h / 2 + 4)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:500 12px var(--um-sans)" data-o="${esc(n.id)}">${esc(fit(n.label ?? '', 12, w - 20))}</text>`
-      + (e ? `<text x="${r2(x + w / 2)}" y="${r2(y + h / 2 + 12)}" text-anchor="middle" class="c-expr" fill="var(--um-text)" style="font:italic 11px var(--um-sans)">${esc(e)}</text>` : '') + '</g>'; },
+      + `<text x="${r2(x + w / 2)}" y="${r2(e ? y + h / 2 - 4 : y + h / 2 + 4)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:500 12px var(--um-sans, sans-serif)" data-o="${esc(n.id)}">${esc(fit(n.label ?? '', 12, w - 20))}</text>`
+      + (e ? `<text x="${r2(x + w / 2)}" y="${r2(y + h / 2 + 12)}" text-anchor="middle" class="c-expr" fill="var(--um-text)" style="font:italic 11px var(--um-sans, sans-serif)">${esc(e)}</text>` : '') + '</g>'; },
 };
 
 /* ---- names (§13): the type's words for each property, parameter and binding; null leaves the composite type's ---- */

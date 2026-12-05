@@ -234,7 +234,7 @@ function depNodeName(I, x) {
 const V_HEAD = 15;
 // A name the author broke (a Mermaid <br>): a line each, 16 px apart, the tag under the last, the head grown for them (depPic, audit 23)
 const V_LH = 16;
-SHAPE['c4-node'] = { frame: f => { const line = (t, dy, wt, px, fill) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + dy + i * V_LH)}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, px, f.w - 24))}</text>`).join('');
+SHAPE['c4-node'] = { frame: f => { const line = (t, dy, wt, px, fill) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + dy + i * V_LH)}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, px, f.w - 24))}</text>`).join('');
   return `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="6" fill="none" stroke="var(--um-muted)" stroke-width="1.4"/>`
     + (f.kw ? line(f.name, 17, 600, 12, 'var(--um-text)') + line(f.kw, 17 + V_HEAD + (brLines(f.name).length - 1) * V_LH, 400, 11, 'var(--um-muted)') : line(f.title ?? f.label ?? f.id, 17, 600, 12, 'var(--um-text)')); } };
 const DEP_LOOK = { boxTypes: ['c4.DeploymentNode'], qualify: false, shape: () => 'c4-node', word: () => 'Deployment node' };

@@ -94,8 +94,8 @@ SHAPE.part = {
   draw(n, c, f) { const { x, y, w, h } = n, st = csPartSt(n), nm = brLines(n.label), y0 = y + h / 2 + 4 - 7 * (st.length + nm.length - 1);
     return `<g class="node part" data-id="${esc(n.id)}" data-shape="part" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Part ' + (n.label ?? ''))}">`
       + `<rect x="${x}" y="${y}" width="${w}" height="${h}" class="n-mask"/><rect x="${x}" y="${y}" width="${w}" height="${h}" class="n-body" fill="${f}" stroke="${c}"${n.shared ? ' stroke-dasharray="6 4"' : ''}/>`
-      + st.map((t, k) => `<text x="${r2(x + w / 2)}" y="${r2(y0 + 14 * k)}" text-anchor="middle" class="c-st" fill="var(--um-muted)" style="font:400 11px var(--um-sans)">${esc(fit(t, 11, w - 2 * CS.pad))}</text>`).join('')
-      + nm.map((l, k) => `<text x="${r2(x + w / 2)}" y="${r2(y0 + 14 * (st.length + k))}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:500 ${CS.px}px var(--um-sans)" data-o="${esc(n.id)}">${esc(fit(l, CS.px, w - 2 * CS.pad))}</text>`).join('') + '</g>'; },
+      + st.map((t, k) => `<text x="${r2(x + w / 2)}" y="${r2(y0 + 14 * k)}" text-anchor="middle" class="c-st" fill="var(--um-muted)" style="font:400 11px var(--um-sans, sans-serif)">${esc(fit(t, 11, w - 2 * CS.pad))}</text>`).join('')
+      + nm.map((l, k) => `<text x="${r2(x + w / 2)}" y="${r2(y0 + 14 * (st.length + k))}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:500 ${CS.px}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}">${esc(fit(l, CS.px, w - 2 * CS.pad))}</text>`).join('') + '</g>'; },
 };
 SHAPE.part.ports = (n, side, k = 1) => portsOn(SHAPE.part, n, side, k);
 // a collaboration use: the use case's ellipse (src/uml/usecase.js), dashed
@@ -106,7 +106,7 @@ SHAPE['collab-use'] = { ...SHAPE.ellipse, draw: (n, c, f) => SHAPE.ellipse.draw(
 SHAPE.collaboration = {
   frame(f) { const ls = brLines(f.title ?? f.label ?? f.id), cx = f.x + f.w / 2, cy = f.y + f.h / 2, w0 = f.w / Math.SQRT2, top = cy - f.h / Math.SQRT2 / 2, y = top + 24 + (ls.length - 1) * 16, hw = f.w / 2 * Math.sqrt(Math.max(0, 1 - ((y - cy) / (f.h / 2)) ** 2));
     return `<ellipse class="family-box" cx="${r2(cx)}" cy="${r2(cy)}" rx="${r2(f.w / 2)}" ry="${r2(f.h / 2)}" stroke="var(--um-muted)" stroke-dasharray="6 4"/>`
-      + ls.map((l, i) => `<text class="family-title" x="${r2(cx)}" y="${r2(top + 17 + i * 16)}" text-anchor="middle" fill="var(--um-text)" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w0 - 24))}</text>`).join('')
+      + ls.map((l, i) => `<text class="family-title" x="${r2(cx)}" y="${r2(top + 17 + i * 16)}" text-anchor="middle" fill="var(--um-text)" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w0 - 24))}</text>`).join('')
       + `<path d="M${r2(cx - hw)} ${r2(y)}H${r2(cx + hw)}" class="cs-rule" stroke="var(--um-muted)" stroke-dasharray="4 3"/>`; },
 };
 

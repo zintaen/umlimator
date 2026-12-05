@@ -130,7 +130,7 @@ SHAPE['mm-topic'] = {
       return `<g class="open-hint depth-read"><title>Open ${esc(n.opens)} (or double-click the topic)</title><rect x="${x}" y="${y}" width="20" height="14" rx="7" class="n-mask" stroke="${c}"/><text x="${r2(x + 10)}" y="${r2(y + 10.5)}" text-anchor="middle" class="badge-tx" fill="${c}">⤢</text></g>`; })() : '';
     return `<g class="node mm-topic${n.root ? ' mm-root' : ''}" data-id="${esc(n.id)}" data-shape="mm-topic" tabindex="-1" role="img" aria-label="${esc(n.aria)}"><title>${esc(n.label)}</title>`
       + `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${n.root ? 12 : 9}" class="n-mask"/><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${n.root ? 12 : 9}" class="n-body" fill="transparent" stroke="${c}"${n.root ? ' stroke-width="2"' : ''}/>`
-      + `<text text-anchor="middle" class="n-label mm-text" fill="var(--um-text)" style="font:${S.wt} ${S.px}px var(--um-sans)" data-o="${esc(n.id)}" data-t="nl">${text}</text>${hint}</g>`; },
+      + `<text text-anchor="middle" class="n-label mm-text" fill="var(--um-text)" style="font:${S.wt} ${S.px}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}" data-t="nl">${text}</text>${hint}</g>`; },
 };
 
 /* ---- validators (§7.2). Each problem: { level, rule, path, message, ids } ---- */

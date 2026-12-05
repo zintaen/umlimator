@@ -1,5 +1,6 @@
 import { elementCount, countText, hintHTML, hinter, pieces, nWord, shortT, stepCount } from '../canvas/pieces.js';
-import { pngOf, reducedMotion, render, speedOf } from '../canvas/render.js';
+import { pageSheet, pngOf, reducedMotion, render, sheet, speedOf } from '../canvas/render.js';
+import { PAGE_STYLES, STYLES } from '../canvas/styles.js';
 import { esc, inline } from '../core/text.js';
 import { mapContext } from '../map/context.js';
 import { storyFromFlow } from '../map/stories.js';
@@ -54,8 +55,29 @@ function toggleTheme() {
 
 // whether the page is in a frame: a cross-origin parent's window throws on reading, and is one
 const framed = () => { try { return window.self !== window.top; } catch (e) { return true; } };
+// Adopt viewer shell + pieces stylesheets onto the container's document once so mountPage works without template.html CSS.
+function adoptPageStyles(doc) {
+  if (!doc) return;
+  const sheets = [pageSheet(), sheet()];
+  try {
+    const cur = doc.adoptedStyleSheets;
+    if (cur && typeof cur.includes === 'function') {
+      const add = sheets.filter(s => !cur.includes(s));
+      if (add.length) doc.adoptedStyleSheets = [...cur, ...add];
+      return;
+    }
+  } catch (_) {}
+  if (doc.head && !doc.head.querySelector('style[data-umlimator-page]')) {
+    const st = doc.createElement('style');
+    st.setAttribute('data-umlimator-page', '');
+    st.textContent = PAGE_STYLES + '\n' + STYLES;
+    doc.head.appendChild(st);
+  }
+}
+
 export function mountPage(container, model, options = {}) {
   const Q = options.params || new URLSearchParams();
+  adoptPageStyles(container.ownerDocument);
   document.body.classList.add('map-mode');
   let { D, views, nodes, N, V, rootId, nodeIn: nodeIn0, subjectOf, viewsWith, kidsOf, chain, viewEdges, planCache } = mapContext(model, { images: options.images }); // render says what it leaves out
   const nodeIn = (nid, vid = cur) => nodeIn0(nid, vid);
@@ -91,7 +113,7 @@ export function mountPage(container, model, options = {}) {
   const cleanDocs = typeof options.docs === 'string' ? options.docs.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, '') : '';
   const docs = cleanDocs && !/[\0-\x1f\x7f]/.test(cleanDocs) && !/^[\\/]{2}/.test(cleanDocs)
     && (/^(?:https?:\/\/[^\s/\\?#]|mailto:|file:)/i.test(cleanDocs) || !/^[a-z][a-z0-9+.-]*:/i.test(cleanDocs)) && !framed() ? cleanDocs : null;
-  const app = container; app.className = 'mapapp';
+  const app = container; app.classList.add('mapapp');
   // the Stories menu's stories: those that name no audience first, then each audience's in a group of its own, under its name
   // (in the order the model first names it): the stories told to one reader together
   const audienceOf = s => s && typeof s.audience === 'string' && s.audience.trim() ? s.audience.trim() : null;
@@ -535,7 +557,7 @@ export function mountPage(container, model, options = {}) {
     },
   });
   const destroy0 = handle.destroy;
-  handle.destroy = () => { ac.abort(); clearTimeout(stillT); if (rec) { clearTimeout(rec.t); rec = null; } if (onMounted) { onMounted(); onMounted = null; } destroy0(); }; // the page's listeners go with the map
+  handle.destroy = () => { ac.abort(); clearTimeout(stillT); if (rec) { clearTimeout(rec.t); rec = null; } if (onMounted) { onMounted(); onMounted = null; } destroy0(); app.classList.remove('mapapp', 'story'); document.body.classList.remove('map-mode', 'tree-open'); }; // the page's listeners go with the map
   handle.on('select', ({ target, targets }) => { sel = target && (target.type === 'node' || target.type === 'container') ? { type: target.type, id: target.id } : null; pc.select(target, targets); if (!X.busy()) write(); recordSoon(); }); // mid-move: the view's entry, once it lands
   handle.on('viewchange', e => { pc.unlight(); recordSoon(); offerFlow();
     if (linking && linking.view === e.view) return; // a link's own move: its entry, written once the link has settled

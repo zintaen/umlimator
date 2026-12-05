@@ -7,7 +7,9 @@ fetched. It opens from disk in any browser, works offline, and can be attached t
 python3 umlimator.py render examples/umlimator-atlas.json --out page.html   # the interactive page, then its layout check
 ```
 
-The same viewer is `mountPage(container, model)` in the module, built on `render()` through the public API.
+The same viewer is `mountPage(container, model)` in the module, built on `render()` through the public API: it adopts the
+viewer layout stylesheet itself, taking `--um-*` colours and fonts from `umlimator/theme.css` (or your own CSS variables,
+falling back to `sans-serif` and `monospace`).
 
 ## What the page has
 

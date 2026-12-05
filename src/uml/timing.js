@@ -164,13 +164,13 @@ function tmDraw(g) {
     return b.segs.map(s => { const c = Math.min(4, (s.x1 - s.x0) / 2), a = r2(s.x0 + c), z = r2(s.x1 - c); // the edges cross over 8 px at each change
       return `<path class="tm-band" d="M${s.x0} ${m}L${a} ${up}H${z}L${s.x1} ${m}L${z} ${dn}H${a}Z" fill="none" stroke="var(--um-text)" stroke-width="1.5" stroke-linejoin="round"/>`
         + (s.text != null ? brLines(s.text).map((t, i, ls) => // a value its author broke: a line each, centred on the band's middle (audit 27)
-          `<text x="${r2((s.x0 + s.x1) / 2)}" y="${r2(m + 4 + (i - (ls.length - 1) / 2) * TR.rl)}" text-anchor="middle" class="tm-value" fill="var(--um-text)" style="font:500 ${TM.text}px var(--um-sans)">${esc(fit(t, TM.text, Math.min(TR.cut, s.x1 - s.x0 - TR.room)))}</text>`).join('') : ''); }).join(''); }).join('');
+          `<text x="${r2((s.x0 + s.x1) / 2)}" y="${r2(m + 4 + (i - (ls.length - 1) / 2) * TR.rl)}" text-anchor="middle" class="tm-value" fill="var(--um-text)" style="font:500 ${TM.text}px var(--um-sans, sans-serif)">${esc(fit(t, TM.text, Math.min(TR.cut, s.x1 - s.x0 - TR.room)))}</text>`).join('') : ''); }).join(''); }).join('');
   return { under: `<g class="tm-under">${rules}${steps}${bands}</g>`, over: '' };
 }
 
 /* the shapes, each a node the canvas selects, names and focuses (§6.7) */
 const tmNode = (n, shape, inner) => `<g class="node ${shape}" data-id="${esc(n.id)}" data-shape="${shape}" tabindex="-1" role="img" aria-label="${esc(n.aria || n.label || n.id)}">${inner}</g>`;
-const tmText = (x, y, t, px, w = 500, a = 'start', cls = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}"${cls ? ` class="${cls}"` : ''} fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const tmText = (x, y, t, px, w = 500, a = 'start', cls = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}"${cls ? ` class="${cls}"` : ''} fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 SHAPE['tm-lane'] = { draw: n => tmNode(n, 'tm-lane', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" class="n-body" fill="transparent"/>${n.st ? tmText(n.nx, n.ny + 12, fit(n.st, TM.text, TR.cut), TM.text) : ''}${brLines(n.label).map((l, i) => tmText(n.nx, n.ny + 12 + (n.st ? TM.lbl : 0) + i * TM.lbl, fit(l, TM.name, TR.cut), TM.name, 600, 'start', 'c-name')).join('')}`) };
 SHAPE['tm-row'] = { draw: n => tmNode(n, 'tm-row', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" fill="transparent"/>${brLines(n.label).map((l, i) => tmText(n.x + n.w, n.y + 12 + i * TR.rl, l, TM.text, 500, 'end')).join('')}`) };
 SHAPE['tm-change'] = { draw: n => tmNode(n, 'tm-change', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" class="n-body" fill="transparent"/>`) };

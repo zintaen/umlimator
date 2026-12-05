@@ -91,7 +91,7 @@ test('the picture: branches as curves in the under layer, 2.5 px from the root a
   assert.ok(a.indexOf('class="mm-under"') < a.indexOf('class="nodes"'), 'under the topics');
   assert.match(a, /<g class="node mm-topic" data-id="mm-checkout"[^>]*aria-label="Topic Checkout, under Website, 2 subtopics"><title>Checkout<\/title><rect[^>]*class="n-mask"\/><rect[^>]*class="n-body" fill="transparent" stroke="var\(--um-k-lane\)"/);
   assert.match(a, /<g class="node mm-topic mm-root" data-id="mm-opening"[^>]*><title>[^<]*<\/title><rect[^>]*\/><rect[^>]*stroke="var\(--um-text\)" stroke-width="2"/);
-  assert.match(a, /class="n-label mm-text" fill="var\(--um-text\)" style="font:600 15px var\(--um-sans\)"[^>]*><tspan[^>]*>Opening the bookshop<\/tspan>/);
+  assert.match(a, /class="n-label mm-text" fill="var\(--um-text\)" style="font:600 15px var\(--um-sans, sans-serif\)"[^>]*><tspan[^>]*>Opening the bookshop<\/tspan>/);
   // a long topic wraps to two lines of 200 px at most, each its own tspan
   assert.match(a, /data-id="mm-first-titles"[^]*?<tspan[^>]*>Choose the first 500<\/tspan><tspan[^>]*>titles<\/tspan>/);
 });

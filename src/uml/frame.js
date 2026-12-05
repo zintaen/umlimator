@@ -23,7 +23,7 @@ const frWide = (t, px) => widest(brLines(t), l => textW(l, px)), frMore = t => (
 const tagSize = t => ({ w: Math.ceil(frWide(t, FR.tag) + 14), h: FR.tagH + frMore(t) });
 const guardSize = t => (t == null || t === '' ? { w: 0, h: 0 } : { w: Math.ceil(frWide(`[${t}]`, FR.guard) + 6), h: FR.guardH + frMore(t) });
 const useSize = t => ({ w: Math.ceil(2 * (tagSize('ref').w + TA.gx) + frWide(t, FR.name) + 6), h: 2 * FR.tagH + 4 + frMore(t) });
-const frText = (x, y, t, px, w = 600, a = 'start') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}" fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const frText = (x, y, t, px, w = 600, a = 'start') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}" fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 // a text a line each, the first at y, each cut to max
 const frLines = (x, y, t, px, max, w, a) => brLines(t).map((l, i) => frText(x, y + i * FR.lh, fit(l, px, max), px, w, a)).join('');
 

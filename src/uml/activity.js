@@ -73,7 +73,7 @@ SHAPE.partition = {
     const hit = flat ? [n.x, n.y - 1, n.w, n.h + 2] : [n.x - 1, n.y, n.w + 2, n.h];
     return `<g class="node partition" data-id="${esc(n.id)}" data-shape="partition" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Partition ' + (n.label ?? ''))}">`
       + `<rect x="${r2(hit[0])}" y="${r2(hit[1])}" width="${r2(hit[2])}" height="${r2(hit[3])}" class="fl-hit" fill="transparent"/>`
-      + ls.map((t, i) => `<text x="${r2(cx)}" y="${r2(cy + 4 + (i - (ls.length - 1) / 2) * AC_PL)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 11px var(--um-sans)"${flat ? '' : ` transform="rotate(-90 ${r2(cx)} ${r2(cy)})"`}>${esc(t)}</text>`).join('') + '</g>'; },
+      + ls.map((t, i) => `<text x="${r2(cx)}" y="${r2(cy + 4 + (i - (ls.length - 1) / 2) * AC_PL)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 11px var(--um-sans, sans-serif)"${flat ? '' : ` transform="rotate(-90 ${r2(cx)} ${r2(cy)})"`}>${esc(t)}</text>`).join('') + '</g>'; },
 };
 
 /* ---- the view read: its nodes, its partitions and the lane each node is drawn in, its lines ---- */

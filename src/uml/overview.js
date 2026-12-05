@@ -102,7 +102,7 @@ function ovMessage(e, change) {
   return `<g class="ov-msg" data-sort="${esc(e.sort)}"><path d="M${pts.map(c => `${r2(c[0])} ${r2(c[1])}`).join('L')}" fill="none" stroke="${line}" stroke-width="1.4"${dash}/>`
     + `<path d="${tip}" fill="${T[2] ? line : 'none'}" stroke="${line}" stroke-width="1.4" stroke-linejoin="round"/>`
     + (typeof change === 'string' && OV_ED.includes(change.toLowerCase()) && Array.isArray(e.pts) && e.pts.length > 1 ? ovDot(e) : '')
-    + (l && OV_HAS(l.text) ? `<g class="ov-lab"><rect x="${r2(l.x)}" y="${r2(l.y)}" width="${r2(l.w)}" height="${r2(l.h)}" fill="${OV_SD.bg}"/>${brLines(l.text).map((t, i) => `<text x="${r2(l.x + l.w / 2)}" y="${r2(l.y + 12 + i * 13)}" text-anchor="middle" fill="var(--um-text)" style="font:500 10.5px var(--um-sans)">${esc(fit(t, 10.5, l.w))}</text>`).join('')}</g>` : '') + '</g>';
+    + (l && OV_HAS(l.text) ? `<g class="ov-lab"><rect x="${r2(l.x)}" y="${r2(l.y)}" width="${r2(l.w)}" height="${r2(l.h)}" fill="${OV_SD.bg}"/>${brLines(l.text).map((t, i) => `<text x="${r2(l.x + l.w / 2)}" y="${r2(l.y + 12 + i * 13)}" text-anchor="middle" fill="var(--um-text)" style="font:500 10.5px var(--um-sans, sans-serif)">${esc(fit(t, 10.5, l.w))}</text>`).join('')}</g>` : '') + '</g>';
 }
 // the sequence's picture inside the frame: sqDraw's layer (frames, stems, uses' boxes, bars, crosses), then each head, each
 // fragment's tag, each operand's guard and each use's name by frame.js's shapes, then the messages

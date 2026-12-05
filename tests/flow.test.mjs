@@ -70,7 +70,7 @@ test('drawn: a node of the shape it names, its accessible name, a hit area 24 px
     if (n.shape === 'bar') assert.match(s, /(width|height)="24"[^>]*class="fl-hit"/, `${n.id}: a band 24 px thick to hit`);
     if (['diamond', 'rounded'].includes(n.shape)) assert.ok(n.w >= 24 && n.h >= 24, `${n.id}: itself, 24 px or more`);
     // each text's estimated box inside the shape: the rounded box less its padding; the diamond, by its corners
-    for (const [, x, y, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="middle" class="[^"]*" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans\)">([^<]*)<\/text>/g)) {
+    for (const [, x, y, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="middle" class="[^"]*" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans, sans-serif\)">([^<]*)<\/text>/g)) {
       const w = textW(t.replace(/&#39;/g, "'").replace(/&amp;/g, '&'), +px), x0 = +x - w / 2, x1 = +x + w / 2, y0 = +y - +px, y1 = +y + 3;
       if (n.shape === 'rounded') assert.ok(x0 >= n.x + 9.9 && x1 <= n.x + n.w - 9.9 && y0 >= n.y && y1 <= n.y + n.h, `${n.id}: "${t}" inside`);
       else { const cx = n.x + n.w / 2, cy = n.y + n.h / 2; [[x0, y0], [x1, y0], [x0, y1], [x1, y1]].forEach(([u, v]) => assert.ok(Math.abs(u - cx) / (n.w / 2) + Math.abs(v - cy) / (n.h / 2) <= 1, `${n.id}: "${t}" inside its diamond`)); } }

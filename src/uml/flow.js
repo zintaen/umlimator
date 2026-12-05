@@ -24,7 +24,7 @@ const FL_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), FL
 const FL = { line: 'var(--um-muted)', ink: 'var(--um-text)', bg: 'var(--um-stage-bg)', hit: 12, px: 11, lh: 14, dmax: 160, name: 12, nlh: 16, nmax: 180, st: 11, sth: 14, padX: 10, padY: 8, minW: 96, maxW: 320, minH: 36 };
 
 const flowNode = (n, shape, said, inner) => `<g class="node ${shape}" data-id="${esc(n.id)}" data-shape="${shape}" tabindex="-1" role="img" aria-label="${esc(n.aria || said)}">${inner}</g>`;
-const flowSvgText = (x, y, t, px, wt, fill, cls) => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const flowSvgText = (x, y, t, px, wt, fill, cls) => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 const flowBody = (d, fill) => `<path d="${d}" class="n-mask"/><path d="${d}" class="n-body" fill="${fill}" stroke="${FL.line}"/>`;
 
 // t wrapped at max px into at most k lines, the last holding the rest, each cut to max (a word longer than a line too); a

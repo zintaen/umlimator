@@ -177,7 +177,7 @@ test('Google\'s legal line (S9): under a picture that draws a Google icon, insid
   assert.equal(g.legal.text, GCP_LEGAL);
   assert.ok(g.legal.y > Math.max(...g.nodes.map(n => n.y + n.h), ...g.families.map(f => f.y + f.h)), 'under the picture');
   assert.ok(g.legal.y + 3 <= g.bounds.y + g.bounds.h && g.legal.x >= g.bounds.x && g.bounds.h === bare.bounds.h + 18, 'inside its bounds');
-  assert.match(markup, new RegExp(`<text class="cl-legal" x="[\\d.-]+" y="[\\d.-]+" fill="var\\(--um-muted\\)" style="font:400 10px var\\(--um-sans\\)">${GCP_LEGAL.replace(/\./g, '\\.')}</text>`));
+  assert.match(markup, new RegExp(`<text class="cl-legal" x="[\\d.-]+" y="[\\d.-]+" fill="var\\(--um-muted\\)" style="font:400 10px var\\(--um-sans, sans-serif\\)">${GCP_LEGAL.replace(/\./g, '\\.')}</text>`));
   assert.match(g.legend.at(-1), /cl-legal/); assert.ok(g.legend.at(-1).includes(GCP_LEGAL));
   assert.equal(describe(m, 'gcp-on-gcp').split('\n').at(-1), GCP_LEGAL);
   assert.notEqual(describe(GCP, 'gcp-on-gcp').split('\n').at(-1), GCP_LEGAL);

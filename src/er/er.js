@@ -126,9 +126,9 @@ function erParts(n) {
 function erSvg(n, c, f) {
   const P = erParts(n), { x, y, w, h } = n, avail = w - 2 * ER.pad - P.lead, nx = x + ER.pad + P.lead, tx = nx + (P.tw ? Math.min(P.nw + ER.sep, Math.max(avail * 0.6, avail - P.tw)) : avail);
   const rx = n.dep ? ` rx="${ER.round}"` : '', box = `x="${x}" y="${y}" width="${w}" height="${h}"${rx}`;
-  const txt = (X, Y, t, px, wt, fill, cls, max) => `<text x="${r2(X)}" y="${r2(Y)}" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(fit(t, px, max))}</text>`;
+  const txt = (X, Y, t, px, wt, fill, cls, max) => `<text x="${r2(X)}" y="${r2(Y)}" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(fit(t, px, max))}</text>`;
   const out = [`<rect ${box} class="n-mask"/><rect ${box} class="n-body" fill="${f}" stroke="${c}"/>`,
-    `<g class="c-head" data-band="${r2(y)} ${r2(y + P.head)}">${P.name.map((l, i) => `<text x="${r2(x + w / 2)}" y="${r2(y + 16.5 + i * ER.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${ER.name}px var(--um-sans)" data-o="${esc(n.id)}">${esc(fit(l, ER.name, w - 2 * ER.pad))}</text>`).join('')}</g>`];
+    `<g class="c-head" data-band="${r2(y)} ${r2(y + P.head)}">${P.name.map((l, i) => `<text x="${r2(x + w / 2)}" y="${r2(y + 16.5 + i * ER.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${ER.name}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}">${esc(fit(l, ER.name, w - 2 * ER.pad))}</text>`).join('')}</g>`];
   let top = y + P.head;
   P.secs.forEach(S => { const from = S.rows.reduce((a, r) => [...a, a.at(-1) + P.lines(r)], [0]), at = j => top + ER.gap - 1 + from[j] * ER.rl + 11.5; // each row's first line
     const rows = S.rows.map((r, j) => (r.marks ? txt(x + ER.pad, at(j), r.marks, ER.fpx, 600, 'var(--um-muted)', 'er-mark', P.fw) : '')

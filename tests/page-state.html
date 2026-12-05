@@ -1202,6 +1202,108 @@ try {
       !coreIssues.length && !typedIssues.length && frameCssOk,
       { coreIssues, typedIssues, frameCssOk });
   }
+  { /* ---------- audit 95 [0] & [20]: mountPage() standalone viewer chrome & #pdf=1 font fallbacks without template.html CSS ---------- */
+    const libCore = new URL('../lib/umlimator.js', location.href).href;
+    const libAll = new URL('../lib/umlimator-all.js', location.href).href;
+    const cssHref = new URL('../lib/umlimator-theme.css', location.href).href;
+    const miniM = {
+      schemaVersion: 2,
+      title: 'Standalone Host Map',
+      nodes: [
+        { id: 'api', label: 'Orders API', kind: 'backend', sublabel: 'REST', verbs: ['GET'], opensView: 'sub' },
+        { id: 'db', label: 'Orders DB', kind: 'database', sublabel: 'Postgres' },
+      ],
+      edges: [{ id: 'e1', from: 'api', to: 'db', label: 'queries' }],
+      views: [
+        { id: 'top', title: 'Top View', nodeIds: ['api', 'db'] },
+        { id: 'sub', title: 'Sub View', parent: 'top', nodeIds: ['api'] },
+      ],
+    };
+
+    // 1. mountPage(document.body, model) with NO stylesheet at all (neither template.html <style> nor theme.css)
+    const fb = document.createElement('iframe');
+    fb.style.cssText = 'width:1280px;height:800px;border:0;position:absolute;left:-9999px';
+    fb.srcdoc = `<!doctype html><meta charset="utf-8"><body>`
+      + `<script type="module">import { mountPage } from '${libCore}';`
+      + `window.__pg = mountPage(document.body, ${JSON.stringify(miniM).replace(/</g, '\\u003c')}, { instant: true });<\/script>`;
+    document.body.appendChild(fb);
+    await until(() => fb.contentDocument?.querySelector('#m-canvas .umlimator')?.shadowRoot?.querySelector('svg'), 8000);
+    await wait(40);
+    const fdB = fb.contentDocument, fwB = fb.contentWindow;
+    const stageH_B = Math.round(fdB.getElementById('m-canvas').querySelector('.umlimator').shadowRoot.querySelector('.stage').getBoundingClientRect().height);
+    const mbarH_B = Math.round(fdB.querySelector('.mbar').getBoundingClientRect().height);
+    const olW1_B = Math.round(fdB.getElementById('m-tree').getBoundingClientRect().width);
+    const legendPos_B = fwB.getComputedStyle(fdB.getElementById('m-legend')).position;
+    const palDisplay_B = fwB.getComputedStyle(fdB.getElementById('m-pal')).display;
+    fdB.getElementById('m-help').click();
+    await wait(20);
+    const helpPos_B = fwB.getComputedStyle(fdB.getElementById('m-helpbox')).position;
+    fdB.getElementById('m-help').click();
+    fdB.getElementById('m-outline').click();
+    await wait(30);
+    const treeClosed = !fdB.body.classList.contains('tree-open') && fwB.getComputedStyle(fdB.getElementById('m-tree')).visibility === 'hidden';
+    const classesBeforeDestroy = { mapMode: fdB.body.classList.contains('map-mode'), mapapp: fdB.body.classList.contains('mapapp'), treeOpen: olW1_B >= 200 };
+    fwB.__pg.destroy();
+    const classesAfterDestroy = !fdB.body.classList.contains('map-mode') && !fdB.body.classList.contains('mapapp') && !fdB.body.classList.contains('tree-open');
+    fb.remove();
+    check('audit 95 [20]: mountPage(document.body, model) injects viewer chrome, keeps map-mode + tree-open, and renders non-zero stage height without template.html CSS',
+      classesBeforeDestroy.mapMode && classesBeforeDestroy.mapapp && classesBeforeDestroy.treeOpen
+      && stageH_B > 500 && mbarH_B > 0 && mbarH_B <= 60 && treeClosed
+      && legendPos_B === 'absolute' && helpPos_B === 'fixed' && palDisplay_B === 'none' && classesAfterDestroy,
+      { classesBeforeDestroy, stageH_B, mbarH_B, olW1_B, treeClosed, legendPos_B, helpPos_B, palDisplay_B, classesAfterDestroy });
+
+    // 2. mountPage(div#app, model) with only theme.css (no template.html <style>) at desktop + mobile, and no duplicate adoptedStyleSheets
+    for (const [vw, vh, libUrl, isMob] of [[1280, 800, libAll, false], [375, 812, libCore, true]]) {
+      const f = document.createElement('iframe');
+      f.style.cssText = `width:${vw}px;height:${vh}px;border:0;position:absolute;left:-9999px`;
+      f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${cssHref}"><body><div id="app"></div>`
+        + `<script type="module">import { mountPage } from '${libUrl}';`
+        + `const M = ${JSON.stringify(miniM).replace(/</g, '\\u003c')};`
+        + `const p1 = mountPage(document.getElementById('app'), M, { instant: true }); p1.destroy(); document.getElementById('app').innerHTML = '';`
+        + `window.__sheets1 = document.adoptedStyleSheets.length;`
+        + `window.__pg = mountPage(document.getElementById('app'), M, { instant: true });`
+        + `window.__sheets2 = document.adoptedStyleSheets.length;<\/script>`;
+      document.body.appendChild(f);
+      await until(() => f.contentDocument?.querySelector('#m-canvas .umlimator')?.shadowRoot?.querySelector('svg'), 8000);
+      await wait(40);
+      const fd = f.contentDocument, fw = f.contentWindow;
+      const stageH = Math.round(fd.getElementById('m-canvas').querySelector('.umlimator').shadowRoot.querySelector('.stage').getBoundingClientRect().height);
+      const appH = Math.round(fd.getElementById('app').getBoundingClientRect().height);
+      fw.__pg.select({ type: 'node', id: 'api' });
+      await wait(30);
+      const panelPos = fw.getComputedStyle(fd.getElementById('m-panel')).position;
+      const noDupSheets = fw.__sheets1 > 0 && fw.__sheets1 === fw.__sheets2;
+      check(`audit 95 [20]: mountPage(div#app, model) at ${vw}x${vh} fills viewport without template.html CSS and avoids duplicating adoptedStyleSheets`,
+        appH >= vh - 2 && stageH > vh - 100 && noDupSheets && (!isMob || panelPos === 'fixed'),
+        { vw, vh, appH, stageH, s1: fw.__sheets1, s2: fw.__sheets2, panelPos });
+      fw.__pg.destroy();
+      f.remove();
+    }
+
+    // 3. #pdf=1 print typography keeps font sizes, weights and monospace fallbacks when --um-sans / --um-mono are unset
+    for (const [label, extraCss, wantHost] of [['neitherSet', '', false], ['onlyUmSans', ':root{--um-sans:Helvetica,Arial,sans-serif}', true]]) {
+      const fp = document.createElement('iframe');
+      fp.style.cssText = 'width:1200px;height:700px;border:0;position:absolute;left:-9999px';
+      fp.srcdoc = `<!doctype html><meta charset="utf-8"><style>${extraCss}</style><body><div id="app"></div>`
+        + `<script type="module">import { mountPage } from '${libCore}';`
+        + `window.__pg = mountPage(document.getElementById('app'), ${JSON.stringify(miniM).replace(/</g, '\\u003c')}, { instant: true, params: new URLSearchParams('pdf=1') });<\/script>`;
+      document.body.appendChild(fp);
+      await until(() => fp.contentDocument?.querySelector('#um-pdf footer'), 8000);
+      await wait(30);
+      const pd = fp.contentDocument, pw = fp.contentWindow;
+      const pick = sel => { const e = pd.querySelector(sel); if (!e) return null; const cs = pw.getComputedStyle(e); return { fs: +parseFloat(cs.fontSize).toFixed(2), fw: +cs.fontWeight, ff: cs.fontFamily }; };
+      const rRoot = pick('#um-pdf'), rH2 = pick('#um-pdf h2'), rSmall = pick('#um-pdf td small'), rFoot = pick('#um-pdf footer');
+      const isSans = s => wantHost ? /Helvetica/i.test(s) : /\bsans-serif\b/i.test(s) && !/\bTimes\b/i.test(s);
+      const isMono = s => /\bmonospace\b/i.test(s);
+      check(`audit 95 [0]: #pdf=1 (${label}) keeps print typography sizes, weights and fallbacks`,
+        rRoot && rRoot.fs <= 12 && isSans(rRoot.ff)
+        && rH2 && rH2.fs >= 18 && rH2.fw >= 600 && isSans(rH2.ff)
+        && rSmall && rSmall.fs <= 10 && isMono(rSmall.ff)
+        && rFoot && rFoot.fs <= 10 && isSans(rFoot.ff),
+        { label, rRoot, rH2, rSmall, rFoot });
+      fp.remove();
+    }
+  }
 } catch (err) { out.fail.push('threw: ' + (err && err.stack || err)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

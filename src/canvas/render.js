@@ -1,7 +1,7 @@
 import { Camera } from './camera.js';
 import { typedEditor } from './edit.js';
 import { hintHTML, hinter, pieces } from './pieces.js';
-import { STYLES } from './styles.js';
+import { PAGE_STYLES, STYLES } from './styles.js';
 import { esc, hostMeasure, linesW, measured, sansW } from '../core/text.js';
 import { boxTabAt, cardLook, drawnPts, num, sidePorts, tabAfter, tabLine } from '../draw/shapes.js';
 import { hit } from '../layout/layered.js';
@@ -26,8 +26,9 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 // through SPEEDS. Reduced motion still wins: nothing rides or flows under it, whatever the speed
 const speedOf = v => { const n = typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? +v : NaN; return n >= 0.25 && n <= 4 ? n : null; };
 const SPEEDS = [0.5, 1, 1.5, 2];
-let SHEET = null;
+let SHEET = null, PAGE_SHEET = null;
 const sheet = () => { if (!SHEET) { SHEET = new CSSStyleSheet(); SHEET.replaceSync(STYLES); } return SHEET; };
+const pageSheet = () => { if (!PAGE_SHEET) { PAGE_SHEET = new CSSStyleSheet(); PAGE_SHEET.replaceSync(PAGE_STYLES); } return PAGE_SHEET; };
 const INNER = Symbol('umlimator.inner'); // what mountPage needs from render() beyond the public handle
 
 /* render(container, model, options) -> handle: the canvas for one view at a time, with drill-down. */
@@ -51,6 +52,8 @@ export function render(container, model, options = {}) {
   const host = document.createElement('div');
   host.className = 'umlimator'; host.style.cssText = 'display:block;position:relative;width:100%;height:100%;min-height:0';
   container.appendChild(host);
+  const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); // host.focus() lands in the map (on the selected card)
+  root.adoptedStyleSheets = [sheet()];
   // text is measured in the host's font (--um-sans); measure: false keeps the font-independent estimate
   const own = typeof options.measure === 'function' ? options.measure : null;
   let measure = options.measure === false ? null : own || hostMeasure(host), current = model;
@@ -59,8 +62,6 @@ export function render(container, model, options = {}) {
   const asked = O(); // per view: card id -> the inner view it waits for, when E or Alt + click asked to unfold it before the host loaded that view
   // stableFrom: the model before an edit, whose cells the cards it left alone keep in the first picture (layout-flow.md section 8)
   let ctx = mapContext(model, { measure, kinds: !!P.kinds, images: options.images, say: true, expand: expanded, ...(options.stableFrom && options.stableLayout !== false ? { base: options.stableFrom } : {}) }); // kinds: the standalone page guesses line kinds from label words, for its legend
-  const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); // host.focus() lands in the map (on the selected card)
-  root.adoptedStyleSheets = [sheet()];
   // the standalone page's pieces a host asks for (#99), in a frame around the canvas: the views list left of the map (after
   // it in the tab order, so focus given to the element still lands on the map), the details panel under it, the legend and
   // the hint line over it. With none of them the map is drawn as it always was.
@@ -1495,4 +1496,4 @@ export function render(container, model, options = {}) {
   };
 }
 
-export { h, reducedMotion, pngOf, speedOf };
+export { h, reducedMotion, pngOf, speedOf, sheet, pageSheet };

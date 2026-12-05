@@ -71,13 +71,14 @@ The API, its types and the decisions behind it: [`docs/module-api.md`](../module
 
 ### Colours and fonts
 
-Colours are `--um-*` CSS variables, fonts are the host's (`--um-sans`, `--um-mono`), text is measured in that font,
-and nothing is fetched. `--um-tint` sets how deep the cards' and the boxes' tints are: 1 by default, 0 for none, 2 for
+Colours are `--um-*` CSS variables, fonts are the host's (`--um-sans`, `--um-mono`, falling back to `sans-serif` and
+`monospace` when unset), text is measured in that font, and nothing is fetched. `--um-tint` sets how deep the cards' and the boxes' tints are: 1 by default, 0 for none, 2 for
 twice as deep (a tint stops at 18% of its colour, so text on it keeps 4.5:1).
 
 ### The page's pieces, embedded
 
-`mountPage` is the whole standalone viewer that the CLI writes ([The standalone page](./standalone-page.md)).
+`mountPage` is the whole standalone viewer that the CLI writes ([The standalone page](./standalone-page.md)) and injects its
+viewer chrome stylesheet onto `document` automatically (`umlimator/theme.css` supplies `--um-*` variables).
 `render()` can draw its pieces too, each on its own or any mix, inside the map's element; the host keeps its own header:
 
 ```js

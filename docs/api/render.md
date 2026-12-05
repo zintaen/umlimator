@@ -394,8 +394,12 @@ listeners it added to the document and the window.
 | `stableFrom` | The model before an edit, as `render()`'s [`stableFrom`](#renderoptions). A page the CLI writes with `diff` (unless `--no-stable`), or the MCP page after an edit, holds it in a `#umlimator-base` script. |
 | `docs` | URL of a docs page to link to as **Back to Docs** at the end of the header (`umlimator.py render --docs`). Omitted in a frame and ignored when the URL uses a script scheme such as `javascript:` or `data:`. |
 
+It also adopts the viewer chrome and piece stylesheets onto `document` (`umlimator/theme.css` is optional, for the default `--um-*` colours and fonts; `--um-sans` and `--um-mono` fall back to `sans-serif` and `monospace` when unset).
+
 ```js
 import { mountPage } from 'umlimator';
+import 'umlimator/theme.css';
+
 const map = mountPage(document.body, model);
 ```
 
