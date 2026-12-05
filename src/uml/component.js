@@ -4,7 +4,7 @@ import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classMemberClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
-import { defOwner, lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
+import { defOwner, lineInside, lineRemoved, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
 
@@ -367,7 +367,7 @@ function cpProblems(model, view) {
   CP_ARR(model && model.nodes).forEach((n, i) => { if (!CP_OBJ(n) || drawnKind(CP_TYPE, n) !== 'uml.Component' || !seen(n.id) || n.parent == null || !I.N.has(n.parent)) return;
     // an element or owner of no type is drawn as a component (CP_BOX), so judged as one (audit 33); the kind in words, "an artifact" (audit 31: "a undefined", "a Artifact")
     const p = I.N.get(n.parent); if (!['uml.Component', 'uml.Package'].includes(drawnKind(CP_TYPE, p))) say('warning', 'component-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(CP_TYPE, p)}: a component's owner is a component or a package`); });
-  viewLines(model, view).forEach(([e, path]) => { if (!CP_OBJ(e) || !(seen(e.from) || seen(e.to)) || (listed && !listed.has(e.id))) return;
+  viewLines(model, view).forEach(([e, path]) => { if (!CP_OBJ(e) || isGone(e) || !(seen(e.from) || seen(e.to)) || (listed && !listed.has(e.id))) return;
     const ends = [e.id, e.from, e.to], from = I.P.has(e.from) ? 'port' : I.ty(e.from), kind = cpProps(e).kind === 'delegation' ? 'delegation' : 'assembly'; // drawn as an assembly without one (cpKind)
     if (e.type === 'uml.InterfaceRealization' && (!['uml.Component', 'uml.Class', 'port'].includes(from) || I.P.has(e.to) || I.ty(e.to) !== 'uml.Interface'))
       say('error', 'provided-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a realization runs from a component, a class or a port to an interface`);
@@ -389,14 +389,14 @@ function cpProblems(model, view) {
         else if (box && (m.type === 'uml.Operation' || m.type === 'uml.Property')) { out.push(...propTextProblems(m, at, ['valueType', 'default', 'returnType']), ...paramTextProblems(m, at));
           // and the multiplicity it draws, `[1..*]`, judged as the class view judges it (audit 45)
           const t = CP_OBJ(m.props) ? m.props.multiplicity : null, p = CP_HAS(t) && multProblem(String(t), `${at}.props.multiplicity`, [m.id], `${q(n.id)}.${m.label}`); if (p) out.push(p); } }); });
-    pic.inside.forEach(({ e, from, to }) => { if (e.type !== 'uml.Connector') out.push(lineInside(view, vi, e, from, to, q)); });
+    pic.inside.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && e.type !== 'uml.Connector') out.push(lineInside(view, vi, e, from, to, q)); });
     Object.entries(CP_OBJ(view.present) ? view.present : {}).forEach(([id, p]) => { if (CP_OWN(p, 'as') === 'ball' && (I.N.get(id) || {}).type !== 'uml.Interface')
       say('warning', 'ball-interface', `views[${vi}].present`, [id], `${q(id)} is not an interface: view ${jsonText(view.id)} does not draw it as a ball`);
     // a value the view reads only as written, misspelled or in another case: ignored, so said (audit 47)
     const as = CP_OWN(p, 'as'); if (as != null && as !== 'ball') say('warning', 'present-values', `views[${vi}].present.${id}.as`, [id], `${q(id)}'s as ${jsonText(as)} is not ball: ignored`);
     if (I.P.has(id)) { const w = sideProblem(CP_OWN(p, 'side'), `views[${vi}].present.${id}.side`, id, q(id)); if (w) out.push(w); } });
     // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-    const drawn = new Set(pic.lines.map(l => l.e)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => drawn.has(e)), I.ty, q)); }
+    const drawn = new Set(pic.lines.map(l => l.e)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => !lineRemoved(view, e) && drawn.has(e)), I.ty, q)); }
   return out;
 }
 

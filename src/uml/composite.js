@@ -7,7 +7,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, commentConnect, commentLinkProblems, LINE_WORDS, legendOf, lineIn, lineLabel, lineLook, lineRename, memberClash, memberEdit, multBounds, printMember } from './class.js'; // a subject's other members, as the class type's; SHAPE.note, a comment's look
 import './usecase.js'; // SHAPE.ellipse, a collaboration use's; SHAPE.subject, a class subject's frame
 import { SN_SAY, STRUCT_RULES, sideProblem, snKindName, snKindWord, portFit, portSides, portsHeld, structProblems } from './structure.js';
-import { defOwner, ownerChoices, viewLines } from './owners.js';
+import { defOwner, lineRemoved, ownerChoices, PROFILE_OWNED, viewLines } from './owners.js';
 import { usedIds, jsonText, labelOr, elName, oneNamed, propTextProblems, isGone } from '../core/model.js';
 
 /* ---------- the composite structure diagram, uml.composite-structure (work package 5.6, notes/stage-5.md §6, §10.2) ----------
@@ -403,8 +403,8 @@ function csProblems(model, view) {
   let partTypes = null; const getPartTypes = () => (partTypes ||= new Set(P.parts.map(p => P.typeOf(p)).filter(Boolean)));
   const collabRoleLabels = new Map();
   // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-  out.push(...commentLinkProblems(lines.filter(([e]) => drawn.has(e)), id => (P.el(id) || {}).type, q));
-  lines.forEach(([e, path]) => { if (!CS_OBJ(e)) return; const ends = CS_OBJ(CS_PROPS(e).ends) ? CS_PROPS(e).ends : {};
+  out.push(...commentLinkProblems(lines.filter(([e]) => CS_OBJ(e) && !lineRemoved(view, e) && drawn.has(e)), id => (P.el(id) || {}).type, q));
+  lines.forEach(([e, path]) => { if (!CS_OBJ(e) || lineRemoved(view, e)) return; const ends = CS_OBJ(CS_PROPS(e).ends) ? CS_PROPS(e).ends : {};
     if (e.type === 'uml.Connector') {
       const parts = ['from', 'to'].map(k => (CS_OBJ(ends[k]) ? ends[k].part : null)), touches = ['from', 'to'].some((k, j) => structOf(e[k], parts[j]) || P.collabSet.has(owner(e[k])) || (parts[j] != null && owner(parts[j]) === S));
       // a connector the view lists between ports of types, no part named: in no structure of the view, not drawn (audit 6)
@@ -420,8 +420,12 @@ function csProblems(model, view) {
         return; }
       ['from', 'to'].forEach((k, j) => { const p = parts[j]; if (p == null) return;
         if (!P.partOf.has(p)) return say('error', 'connector-part', `${path}.props.ends.${k}.part`, [e.id, p], `${e.id}'s ${k} end goes through ${q(p)}, not a part of the subject`);
-        const T = P.typeOf(P.mem.get(p).m), qm = P.mem.get(e[k]);
-        if (T && !(qm && qm.owner === T && qm.m.type === 'uml.Port')) say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(T.id)}, the type of ${q(p)}`); });
+        const m = P.mem.get(p).m, T = P.typeOf(m), qm = P.mem.get(e[k]);
+        if (T) { if (!(qm && qm.owner === T && qm.m.type === 'uml.Port')) say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(T.id)}, the type of ${q(p)}`); }
+        else if (!(qm && qm.m.type === 'uml.Port')) {
+          const vt = CS_PROPS(m).valueType;
+          say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], CS_HAS(vt) ? `${e.id}'s ${k} end ${q(e[k])} is not a port of ${jsonText(String(vt))}, the type of ${q(p)}` : `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(p)}, which has no type`);
+        } });
       const a = structOf(e.from, parts[0]), b = structOf(e.to, parts[1]), bare = ['from', 'to'].find((k, j) => S && e[k] === S.id && parts[j] == null);
       // UML 2.5.1 §11.2: a connector's end is a part or a port, never the structured classifier itself
       if (bare) say('error', 'connector-scope', `${path}.${bare}`, [e.id, S.id], `${e.id}'s ${bare} end is ${q(S.id)} itself: a connector joins the subject's ports and parts`);
@@ -527,7 +531,7 @@ function csAdd(model, view, entry, label, at) {
     return member(P.S, t, null, PART);
   }
   if (entry.type === 'uml.CollaborationUse') {
-    if (!P.S || !CS_TYPED.includes(P.S.type)) return { error: 'A collaboration use goes in a class or component subject' };
+    if (!P.S || !CS_SUBJECTS.includes(P.S.type)) return { error: 'A collaboration use goes in a class, component or collaboration subject' };
     if (at && at.box != null && at.box !== P.sid) return { error: `A collaboration use goes in ${csName(P.S)}, not ${P.at.get(at.box) ? csName(P.at.get(at.box)) : jsonText(at.box)}` };
     const r = csParse(t); if (r.error || r.multiplicity) return { error: 'A collaboration use is name : Collaboration' };
     return [{ op: 'add', element: { id: csFresh(model, csIdOf(null, r)), type: 'uml.CollaborationUse', ...(r.label != null ? { label: r.label } : {}), parent: P.sid, props: r.valueType ? { collaboration: r.valueType } : {} }, view: view.id }];
@@ -727,7 +731,7 @@ function csOwner(model, view, id, parent) {
   if ((x.parent ?? null) === (parent ?? null)) return null;
   const q = n => JSON.stringify(csName(n));
   if (x.type === 'uml.CollaborationUse') {
-    if (parent != null && (parent !== sid || !(p && CS_TYPED.includes(p.type)))) return { error: `binding-ends: ${q(x)} is a collaboration use: it goes in the subject${P.at.get(sid) ? `, ${q(P.at.get(sid))},` : ''} or in nothing` };
+    if (parent != null && (parent !== sid || !(p && CS_SUBJECTS.includes(p.type)))) return { error: `binding-ends: ${q(x)} is a collaboration use: it goes in the subject${P.at.get(sid) ? `, ${q(P.at.get(sid))},` : ''} or in nothing` };
     const bound = csRoleBindings(model, V, id, x.parent);
     if (x.parent != null && bound) return { error: `binding-ends: ${q(x)} stays in ${P.at.get(x.parent) ? q(P.at.get(x.parent)) : 'its subject'} while a role binding, ${bound.id}, runs to it from a part of that subject` };
     return null;
@@ -767,6 +771,7 @@ const CS_TYPE = registerDiagramType('uml.composite-structure', {
   layout: Object.assign(csGeo, { rank: false }), // csGeo ranks the parts itself: the host passes only the pins
   boxIds: (model, view) => [...csPic(model, view).boxed],
   owners: csOwners,
+  ownerRequired: PROFILE_OWNED,
   member: CS_MEMBER,
   validate: csProblems,
   rules: CS_RULES,

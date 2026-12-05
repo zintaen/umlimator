@@ -1,8 +1,8 @@
 import { aWord, kindWord, registerDiagramType } from '../core/registry.js';
 import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, closesCycle, commentConnect, drawnLines, lineLabel, lineName, parseMember, printMember, rowMember, typeGeo, umlModelMemo, umlViewMemo } from '../uml/class.js';
-import { OWNER_RULES, holdsLine, ownerProblems, ownersOn, readingOrder } from '../uml/owners.js';
+import { OWNER_RULES, PROFILE_OWNED, holdsLine, ownerProblems, ownersOn, readingOrder } from '../uml/owners.js';
 import { SYS_FRAME, SYS_FRAME_EMPTY, SYS_FRAME_RENAME, SYS_PARTS, SYS_ROLES, SYS_CLASH, SYS_FIELD, SYS_TABLE, SYS_TEXT_PROBLEMS } from './sysml.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { isGone, usedIds, jsonText, labelOr, elName } from '../core/model.js';
 import { apply } from '../core/apply.js';
 
 /* ---------- the block definition diagram, sysml.block-definition (work package M3.3, notes/milestone-3.md §7) ----------
@@ -126,7 +126,7 @@ function bdProblems(model, view) {
   // id (or an earlier own line's) takes is that one (audit 23)
   const lines = BD_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]), taken = new Set(lines.filter(([e]) => BD_OBJ(e)).map(([e]) => e.id)), vi = BD_OBJ(view) ? BD_ARR(model && model.views).indexOf(view) : -1;
   if (vi >= 0) BD_ARR(view.edges).forEach((e, j) => { if (BD_OBJ(e) && typeof e.id === 'string' && !taken.has(e.id)) { taken.add(e.id); lines.push([e, `views[${vi}].edges[${j}]`]); } });
-  lines.forEach(([e, path]) => { if (!BD_OBJ(e)) return; const a = at.get(e.from), b = at.get(e.to);
+  lines.forEach(([e, path]) => { if (!BD_OBJ(e) || isGone(e)) return; const a = at.get(e.from), b = at.get(e.to);
     if (e.type === 'uml.Generalization' && a && b && (BD_CLS.includes(a.type) || BD_CLS.includes(b.type)) && a.type !== b.type)
       say('general-kinds', path, [e.id, a.id, b.id], `${bdKind(a)} ${q(a)} specializes ${bdKind(b)} ${q(b)} (${e.id})`);
     if (e.type !== 'uml.Association') return;
@@ -289,6 +289,7 @@ const BD_TYPE = registerDiagramType('sysml.block-definition', {
   boxes: (model, view) => { const n = new Set(BD_ARR(model && model.nodes).map(x => BD_OBJ(x) && x.id)); return BD_ARR(view && view.nodeIds).every(id => n.has(id)) ? bdPic(model, view).boxes : []; },
   // a SysML classifier or untyped class is owned by a package as a class is
   owners: (model, x, view) => classOwners(model, BD_OBJ(x) && (BD_CLS.includes(x.type) || !x.type) ? { ...x, type: 'uml.Class' } : x, view),
+  ownerRequired: PROFILE_OWNED,
   member: { print: bdPrint, add: (text, owner) => bdParse(text, owner, null), edit: (m, text) => bdEdit(null, null, m, text), holds: n => BD_CLS.includes(n.type) },
   validate: (model, view) => [...classProblems(model, view), ...bdProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, null).lines), ...SYS_TEXT_PROBLEMS(model)],
   rules: { ...RULES, ...OWNER_RULES, ...BD_RULES, 'member-kinds': `${RULES['member-kinds']}; ${BD_RULES['member-kinds']}` },

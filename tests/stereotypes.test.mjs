@@ -563,3 +563,86 @@ test('audit 93 [1]: styBuild indexes views[].nodes before resolving model.edges 
     ['stereotype-applied', 'views[1].edges[0].props.stereotypes[0]'],
   ]);
 });
+
+test('audit 94 [1]: styDefs handles id-less, numeric-id, and colliding-id Property members without throwing', async () => {
+  const { layout, check } = await import('../src/map/api.js');
+  const { describe } = await import('../src/map/insight.js');
+  const mk = (subMem, extra = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Profile', 'P'),
+      N('mc', 'MetaclassReference', 'Class', 'p'),
+      N('base', 'Stereotype', 'Base', 'p', {
+        members: [extra.baseMem || P('base.t', 't', 'String')],
+      }),
+      N('sub', 'Stereotype', 'Sub', 'p', {
+        members: [subMem],
+      }),
+      N('pkg', 'Package', 'Pkg'),
+      N('c', 'Class', 'Order', 'pkg', {
+        props: { stereotypes: ['Sub'], tags: { Sub: { t: 42 } } },
+      }),
+    ],
+    edges: [
+      E('e', 'Extension', 'base', 'mc'),
+      E('g', 'Generalization', 'sub', 'base'),
+      E('a', 'ProfileApplication', 'pkg', 'p'),
+    ],
+    views: [
+      { id: 'vp', diagram: 'uml.profile', nodeIds: ['p', 'mc', 'base', 'sub'] },
+      { id: 'vp2', diagram: 'uml.profile', nodeIds: ['pkg', 'c'] },
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'c'] },
+    ],
+  });
+
+  for (const subMem of [
+    { type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+    { id: 123, type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+    { id: 'sub', type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+  ]) {
+    const m = mk(subMem);
+    // Repeated validate/layout calls must not throw or poison STY_SEEN caches
+    for (let k = 0; k < 2; k++) {
+      const probs = validate(m);
+      const td = probs.filter(x => x.rule === 'tag-defined');
+      assert.equal(td.length, 1);
+      assert.equal(td[0].path, 'nodes[3].members[0]');
+      assert.deepEqual(td[0].ids, typeof subMem.id === 'string' ? [subMem.id, 'base.t'] : ['base.t']);
+      assert.match(td[0].message, /redefines tag "t"/);
+    }
+    assert.ok(layout(m, 'vp').nodes.some(x => x.id === 'sub'));
+    const gp2 = layout(m, 'vp2');
+    assert.ok(gp2.byId.c.compartments.some(c => /Sub/.test(c.name) && c.members.some(row => row.label === 't = 42')));
+    assert.ok(layout(m, 'vc').byId.c);
+    assert.deepEqual(check(m, 'vp'), []);
+    assert.match(describe(m, 'vc'), /Order \(Sub\)/);
+    assert.deepEqual(appliedOf(m, 'c').map(x => x.key), ['Sub']);
+    assert.deepEqual(tagFields(m, m.nodes[5]).map(f => f.key), ['p:Sub:t']);
+  }
+
+  // Base member without id redefined by a valid string-id member filters non-string ids cleanly
+  const mBaseIdLess = mk(P('sub.t', 't', 'Integer'), {
+    baseMem: { type: 'uml.Property', label: 't', props: { valueType: 'String' } },
+  });
+  const tdBase = validate(mBaseIdLess).filter(x => x.rule === 'tag-defined');
+  assert.equal(tdBase.length, 1);
+  assert.equal(tdBase[0].path, 'nodes[3].members[0]');
+  assert.deepEqual(tdBase[0].ids, ['sub.t']);
+
+  // Multi-parent tag clash where inherited parents have id-less members also emits string-only ids
+  const mClash = {
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Profile', 'P'),
+      N('a', 'Stereotype', 'A', 'p', { members: [{ type: 'uml.Property', label: 't', props: { valueType: 'String' } }] }),
+      N('b', 'Stereotype', 'B', 'p', { members: [{ type: 'uml.Property', label: 't', props: { valueType: 'Boolean' } }] }),
+      N('child', 'Stereotype', 'Child', 'p'),
+    ],
+    edges: [E('g1', 'Generalization', 'child', 'a'), E('g2', 'Generalization', 'child', 'b')],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['p', 'a', 'b', 'child'] }],
+  };
+  const clashProbs = validate(mClash).filter(x => x.rule === 'tag-defined');
+  assert.equal(clashProbs.length, 1);
+  assert.deepEqual(clashProbs[0].ids, ['child']);
+  assert.match(clashProbs[0].message, /inherits tag "t"/);
+});

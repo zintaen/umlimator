@@ -1,4 +1,4 @@
-import { jsonText } from '../core/model.js';
+import { isGone, jsonText } from '../core/model.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { brLines, endLabels, tdBoxGrid } from '../typed/draw.js';
@@ -284,7 +284,7 @@ function structProblems(model, view) {
     const holds = ['uml.Component', 'uml.Class'].includes(asKind(n));
     SN_ARR(n.members).forEach((m, j) => { if (SN_OBJ(m) && m.type === 'uml.Port' && !holds)
       say('error', 'port-owner', `nodes[${i}].members[${j}]`, [m.id, n.id], `${nm(m)} is a member of ${nm(n)}; a port is a member of a component or a class`); }); });
-  viewLines(model, view).forEach(([e, path]) => { if (!SN_OBJ(e) || e.type !== 'uml.Manifestation' || !(seen(e.from) || seen(e.to))) return;
+  viewLines(model, view).forEach(([e, path]) => { if (!SN_OBJ(e) || isGone(e) || e.type !== 'uml.Manifestation' || !(seen(e.from) || seen(e.to))) return;
     const f = at.get(e.from), t = at.get(e.to);
     if (!f || !SN_ARTIFACTS.includes(f.type)) say('error', 'manifest-ends', path, [e.id, e.from], `${e.id} runs from ${nm(f)}: a manifestation runs from an artifact`);
     if (!t || asKind(t) !== 'uml.Component') say('warning', 'manifest-ends', path, [e.id, e.to], `${e.id} runs to ${nm(t)}: «manifest» is drawn to a component only`); });

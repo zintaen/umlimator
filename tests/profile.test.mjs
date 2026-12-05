@@ -1169,3 +1169,96 @@ test('audit 92 [4]: profile diff omits deleted stereotypes, profile applications
   assert.equal(aria(d4, 'ord'), aria(m4After, 'ord'));
   assert.ok(!svgOf(layout(d4, 'vp')).includes('owner ='));
 });
+
+test('audit 94 [5]: stereotype and metaclass ownerRequired omits "none" when owned across UML and SysML types offering owners', async () => {
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  await import('../src/uml/class.js');
+  await import('../src/uml/object.js');
+  await import('../src/uml/composite.js');
+  await import('../src/sysml/blocks.js');
+  await import('../src/sysml/internal.js');
+  await import('../src/sysml/parametric.js');
+
+  const expectedDiagrams = [
+    'uml.profile', 'uml.class', 'uml.package', 'uml.object', 'uml.composite-structure',
+    'sysml.block-definition', 'sysml.internal-block', 'sysml.parametric',
+  ];
+  for (const diagram of expectedDiagrams) {
+    assert.deepEqual(diagramOf({ diagram }).ownerRequired, ['uml.Stereotype', 'uml.MetaclassReference'], diagram);
+  }
+
+  const makeEl = tag => {
+    const el = {
+      tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false, attributes: {},
+      setAttribute(k, v) { this.attributes[k] = v; }, removeAttribute(k) { delete this.attributes[k]; },
+      addEventListener() {}, removeEventListener() {}, appendChild(c) { this.children.push(c); return c; }, remove() {},
+      querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+      querySelectorAll: () => [], contains: () => false,
+      set innerHTML(h) {
+        this._html = h;
+        if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) {
+          const sec = makeEl('section'); sec.className = cls; this.children.push(sec);
+        }
+      },
+      get innerHTML() { return this._html; },
+    };
+    return el;
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: makeEl };
+  try {
+    const base = {
+      schemaVersion: 2,
+      nodes: [
+        N('prof', 'Profile', 'Conv'),
+        N('st', 'Stereotype', 'entity', 'prof'),
+        N('mc', 'MetaclassReference', 'Class', 'prof'),
+        N('loose', 'Stereotype', 'loose'),
+        { id: 'subj', type: 'sysml.Block', label: 'Subj' },
+        { id: 'csubj', type: 'uml.Class', label: 'CSubj' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['prof', 'st', 'mc', 'loose'] }],
+    };
+    for (const diagram of expectedDiagrams) {
+      const m = structuredClone(base);
+      m.views[0].diagram = diagram;
+      if (diagram === 'uml.composite-structure') m.views[0].subject = 'csubj';
+      if (diagram === 'sysml.internal-block' || diagram === 'sysml.parametric') m.views[0].subject = 'subj';
+      const D = diagramOf(m.views[0]);
+      for (const ownedId of ['st', 'mc']) {
+        assert.ok(D.edits.owner(m, m.views[0], ownedId, null)?.error, `${diagram} refuses null owner for ${ownedId}`);
+        const host = makeEl('div'), stDiv = makeEl('div'); host.appendChild(stDiv);
+        const emitted = [];
+        const ed = typedEditor({
+          root: host, stage: stDiv, can: () => true, model: () => m, view: () => 'v',
+          sel: () => ({ type: 'node', id: ownedId, view: 'v' }),
+          picked: () => [{ type: 'node', id: ownedId, view: 'v' }],
+          geo: () => ({ byId: {}, nodes: [], edges: [] }), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+          emit: c => { emitted.push(c); return true; }, status() {}, say() {}, drawn: () => true, touch() {},
+        });
+        ed.mount();
+        const selHtml = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML.match(/<select[^>]*data-owner[\s\S]*?<\/select>/)?.[0] || '';
+        assert.doesNotMatch(selHtml, /<option value="">none<\/option>/, `${diagram} ${ownedId} hides "none"`);
+        assert.match(selHtml, /<option value="prof" selected>Conv<\/option>/, `${diagram} ${ownedId} shows owner`);
+        assert.equal(ed.owner(ownedId, null), false);
+        assert.deepEqual(emitted, []);
+      }
+
+      // Unowned malformed stereotype still offers "none" so its owner field isn't silently misbound
+      const hostLoose = makeEl('div'), stLoose = makeEl('div'); hostLoose.appendChild(stLoose);
+      const edLoose = typedEditor({
+        root: hostLoose, stage: stLoose, can: () => true, model: () => m, view: () => 'v',
+        sel: () => ({ type: 'node', id: 'loose', view: 'v' }),
+        picked: () => [{ type: 'node', id: 'loose', view: 'v' }],
+        geo: () => ({ byId: {}, nodes: [], edges: [] }), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+        emit: () => true, status() {}, say() {}, drawn: () => true, touch() {},
+      });
+      edLoose.mount();
+      const looseHtml = hostLoose.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML.match(/<select[^>]*data-owner[\s\S]*?<\/select>/)?.[0] || '';
+      assert.match(looseHtml, /<option value=""[^>]*>none<\/option>/, `${diagram} unowned still shows "none"`);
+    }
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
