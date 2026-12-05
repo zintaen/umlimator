@@ -2,7 +2,7 @@ import { aKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, rowMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
-import { OWN_BOXES, OWNER_RULES, PROFILE_OWNED, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, viewLines, modelLines } from './owners.js';
+import { OWN_BOXES, OWNER_RULES, PROFILE_OWNED, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, modelLines, umlPassMemo } from './owners.js';
 import { STY_RULES, UML_META, appliedOf, metaKnown, styKey } from './stereotypes.js';
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
@@ -213,17 +213,50 @@ const PR_RULES = {
   'application-ends': 'a profile application runs from a package to a profile, not from a profile to itself',
   'metaclass-known': 'a metaclass reference names a UML metaclass',
 };
-function prProblems(model, view) {
-  const out = [], I = prIndex(model), q = id => JSON.stringify(I.at.has(id) ? prName(I.at.get(id)) : String(id)), say = (rule, path, ids, msg, level = 'error') => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const seen = new Map(), names = (k, id, path, what) => { const was = seen.get(k); if (was) say('stereotype-names', path, [was, id], `${q(id)} and ${q(was)} are one name ${what} (${was}, ${id})`); else seen.set(k, id); };
-  PR_ARR(model && model.nodes).forEach((n, i) => { if (!PR_OBJ(n) || I.at.get(n.id) !== n) return; const path = `nodes[${i}]`;
-    if ((n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') && I.ty(n.parent) !== 'uml.Profile') say('profile-owns', path, [n.id, n.parent], `${prWord(n.type).toLowerCase()} ${q(n.id)} is owned by ${n.parent != null && I.at.has(n.parent) ? q(n.parent) + ', not a profile' : 'no profile'}`);
-    if (n.type === 'uml.Stereotype' && I.ty(n.parent) === 'uml.Profile') names(`s\u0000${n.parent}\u0000${styKey(prName(n))}`, n.id, path, `in ${q(n.parent)}`);
+const prProbCtx = umlPassMemo(model => {
+  const safeM = PR_OBJ(model) ? model : {}, nodes = PR_ARR(safeM.nodes), edges = PR_ARR(safeM.edges);
+  const at = new Map(), taken = new Set(), viewIdx = new Map();
+  nodes.forEach(n => { if (PR_OBJ(n)) { if (n.id != null) taken.add(n.id); if (typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); } });
+  edges.forEach(e => { if (PR_OBJ(e) && e.id != null) taken.add(e.id); });
+  PR_ARR(safeM.views).forEach((v, i) => { if (PR_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  const q = id => JSON.stringify(at.has(id) ? prName(at.get(id)) : String(id));
+  const liveNode = id => { const x = at.get(id); return x && !isGone(x) ? x : null; };
+  const liveTy = id => (liveNode(id) || {}).type;
+  const nodeProbs = [], seen = new Map();
+  const sayNode = (rule, path, ids, msg, level = 'error') => nodeProbs.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const names = (k, id, path, what) => { const was = seen.get(k); if (was) sayNode('stereotype-names', path, [was, id], `${q(id)} and ${q(was)} are one name ${what} (${was}, ${id})`); else seen.set(k, id); };
+  nodes.forEach((n, i) => {
+    if (!PR_OBJ(n) || at.get(n.id) !== n || isGone(n)) return;
+    const path = `nodes[${i}]`;
+    if ((n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') && liveTy(n.parent) !== 'uml.Profile') sayNode('profile-owns', path, [n.id, n.parent], `${prWord(n.type).toLowerCase()} ${q(n.id)} is owned by ${n.parent != null && liveNode(n.parent) ? q(n.parent) + ', not a profile' : 'no profile'}`);
+    if (n.type === 'uml.Stereotype' && liveTy(n.parent) === 'uml.Profile') names(`s\u0000${n.parent}\u0000${styKey(prName(n))}`, n.id, path, `in ${q(n.parent)}`);
     if (n.type === 'uml.Profile') names(`p\u0000${prName(n)}`, n.id, path, 'for two profiles');
-    if (n.type === 'uml.MetaclassReference' && !metaKnown(prName(n))) say('metaclass-known', path, [n.id], `${q(n.id)} is no UML metaclass`, 'warning'); });
-  viewLines(model, view).forEach(([e, path]) => { if (!PR_OBJ(e) || isGone(e)) return; const ends = [...new Set([e.id, e.from, e.to])], k = id => (I.at.has(id) ? prWord(I.ty(id)).toLowerCase() : 'nothing');
-    if (e.type === 'uml.Extension' && (I.ty(e.from) !== 'uml.Stereotype' || I.ty(e.to) !== 'uml.MetaclassReference')) say('extension-ends', path, ends, `${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a stereotype to a metaclass`);
-    if (e.type === 'uml.ProfileApplication' && (!OWN_BOXES.includes(I.ty(e.from)) || I.ty(e.to) !== 'uml.Profile' || e.from === e.to)) say('application-ends', path, ends, `${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a package to a profile${e.from === e.to ? ' other than itself' : ''}`); });
+    if (n.type === 'uml.MetaclassReference' && !metaKnown(prName(n))) sayNode('metaclass-known', path, [n.id], `${q(n.id)} is no UML metaclass`, 'warning');
+  });
+  const checkEdge = (e, path, list) => {
+    if (!PR_OBJ(e) || isGone(e)) return;
+    const ends = [...new Set([e.id, e.from, e.to])].filter(x => x != null), k = id => (liveNode(id) ? prWord(liveTy(id)).toLowerCase() : 'nothing');
+    if (e.type === 'uml.Extension' && (liveTy(e.from) !== 'uml.Stereotype' || liveTy(e.to) !== 'uml.MetaclassReference'))
+      list.push({ level: 'error', rule: 'extension-ends', path, ids: ends, message: `extension-ends: ${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a stereotype to a metaclass` });
+    if (e.type === 'uml.ProfileApplication' && (!OWN_BOXES.includes(liveTy(e.from)) || liveTy(e.to) !== 'uml.Profile' || e.from === e.to))
+      list.push({ level: 'error', rule: 'application-ends', path, ids: ends, message: `application-ends: ${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a package to a profile${e.from === e.to ? ' other than itself' : ''}` });
+  };
+  const modelEdgeProbs = [];
+  edges.forEach((e, i) => checkEdge(e, `edges[${i}]`, modelEdgeProbs));
+  return { taken, viewIdx, nodeProbs, modelEdgeProbs, checkEdge };
+});
+function prProblems(model, view) {
+  const ctx = prProbCtx(model, view, 0), out = [...ctx.nodeProbs, ...ctx.modelEdgeProbs];
+  const vi = PR_OBJ(view) && ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+  if (vi >= 0) {
+    const seenV = new Set();
+    PR_ARR(view.edges).forEach((e, j) => {
+      if (PR_OBJ(e) && typeof e.id === 'string' && !ctx.taken.has(e.id) && !seenV.has(e.id) && String(e.type || '').startsWith('uml.')) {
+        seenV.add(e.id);
+        ctx.checkEdge(e, `views[${vi}].edges[${j}]`, out);
+      }
+    });
+  }
   return out;
 }
 

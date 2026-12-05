@@ -888,3 +888,218 @@ test('audit 94 [3]: validate(diff(m0, m1).model) ignores removed (isGone / diffM
   const dBad = all.diff(m0, mBad);
   assert.deepEqual(all.validate(dBad.model).map(p => [p.rule, p.ids]), [['realization-target', ['bad', 'c1', 'c2']]]);
 });
+
+test('audit 95 [2]: validate(diff(m0, m1).model) ignores removed nodes, removed members, and nodeOverrides-hidden untyped nodes across UML structural types', () => {
+  const runDiffCase = (label, m0, m1) => {
+    assert.deepEqual(all.validate(m0), [], `${label} m0`);
+    assert.deepEqual(all.validate(m1), [], `${label} m1`);
+    const d = all.diff(m0, m1);
+    assert.deepEqual(all.validate(d.model), [], `${label} diff`);
+    return d;
+  };
+
+  // 1. uml.class: replaced classifier name, deleted literal when retyped Enumeration -> Class, and deleted member in Package
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'c0', type: 'uml.Class', label: 'Customer', members: [{ id: 'c0.a', type: 'uml.Property', label: 'id' }] },
+        { id: 'e0', type: 'uml.Enumeration', label: 'Status', members: [{ id: 'e0.l', type: 'uml.EnumerationLiteral', label: 'OK' }] },
+      ],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['c0', 'e0'] }],
+    };
+    const m1 = structuredClone(m0);
+    m1.nodes = [
+      { id: 'c1', type: 'uml.Class', label: 'Customer' },
+      { id: 'e0', type: 'uml.Class', label: 'Status', members: [] },
+    ];
+    m1.views[0].nodeIds = ['c1', 'e0'];
+    runDiffCase('uml.class classifier-names + member-kinds', m0, m1);
+  }
+
+  // 2. uml.package: replaced package ID with same name (package-names)
+  runDiffCase(
+    'uml.package package-names',
+    { schemaVersion: 2, nodes: [{ id: 'p0', type: 'uml.Package', label: 'Sales' }], edges: [], views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p0'] }] },
+    { schemaVersion: 2, nodes: [{ id: 'p1', type: 'uml.Package', label: 'Sales' }], edges: [], views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1'] }] },
+  );
+
+  // 3. uml.profile: replaced stereotype/profile ID (stereotype-names) & retyped Profile->Package while deleting Stereotype (profile-owns)
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'pr', type: 'uml.Profile', label: 'Conv' },
+        { id: 's0', type: 'uml.Stereotype', label: 'entity', parent: 'pr' },
+        { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'pr' },
+      ],
+      edges: [],
+      views: [{ id: 'vf', diagram: 'uml.profile', nodeIds: ['pr', 's0', 'mc'] }],
+    };
+    const m1Rep = structuredClone(m0);
+    m1Rep.nodes[1] = { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'pr' };
+    m1Rep.views[0].nodeIds = ['pr', 's1', 'mc'];
+    runDiffCase('uml.profile stereotype-names', m0, m1Rep);
+
+    const m1Retype = { schemaVersion: 2, nodes: [{ id: 'pr', type: 'uml.Package', label: 'Conv' }], edges: [], views: [{ id: 'vf', diagram: 'uml.profile', nodeIds: ['pr'] }] };
+    runDiffCase('uml.profile profile-owns', m0, m1Retype);
+  }
+
+  // 4. uml.component & structure.js: delete Port while retyping owner, and delete Component while retyping Package owner
+  runDiffCase(
+    'uml.component port-owner + component-owner',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'k', type: 'uml.Component', label: 'Svc', members: [{ id: 'k.p', type: 'uml.Port', label: 'api' }] },
+        { id: 'pkg', type: 'uml.Package', label: 'Core' },
+        { id: 'sub', type: 'uml.Component', label: 'Worker', parent: 'pkg' },
+      ],
+      edges: [],
+      views: [{ id: 'vk', diagram: 'uml.component', nodeIds: ['k', 'pkg', 'sub'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'k', type: 'uml.Package', label: 'Svc', members: [] },
+        { id: 'pkg', type: 'uml.Interface', label: 'Core' },
+      ],
+      edges: [],
+      views: [{ id: 'vk', diagram: 'uml.component', nodeIds: ['k', 'pkg'] }],
+    },
+  );
+
+  // 5. uml.deployment: delete ExecutionEnvironment while retyping Device -> DeploymentSpecification (nest-kinds)
+  runDiffCase(
+    'uml.deployment nest-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'd', type: 'uml.Device', label: 'Box' },
+        { id: 'ee', type: 'uml.ExecutionEnvironment', label: 'JVM', parent: 'd' },
+      ],
+      edges: [],
+      views: [{ id: 'vd', diagram: 'uml.deployment', nodeIds: ['d', 'ee'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'd', type: 'uml.DeploymentSpecification', label: 'Box' }],
+      edges: [],
+      views: [{ id: 'vd', diagram: 'uml.deployment', nodeIds: ['d'] }],
+    },
+  );
+
+  // 6. owners.js: delete child Class while retyping Package -> Class (owner-kinds)
+  runDiffCase(
+    'owners.js owner-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'pkg', type: 'uml.Package', label: 'P' }, { id: 'c', type: 'uml.Class', label: 'C', parent: 'pkg' }],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'c'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'pkg', type: 'uml.Class', label: 'P' }],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['pkg'] }],
+    },
+  );
+
+  // 7. uml.object: delete InstanceSpecification + change classifier attr (instance-of), and delete Slot when Class retyped (slot-kinds)
+  runDiffCase(
+    'uml.object instance-of + slot-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'cls.t', type: 'uml.Property', label: 'total' }] },
+        { id: 'o1', type: 'uml.InstanceSpecification', label: 'ord', props: { classifier: 'Order' }, members: [{ id: 'o1.t', type: 'uml.Slot', label: 'total' }] },
+        { id: 'o2', type: 'uml.InstanceSpecification', label: 'o2', members: [{ id: 'o2.s', type: 'uml.Slot', label: 'x' }] },
+      ],
+      edges: [],
+      views: [{ id: 'vo', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'cls.t', type: 'uml.Operation', label: 'total' }] },
+        { id: 'o2', type: 'uml.Class', label: 'o2', members: [] },
+      ],
+      edges: [],
+      views: [{ id: 'vo', diagram: 'uml.object', nodeIds: ['o2'] }],
+    },
+  );
+
+  // 8. uml.composite-structure: delete part + CollaborationUse while retyping targets, plus deleted subject
+  runDiffCase(
+    'uml.composite-structure part-type + collaboration-named',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [{ id: 'r1', type: 'uml.Property', label: 'buyer' }] },
+        { id: 'ctx', type: 'uml.Class', label: 'Store', members: [{ id: 'p1', type: 'uml.Property', label: 'cust', props: { valueType: 'Worker' } }] },
+        { id: 'w', type: 'uml.Class', label: 'Worker' },
+        { id: 'cu', type: 'uml.CollaborationUse', label: 'sale', parent: 'ctx', props: { collaboration: 'Sale' } },
+      ],
+      edges: [{ id: 'b1', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'buyer' }],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'ctx', nodeIds: ['ctx', 'cu', 'col', 'w'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'col', type: 'uml.Class', label: 'Sale' },
+        { id: 'ctx', type: 'uml.Class', label: 'Store', members: [] },
+        { id: 'w', type: 'uml.Package', label: 'Worker' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'ctx', nodeIds: ['ctx', 'col', 'w'] }],
+    },
+  );
+
+  // 9. Untyped nodes hidden via view.nodeOverrides (change: 'removed') do not trigger false class/owner/object rules
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'h', type: 'uml.Class', label: 'Host' },
+        { id: 'u', label: 'Item', parent: 'h', members: [{ id: 'u.a', type: 'uml.Property', label: 'x' }, { id: 'u.b', type: 'uml.Property', label: 'x' }] },
+        { id: 'c', type: 'uml.Class', label: 'Item' },
+      ],
+      edges: [],
+      views: [
+        { id: 'vc', diagram: 'uml.class', nodeIds: ['u', 'c'], nodeOverrides: { u: { change: 'removed' } } },
+        { id: 'vo', diagram: 'uml.object', nodeIds: ['u'], nodeOverrides: { u: { change: 'removed' } } },
+      ],
+    };
+    assert.deepEqual(all.validate(m0), []);
+  }
+
+  // 10. Negative checks: live edges/elements referencing removed targets still report errors
+  {
+    const dangling = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p1', type: 'uml.Package', label: 'P1' },
+        { id: 'p2', type: 'uml.Package', label: 'P2', change: 'removed' },
+        { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', change: 'removed', parent: 'prof' },
+        { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+        { id: 'st', type: 'uml.Stereotype', label: 's', parent: 'prof' },
+        { id: 'art', type: 'uml.Artifact', label: 'a.jar' },
+        { id: 'cp', type: 'uml.Component', label: 'Svc', change: 'removed' },
+      ],
+      edges: [
+        { id: 'imp', type: 'uml.PackageImport', from: 'p1', to: 'p2' },
+        { id: 'ext', type: 'uml.Extension', from: 'st', to: 'mc' },
+        { id: 'man', type: 'uml.Manifestation', from: 'art', to: 'cp' },
+      ],
+      views: [
+        { id: 'vp', diagram: 'uml.package', nodeIds: ['p1'] },
+        { id: 'vf', diagram: 'uml.profile', nodeIds: ['prof', 'st'] },
+        { id: 'vk', diagram: 'uml.component', nodeIds: ['art'] },
+      ],
+    };
+    const rulesSeen = all.validate(dangling).map(p => p.rule).sort();
+    assert.deepEqual(rulesSeen, ['extension-ends', 'import-ends', 'manifest-ends']);
+  }
+});

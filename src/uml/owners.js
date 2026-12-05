@@ -223,19 +223,69 @@ const lineInside = (view, vi, e, from, to, q) => ({ level: 'warning', rule: 'lin
 // model: the owner-kinds rule; view (the type's view): line-inside and own-boxes for it, lines as `drawn(model, view)` gives
 // them ({ e, from, to }, the ends as nodes, before a line between a package and what it holds is left out)
 const lineRemoved = (view, e) => isGone(e) || (OWN_OBJ(e) && typeof e.id === 'string' && OWN_OBJ(view) && OWN_OBJ(view.diffMarks) && OWN_OBJ(view.diffMarks.marks) && Object.hasOwn(view.diffMarks.marks, e.id) && view.diffMarks.marks[e.id] === 'removed');
-function ownerProblems(model, view, lines) {
-  const out = [], say = (rule, path, ids, msg) => out.push({ level: 'warning', rule, path, ids, message: `${rule}: ${msg}` });
+const ownRead = (o, id) => (OWN_OBJ(o) && typeof id === 'string' && Object.hasOwn(o, id) ? o[id] : null);
+const ovGone = (view, id) => {
+  if (!OWN_OBJ(view)) return false;
+  const ov = ownRead(view.nodeOverrides, id);
+  if (ov && isGone(ov)) return true;
+  return OWN_OBJ(view.diffMarks) && ownRead(view.diffMarks.marks, id) === 'removed';
+};
+function umlPassMemo(build) {
+  const memo = new WeakMap();
+  return (model, view, slot = 0) => {
+    if (!OWN_OBJ(model)) return build(model);
+    const ns = OWN_ARR(model.nodes), es = OWN_ARR(model.edges), vs = OWN_ARR(model.views), vk = OWN_OBJ(view) ? view : null;
+    const same = e => e && e.ns === ns && e.es === es && e.vs === vs && e.nLen === ns.length && e.eLen === es.length && e.vLen === vs.length;
+    let entry = memo.get(model);
+    if (!same(entry) || (entry.slots.get(slot) && entry.slots.get(slot).has(vk))) {
+      entry = { ns, es, vs, nLen: ns.length, eLen: es.length, vLen: vs.length, ctx: build(model), slots: new Map() };
+      memo.set(model, entry);
+    }
+    let seen = entry.slots.get(slot);
+    if (!seen) { seen = new Set(); entry.slots.set(slot, seen); }
+    seen.add(vk);
+    return entry.ctx;
+  };
+}
+const ownProbCtx = umlPassMemo(model => {
   const all = new Map(), put = (x0, kind0) => { for (const s = [[x0, kind0]]; s.length;) { const [x, kind] = s.pop(); // a stack: thousands deep (audit 35)
     if (OWN_OBJ(x) && typeof x.id === 'string' && !all.has(x.id)) { all.set(x.id, { x, kind }); const ms = OWN_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], 'member']); } } };
-  OWN_ARR(model.nodes).forEach(n => put(n, 'node')); const q = id => JSON.stringify(ownName((all.get(id) || { x: { id } }).x));
-  // and a node with no type the view shows, which it draws as a class or an instance (audit 29)
-  const inView = new Set(OWN_OBJ(view) ? OWN_ARR(view.nodeIds) : []);
-  OWN_ARR(model.nodes).forEach((n, i) => { if (!OWN_OBJ(n) || !(OWNED.includes(n.type) || !n.type && inView.has(n.id)) || n.parent == null || !all.has(n.parent)) return;
+  const rawNodes = OWN_ARR(OWN_OBJ(model) ? model.nodes : null);
+  rawNodes.forEach(n => put(n, 'node'));
+  const q = id => JSON.stringify(ownName((all.get(id) || { x: { id } }).x));
+  const typed = [], untypedById = new Map();
+  rawNodes.forEach((n, i) => {
+    if (!OWN_OBJ(n) || isGone(n) || n.parent == null || !all.has(n.parent)) return;
     // the owner's kind as the view draws it, "a class", "an interface" (audit 31: "a undefined", "a Interface")
-    const p = all.get(n.parent).x; if (!OWN_BOXES.includes(p.type)) say('owner-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(diagramOf(view), p)}, not a package`); });
+    const p = all.get(n.parent).x;
+    if (isGone(p) || OWN_BOXES.includes(p.type)) return;
+    if (OWNED.includes(n.type)) typed.push([i, n, p]);
+    else if (!n.type) { let arr = untypedById.get(n.id); if (!arr) untypedById.set(n.id, arr = []); arr.push([i, n, p]); }
+  });
+  const viewIdx = new Map(); OWN_ARR(OWN_OBJ(model) ? model.views : null).forEach((v, i) => { if (OWN_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  return { all, q, typed, untypedById, viewIdx, ownIdx: ownIndex(model) };
+});
+function ownerProblems(model, view, lines) {
+  const out = [], say = (rule, path, ids, msg) => out.push({ level: 'warning', rule, path, ids, message: `${rule}: ${msg}` });
+  const ctx = ownProbCtx(model, view, 0);
+  // and a node with no type the view shows, which it draws as a class or an instance (audit 29)
+  let items = ctx.typed;
+  if (ctx.untypedById.size && OWN_OBJ(view)) {
+    const extra = [], seenIdx = new Set();
+    for (const id of OWN_ARR(view.nodeIds)) {
+      if (ovGone(view, id)) continue;
+      const list = ctx.untypedById.get(id);
+      if (list) for (const it of list) if (!seenIdx.has(it[0])) { seenIdx.add(it[0]); extra.push(it); }
+    }
+    if (extra.length) items = [...ctx.typed, ...extra].sort((a, b) => a[0] - b[0]);
+  }
+  if (items.length) {
+    const d = diagramOf(view);
+    for (const [i, n, p] of items) say('owner-kinds', `nodes[${i}].parent`, [n.id, p.id], `${ctx.q(n.id)} is owned by ${ctx.q(p.id)}, ${aKind(d, p)}, not a package`);
+  }
   if (!view) return out;
-  const vi = OWN_ARR(model.views).indexOf(view), pic = ownersOn(model, view);
-  lines.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, q)); });
+  const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1, pic = ownersOn(model, view, {}, ctx.ownIdx);
+  lines.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, ctx.q)); });
   if (OWN_ARR(view.containers).length) say('own-boxes', `views[${vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its packages as boxes; its own containers are ignored`);
   return out;
 }
@@ -301,4 +351,4 @@ function placeTabs(g) {
   return g;
 }
 
-export { viewLines, modelLines, boxHead, OWN_BOXES, OWNED, OWNER_RULES, PROFILE_OWNED, lineRemoved, ownIndex, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };
+export { viewLines, modelLines, boxHead, OWN_BOXES, OWNED, OWNER_RULES, PROFILE_OWNED, lineRemoved, ovGone, umlPassMemo, ownIndex, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };

@@ -565,3 +565,86 @@ test('audit 91 [6]: assocClassProblems and classField resolve member endpoints t
   const [okEls] = tablesOf(mapContext(okAfter), okAfter.views[0], layout(okAfter, 'vc'));
   assert.match(okEls.rows.find(r => r.includes('<b>Job</b>')), /<td>Association class<\/td>/);
 });
+
+test('audit 95 [1]: assocClassProblems allows diff-removed association edges and suppresses spurious view warnings across views', () => {
+  const mk = (viewEdges = false, extra = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'A', type: 'uml.Class', label: 'Student' },
+      { id: 'B', type: 'uml.Class', label: 'Course' },
+      { id: 'AC', ...(extra.untypedAC ? {} : { type: 'uml.Class' }), label: 'Enrollment', props: { associationClass: 'a1' } },
+    ],
+    edges: viewEdges ? [] : [{ id: 'a1', type: 'uml.Association', from: 'A', to: 'B' }],
+    views: [{ id: 'v1', diagram: 'uml.class', title: 'Main', nodeIds: ['A', 'B', 'AC'], ...(viewEdges ? { edges: [{ id: 'a1', type: 'uml.Association', from: 'A', to: 'B' }] } : {}) }],
+  });
+
+  // 1-2: Deleting the association or its endpoint cleans AC in m1 while diff restores removed a1 + AC.props.associationClass
+  for (const ops of [[{ op: 'delete', id: 'a1' }], [{ op: 'delete', id: 'B' }]]) {
+    const m0 = mk(), m1 = apply(m0, ops), d = diff(m0, m1);
+    assert.deepEqual(validate(d.model), [], JSON.stringify(ops));
+  }
+
+  // 3a-3b: View-own association deleted, or its endpoint hidden from view
+  {
+    const m0 = mk(true), m1 = structuredClone(m0);
+    m1.views[0].edges = [];
+    delete m1.nodes[2].props.associationClass;
+    assert.deepEqual(validate(diff(m0, m1).model), []);
+  }
+  {
+    const m0 = mk(true), m1 = apply(m0, [{ op: 'hide', id: 'B', view: 'v1' }]);
+    assert.deepEqual(validate(diff(m0, m1).model), []);
+  }
+
+  // 4-6: Hiding AC, or adding extra class views showing only AC or only A and B, emits no spurious warnings
+  for (const mutate of [
+    m => apply(m, [{ op: 'delete', id: 'a1' }, { op: 'hide', id: 'AC', view: 'v1' }]),
+    m => { const m1 = apply(m, [{ op: 'delete', id: 'a1' }]); m1.views.push({ id: 'v2', diagram: 'uml.class', title: 'V2', nodeIds: ['AC'] }); return m1; },
+    m => { const m1 = apply(m, [{ op: 'delete', id: 'a1' }]); m1.views.push({ id: 'v2', diagram: 'uml.class', title: 'V2', nodeIds: ['A', 'B'] }); return m1; },
+  ]) {
+    const m0 = mk(), m1 = mutate(m0), d = diff(m0, m1);
+    assert.deepEqual(validate(d.model), []);
+  }
+
+  // 7: Retyping A to a package that owns B (holdsLine hides a1) alongside deleting a1
+  {
+    const m0 = mk(), m1 = apply(m0, [{ op: 'delete', id: 'a1' }]);
+    m1.nodes[0].type = 'uml.Package';
+    m1.nodes[1].parent = 'A';
+    assert.deepEqual(validate(diff(m0, m1).model), []);
+  }
+
+  // 8: Untyped association class with deleted association
+  {
+    const m0 = mk(false, { untypedAC: true }), m1 = apply(m0, [{ op: 'delete', id: 'a1' }]);
+    assert.deepEqual(validate(diff(m0, m1).model), []);
+  }
+
+  // Negative controls: added or unchanged live AC pointing to a removed edge still errors;
+  // hiding a live AC in view.nodeOverrides warns when its live association is drawn
+  {
+    const badAdded = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'A', type: 'uml.Class', label: 'A' },
+        { id: 'B', type: 'uml.Class', label: 'B' },
+        { id: 'AC', type: 'uml.Class', label: 'AC', change: 'added', props: { associationClass: 'a1' } },
+      ],
+      edges: [{ id: 'a1', type: 'uml.Association', from: 'A', to: 'B', change: 'removed' }],
+      views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['A', 'B', 'AC'] }],
+    };
+    assert.deepEqual(validate(badAdded).map(p => [p.rule, p.level]), [['association-class', 'error']]);
+
+    const hiddenLiveAC = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'A', type: 'uml.Class', label: 'A' },
+        { id: 'B', type: 'uml.Class', label: 'B' },
+        { id: 'AC', type: 'uml.Class', label: 'AC', props: { associationClass: 'a1' } },
+      ],
+      edges: [{ id: 'a1', type: 'uml.Association', from: 'A', to: 'B' }],
+      views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['A', 'B', 'AC'], nodeOverrides: { AC: { change: 'removed' } } }],
+    };
+    assert.deepEqual(validate(hiddenLiveAC).map(p => [p.rule, p.level]), [['association-class', 'warning']]);
+  }
+});
