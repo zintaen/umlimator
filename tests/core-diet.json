@@ -274,12 +274,12 @@
  "markup": {
   "umlimator.js examples/sales-classes.json domain": "696d921a36f1dec5",
   "umlimator.js examples/sales-classes.json payments-only": "20b80251a9bb6baa",
-  "umlimator.js examples/bookshop-c4.json c4-context": "f60a361c068cb2fc",
-  "umlimator.js examples/bookshop-c4.json c4-containers": "245ef40cd4ece55c",
+  "umlimator.js examples/bookshop-c4.json c4-context": "577d0d357a51085c",
+  "umlimator.js examples/bookshop-c4.json c4-containers": "3840dd1707933eeb",
   "umlimator.js examples/bookshop-c4.json c4-components": "7a9b6cdecefbe889",
-  "umlimator.js examples/bookshop-c4.json c4-placing-an-order": "899d596495e0c9c2",
+  "umlimator.js examples/bookshop-c4.json c4-placing-an-order": "03e468429c46bec9",
   "umlimator.js examples/bookshop-c4.json c4-deployment": "92b1d24e4db870eb",
-  "umlimator.js examples/fulfil-activity.json fulfil": "ee670e1a34ff3abb",
+  "umlimator.js examples/fulfil-activity.json fulfil": "3ca51385c11c6ec7",
   "umlimator.js examples/fulfil-activity.json take-payment": "6df0b751ed3e43e1",
   "umlimator-all.js examples/sales-classes.json domain": "3aba54d472b3502d",
   "umlimator-all.js examples/sales-classes.json payments-only": "74c13e9caa457182"

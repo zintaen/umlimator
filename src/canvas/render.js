@@ -126,7 +126,7 @@ export function render(container, model, options = {}) {
     emit('select', { target: copyRef(sel), targets: picked() });
   };
   const edgeRef = e => ({ type: 'edge', ids: edgeRefIds(e), view: cur });
-  const edgeIndex = ref => geo.edges.findIndex(e => { const ids = edgeRefIds(e); return ids.length === ref.ids.length && ids.every((x, i) => x === ref.ids[i]); });
+  const edgeIndex = ref => ref && Array.isArray(ref.ids) ? geo.edges.findIndex(e => { const ids = edgeRefIds(e); return ids.length === ref.ids.length && ids.every((x, i) => x === ref.ids[i]); }) : -1;
   const exists = ref => !ref ? true : ref.type === 'node' ? Object.hasOwn(geo.byId, ref.id) : ref.type === 'edge' ? edgeIndex(ref) >= 0
     : ref.type === 'container' ? (geo.families || []).some(f => f.id === ref.id) : false;
 
@@ -284,7 +284,7 @@ export function render(container, model, options = {}) {
       stage.classList.add('focusing');
     } else if (sel.type === 'edge') {
       const e = geo.edges[edgeIndex(sel)];
-      svg.querySelectorAll('.node').forEach(g => { g.classList.toggle('sel', ns.includes(g.dataset.id)); g.classList.toggle('nb', g.dataset.id === e.from || g.dataset.id === e.to); }); // a card selected before the line stays selected
+      if (e) svg.querySelectorAll('.node').forEach(g => { g.classList.toggle('sel', ns.includes(g.dataset.id)); g.classList.toggle('nb', g.dataset.id === e.from || g.dataset.id === e.to); }); // a card selected before the line stays selected
       stage.classList.add('focusing');
     } else if (sel.type === 'container') {
       const f = famG(sel.id); if (f) f.classList.add('sel');
@@ -1093,7 +1093,7 @@ export function render(container, model, options = {}) {
     const lit = (o, x, r) => { o[x] = { level: Math.max(lv(r), (o[x] || {}).level || 0) }; }, list = [].concat(refs).filter(Boolean);
     list.forEach(r => { const id = r.type === 'node' ? r.id : r.node, box = r.type === 'container' ? r.id : r.container; // a chip or badge: its card, or its box
       if (id != null) lit(L.nodes, id, r);
-      else if (r.type === 'edge') (r.ids || []).forEach(x => lit(L.edges, x, r));
+      else if (r.type === 'edge') { if (Array.isArray(r.ids)) r.ids.forEach(x => { if (x != null) lit(L.edges, x, r); }); }
       else if (box != null) { const vid = r.view ?? cur, [ins, boxes] = boxTree(vid, box), at = x => ins.has(x) || boxes.has(x);
         ins.forEach(x => lit(L.nodes, x, r)); boxes.forEach(x => lit(L.nodes, x, r));
         if (ctx.V[vid]) { const g = vid === cur && geo ? geo : pic(vid).g;

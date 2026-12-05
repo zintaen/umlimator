@@ -619,6 +619,40 @@ test('examples/layout.mjs refuses a --max that is no number of at least 1, so a 
   assert.equal(run('--max', '3', c4).status, 0);
 });
 
+test('audit 94 [22]: examples/layout.mjs lays out typed v2 views via lib/umlimator-all.js without warnings and skips self-edges', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'layout-mjs-v2-')), p = join(dir, 'typed-v2.json');
+  try {
+    const model = {
+      schemaVersion: 2,
+      title: 'Typed v2',
+      nodes: [
+        { id: 'user', type: 'c4.Person', label: 'User' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'System' },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys' },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys' },
+        { id: 'll1', type: 'uml.Lifeline', label: 'Client' },
+        { id: 'll2', type: 'uml.Lifeline', label: 'Worker' },
+      ],
+      edges: [
+        { id: 'r1', type: 'c4.Relationship', from: 'user', to: 'api', label: 'calls' },
+        { id: 'r2', type: 'c4.Relationship', from: 'api', to: 'db', label: 'reads' },
+        { id: 'm1', type: 'uml.Message', from: 'll1', to: 'll2', label: 'send', props: { sort: 'synchCall' } },
+        { id: 'm2', type: 'uml.Message', from: 'll2', to: 'll2', label: 'retry', props: { sort: 'synchCall' } },
+      ],
+      views: [
+        { id: 'containers', diagram: 'c4.container', subject: 'sys', nodeIds: ['user', 'api', 'db'] },
+        { id: 'seq', diagram: 'uml.sequence', nodeIds: ['ll1', 'll2'], edges: ['m1', 'm2'] },
+      ],
+    };
+    writeFileSync(p, JSON.stringify(model));
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../examples/layout.mjs', import.meta.url)), p], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '', 'must emit no fallback plain-card warnings on typed views');
+    assert.match(r.stdout, /^Typed v2\s+containers\s+3 cards\s+2 lines\s+longest 1\.00x its direct route$/m);
+    assert.match(r.stdout, /^Typed v2\s+seq\s+2 cards\s+2 lines\s+longest 1\.00x its direct route$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // audit 25: a text's widest line was Math.max(...lines): every line one argument, and a box title, a card's name or a typed
 // line's label broken on some 120,000 lines (a file under 1 MiB) threw a RangeError from layout() and check(). Now a loop
 test('audit 25: a name or line label broken on 200,000 lines lays out and is checked, in every family', async () => {

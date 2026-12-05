@@ -244,8 +244,9 @@ function pieces(X, el, o) {
     return [ins, boxes]; };
   function litLayer(refs, marks) { // the cards, boxes and lines lit, the rest dimmed, with the marks that go with them (a path's total, the card that is down)
     const L = { nodes: idTable(), edges: idTable(), dim: refs.length > 0 }, put = (to, x, r) => { to[x] = { level: Math.max(lv(r), (to[x] || {}).level || 0) }; };
-    refs.forEach(r => { if (r.type === 'node') put(L.nodes, r.id, r);
-      else if (r.type === 'edge') (r.ids || []).forEach(x => put(L.edges, x, r));
+    refs.forEach(r => { if (!r || typeof r !== 'object') return;
+      if (r.type === 'node') { if (r.id != null) put(L.nodes, r.id, r); }
+      else if (r.type === 'edge') { if (Array.isArray(r.ids)) r.ids.forEach(x => { if (x != null) put(L.edges, x, r); }); }
       else if (r.type === 'container') { const vid = r.view ?? X().view(), ctx = X().ctx(), [ins, boxes] = boxTree(vid, r.id), at = x => ins.has(x) || boxes.has(x);
         ins.forEach(x => put(L.nodes, x, r)); boxes.forEach(x => put(L.nodes, x, r));
         if (ctx.V[vid]) { const g = vid === X().view() ? X().geo() : X().geoOf(vid);
