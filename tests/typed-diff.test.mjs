@@ -1103,3 +1103,189 @@ test('audit 95 [2]: validate(diff(m0, m1).model) ignores removed nodes, removed 
     assert.deepEqual(rulesSeen, ['extension-ends', 'import-ends', 'manifest-ends']);
   }
 });
+
+test('audit 95 [13]: validate(diff(m0, m1).model) ignores removed nodes, members, and nodeOverrides in Mindmap and SysML (BDD, Requirement, IBD, Parametric)', () => {
+  // 1) Mindmap: deleting a parent + child, a second root, a non-topic, a broken side, and hiding a live parent in nodeOverrides
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'r1', type: 'mindmap.Topic', label: 'Root 1' },
+        { id: 'r2', type: 'mindmap.Topic', label: 'Root 2' },
+        { id: 'p', type: 'mindmap.Topic', label: 'Parent', parent: 'r1' },
+        { id: 'c', type: 'mindmap.Topic', label: 'Child', parent: 'p' },
+        { id: 'keep', type: 'mindmap.Topic', label: 'Kept', parent: 'h' },
+        { id: 'h', type: 'mindmap.Topic', label: 'HiddenLive', parent: 'r1' },
+        { id: 'nt', type: 'uml.Class', label: 'NonTopic' },
+      ],
+      edges: [],
+      views: [{ id: 'vm', diagram: 'mindmap', nodeIds: ['r1', 'r2', 'p', 'c', 'h', 'keep', 'nt'], present: { p: { side: 'right' }, keep: { side: 'left' } } }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => !['r2', 'p', 'c', 'nt'].includes(n.id));
+      m.views[0].nodeIds = ['r1', 'keep'];
+      m.views[0].present = { keep: { side: 'left' } };
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), all.validate(m1));
+    assert.deepEqual(all.validate(d), []);
+
+    // Negative checks: live child referencing removed parent STILL reports topic-parent; live non-topic in nodeIds STILL reports mindmap-kinds
+    const bad = structuredClone(d);
+    bad.nodes.push({ id: 'liveChild', type: 'mindmap.Topic', label: 'Orphan', parent: 'p' });
+    bad.nodes.push({ id: 'liveNt', type: 'uml.Class', label: 'LiveNonTopic' });
+    bad.views[0].nodeIds.push('liveChild', 'liveNt');
+    const badRules = all.validate(bad).filter(x => x.ids.some(id => id === 'liveChild' || id === 'liveNt')).map(x => x.rule).sort();
+    assert.deepEqual(badRules, ['mindmap-kinds', 'mindmap-root', 'topic-parent']);
+  }
+
+  // 2) SysML Block Definition: deleting InterfaceBlock + changing proxy port to full typed by that deleted name, deleting ConstraintBlock + Property + PartProperty
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ib', type: 'sysml.InterfaceBlock', label: 'Power', members: [{ id: 'fp', type: 'sysml.FlowProperty', label: 'v', props: { direction: 'in', valueType: 'Real' } }] },
+        { id: 'cb', type: 'sysml.ConstraintBlock', label: 'Law', members: [{ id: 'x', type: 'sysml.ConstraintParameter', label: 'x', props: { valueType: 'Real' } }] },
+        { id: 'b2', type: 'sysml.Block', label: 'Cell' },
+        {
+          id: 'b1', type: 'sysml.Block', label: 'Bike',
+          members: [
+            { id: 'p1', type: 'sysml.Port', label: 'pwr', props: { kind: 'proxy', valueType: 'Power' } },
+            { id: 'cp1', type: 'sysml.ConstraintProperty', label: 'law', props: { valueType: 'Law' } },
+            { id: 'part1', type: 'sysml.PartProperty', label: 'cell', props: { valueType: 'Cell' } },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'a1', type: 'uml.Association', from: 'b1', to: 'b2', props: { ends: { from: { aggregation: 'composite' }, to: { role: 'cell', multiplicity: '1' } } } },
+      ],
+      views: [{ id: 'vb', diagram: 'sysml.block-definition', nodeIds: ['ib', 'cb', 'b2', 'b1'] }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => n.id !== 'ib' && n.id !== 'cb' && n.id !== 'b2');
+      m.edges = [];
+      const bike = m.nodes.find(n => n.id === 'b1');
+      bike.members = [
+        { id: 'p1', type: 'sysml.Port', label: 'pwr', props: { kind: 'full', valueType: 'Power' } },
+        { id: 'vbad', type: 'sysml.ValueProperty', label: 'vbad', props: { valueType: 'Real' } },
+      ];
+      m.views[0].nodeIds = ['b1'];
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), []);
+
+    // Negative check: live proxy port typed by deleted InterfaceBlock STILL warns port-kind; live ConstraintProperty typed by deleted ConstraintBlock STILL warns constraint-type
+    const bad = edit(d, m => {
+      const bike = m.nodes.find(n => n.id === 'b1');
+      bike.members.find(x => x.id === 'p1').props.kind = 'proxy';
+      bike.members.push({ id: 'cpLive', type: 'sysml.ConstraintProperty', label: 'liveLaw', props: { valueType: 'Law' } });
+    });
+    const rules = all.validate(bad).map(p => p.rule).sort();
+    assert.deepEqual(rules, ['constraint-type', 'port-kind']);
+  }
+
+  // 3) SysML Requirement: deleting duplicate-id Requirement, Block sharing Requirement name, invalid requirement member, and dangling relations
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'pkg', type: 'uml.Package', label: 'Reqs' },
+        { id: 'r1', type: 'sysml.Requirement', label: 'Speed', parent: 'pkg', props: { reqId: 'R-1', text: 'Fast' } },
+        { id: 'r2', type: 'sysml.Requirement', label: 'Range', parent: 'pkg', props: { reqId: 'R-2', text: 'Far' } },
+        { id: 'b1', type: 'sysml.Block', label: 'Speed', parent: 'pkg', members: [{ id: 'vp', type: 'sysml.ValueProperty', label: 'target', props: { valueType: 'Speed' } }] },
+      ],
+      edges: [{ id: 'sat', type: 'sysml.Satisfy', from: 'b1', to: 'r2' }],
+      views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pkg', 'r1', 'r2', 'b1'] }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => n.id !== 'r2');
+      m.edges = [];
+      m.nodes.find(n => n.id === 'r1').props.reqId = 'R-2';
+      m.views[0].nodeIds = ['pkg', 'r1', 'b1'];
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), []);
+
+    // Adding another block with invalid member typed to deleted Requirement name checks live vs removed Block type lookup:
+    // If Block 'Speed' is deleted leaving Requirement 'Speed' + live ValueProperty ': Speed', diff matches m1 (emits requirement-typing).
+    const mBlockGone = edit(m0, m => {
+      m.nodes = [
+        m.nodes[0],
+        m.nodes[1],
+        { id: 'b2', type: 'sysml.Block', label: 'Wheel', parent: 'pkg', members: [{ id: 'vp2', type: 'sysml.ValueProperty', label: 'w', props: { valueType: 'Speed' } }] },
+      ];
+      m.edges = [];
+      m.views[0].nodeIds = ['pkg', 'r1', 'b2'];
+    });
+    const dBG = all.diff(m0, mBlockGone).model;
+    assert.deepEqual(all.validate(dBG).map(p => [p.level, p.rule]), all.validate(mBlockGone).map(p => [p.level, p.rule]));
+    assert.deepEqual(all.validate(dBG).map(p => p.rule), ['requirement-typing']);
+  }
+
+  // 4) SysML Internal Block & Parametric siblings: removing non-inout FlowProperty / ConstraintProperty / ConstraintParameter keeps diff clean
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: 'ib', type: 'sysml.InterfaceBlock', label: 'Bus',
+          members: [
+            { id: 'f_in', type: 'sysml.FlowProperty', label: 'sigIn', props: { direction: 'in', valueType: 'Real' } },
+            { id: 'f_io', type: 'sysml.FlowProperty', label: 'sigIO', props: { direction: 'inout', valueType: 'Real' } },
+          ],
+        },
+        {
+          id: 'cb', type: 'sysml.ConstraintBlock', label: 'Eq',
+          members: [
+            { id: 'pa', type: 'sysml.ConstraintParameter', label: 'a', props: { valueType: 'Real' } },
+            { id: 'pb', type: 'sysml.ConstraintParameter', label: 'b', props: { valueType: 'Real' } },
+          ],
+          props: { constraint: 'a = b' },
+        },
+        { id: 'pA', type: 'sysml.Block', label: 'PartA', members: [{ id: 'portA', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: 'Bus' } }] },
+        { id: 'pB', type: 'sysml.Block', label: 'PartB', members: [{ id: 'portB', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: '~Bus' } }] },
+        {
+          id: 'sys', type: 'sysml.Block', label: 'Sys',
+          members: [
+            { id: 'ptA', type: 'sysml.PartProperty', label: 'a', props: { valueType: 'PartA' } },
+            { id: 'ptB', type: 'sysml.PartProperty', label: 'b', props: { valueType: 'PartB' } },
+            { id: 'vp1', type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'Real' } },
+            { id: 'cp1', type: 'sysml.ConstraintProperty', label: 'eq1', props: { valueType: 'Eq' } },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'c1', type: 'sysml.Connector', from: 'portA', to: 'portB', props: { ends: { from: { part: 'ptA' }, to: { part: 'ptB' } } } },
+        { id: 'bn1', type: 'sysml.BindingConnector', from: 'vp1', to: 'pa', props: { ends: { from: {}, to: { part: 'cp1' } } } },
+        { id: 'bn2', type: 'sysml.BindingConnector', from: 'vp1', to: 'pb', props: { ends: { from: {}, to: { part: 'cp1' } } } },
+      ],
+      views: [
+        { id: 'vib', diagram: 'sysml.internal-block', subject: 'sys', nodeIds: ['sys'] },
+        { id: 'vpar', diagram: 'sysml.parametric', subject: 'sys', nodeIds: ['sys'] },
+      ],
+    };
+    const m1 = edit(m0, m => {
+      // Remove ConstraintBlock parameter 'pb' + binding 'bn2'; change portB to unconjugated while leaving only 'inout' flow property
+      m.nodes.find(n => n.id === 'ib').members = m.nodes.find(n => n.id === 'ib').members.filter(x => x.id !== 'f_in');
+      m.nodes.find(n => n.id === 'pB').members[0].props.valueType = 'Bus';
+      m.nodes.find(n => n.id === 'cb').members = m.nodes.find(n => n.id === 'cb').members.filter(x => x.id !== 'pb');
+      m.edges = m.edges.filter(e => e.id !== 'bn2');
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(m1), []);
+    assert.deepEqual(all.validate(d), []);
+
+    // Also verify manually marked removed FlowProperty / InterfaceBlock is ignored by SYS_IB_PROBLEMS
+    const dWithGoneFp = edit(d, m => {
+      m.nodes.find(n => n.id === 'ib').members.push({ id: 'f_gone', type: 'sysml.FlowProperty', label: 'sigGone', change: 'removed', props: { direction: 'in', valueType: 'Real' } });
+    });
+    assert.deepEqual(all.validate(dWithGoneFp), []);
+
+    // Negative check: restoring removed ConstraintParameter pb / FlowProperty triggers parameter-bound & port-compatible
+    const bad = edit(dWithGoneFp, m => {
+      delete m.nodes.find(n => n.id === 'ib').members.find(x => x.id === 'f_gone').change;
+      delete m.nodes.find(n => n.id === 'cb').members.find(x => x.id === 'pb').change;
+    });
+    assert.deepEqual(all.validate(bad).map(p => p.rule).sort(), ['parameter-bound', 'port-compatible']);
+  }
+});

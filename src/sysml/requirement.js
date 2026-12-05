@@ -1,4 +1,4 @@
-import { everyOwn, registerDiagramType } from '../core/registry.js';
+import { everyOwn, ownGuard, registerDiagramType } from '../core/registry.js';
 import { brLines, wrapLines } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW, pinCells, rowsFor, untangle } from '../layout/layered.js';
@@ -275,23 +275,26 @@ const rqEnds = (I, t, from, to) => (t === 'sysml.DeriveReqt' && !(I.is(from, RQ)
   : t === 'sysml.Satisfy' && !I.is(to, RQ) ? 'satisfy-ends' : t === 'sysml.Verify' && !I.is(to, RQ) ? 'verify-ends' : null);
 function rqProblems(model, view) {
   const I = rqIndex(model, view), out = [], say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: [...new Set(ids.filter(x => x != null))], message: `${rule}: ${msg}` });
+  const liveAt = id => { const x = I.at.get(id); return x && !isGone(x) ? x : undefined; };
+  const liveIs = (id, t) => { const x = liveAt(id); return !!x && x.type === t; };
   // a name that labels a block or a value type too types by that (bdd reads it so): only a requirement's name alone is one
-  const types = new Set([...I.at.values()].filter(x => ['sysml.Block', 'sysml.InterfaceBlock', 'sysml.ConstraintBlock', 'sysml.ValueType', 'uml.Class', 'uml.DataType'].includes(x.type)).map(rqName));
-  const reqs = [...I.at.values()].filter(x => x.type === RQ && x.from == null), byName = new Map(reqs.filter(r => !types.has(rqName(r))).map(r => [rqName(r), r.id])), ids = new Map();
-  RQ_ARR(model && model.nodes).forEach((x, i) => { if (!RQ_OBJ(x) || I.at.get(x.id) !== x) return; const path = `nodes[${i}]`, p = RQ_PROPS(x);
-    if (x.type === RQ && x.parent != null && I.at.has(x.parent) && !I.is(x.parent, RQ) && !I.is(x.parent, RQ_PKG)) say('warning', 'requirement-owner', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}, not a requirement or a package`);
-    if (x.type !== RQ && x.type !== 'uml.Comment' && I.is(x.parent, RQ)) say('error', 'requirement-nested', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}: what a requirement owns is a requirement`);
-    RQ_ARR(x.members).forEach((m, j) => { const t = RQ_PROPS(m).valueType, k = typeof t === 'string' ? t.replace(/^~/, '').trim() : null;
+  const types = new Set([...I.at.values()].filter(x => !isGone(x) && ['sysml.Block', 'sysml.InterfaceBlock', 'sysml.ConstraintBlock', 'sysml.ValueType', 'uml.Class', 'uml.DataType'].includes(x.type)).map(rqName));
+  const reqs = [...I.at.values()].filter(x => !isGone(x) && x.type === RQ && x.from == null), byName = new Map(reqs.filter(r => !types.has(rqName(r))).map(r => [rqName(r), r.id])), ids = new Map();
+  RQ_ARR(model && model.nodes).forEach((x, i) => { if (!RQ_OBJ(x) || isGone(x) || I.at.get(x.id) !== x) return; const path = `nodes[${i}]`, p = RQ_PROPS(x);
+    if (x.type === RQ && x.parent != null && liveAt(x.parent) && !liveIs(x.parent, RQ) && !liveIs(x.parent, RQ_PKG)) say('warning', 'requirement-owner', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}, not a requirement or a package`);
+    if (x.type !== RQ && x.type !== 'uml.Comment' && liveIs(x.parent, RQ)) say('error', 'requirement-nested', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}: what a requirement owns is a requirement`);
+    RQ_ARR(x.members).forEach((m, j) => { if (!RQ_OBJ(m) || isGone(m)) return; const t = RQ_PROPS(m).valueType, k = typeof t === 'string' ? t.replace(/^~/, '').trim() : null;
       if (k != null && byName.has(k)) say('error', 'requirement-typing', `${path}.members[${j}].props.valueType`, [m.id, byName.get(k)], `${jsonText(rqName(m))} of ${I.q(x.id)} is typed by ${I.q(byName.get(k))}: a requirement types nothing`); });
     if (x.type !== RQ) return;
-    if (RQ_ARR(x.members).length) say('error', 'requirement-members', `${path}.members`, [x.id], `${I.q(x.id)} has ${rqPlural(x.members.length, 'member')}: a requirement has none`);
+    const liveMem = RQ_ARR(x.members).filter(m => !RQ_OBJ(m) || !isGone(m));
+    if (liveMem.length) say('error', 'requirement-members', `${path}.members`, [x.id], `${I.q(x.id)} has ${rqPlural(liveMem.length, 'member')}: a requirement has none`);
     if (RQ_HAS(p.reqId)) { const k = String(p.reqId).trim(); if (ids.has(k)) say('warning', 'requirement-id', `${path}.props.reqId`, [ids.get(k), x.id], `${I.q(ids.get(k))} and ${I.q(x.id)} share the id ${k}`); else ids.set(k, x.id); }
     if (!RQ_HAS(p.text)) say('warning', 'requirement-text', path, [x.id], `${I.q(x.id)} has no text`);
     out.push(...propTextProblems(x, path, ['reqId', 'text'])); // drawn, named and printed as text (audit 40)
     if (RQ_HAS(p.risk) && !RQ_RISK.includes(p.risk)) say('warning', 'risk-value', `${path}.props.risk`, [x.id], `${I.q(x.id)}'s risk is ${jsonText(p.risk)}, not low, medium or high`);
     if (RQ_HAS(p.verifyMethod) && !RQ_METHOD.includes(p.verifyMethod)) say('warning', 'verify-method', `${path}.props.verifyMethod`, [x.id], `${I.q(x.id)}'s verify method is ${jsonText(p.verifyMethod)}, not analysis, inspection, test or demonstration`); });
   const derives = new Map();
-  I.lines.forEach(e => { if (isGone(e) || !I.at.has(e.from) || !I.at.has(e.to)) return; const path = I.path.get(e.id), ends = [e.id, e.from, e.to], runs = `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}`;
+  I.lines.forEach(e => { if (isGone(e) || !liveAt(e.from) || !liveAt(e.to)) return; const path = I.path.get(e.id), ends = [e.id, e.from, e.to], runs = `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}`;
     if ((e.type === 'uml.Generalization' || e.type === 'uml.Association') && (I.is(e.from, RQ) || I.is(e.to, RQ))) say('error', e.type === 'uml.Generalization' ? 'requirement-general' : 'requirement-association', path, ends, `${runs}: a requirement takes part in no ${e.type === 'uml.Generalization' ? 'generalization' : 'association'}`);
     if (!Object.hasOwn(RQ_REL, e.type)) return;
     const bad = rqEnds(I, e.type, e.from, e.to);
@@ -363,8 +366,21 @@ rqRename.empty = SYS_FRAME_EMPTY; // an emptied F2 on the frame removes the view
 // gesture refuses that too (audit 81)
 function rqOwner(model, view, id, parent) {
   const I = rqIndex(model, view), x = I.at.get(id);
-  if (x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ)) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
-  return x && x.type === RQ && parent != null && I.at.has(parent) && !I.is(parent, RQ) && !I.is(parent, RQ_PKG) ? { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` } : null;
+  if (!x || x.from != null || (x.parent ?? null) === (parent ?? null) || parent == null) return null;
+  const p = I.at.get(parent);
+  if (!p) return { error: `No owner ${jsonText(parent)}` };
+  if (p.from != null) return { error: `${I.q(id)} cannot be owned by ${jsonText(parent)}: it is a line` };
+  for (let q = parent, seen = new Set(); q != null && !seen.has(q); q = I.at.get(q)?.parent) {
+    if (q === id) return { error: `${I.q(id)} cannot be owned by ${parent === id ? 'itself' : I.q(parent)}` };
+    seen.add(q);
+  }
+  const g = ownGuard(model, [{ op: 'reparent', id, parent }]);
+  if (g && g.error) return g;
+  if (x.type !== RQ && x.type !== 'uml.Comment' && p.type === RQ) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
+  if (x.type === RQ && p.type !== RQ && p.type !== RQ_PKG) return { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` };
+  const allowReq = x.type === RQ || x.type === 'uml.Comment';
+  if (p.type !== RQ_PKG && !(allowReq && p.type === RQ)) return { error: `${I.q(id)} cannot be owned by ${I.q(parent)}: ${allowReq ? 'its owner is a requirement or a package' : 'its owner is a package'}` };
+  return null;
 }
 // owners: the Owner field's choices, matching rqOwner() and rqProblems() (uml.Package for all nodes; sysml.Requirement
 // additionally for sysml.Requirement and uml.Comment), excluding self and descendants

@@ -547,13 +547,15 @@ test('audit 79: a test case or block is not moved into a requirement (Owner fiel
   const nested = { error: `requirement-nested: ${T.rules['requirement-nested']}` };
   for (const [id, p] of [['walkthrough', 'checkout-pages'], ['gateway', 'checkout'], ['load-test', 'search-speed'], ['storefront', 'ordering']]) assert.deepEqual(T.edits.owner(F, Vw, id, p), nested, `${id} -> ${p}`);
   for (const [id, p] of [['walkthrough', 'payments'], ['gateway', null], ['checkout-pages', 'checkout'], ['why-three', 'checkout'], ['card-data', 'bookshop']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
-  // every element to every owner and none: the hook refuses exactly the moves that add a requirement-nested error, or (since
-  // audit 81) a requirement-owner warning
-  const base = new Set(validate(F).map(p => p.message));
+  // every element to every owner and none: owner() allows null, uml.Package, and (for Requirement/Comment) sysml.Requirement;
+  // every requirement-nested or requirement-owner move is refused in its rule's words, and everything owner() lets through adds no error
+  const base = new Set(validate(F).map(p => p.message)), byId = new Map(F.nodes.map(n => [n.id, n]));
+  const allowedOwner = (x, o) => o == null || byId.get(o).type === 'uml.Package' || ((x.type === 'sysml.Requirement' || x.type === 'uml.Comment') && byId.get(o).type === 'sysml.Requirement');
   for (const x of F.nodes) for (const o of [...F.nodes.map(n => n.id), null]) { if (o === x.id || (x.parent ?? null) === o) continue;
     let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o }]); } catch { continue; } // inside itself: apply() refuses it
     const fresh = validate(after).filter(p => (p.rule === 'requirement-nested' || p.rule === 'requirement-owner') && !base.has(p.message));
-    assert.equal(!!T.edits.owner(F, Vw, x.id, o), fresh.length > 0, `${x.id} -> ${o}`); }
+    assert.equal(T.edits.owner(F, Vw, x.id, o) === null, allowedOwner(x, o), `${x.id} -> ${o}`);
+    if (fresh.length > 0) assert.ok(T.edits.owner(F, Vw, x.id, o), `${x.id} -> ${o} adds validation error`); }
   // the Owner field and a drop into the requirement's box, through the page's editor
   await import('../src/typed/edit.js');
   const { typedEditor } = await import('../src/canvas/edit.js');
@@ -582,7 +584,8 @@ test('audit 81: a requirement is not moved into a block or a test case (Owner fi
     assert.deepEqual(T.edits.owner(F, Vw, id, p), owned, `${id} -> ${p}`);
     // what validate() would say of it, had it been moved
     assert.ok(validate(apply(F, [{ op: 'reparent', id, parent: p }])).some(x => x.rule === 'requirement-owner' && x.ids[0] === id), `${id} -> ${p}: warned`); }
-  for (const [id, p] of [['ordering', 'payments'], ['parcel', 'checkout'], ['card-data', null], ['search-speed', 'bookshop'], ['why-three', 'storefront']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  for (const [id, p] of [['ordering', 'payments'], ['parcel', 'checkout'], ['card-data', null], ['search-speed', 'bookshop'], ['why-three', 'ordering'], ['why-three', 'payments']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  assert.deepEqual(T.edits.owner(F, Vw, 'why-three', 'storefront'), { error: 'comment "Each extra page loses about one shopper in ten" cannot be owned by block "Storefront": its owner is a requirement or a package' });
   // a drop into the block's box and the Owner field, through the page's editor
   await import('../src/typed/edit.js');
   const { typedEditor } = await import('../src/canvas/edit.js');
@@ -1312,4 +1315,57 @@ test('audit 94 [15]: rqRank() buckets links by LCA, handles >64 deep packages, a
   }
   const ratio = bf / Math.max(bq, 1);
   assert.ok(ratio < 8, `rqRank 4x flat scaling: B=500,L=1000=${bq.toFixed(2)}ms, B=2000,L=4000=${bf.toFixed(2)}ms, ratio=${ratio.toFixed(2)}x`);
+});
+
+test('audit 95 [16]: sysml.requirement edits.owner rejects non-package/non-requirement owners, missing/line targets, and cycles, matching owners()', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'r1', type: 'sysml.Requirement', label: 'Req 1', props: { reqId: 'R1', text: 'T1' } },
+      { id: 'r2', type: 'sysml.Requirement', label: 'Req 2', parent: 'r1', props: { reqId: 'R2', text: 'T2' } },
+      { id: 'b1', type: 'sysml.Block', label: 'Blk 1' },
+      { id: 'tc1', type: 'sysml.TestCase', label: 'TC 1' },
+      { id: 'c1', type: 'uml.Comment', label: 'Note 1' },
+    ],
+    edges: [{ id: 's1', type: 'sysml.Satisfy', from: 'b1', to: 'r1' }],
+    views: [
+      { id: 'req', diagram: 'sysml.requirement', nodeIds: ['pkg', 'prof', 'r1', 'r2', 'b1', 'tc1', 'c1'] },
+      { id: 'req2', diagram: 'sysml.requirement', nodeIds: ['pkg', 'c1', 'b1', 'r1'] },
+    ],
+  };
+  const V0 = m.views[0], V1 = m.views[1];
+  // Valid moves accepted (returns null) and match T.owners():
+  assert.equal(T.edits.owner(m, V0, 'r1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'r2', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'b1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'tc1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'c1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'c1', 'r1'), null);
+  assert.equal(T.edits.owner(m, V1, 'c1', 'r1'), null);
+  assert.equal(T.edits.owner(m, V0, 'r2', null), null);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'c1')).map(o => o.id).sort(), ['pkg', 'r1', 'r2']);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'b1')).map(o => o.id), ['pkg']);
+
+  // Invalid non-package/non-requirement owners refused, including uml.Profile, missing ID, line ID, and ancestor cycle:
+  for (const [id, p] of [
+    ['c1', 'b1'], ['c1', 'tc1'], ['c1', 'prof'],
+    ['b1', 'tc1'], ['b1', 'c1'], ['b1', 'prof'],
+    ['tc1', 'b1'], ['tc1', 'c1'], ['tc1', 'prof'],
+    ['pkg', 'b1'], ['pkg', 'c1'], ['pkg', 'prof'],
+    ['r1', 'prof'], ['r1', 'missing'], ['b1', 'missing'], ['c1', 'missing'],
+    ['c1', 's1'], ['r1', 'r1'], ['r1', 'r2'],
+  ]) {
+    const res = T.edits.owner(m, V0, id, p);
+    assert.ok(res && typeof res.error === 'string' && res.error.length > 0, `${id} -> ${p} should be refused`);
+  }
+  const c1V1 = T.edits.owner(m, V1, 'c1', 'b1');
+  assert.ok(c1V1 && typeof c1V1.error === 'string');
+
+  // End-to-end MCP move_to_box refusal & acceptance on valid owner
+  const mcp = steps => JSON.parse(execFileSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  assert.match(mcp([{ tool: 'move_to_box', view: 'req', id: 'c1', box: 'b1' }]).error, /^move_to_box:/);
+  assert.match(mcp([{ tool: 'move_to_box', view: 'req', id: 'b1', box: 'tc1' }]).error, /^move_to_box:/);
+  assert.deepEqual(mcp([{ tool: 'move_to_box', view: 'req', id: 'c1', box: 'r1' }]).commands, [{ op: 'reparent', id: 'c1', parent: 'r1' }]);
 });
