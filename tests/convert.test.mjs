@@ -190,3 +190,487 @@ test('audit 25: sequenceFromSpans() into a view it made before takes the lifelin
   const kept = structuredClone(one); kept.views.push({ id: 'other', diagram: 'uml.sequence', nodeIds: lifelines(one) });
   assert.deepEqual(lifelines(sequenceFromSpans(kept, S.slice(0, 2)).model), lifelines(one));
 });
+
+test('audit 93 [7]: communicationFromView and sequenceFromView produce arrow-free derived ids for lifelines starting with ">"', () => {
+  // 1. uml.sequence views with target lifelines starting with '>' / '>>' / '>>>' and trailing '-' on sender
+  for (const [from, to, wantEdge] of [
+    ['a', '>b', 'v1.communication.a-b'],
+    ['a', '>>b', 'v1.communication.a-b'],
+    ['a', '>>>b', 'v1.communication.a-b'],
+    ['a-', '>b', 'v1.communication.a--b'],
+    ['>a', '>b', 'v1.communication.>a-b'],
+    ['>b', '>b', 'v1.communication.>b-b'],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: from, type: 'uml.Lifeline', label: 'A' },
+        ...(from === to ? [] : [{ id: to, type: 'uml.Lifeline', label: 'B' }]),
+      ],
+      edges: [{ id: 'm1', type: 'uml.Message', from, to, label: 'go', props: { sort: 'call' } }],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: from === to ? [from] : [from, to], edges: ['m1'] }],
+    };
+    assert.deepEqual(errors(m), [], `${from} -> ${to} input valid`);
+    const conv = communicationFromView(m, 'v1');
+    assert.ok(allIds(conv.model).every(id => !id.includes('->')), JSON.stringify(allIds(conv.model)));
+    assert.deepEqual(errors(conv.model), []);
+    assert.ok(conv.model.edges.some(e => e.type === 'uml.Connector' && e.id === wantEdge), JSON.stringify(conv.model.edges));
+  }
+
+  // Self-message on '>b' must also sanitize '->' between '>b' and '>b'
+  {
+    const mSelf = {
+      schemaVersion: 2,
+      nodes: [{ id: '>b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: '>b', to: '>b', label: 'loop', props: { sort: 'call' } }],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: ['>b'], edges: ['m1'] }],
+    };
+    const convSelf = communicationFromView(mSelf, 'v1');
+    assert.ok(allIds(convSelf.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convSelf.model), []);
+  }
+
+  // 2. View-owned lifeline '>b' replaced in-place with options.view = 'v1' and collision with existing 'v1.a-b'
+  {
+    const mOwn = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }],
+      edges: [],
+      views: [{
+        id: 'v1',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', '>b'],
+        nodes: [{ id: '>b', type: 'uml.Lifeline', label: 'B' }],
+        edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: '>b', label: 'go', props: { sort: 'call' } }],
+      }],
+    };
+    const convOwn = communicationFromView(mOwn, 'v1', { view: 'v1' });
+    assert.ok(allIds(convOwn.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convOwn.model), []);
+    assert.equal(convOwn.model.edges.find(e => e.type === 'uml.Connector').id, 'v1.a-b');
+
+    const mClash = structuredClone(mOwn);
+    mClash.views[0].nodeIds.push('v1.a-b');
+    mClash.views[0].nodes.push({ id: 'v1.a-b', type: 'uml.Lifeline', label: 'C' });
+    const convClash = communicationFromView(mClash, 'v1', { view: 'v1' });
+    assert.ok(allIds(convClash.model).every(id => !id.includes('->')));
+    assert.deepEqual(errors(convClash.model), []);
+    assert.equal(convClash.model.edges.find(e => e.type === 'uml.Connector').id, 'v1.a-b~2');
+  }
+
+  // 3. Numbered views (schemaVersion 1 and 2) with '>' / '->>' / '-->' targets
+  for (const [ver, from, to] of [
+    [undefined, 'a', '>b'],
+    [2, 'a', '>b'],
+    [2, 'a-', '>b'],
+    [undefined, 'a', '->>b'],
+    [undefined, 'a', '-->b'],
+  ]) {
+    const mNum = {
+      ...(ver ? { schemaVersion: ver } : {}),
+      nodes: [{ id: from, label: 'A' }, { id: to, label: 'B' }],
+      edges: [{ id: 'e1', from, to, label: 'go' }],
+      views: [{ id: 'v1', render: 'sequence', nodeIds: [from, to], edges: ['e1'] }],
+    };
+    const seqOut = sequenceFromView(mNum, 'v1');
+    const commOut = communicationFromView(mNum, 'v1');
+    const derived = m => [...m.nodes.filter(n => n.type === 'uml.Lifeline'), ...m.edges.filter(e => ['uml.Message', 'uml.Connector'].includes(e.type))].map(x => x.id);
+    for (const out of [seqOut, commOut]) {
+      assert.ok(derived(out.model).every(id => !id.includes('->')), JSON.stringify(derived(out.model)));
+      assert.deepEqual(errors(out.model).filter(p => p.path !== 'nodes[1].id'), []);
+      if (!to.includes('->')) assert.deepEqual(errors(out.model), []);
+    }
+  }
+});
+
+test('audit 94 [6]: sequenceFromView, communicationFromView, and sequenceFromSpans avoid overwriting existing elements and emit unique IDs', () => {
+  // 1. sequenceFromView(): preserves unrelated cards, model edges, inline view elements, and same-view cards with target prefix
+  const mSeq = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', label: 'Web' },
+      { id: 'c2', label: 'DB' },
+      { id: 'seq.c1', kind: 'service', label: 'ImportantServiceCard' },
+      { id: 'seq.c1~2', kind: 'service', label: 'AlsoTaken' },
+    ],
+    edges: [
+      { id: 'e1', from: 'c1', to: 'c2', label: 'query' },
+      { id: 'seq.m1', from: 'c1', to: 'seq.c1', label: 'ImportantEdge' },
+      { id: 'seq.m1~2', type: 'uml.Dependency', from: 'c1', to: 'c2', label: 'dep' },
+    ],
+    views: [
+      { id: 'arch', nodeIds: ['c1', 'c2', 'seq.c1', 'seq.c1~2'], edges: ['e1', 'seq.m1', 'seq.m1~2'] },
+      { id: 'v', render: 'sequence', nodeIds: ['c1', 'c2'], edges: ['e1'] },
+    ],
+  };
+  const s1 = sequenceFromView(mSeq, 'v', { view: 'seq' }).model;
+  assert.deepEqual(errors(s1), []);
+  assert.deepEqual(s1.nodes.find(n => n.id === 'seq.c1'), { id: 'seq.c1', kind: 'service', label: 'ImportantServiceCard' });
+  assert.deepEqual(s1.nodes.find(n => n.id === 'seq.c1~2'), { id: 'seq.c1~2', kind: 'service', label: 'AlsoTaken' });
+  assert.deepEqual(s1.edges.find(e => e.id === 'seq.m1'), { id: 'seq.m1', from: 'c1', to: 'seq.c1', label: 'ImportantEdge' });
+  assert.deepEqual(view(s1, 'seq').nodeIds, ['seq.c1~3', 'seq.c2']);
+  assert.deepEqual(view(s1, 'seq').edges.map(e => [e.id, e.from, e.to]), [['seq.m1~3', 'seq.c1~3', 'seq.c2']]);
+
+  // Existing typed view holding inline seq.c1 / seq.m1 must remain untouched and valid
+  const mOtherTyped = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', label: 'Web' }, { id: 'c2', label: 'DB' }],
+    edges: [{ id: 'e1', from: 'c1', to: 'c2', label: 'query' }],
+    views: [
+      { id: 'v', render: 'sequence', nodeIds: ['c1', 'c2'], edges: ['e1'] },
+      {
+        id: 'other',
+        diagram: 'uml.sequence',
+        nodeIds: ['seq.c1'],
+        nodes: [{ id: 'seq.c1', type: 'uml.Lifeline', label: 'OtherLifeline' }],
+        edges: [{ id: 'seq.m1', type: 'uml.Message', from: 'seq.c1', to: 'seq.c1', label: 'otherMsg', props: { sort: 'call' } }],
+      },
+    ],
+  };
+  const sOther = sequenceFromView(mOtherTyped, 'v', { view: 'seq' }).model;
+  assert.deepEqual(errors(sOther), []);
+  assert.deepEqual(view(sOther, 'seq').nodeIds, ['seq.c1~2', 'seq.c2']);
+  assert.equal(view(sOther, 'seq').edges[0].id, 'seq.m1~2');
+  assert.equal(view(sOther, 'other').nodes[0].label, 'OtherLifeline');
+
+  // Same-view card named 'seq.c1' before 'c1' must not be overwritten
+  const mOrder = {
+    schemaVersion: 2,
+    nodes: [{ id: 'seq.c1', label: 'CardSeqC1' }, { id: 'c1', label: 'Web' }],
+    edges: [{ id: 'e1', from: 'seq.c1', to: 'c1', label: 'go' }],
+    views: [{ id: 'v', render: 'sequence', nodeIds: ['seq.c1', 'c1'], edges: ['e1'] }],
+  };
+  const sOrder = sequenceFromView(mOrder, 'v', { view: 'seq' }).model;
+  assert.deepEqual(errors(sOrder), []);
+  assert.deepEqual(sOrder.nodes.find(n => n.id === 'seq.c1'), { id: 'seq.c1', label: 'CardSeqC1' });
+  assert.deepEqual(view(sOrder, 'seq').nodeIds, ['seq.seq.c1', 'seq.c1~2']);
+
+  // Replacing source view in place ({ view: 'v' }) when model already has 'v.c1' / 'v.m1'
+  const mSelfTarget = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', label: 'Web' }, { id: 'c2', label: 'DB' }, { id: 'v.c1', kind: 'service', label: 'KeepMe' }],
+    edges: [{ id: 'e1', from: 'c1', to: 'c2', label: 'go' }, { id: 'v.m1', from: 'c1', to: 'v.c1', label: 'KeepEdge' }],
+    views: [
+      { id: 'arch', nodeIds: ['c1', 'c2', 'v.c1'], edges: ['v.m1'] },
+      { id: 'v', render: 'sequence', nodeIds: ['c1', 'c2'], edges: ['e1'] },
+    ],
+  };
+  const sSelf = sequenceFromView(mSelfTarget, 'v', { view: 'v' }).model;
+  assert.deepEqual(errors(sSelf), []);
+  assert.deepEqual(sSelf.nodes.find(n => n.id === 'v.c1'), { id: 'v.c1', kind: 'service', label: 'KeepMe' });
+  assert.deepEqual(sSelf.edges.find(e => e.id === 'v.m1'), { id: 'v.m1', from: 'c1', to: 'v.c1', label: 'KeepEdge' });
+  assert.deepEqual(view(sSelf, 'v').nodeIds, ['v.c1~2', 'v.c2']);
+  assert.equal(view(sSelf, 'v').edges[0].id, 'v.m1~2');
+
+  // 2. communicationFromView(): preserves colliding edges, fragments, and nodes (from uml.sequence and from numbered views)
+  const mComm = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'go', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'ok', props: { sort: 'reply', replyTo: 'm1' } },
+      { id: 'comm.a-b', from: 'a', to: 'b', label: 'ExistingMapEdge' },
+      { id: 'comm.m1', type: 'uml.Dependency', from: 'a', to: 'b', label: 'ExistingDep' },
+    ],
+    views: [
+      {
+        id: 's',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', 'b'],
+        fragments: [{ id: 'comm.m2', type: 'uml.CombinedFragment', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'x' }] }],
+        edges: ['m1', 'm2'],
+      },
+      { id: 'mapv', nodeIds: ['a', 'b'], edges: ['comm.a-b', 'comm.m1'] },
+    ],
+  };
+  const c1 = communicationFromView(mComm, 's', { view: 'comm' }).model;
+  assert.deepEqual(errors(c1), []);
+  assert.deepEqual(c1.edges.find(e => e.id === 'comm.a-b'), { id: 'comm.a-b', from: 'a', to: 'b', label: 'ExistingMapEdge' });
+  assert.deepEqual(c1.edges.find(e => e.id === 'comm.m1'), { id: 'comm.m1', type: 'uml.Dependency', from: 'a', to: 'b', label: 'ExistingDep' });
+  assert.deepEqual(view(c1, 'comm').edges, ['comm.a-b~2', 'comm.m1~2', 'comm.m2~2']);
+  const c1Reply = c1.edges.find(e => e.id === 'comm.m2~2');
+  assert.equal(c1Reply.props.replyTo, 'comm.m1~2', 'replyTo follows collision-avoided message ID');
+
+  // communicationFromView() on a numbered view keeps report IDs aligned with collision-avoided edge IDs
+  const mCommNum = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B' },
+      { id: 'comm.a', kind: 'service', label: 'KeepCard' },
+    ],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', label: 'go', step: '9' },
+      { id: 'comm.m1', from: 'a', to: 'comm.a', label: 'KeepLine' },
+      { id: 'comm.a~2-b', from: 'a', to: 'b', label: 'KeepConn' },
+    ],
+    views: [
+      { id: 'arch', nodeIds: ['a', 'b', 'comm.a'], edges: ['comm.m1', 'comm.a~2-b'] },
+      { id: 'nv', render: 'sequence', nodeIds: ['a', 'b'], edges: ['e1'] },
+    ],
+  };
+  const cNum = communicationFromView(mCommNum, 'nv', { view: 'comm' });
+  assert.deepEqual(errors(cNum.model), []);
+  assert.deepEqual(cNum.model.nodes.find(n => n.id === 'comm.a'), { id: 'comm.a', kind: 'service', label: 'KeepCard' });
+  assert.deepEqual(cNum.model.edges.find(e => e.id === 'comm.m1'), { id: 'comm.m1', from: 'a', to: 'comm.a', label: 'KeepLine' });
+  assert.deepEqual(cNum.model.edges.find(e => e.id === 'comm.a~2-b'), { id: 'comm.a~2-b', from: 'a', to: 'b', label: 'KeepConn' });
+  assert.deepEqual(view(cNum.model, 'comm').nodeIds, ['comm.a~2', 'comm.b']);
+  assert.deepEqual(view(cNum.model, 'comm').edges, ['comm.a~2-b~2', 'comm.m1~2']);
+  assert.equal(cNum.report[0].id, 'comm.m1~2', 'report id matches collision-avoided message edge');
+  // Re-running replaces only comm's own lifelines and edges
+  assert.deepEqual(communicationFromView(cNum.model, 'nv', { view: 'comm' }).model, cNum.model);
+
+  // communicationFromView() replacing a uml.sequence view in place while another view shares an edge ID
+  const mCommInPlace = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }],
+    edges: [{ id: 'v.a-b', type: 'uml.Connector', from: 'a', to: 'a', label: 'OtherConn' }],
+    views: [
+      {
+        id: 'v',
+        diagram: 'uml.sequence',
+        nodeIds: ['a', 'b'],
+        nodes: [{ id: 'b', type: 'uml.Lifeline', label: 'B' }],
+        edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'pay', props: { sort: 'call' } }],
+      },
+      { id: 'other', diagram: 'uml.communication', nodeIds: ['a'], edges: ['v.a-b'] },
+    ],
+  };
+  const cInPlace = communicationFromView(mCommInPlace, 'v', { view: 'v' }).model;
+  assert.deepEqual(errors(cInPlace), []);
+  assert.equal(cInPlace.edges.find(e => e.id === 'v.a-b').label, 'OtherConn');
+  assert.deepEqual(view(cInPlace, 'v').edges, ['v.a-b~2', 'v.m1']);
+
+  // 3. sequenceFromSpans(): preserves unrelated cards, edges, and shared-prefix lifelines in other views
+  const mSpans = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', kind: 'service', label: 'Web' },
+      { id: 's2', kind: 'database', label: 'Auth' },
+      { id: 'tr.s1', kind: 'service', label: 'AlreadyHere' },
+    ],
+    edges: [{ id: 'tr.m1', from: 's1', to: 's2', label: 'alreadyHereEdge' }],
+    views: [{ id: 'arch', nodeIds: ['s1', 's2', 'tr.s1'], edges: ['tr.m1'] }],
+  };
+  const spans = [
+    { id: 'sp1', service: 's1', name: 'req', start: 0, end: 10 },
+    { id: 'sp2', parent: 'sp1', service: 's2', name: 'auth', start: 1, end: 5 },
+  ];
+  const sp1 = sequenceFromSpans(mSpans, spans, { view: 'tr' }).model;
+  assert.deepEqual(errors(sp1), []);
+  assert.deepEqual(sp1.nodes.find(n => n.id === 'tr.s1'), { id: 'tr.s1', kind: 'service', label: 'AlreadyHere' });
+  assert.deepEqual(sp1.edges.find(e => e.id === 'tr.m1'), { id: 'tr.m1', from: 's1', to: 's2', label: 'alreadyHereEdge' });
+  assert.deepEqual(view(sp1, 'tr').nodeIds, ['tr.s1~2', 'tr.s2']);
+  assert.equal(view(sp1, 'tr').edges[0].id, 'tr.m1~2');
+  // Re-running sequenceFromSpans on the created trace view is idempotent
+  assert.deepEqual(sequenceFromSpans(sp1, spans, { view: 'tr' }).model, sp1);
+
+  // Another uml.sequence view already owns trace.s1 / trace.m1 before 'trace' exists
+  const mSharedOther = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', kind: 'service', label: 'Web' },
+      { id: 's2', kind: 'database', label: 'Auth' },
+      { id: 'trace.s1', type: 'uml.Lifeline', label: 'CustomWebLabel', props: { represents: 'WebController' } },
+    ],
+    edges: [{ id: 'trace.m1', type: 'uml.Message', from: 'trace.s1', to: 'trace.s1', label: 'otherMsg', props: { sort: 'call' } }],
+    views: [
+      { id: 'arch', nodeIds: ['s1', 's2'] },
+      { id: 'other', diagram: 'uml.sequence', nodeIds: ['trace.s1'], edges: ['trace.m1'] },
+    ],
+  };
+  const spShared = sequenceFromSpans(mSharedOther, spans).model;
+  assert.deepEqual(errors(spShared), []);
+  assert.deepEqual(spShared.nodes.find(n => n.id === 'trace.s1'), { id: 'trace.s1', type: 'uml.Lifeline', label: 'CustomWebLabel', props: { represents: 'WebController' } });
+  assert.deepEqual(view(spShared, 'trace').nodeIds, ['trace.s1~2', 'trace.s2']);
+  assert.equal(view(spShared, 'trace').edges[0].id, 'trace.m1~2');
+
+  // If 'tr' previously held a uml.communication view (not uml.sequence), sequenceFromSpans preserves its lifelines/edges
+  const mPrevComm = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', kind: 'service', label: 'Web' },
+      { id: 's2', kind: 'database', label: 'Auth' },
+      { id: 'tr.s1', type: 'uml.Lifeline', label: 'OldCommLife' },
+    ],
+    edges: [{ id: 'tr.m1', type: 'uml.Message', from: 'tr.s1', to: 'tr.s1', label: 'oldCommMsg', props: { sort: 'call' } }],
+    views: [
+      { id: 'arch', nodeIds: ['s1', 's2'] },
+      { id: 'tr', diagram: 'uml.communication', nodeIds: ['tr.s1'], edges: ['tr.m1'] },
+    ],
+  };
+  const spPrevComm = sequenceFromSpans(mPrevComm, spans, { view: 'tr' }).model;
+  assert.deepEqual(errors(spPrevComm), []);
+  assert.equal(spPrevComm.nodes.find(n => n.id === 'tr.s1').label, 'OldCommLife');
+  assert.deepEqual(view(spPrevComm, 'tr').nodeIds, ['tr.s1~2', 'tr.s2']);
+  assert.equal(view(spPrevComm, 'tr').edges[0].id, 'tr.m1~2');
+
+  // Shared edge in model.edges listed by another view stays untouched when replacing existing uml.sequence view
+  const mSharedEdge = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', kind: 'service', label: 'Web' },
+      { id: 's2', kind: 'database', label: 'Auth' },
+      { id: 'tr.s1', type: 'uml.Lifeline', label: 'Web' },
+      { id: 'tr.s2', type: 'uml.Lifeline', label: 'Auth' },
+    ],
+    edges: [{ id: 'tr.m1', type: 'uml.Message', from: 'tr.s1', to: 'tr.s2', label: 'sharedMsg', props: { sort: 'call' } }],
+    views: [
+      { id: 'arch', nodeIds: ['s1', 's2'] },
+      { id: 'tr', diagram: 'uml.sequence', nodeIds: ['tr.s1', 'tr.s2'], edges: ['tr.m1'] },
+      { id: 'other', diagram: 'uml.sequence', nodeIds: ['tr.s1', 'tr.s2'], edges: ['tr.m1'] },
+    ],
+  };
+  const spSharedEdge = sequenceFromSpans(mSharedEdge, spans, { view: 'tr' }).model;
+  assert.deepEqual(errors(spSharedEdge), []);
+  assert.equal(spSharedEdge.edges.find(e => e.id === 'tr.m1').label, 'sharedMsg');
+  assert.deepEqual(view(spSharedEdge, 'tr').nodeIds, ['tr.s1', 'tr.s2']);
+  assert.equal(view(spSharedEdge, 'tr').edges[0].id, 'tr.m1~2');
+
+  // Replacing a uml.communication view from a numbered view while another uml.sequence view shares a lifeline avoids overwriting it
+  const mCommShared = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', label: 'A' },
+      { id: 'b', label: 'B' },
+      { id: 'comm.a', type: 'uml.Lifeline', label: 'SharedKeep' },
+    ],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'go' }],
+    views: [
+      { id: 'nv', render: 'sequence', nodeIds: ['a', 'b'], edges: ['e1'] },
+      { id: 'comm', diagram: 'uml.communication', nodeIds: ['comm.a'], edges: [] },
+      { id: 'other', diagram: 'uml.sequence', nodeIds: ['comm.a'], edges: [] },
+    ],
+  };
+  const cShared = communicationFromView(mCommShared, 'nv', { view: 'comm' }).model;
+  assert.deepEqual(errors(cShared), []);
+  assert.equal(cShared.nodes.find(n => n.id === 'comm.a').label, 'SharedKeep');
+  assert.deepEqual(view(cShared, 'comm').nodeIds, ['comm.a~2', 'comm.b']);
+
+  // Collisions with member IDs, container IDs, rule IDs, timeline IDs, and schemaVersion 1 models
+  const mExtraIds = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', label: 'A', members: [{ id: 'out.a', type: 'uml.Property', label: 'p' }] },
+      { id: 'b', label: 'B' },
+    ],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'go' }],
+    rules: [{ id: 'out.a-b', title: 'R', from: { id: 'a' } }],
+    views: [
+      { id: 'nv', render: 'sequence', nodeIds: ['a', 'b'], edges: ['e1'], containers: [{ id: 'out.m1', label: 'Box', nodeIds: ['a'] }] },
+      { id: 'tm', diagram: 'uml.timing', nodeIds: ['a'], timeline: { changes: [{ id: 'out.a~2', lifeline: 'a', at: 0, state: 'On' }] } },
+    ],
+  };
+  const cExtra = communicationFromView(mExtraIds, 'nv', { view: 'out' }).model;
+  assert.deepEqual(errors(cExtra).filter(p => p.path !== 'nodes[0].members[0].type' && !p.path.includes('timeline')), []);
+  assert.deepEqual(view(cExtra, 'out').nodeIds, ['out.a~3', 'out.b']);
+  assert.deepEqual(view(cExtra, 'out').edges, ['out.a~3-b', 'out.m1~2']);
+
+  // Schema version 1 input upgrades cleanly without overwriting existing v1 cards/edges
+  const mV1 = {
+    nodes: [{ id: 'c1', label: 'Web' }, { id: 'c2', label: 'DB' }, { id: 'seq.c1', label: 'V1Card' }],
+    edges: [{ id: 'e1', from: 'c1', to: 'c2', label: 'q' }, { id: 'seq.m1', from: 'c1', to: 'seq.c1', label: 'V1Edge' }],
+    views: [{ id: 'arch', nodeIds: ['c1', 'c2', 'seq.c1'], edges: ['seq.m1'] }, { id: 'v', render: 'sequence', nodeIds: ['c1', 'c2'], edges: ['e1'] }],
+  };
+  const sV1 = sequenceFromView(mV1, 'v', { view: 'seq' }).model;
+  assert.equal(sV1.schemaVersion, 2);
+  assert.deepEqual(errors(sV1), []);
+  assert.equal(sV1.nodes.find(n => n.id === 'seq.c1').label, 'V1Card');
+  assert.equal(sV1.edges.find(e => e.id === 'seq.m1').label, 'V1Edge');
+  assert.deepEqual(view(sV1, 'seq').nodeIds, ['seq.c1~2', 'seq.c2']);
+  assert.equal(view(sV1, 'seq').edges[0].id, 'seq.m1~2');
+});
+
+test('audit 95 [4]: cvUsed preserves shared sequence lifelines on view replacement without overwrites or edge-ID collisions', () => {
+  // 1. Replacing a uml.sequence view from communicationFromView preserves a surviving lifeline and edge shared with a sibling view, plus unrelated edges
+  const mCommFromSeq = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Lifeline', label: 'KeepA' },
+      { id: 'c2', type: 'uml.Lifeline', label: 'DropB' },
+      { id: 's2', type: 'uml.Lifeline', label: 'LocalB' },
+      { id: 'seq.c1', type: 'uml.Lifeline', label: 'ForeignCard' },
+    ],
+    edges: [
+      { id: 'seq.m1', type: 'uml.Message', from: 'c1', to: 's2', label: 'ForeignEdge', props: { sort: 'call' } },
+      { id: 'msg1', type: 'uml.Message', from: 'c1', to: 'c2', label: 'old', props: { sort: 'call' } },
+    ],
+    views: [
+      { id: 'src', diagram: 'uml.sequence', nodeIds: ['c1', 'c2'], edges: ['msg1'] },
+      { id: 'seq', diagram: 'uml.sequence', nodeIds: ['c1', 's2'], edges: ['seq.m1'] },
+      { id: 'sib', diagram: 'uml.sequence', nodeIds: ['c1', 's2'], edges: ['seq.m1'] },
+    ],
+  };
+  const r1 = communicationFromView(mCommFromSeq, 'src', { view: 'seq' }).model;
+  assert.deepEqual(errors(r1), []);
+  assert.equal(r1.nodes.find(n => n.id === 'seq.c1').label, 'ForeignCard');
+  assert.equal(r1.edges.find(e => e.id === 'seq.m1').label, 'ForeignEdge');
+  assert.equal(r1.nodes.find(n => n.id === 'c1').label, 'KeepA');
+  assert.equal(view(r1, 'seq').edges.find(id => id.startsWith('seq.m1')), 'seq.m1~2');
+
+  // 2. Replacing a uml.sequence view whose lifeline is shared with a sibling uml.communication view and has extra lifeline metadata must mint a fresh ID
+  const mSeqRep = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'n1', label: 'Client' },
+      { id: 'n2', label: 'API' },
+      { id: 'seq.n1', type: 'uml.Lifeline', label: 'Client', props: { represents: 'ClientSvc' } },
+    ],
+    edges: [{ id: 'e1', from: 'n1', to: 'n2', label: 'req' }],
+    views: [
+      { id: 'mapv', render: 'sequence', nodeIds: ['n1', 'n2'], edges: ['e1'] },
+      { id: 'seq', diagram: 'uml.sequence', nodeIds: ['seq.n1'], edges: [] },
+      { id: 'sibComm', diagram: 'uml.communication', nodeIds: ['seq.n1'], edges: [] },
+    ],
+  };
+  const r2 = sequenceFromView(mSeqRep, 'mapv', { view: 'seq' }).model;
+  assert.deepEqual(errors(r2), []);
+  assert.equal(r2.nodes.find(n => n.id === 'seq.n1').props.represents, 'ClientSvc');
+  assert.deepEqual(view(r2, 'seq').nodeIds, ['seq.n1~2', 'seq.n2']);
+
+  // 3. Re-running sequenceFromView onto a sequence view whose lifelines already share with another sequence view reuses simple identical lifelines
+  const mSeqReuse = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', label: 'Alpha' },
+      { id: 'b', label: 'Beta' },
+      { id: 'seq.a', type: 'uml.Lifeline', label: 'Alpha' },
+    ],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'call' }],
+    views: [
+      { id: 'num', render: 'sequence', nodeIds: ['a', 'b'], edges: ['e1'] },
+      { id: 'seq', diagram: 'uml.sequence', nodeIds: ['seq.a'], edges: [] },
+      { id: 'sibSeq', diagram: 'uml.sequence', nodeIds: ['seq.a'], edges: [] },
+    ],
+  };
+  const r3 = sequenceFromView(mSeqReuse, 'num', { view: 'seq' }).model;
+  assert.deepEqual(errors(r3), []);
+  assert.deepEqual(view(r3, 'seq').nodeIds, ['seq.a', 'seq.b']);
+
+  // 4. sequenceFromSpans with shared lifeline across two sequence views + conflicting edge ID seq.m1 preserves existing seq.m1 and shared lifeline with extra props
+  const spans = [
+    { id: 'sp1', service: 's1', name: 'req', start: 0, end: 10 },
+    { id: 'sp2', parent: 'sp1', service: 's2', name: 'auth', start: 1, end: 5 },
+  ];
+  const mSpansShared = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', kind: 'service', label: 'Web' },
+      { id: 's2', kind: 'database', label: 'Auth' },
+      { id: 'tr.s1', type: 'uml.Lifeline', label: 'Web', props: { represents: 'WebPod' } },
+      { id: 'tr.s2', type: 'uml.Lifeline', label: 'Auth' },
+    ],
+    edges: [{ id: 'tr.m1', type: 'uml.Message', from: 'tr.s1', to: 'tr.s2', label: 'keepEdge', props: { sort: 'call' } }],
+    views: [
+      { id: 'arch', nodeIds: ['s1', 's2'] },
+      { id: 'tr', diagram: 'uml.sequence', nodeIds: ['tr.s1', 'tr.s2'], edges: ['tr.m1'] },
+      { id: 'otherSeq', diagram: 'uml.sequence', nodeIds: ['tr.s1', 'tr.s2'], edges: ['tr.m1'] },
+    ],
+  };
+  const r4 = sequenceFromSpans(mSpansShared, spans, { view: 'tr' }).model;
+  assert.deepEqual(errors(r4), []);
+  assert.equal(r4.nodes.find(n => n.id === 'tr.s1').props.represents, 'WebPod');
+  assert.equal(r4.edges.find(e => e.id === 'tr.m1').label, 'keepEdge');
+  assert.deepEqual(view(r4, 'tr').nodeIds, ['tr.s1~2', 'tr.s2']);
+  assert.equal(view(r4, 'tr').edges[0].id, 'tr.m1~2');
+});

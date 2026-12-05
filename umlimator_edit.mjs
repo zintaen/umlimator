@@ -408,9 +408,10 @@ const STEPS = {
     const unpin = a.col == null && a.row == null, pinned = isObj(v.layout) && Object.hasOwn(v.layout, a.id);
     if (unpin && !pinned && listed) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
     let geo = null, g = null;
-    if (typed && (!listed || !unpin)) { try { geo = u.layout(m, v.id); g = Object.hasOwn(geo.byId, a.id) ? geo.byId[a.id] : null; } catch {} }
-    const member = !!(typed && g && g.shape !== 'port' && g.shape !== 'message-row' && !g.aside);
-    if (!listed && !member && !(unpin && pinned)) throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
+    if (typed && (!listed || !unpin)) { try { geo = u.layout(m, v.id); g = Object.hasOwn(geo.byId || {}, a.id) ? geo.byId[a.id] : null; } catch {} }
+    const movable = !!(typed && g && g.shape !== 'port' && g.shape !== 'message-row' && !g.aside && g.owner == null);
+    const drawnNonCard = !!(typed && geo && !movable && (arr(geo.families).some(f => isObj(f) && f.id === a.id) || (g && (g.aside || (g.owner != null && g.shape !== 'port')))));
+    if (!listed && !movable && !drawnNonCard && !(unpin && pinned)) throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
     if (unpin) {
       if (!pinned) throw new Refused(`pin: ${text(a.id)} has no pin on view ${text(v.id)}`);
       return { commands: [{ op: 'set', view: v.id, path: ['layout', a.id], value: undefined }], said: [] };
@@ -419,9 +420,30 @@ const STEPS = {
     if (typed) { // the page's pin (a drag in its box, Alt + arrows): refused where the type lays its cards out itself
       const L = (u.diagramOf(v) || {}).layout || {};
       if (L.pins === false) throw new Refused(`pin: a ${v.diagram} view places its elements itself, so it keeps no pins`);
-      // the type's rule on a card's rank and row, as Alt + arrows ask it (layout.keepsRank across ranks, keepsRow along them)
-      const ask = (k, d) => typeof L[k] === 'function' && L[k](m, v, a.id, geo, d);
-      const why = g && Number.isFinite(g.col) && (g.col !== a.col && ask('keepsRank', [Math.sign(a.col - g.col), 0]) || g.row !== a.row && ask('keepsRow', [0, Math.sign(a.row - g.row)]));
+      if (geo && !movable) {
+        const who = nameOf(m, a.id) === a.id ? text(a.id) : `${text(nameOf(m, a.id))} (${a.id})`;
+        if (arr(geo.families).some(f => isObj(f) && f.id === a.id)) throw new Refused(`pin: ${who} is a box on view ${text(v.id)} and moves with its contents, so it cannot be pinned`);
+        if (g && g.aside) throw new Refused(`pin: ${who} cannot be pinned to a cell on view ${text(v.id)}`);
+        if (g && g.owner != null && g.shape !== 'port') throw new Refused(`pin: ${who} is attached to ${text(nameOf(m, g.owner))} on view ${text(v.id)} and cannot be pinned to a cell`);
+        throw new Refused(`pin: ${text(a.id)} is not a card on view ${text(v.id)}`);
+      }
+      // the type's rule on a card's rank and row, as Alt + arrows ask it (layout.keepsRank across ranks, keepsRow along them;
+      // when moving across columns, re-check keepsRow against geoCol after applying the column pin so row rules see the target column)
+      const ask = (k, m0, v0, geo0, d) => typeof L[k] === 'function' && L[k](m0, v0, a.id, geo0, d);
+      let why = g && Number.isFinite(g.col) && Number.isFinite(g.row) && g.col !== a.col && ask('keepsRank', m, v, geo, [a.col - g.col, 0]);
+      if (!why && g && Number.isFinite(g.col) && Number.isFinite(g.row)) {
+        let mCol = m, vCol = v, geoCol = geo, gCol = g;
+        if (g.col !== a.col && typeof L.keepsRow === 'function') {
+          try {
+            mCol = u.apply(m, [{ op: 'set', view: v.id, path: ['layout', a.id], value: [a.col, g.row] }]);
+            vCol = viewOf(mCol, v.id); geoCol = u.layout(mCol, v.id);
+            gCol = geoCol && Object.hasOwn(geoCol.byId || {}, a.id) ? geoCol.byId[a.id] : null;
+          } catch { geoCol = null; gCol = null; }
+        }
+        if (gCol && Number.isFinite(gCol.col) && Number.isFinite(gCol.row) && gCol.row !== a.row) {
+          why = ask('keepsRow', mCol, vCol, geoCol, [typeof L.keepsRank === 'function' ? a.col - gCol.col : 0, a.row - gCol.row]);
+        }
+      }
       if (why) throw new Refused(`pin: ${typeof why === 'string' ? why : `${nameOf(m, a.id)} keeps its place along this axis`}`);
     }
     return { commands: [{ op: 'set', view: v.id, path: ['layout', a.id], value: [a.col, a.row] }], said: [] };

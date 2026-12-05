@@ -835,3 +835,35 @@ test('audit 87 [1]: drawMarks() uses measured tabW and boxTitleW for CJK/emoji o
     }
   });
 });
+
+test('audit 95 [0]: hostMeasure falls back to sans-serif when --um-sans is unset, and styles/typed SVGs include font fallbacks', async () => {
+  const { hostMeasure } = await import('../src/core/text.js?hostMeasure=95a');
+  const { STYLES, PAGE_STYLES } = await import('../src/canvas/styles.js');
+  const fontsUsed = [];
+  const savedDoc = globalThis.document, savedCs = globalThis.getComputedStyle;
+  try {
+    globalThis.document = {
+      createElement: () => ({ getContext: () => ({ measureText: s => ({ width: s.length * 7 }), set font(v) { fontsUsed.push(v); } }) }),
+    };
+    globalThis.getComputedStyle = () => ({ fontFamily: 'Times', getPropertyValue: () => '' });
+    const m = hostMeasure({});
+    assert.equal(typeof m, 'function');
+    m('Orders API', 13);
+    assert.equal(fontsUsed[0], '600 13px sans-serif');
+  } finally {
+    globalThis.document = savedDoc; globalThis.getComputedStyle = savedCs;
+  }
+  assert.doesNotMatch(STYLES, /var\(--um-(?:sans|mono)\)/);
+  assert.doesNotMatch(PAGE_STYLES, /var\(--um-(?:sans|mono)\)/);
+  const srcPdf = readFileSync(new URL('../src/page/print.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(srcPdf, /var\(--um-(?:sans|mono)\)/);
+  const mCls = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Class', label: 'Order', compartments: [{ name: 'attributes', members: [{ type: 'uml.Property', label: 'id' }] }] }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1'] }],
+  };
+  const svg = mapContext(mCls).buildView('v').markup;
+  assert.match(svg, /var\(--um-sans, sans-serif\)/);
+  assert.doesNotMatch(svg, /var\(--um-(?:sans|mono)\)/);
+});

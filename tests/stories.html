@@ -481,6 +481,55 @@ try {
     check('audit 87 [28]: nonexistent object container Ref clears prior selection without dimming the diagram', s2Cleared, { sel: bh.selection, lit: bstage.classList.contains('um-lit') });
     bp.stop(); bh.destroy(); bxHost.remove();
   }
+  {
+    const badModel = {
+      title: 'Malformed edge Refs',
+      nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+      edges: [{ id: 'e', from: 'a', to: 'b', label: 'e' }, { id: 'e1', from: 'b', to: 'c', label: 'e1' }],
+      views: [{ id: 'v', nodeIds: ['a', 'b', 'c'] }, { id: 'other', nodeIds: ['a', 'b'] }],
+    };
+    const badRefs = [{ type: 'edge' }, { type: 'edge', id: 'e1' }, { type: 'edge', ids: null }, { type: 'edge', ids: 'e1' }, { type: 'edge', ids: 'e' }, { type: 'edge', ids: 123 }, { type: 'edge', ids: {} }];
+    const errs = [], onRej = ev => errs.push(String(ev.reason));
+    window.addEventListener('unhandledrejection', onRej);
+    let threw = null;
+    try {
+      const hOpt = document.createElement('div'); hOpt.style.cssText = 'width:600px;height:400px'; document.body.appendChild(hOpt);
+      const cOpt = render(hOpt, badModel, { view: 'v', instant: true, select: { type: 'edge', ids: 'e1' } });
+      const optNull = cOpt.selection === null;
+      cOpt.destroy(); hOpt.remove();
+
+      const hBad = document.createElement('div'); hBad.style.cssText = 'width:600px;height:400px'; document.body.appendChild(hBad);
+      const cBad = render(hBad, badModel, { view: 'v', instant: true });
+      const bsr = hBad.querySelector('.umlimator').shadowRoot, bstage = bsr.querySelector('.stage');
+      for (const bad of badRefs) {
+        cBad.select(bad);
+        cBad.focus(bad);
+        cBad.highlight(bad);
+      }
+      const cleanAfterBad = cBad.selection === null && !bstage.classList.contains('um-lit');
+      cBad.select({ type: 'edge', ids: ['e1'] });
+      const validSel = cBad.selection && cBad.selection.ids[0] === 'e1';
+      const bpBad = cBad.play({
+        id: 'bad-edge-story',
+        steps: [
+          { view: 'v', caption: 'bad edge select', select: { type: 'edge', id: 'e1' }, highlight: [{ type: 'edge', ids: 'e1', view: 'other' }] },
+          { view: 'v', caption: 'string ids e', select: { type: 'edge', ids: 'e' }, highlight: [{ type: 'edge', ids: null }] },
+        ],
+      }, { auto: false });
+      await until(() => bsr.querySelector('.um-live').textContent.startsWith('Step 1'));
+      bpBad.next();
+      await until(() => bsr.querySelector('.um-live').textContent.startsWith('Step 2'));
+      const stepCleared = cBad.selection === null && !bstage.classList.contains('um-lit');
+      bpBad.stop(); cBad.destroy(); hBad.remove();
+      check('audit 94 [0]: malformed edge Refs in options.select, select(), focus(), highlight(), and play() do not throw or leave stale selection/dimming',
+        optNull && cleanAfterBad && validSel && stepCleared && errs.length === 0, { optNull, cleanAfterBad, validSel, stepCleared, errs });
+    } catch (e) {
+      threw = String(e && e.stack || e);
+      check('audit 94 [0]: malformed edge Refs in options.select, select(), focus(), highlight(), and play() do not throw or leave stale selection/dimming', false, { threw, errs });
+    } finally {
+      window.removeEventListener('unhandledrejection', onRej);
+    }
+  }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 </script>

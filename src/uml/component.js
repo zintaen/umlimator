@@ -1,10 +1,10 @@
-import { aKind, drawnKind, ownNodes, registerDiagramType } from '../core/registry.js';
+import { aKind, drawnKind, ownNodes, propRefs, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, RULES, clashes, classAdd, classClash, classMemberClash, classNameField, commentConnect, commentLinkProblems, lineRename, multProblem, memberClash, memberEdit, paramTextProblems, parseMember, printMember, rowMember, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // an interface's operations; SHAPE.note, a comment's look
-import { defOwner, lineInside, modelLines, ownersOn, placeTabs, readingOrder, viewLines } from './owners.js';
+import { defOwner, lineInside, lineRemoved, modelLines, ovGone, ownIndex, ownersOn, placeTabs, readingOrder, umlPassMemo } from './owners.js';
 import { SN_ARTIFACTS, SN_PRESENT_RULE, SN_SAY, STRUCT_RULES, portFit, sideProblem, portSides, portsHeld, snKindName, snKindWord, structProblems } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '../core/model.js';
 
@@ -21,7 +21,7 @@ import { usedIds, jsonText, labelOr, elName, propTextProblems, isGone } from '..
 
 const CP_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), CP_ARR = x => (Array.isArray(x) ? x : []);
 const CP_HAS = x => x != null && x !== '';
-const CP_OWN = (o, k) => (CP_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined); // a model's id as a key: 'constructor' is not Object's
+const CP_OWN = (o, k) => { try { return CP_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } }; // a model's id as a key: 'constructor' is not Object's
 const cpProps = x => (CP_OBJ(x && x.props) ? x.props : {});
 const cpName = elName;
 const cpStereo = x => CP_ARR(cpProps(x).stereotypes).filter(CP_HAS).map(String);
@@ -75,11 +75,21 @@ const cpKindOf = x => (x && (x.type == null || x.type === '') ? 'uml.Component' 
 const CP_BOX = { boxTypes: ['uml.Component', 'uml.Package'], qualifyBy: ['uml.Component', 'uml.Package'], kind: cpKindOf, shape: x => (cpKindOf(x) === 'uml.Component' ? 'component' : 'package'),
   word: x => (x.type === 'uml.Component' ? 'Component' : cpKindOf(x) === 'uml.Component' ? snKindName(x.type) : 'Package') };
 const CP_WORD = { __proto__: null, 'uml.Component': 'component', 'uml.Interface': 'interface', 'uml.Artifact': 'artifact', 'uml.Package': 'package', 'uml.Comment': 'comment', 'uml.Port': 'port' };
-function cpPic(model, view) {
-  const I = cpIndex(model), pic = ownersOn(model, view, CP_BOX), shown = new Set(pic.ids);
+function cpPic(model, view, _ctx = null) {
+  const ctx = _ctx || cpCtx(model, view, 1), I = ctx.I, pic = ownersOn(model, view, CP_BOX, ctx.ownIdx), shown = new Set(pic.ids);
   // each line the view lists (or with no list each of this type's kinds) whose ends, a port taken to its owner, it shows
-  const E = new Map(); CP_ARR(model && model.edges).forEach(e => { if (CP_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
-  const list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => CP_LINES.includes(e.type));
+  let list;
+  if (Array.isArray(view && view.edges)) {
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? ctx.E.get(x) : x)))];
+  } else {
+    const picked = [];
+    for (const c of shown) {
+      const es = ctx.cpEdgesByComp.get(c);
+      if (es) for (const rec of es) if (shown.has(rec.toComp)) picked.push(rec);
+    }
+    if (picked.length > 1) picked.sort((a, b) => a.ord - b.ord);
+    list = picked.map(r => r.e);
+  }
   const at = id => (shown.has(id) ? { at: id, port: null } : I.P.has(id) && shown.has(I.P.get(id).owner) ? { at: I.P.get(id).owner, port: id } : null);
   const holds = (b, x) => pic.open.has(b) && I.holds(b, x);
   const lines = [], inside = []; list.forEach(e => { if (!CP_OBJ(e) || typeof e.id !== 'string') return; const f = at(e.from), t = at(e.to); if (!f || !t) return;
@@ -111,10 +121,17 @@ function cpPicIdx(pic) {
   return idx;
 }
 const cpWordIdx = umlModelMemo(cpIndex), cpViewPic = umlViewMemo((model, view) => cpPic(model, view));
+const cpEndGone = (I, pic, id) => { const p = I.P.get(id); return p ? isGone(p.x) || pic.gone(p.owner) : pic.gone(id); };
+const cpLineLive = (pic, view, selfGone) => {
+  if (selfGone) return () => true;
+  const { I } = pic, dm = CP_OBJ(view) && CP_OBJ(view.diffMarks) ? CP_OWN(view.diffMarks, 'marks') : null;
+  return l => !isGone(l.e) && CP_OWN(dm, l.e.id) !== 'removed' && !cpEndGone(I, pic, l.e.from) && !cpEndGone(I, pic, l.e.to);
+};
 // "Port orders of Shop API, provides Orders"; "Interface Orders, as a ball, provided by Shop API, required by Storefront"
 function cpNodeName(model, view, pic, id, bare) { // bare: a port without " of <owner>" (the PDF's rows)
   const { I } = pic, idx = cpPicIdx(pic), x = I.N.get(id) || (I.P.get(id) || {}).x;
-  const fromOf = k => idx.byFrom.get(k)?.get(id) || [], toOf = k => idx.byTo.get(k)?.get(id) || [];
+  const live = cpLineLive(pic, view, cpEndGone(I, pic, id));
+  const fromOf = k => (idx.byFrom.get(k)?.get(id) || []).filter(live), toOf = k => (idx.byTo.get(k)?.get(id) || []).filter(live);
   if (!x) return String(id);
   if (I.P.has(id)) { const by = k => fromOf(k).filter(l => I.ty(l.e.to) === 'uml.Interface').map(l => cpName(I.N.get(l.e.to))).filter((n, i, a) => a.indexOf(n) === i);
     return SN_SAY.port(cpName(x), bare ? null : pic.name(I.P.get(id).owner), { valueType: cpProps(x).valueType, stereotypes: cpStereo(x), provides: by('uml.InterfaceRealization'), requires: by('uml.Usage') }); }
@@ -353,43 +370,165 @@ function cpEndsOk(I, e, within) {
   if (cpProps(e).kind === 'delegation') return two && (within(e.to, e.from) ? I.P.has(e.from) : within(e.from, e.to) && I.P.has(e.to));
   return two && !within(e.from, e.to) && !within(e.to, e.from);
 }
-function cpProblems(model, view) {
-  const out = [...structProblems(model, view)], I = cpIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const shown = new Set(CP_ARR(view && view.nodeIds)), seen = id => !view || shown.has(I.comp(id)), listed = view && Array.isArray(view.edges) ? new Set(view.edges.map(x => (CP_OBJ(x) ? x.id : x))) : null;
-  const q = id => JSON.stringify(I.name(id)), within = (a, b) => I.holds(I.comp(b), I.comp(a));
-  CP_ARR(model && model.nodes).forEach((n, i) => { if (!CP_OBJ(n) || drawnKind(CP_TYPE, n) !== 'uml.Component' || !seen(n.id) || n.parent == null || !I.N.has(n.parent)) return;
+const cpCtx = umlPassMemo(model => {
+  const safeM = CP_OBJ(model) ? model : {}, nodes = CP_ARR(safeM.nodes), edges = CP_ARR(safeM.edges);
+  const I = cpIndex(safeM), ownIdx = ownIndex(safeM), taken = new Set(), viewIdx = new Map();
+  const nodeRecById = new Map();
+  nodes.forEach((n, i) => {
+    if (!CP_OBJ(n)) return;
+    if (n.id != null) taken.add(n.id);
+    if (typeof n.id === 'string' && !nodeRecById.has(n.id)) nodeRecById.set(n.id, { n, i });
+  });
+  const E = new Map(), modelEdgePath = new Map(), modelEdges = [], edgeById = new Map(), edgeByEnd = new Map(), cpEdgesByComp = new Map();
+  edges.forEach((e, i) => {
+    if (!CP_OBJ(e)) return;
+    if (e.id != null) taken.add(e.id);
+    const path = `edges[${i}]`;
+    if (!modelEdgePath.has(e)) modelEdgePath.set(e, path);
+    const isStrId = typeof e.id === 'string';
+    if (isStrId && !E.has(e.id)) {
+      E.set(e.id, e);
+      if (CP_LINES.includes(e.type)) {
+        const fromComp = I.comp(e.from), toComp = I.comp(e.to);
+        let arr = cpEdgesByComp.get(fromComp); if (!arr) cpEdgesByComp.set(fromComp, arr = []);
+        arr.push({ e, toComp, ord: i });
+      }
+    }
+    const rec = { e, path, ord: i };
+    modelEdges.push(rec);
+    if (isStrId && !edgeById.has(e.id)) edgeById.set(e.id, rec);
+    if (!isGone(e)) {
+      const fc = I.comp(e.from), tc = I.comp(e.to);
+      let a = edgeByEnd.get(fc); if (!a) edgeByEnd.set(fc, a = []); a.push(rec);
+      if (tc !== fc) { let b = edgeByEnd.get(tc); if (!b) edgeByEnd.set(tc, b = []); b.push(rec); }
+    }
+  });
+  CP_ARR(safeM.views).forEach((v, i) => { if (CP_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  const liveN = new Map(), liveP = new Map();
+  for (const [id, n] of I.N) if (!isGone(n)) liveN.set(id, n);
+  for (const [id, r] of I.P) if (!isGone(r.x) && liveN.has(r.owner)) liveP.set(id, r);
+  const liveComp = id => (liveP.has(id) ? liveP.get(id).owner : id);
+  const liveI = { N: liveN, P: liveP, holds: treeHolds(liveN), comp: liveComp, ty: id => { const n = liveN.get(liveComp(id)); return n && !n.type ? 'uml.Component' : (n || {}).type; } };
+  const liveWithin = (a, b) => liveI.holds(liveI.comp(b), liveI.comp(a));
+  const badCompOwners = [], badCompById = new Map();
+  nodes.forEach((n, i) => {
+    if (!CP_OBJ(n) || isGone(n) || drawnKind(CP_TYPE, n) !== 'uml.Component' || n.parent == null || !liveN.has(n.parent)) return;
     // an element or owner of no type is drawn as a component (CP_BOX), so judged as one (audit 33); the kind in words, "an artifact" (audit 31: "a undefined", "a Artifact")
-    const p = I.N.get(n.parent); if (!['uml.Component', 'uml.Package'].includes(drawnKind(CP_TYPE, p))) say('warning', 'component-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(CP_TYPE, p)}: a component's owner is a component or a package`); });
-  viewLines(model, view).forEach(([e, path]) => { if (!CP_OBJ(e) || !(seen(e.from) || seen(e.to)) || (listed && !listed.has(e.id))) return;
-    const ends = [e.id, e.from, e.to], from = I.P.has(e.from) ? 'port' : I.ty(e.from), kind = cpProps(e).kind === 'delegation' ? 'delegation' : 'assembly'; // drawn as an assembly without one (cpKind)
-    if (e.type === 'uml.InterfaceRealization' && (!['uml.Component', 'uml.Class', 'port'].includes(from) || I.P.has(e.to) || I.ty(e.to) !== 'uml.Interface'))
+    const p = liveN.get(n.parent);
+    if (!['uml.Component', 'uml.Package'].includes(drawnKind(CP_TYPE, p))) {
+      const rec = { i, n, p };
+      badCompOwners.push(rec);
+      let arr = badCompById.get(n.id); if (!arr) badCompById.set(n.id, arr = []);
+      arr.push(rec);
+    }
+  });
+  return { I, ownIdx, taken, viewIdx, nodeRecById, E, modelEdgePath, modelEdges, edgeById, edgeByEnd, cpEdgesByComp, liveN, liveP, liveI, liveWithin, badCompOwners, badCompById };
+});
+function cpProblems(model, view) {
+  const ctx = cpCtx(model, view, 0), I = ctx.I, liveI = ctx.liveI, out = [...structProblems(model, view)], say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const shown = view ? new Set(CP_ARR(view.nodeIds).filter(id => !ovGone(view, id))) : null, seen = id => !view || shown.has(I.comp(id));
+  const listed = view && Array.isArray(view.edges) ? new Set(view.edges.map(x => (CP_OBJ(x) ? x.id : x))) : null;
+  const q = id => JSON.stringify(I.name(id));
+  let ownerHits = ctx.badCompOwners;
+  if (shown) {
+    ownerHits = [];
+    const seenIdx = new Set();
+    for (const id of shown) {
+      const arr = ctx.badCompById.get(id);
+      if (arr) for (const rec of arr) if (!seenIdx.has(rec.i)) { seenIdx.add(rec.i); ownerHits.push(rec); }
+    }
+    if (ownerHits.length > 1) ownerHits.sort((a, b) => a.i - b.i);
+  }
+  for (const { i, n, p } of ownerHits) say('warning', 'component-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(CP_TYPE, p)}: a component's owner is a component or a package`);
+
+  const checkEdge = (e, path) => {
+    const ends = [e.id, e.from, e.to], from = liveI.P.has(e.from) ? 'port' : liveI.ty(e.from), kind = cpProps(e).kind === 'delegation' ? 'delegation' : 'assembly'; // drawn as an assembly without one (cpKind)
+    if (e.type === 'uml.InterfaceRealization' && (!['uml.Component', 'uml.Class', 'port'].includes(from) || liveI.P.has(e.to) || liveI.ty(e.to) !== 'uml.Interface'))
       say('error', 'provided-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a realization runs from a component, a class or a port to an interface`);
-    if (e.type === 'uml.Usage' && e.to != null && (from === 'port' || from === 'uml.Component') && (I.P.has(e.to) || I.ty(e.to) !== 'uml.Interface'))
+    if (e.type === 'uml.Usage' && e.to != null && (from === 'port' || from === 'uml.Component') && (liveI.P.has(e.to) || liveI.ty(e.to) !== 'uml.Interface'))
       say('warning', 'required-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}, not an interface: it is drawn as «use»`);
-    if (e.type === 'uml.Connector' && kind === 'delegation' && !cpEndsOk(I, e, within))
+    if (e.type === 'uml.Connector' && kind === 'delegation' && !cpEndsOk(liveI, e, ctx.liveWithin))
       say('error', 'delegation-ends', path, ends, `${e.id} joins ${q(e.from)} and ${q(e.to)}: a delegation joins a component's port with a component or port inside it`);
-    if (e.type === 'uml.Connector' && kind === 'assembly' && !cpEndsOk(I, e, within))
+    if (e.type === 'uml.Connector' && kind === 'assembly' && !cpEndsOk(liveI, e, ctx.liveWithin))
       say('error', 'assembly-ends', path, ends, `${e.id} joins ${q(e.from)} and ${q(e.to)}: an assembly joins two components or their ports, neither inside the other`);
-    if (e.type === 'uml.ComponentRealization' && (I.P.has(e.from) || I.P.has(e.to) || !['uml.Class', 'uml.Component'].includes(I.ty(e.from)) || I.ty(e.to) !== 'uml.Component'))
-      say('error', 'component-realization-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a component realization runs from a class or a component to a component`); });
-  if (view) { const vi = CP_ARR(model.views).indexOf(view), pic = cpPic(model, view), on = new Set(pic.ids), done = new Set();
+    if (e.type === 'uml.ComponentRealization' && (liveI.P.has(e.from) || liveI.P.has(e.to) || !['uml.Class', 'uml.Component'].includes(liveI.ty(e.from)) || liveI.ty(e.to) !== 'uml.Component'))
+      say('error', 'component-realization-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a component realization runs from a class or a component to a component`);
+  };
+  const vi = CP_OBJ(view) && ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+  const viewOwnPath = new Map();
+  if (vi >= 0) {
+    const viewTaken = new Set(), baseLen = ctx.modelEdges.length;
+    const candidates = [], seenOrd = new Set();
+    if (listed) {
+      CP_ARR(view.edges).forEach((raw, j) => {
+        if (typeof raw === 'string') {
+          const rec = ctx.edgeById.get(raw);
+          if (rec && !isGone(rec.e) && !seenOrd.has(rec.ord) && (seen(rec.e.from) || seen(rec.e.to))) { seenOrd.add(rec.ord); candidates.push(rec); }
+        } else if (CP_OBJ(raw)) {
+          if (typeof raw.id === 'string' && !ctx.taken.has(raw.id) && !viewTaken.has(raw.id) && String(raw.type || '').startsWith('uml.')) {
+            viewTaken.add(raw.id);
+            const path = `views[${vi}].edges[${j}]`;
+            if (!viewOwnPath.has(raw)) viewOwnPath.set(raw, [path, baseLen + j]);
+            if (!isGone(raw) && (seen(raw.from) || seen(raw.to))) candidates.push({ e: raw, path, ord: baseLen + j });
+          } else {
+            const rec = typeof raw.id === 'string' ? ctx.edgeById.get(raw.id) : null;
+            if (rec && rec.e === raw && !isGone(raw) && !seenOrd.has(rec.ord) && (seen(raw.from) || seen(raw.to))) { seenOrd.add(rec.ord); candidates.push(rec); }
+          }
+        }
+      });
+    } else {
+      for (const c of shown) {
+        const arr = ctx.edgeByEnd.get(c);
+        if (arr) for (const rec of arr) if (!seenOrd.has(rec.ord)) { seenOrd.add(rec.ord); candidates.push(rec); }
+      }
+      CP_ARR(view.edges).forEach((e, j) => {
+        if (CP_OBJ(e) && typeof e.id === 'string' && !ctx.taken.has(e.id) && !viewTaken.has(e.id) && String(e.type || '').startsWith('uml.')) {
+          viewTaken.add(e.id);
+          const path = `views[${vi}].edges[${j}]`;
+          if (!viewOwnPath.has(e)) viewOwnPath.set(e, [path, baseLen + j]);
+          if (!isGone(e) && (seen(e.from) || seen(e.to))) candidates.push({ e, path, ord: baseLen + j });
+        }
+      });
+    }
+    if (candidates.length > 1) candidates.sort((a, b) => a.ord - b.ord);
+    for (const { e, path } of candidates) checkEdge(e, path);
+  } else {
+    for (const { e, path } of ctx.modelEdges) if (!isGone(e)) checkEdge(e, path);
+  }
+  if (view) { const pic = cpPic(model, view, ctx), nodeRecs = [], seenN = new Set();
     // what the view draws as text, each said when it is not, as the class view says it (audit 42): a drawn port's type, and an
     // interface box's operations and attributes (none as a ball), a type, a default, a return type and the parameters
-    CP_ARR(model.nodes).forEach((n, i) => { if (!CP_OBJ(n) || !on.has(n.id) || done.has(n.id)) return; done.add(n.id);
+    for (const id of pic.ids) {
+      if (seenN.has(id) || ovGone(view, id)) continue;
+      seenN.add(id);
+      const r = ctx.nodeRecById.get(id);
+      if (r && !isGone(r.n)) nodeRecs.push(r);
+    }
+    if (nodeRecs.length > 1) nodeRecs.sort((a, b) => a.i - b.i);
+    for (const { n, i } of nodeRecs) {
       const box = n.type === 'uml.Interface' && !cpBall(I, view, n.id);
-      CP_ARR(n.members).forEach((m, j) => { if (!CP_OBJ(m)) return; const at = `nodes[${i}].members[${j}]`;
+      CP_ARR(n.members).forEach((m, j) => { if (!CP_OBJ(m) || isGone(m)) return; const at = `nodes[${i}].members[${j}]`;
         if (m.type === 'uml.Port' && (I.P.get(m.id) || {}).owner === n.id) out.push(...propTextProblems(m, at, ['valueType']));
         else if (box && (m.type === 'uml.Operation' || m.type === 'uml.Property')) { out.push(...propTextProblems(m, at, ['valueType', 'default', 'returnType']), ...paramTextProblems(m, at));
           // and the multiplicity it draws, `[1..*]`, judged as the class view judges it (audit 45)
-          const t = CP_OBJ(m.props) ? m.props.multiplicity : null, p = CP_HAS(t) && multProblem(String(t), `${at}.props.multiplicity`, [m.id], `${q(n.id)}.${m.label}`); if (p) out.push(p); } }); });
-    pic.inside.forEach(({ e, from, to }) => { if (e.type !== 'uml.Connector') out.push(lineInside(view, vi, e, from, to, q)); });
-    Object.entries(CP_OBJ(view.present) ? view.present : {}).forEach(([id, p]) => { if (CP_OWN(p, 'as') === 'ball' && (I.N.get(id) || {}).type !== 'uml.Interface')
+          const t = CP_OBJ(m.props) ? m.props.multiplicity : null, p = CP_HAS(t) && multProblem(String(t), `${at}.props.multiplicity`, [m.id], `${q(n.id)}.${m.label}`); if (p) out.push(p); } }); }
+    pic.inside.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && e.type !== 'uml.Connector') out.push(lineInside(view, vi, e, from, to, q)); });
+    Object.entries(CP_OBJ(view.present) ? view.present : {}).forEach(([id, p]) => { if (CP_OWN(p, 'as') === 'ball' && (ctx.liveN.get(id) || {}).type !== 'uml.Interface')
       say('warning', 'ball-interface', `views[${vi}].present`, [id], `${q(id)} is not an interface: view ${jsonText(view.id)} does not draw it as a ball`);
     // a value the view reads only as written, misspelled or in another case: ignored, so said (audit 47)
     const as = CP_OWN(p, 'as'); if (as != null && as !== 'ball') say('warning', 'present-values', `views[${vi}].present.${id}.as`, [id], `${q(id)}'s as ${jsonText(as)} is not ball: ignored`);
-    if (I.P.has(id)) { const w = sideProblem(CP_OWN(p, 'side'), `views[${vi}].present.${id}.side`, id, q(id)); if (w) out.push(w); } });
+    if (ctx.liveP.has(id)) { const w = sideProblem(CP_OWN(p, 'side'), `views[${vi}].present.${id}.side`, id, q(id)); if (w) out.push(w); } });
     // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-    const drawn = new Set(pic.lines.map(l => l.e)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => drawn.has(e)), I.ty, q)); }
+    const drawnCL = [], seenCL = new Set();
+    for (const l of pic.lines) {
+      if (seenCL.has(l.e) || lineRemoved(view, l.e)) continue;
+      seenCL.add(l.e);
+      const mp = ctx.modelEdgePath.get(l.e);
+      if (mp !== undefined) drawnCL.push([l.e, mp, ctx.edgeById.get(l.e.id)?.ord ?? 0]);
+      else { const own = viewOwnPath.get(l.e); if (own) drawnCL.push([l.e, own[0], own[1]]); }
+    }
+    if (drawnCL.length > 1) drawnCL.sort((a, b) => a[2] - b[2]);
+    if (drawnCL.length) out.push(...commentLinkProblems(drawnCL, liveI.ty, q)); }
   return out;
 }
 
@@ -494,16 +633,57 @@ function cpKey(model, view, ids, key) {
 // the rest of a mixed selection as the canvas's default (src/canvas/edit.js): hidden, or deleted when it lives in this view only
 function cpRemove(model, view, ids, fromModel) {
   // the ports of the view's own components too (remove gets the model as it is: registry.js), audit 24
-  const I = cpIndex(ownNodes(model, view).model), ps = ids.filter(id => I.P.has(id)); if (!ps.length) return null;
-  const own = new Set([...CP_ARR(view.nodes), ...CP_ARR(view.edges)].filter(CP_OBJ).map(x => x.id)), lines = new Map(CP_ARR(model.edges).filter(CP_OBJ).map(e => [e.id, e]));
-  const rest = ids.filter(id => !I.P.has(id) && (fromModel || own.has(id) || !lines.has(id) || Array.isArray(view.edges))); // a line of a view listing none: not hidden, as the default
-  // and said so, as the default says it (audit 35); a line at a port or element deleted here goes with it, and is not said kept
-  const gone = new Set([...ps, ...rest.filter(id => own.has(id))]);
-  const kept = [...new Set(ids)].filter(id => !rest.includes(id) && !I.P.has(id) && !gone.has(lines.get(id).from) && !gone.has(lines.get(id).to)).map(id => cpName(lines.get(id)));
-  // the rest deleted with the ports is said too, as the deployment type says it (audit 34)
-  const hid = fromModel ? 0 : new Set(rest.filter(id => !own.has(id))).size, more = new Set(rest.filter(id => fromModel || own.has(id))).size;
-  return { commands: [...ps, ...rest].map(id => (fromModel || own.has(id) || I.P.has(id) ? { op: 'delete', id } : { op: 'hide', id, view: view.id })),
-    say: `Deleted ${ps.length === 1 ? 'port ' + cpName(I.P.get(ps[0]).x) : cpPlural(ps.length, 'port')} from the model${fromModel ? '' : ': a port is not hidden from a view'}${more ? `, and ${cpPlural(more, 'other element')}` : ''}${hid ? `; hid ${cpPlural(hid, 'element')}` : ''}${kept.length ? `; not the ${kept.length === 1 ? 'line' : 'lines'} ${kept.join(', ')}: this view shows every line between its cards, and Shift + Delete deletes ${kept.length === 1 ? 'it' : 'them'}` : ''}` };
+  const V = CP_OBJ(view) ? view : CP_ARR(model && model.views).find(w => CP_OBJ(w) && w.id === view);
+  if (!V && !fromModel) return null;
+  const Vo = V || {}, uniq = [...new Set(CP_ARR(ids))];
+  const I = cpIndex(ownNodes(model, Vo).model), ps = uniq.filter(id => I.P.has(id)); if (!ps.length) return null;
+  const modelIds = new Set(), own = new Set(), allEls = new Map();
+  const putEl = (x0, kind0, ownerId0, isOwn) => {
+    for (const q = [[x0, kind0, ownerId0]], seen = new Set(); q.length;) {
+      const [x, kind, ownerId] = q.pop();
+      if (!CP_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      if (isOwn) { if (!modelIds.has(x.id)) own.add(x.id); } else modelIds.add(x.id);
+      if (!allEls.has(x.id)) allEls.set(x.id, { x, kind, ownerId });
+      for (const y of CP_ARR(x.members)) q.push([y, 'member', x.id]);
+    }
+  };
+  CP_ARR(model && model.nodes).forEach(n => putEl(n, 'node', null, false));
+  CP_ARR(model && model.edges).forEach(e => putEl(e, 'edge', null, false));
+  CP_ARR(Vo.nodes).forEach(n => putEl(n, 'node', null, true));
+  CP_ARR(Vo.edges).forEach(e => putEl(e, 'edge', null, true));
+  const lines = new Map(CP_ARR(model && model.edges).filter(CP_OBJ).map(e => [e.id, e]));
+  // full cascade closure for deleted ports and view-own elements: lines at a deleted port, member, or held child go with it
+  const gone = new Set([...ps, ...uniq.filter(id => !I.P.has(id) && (fromModel || own.has(id)))]);
+  const dig = (x, p) => p.split('.').reduce((o, k) => (CP_OBJ(o) ? o[k] : undefined), x);
+  for (let more = true; more;) {
+    more = false;
+    for (const [id, o] of allEls) {
+      if (gone.has(id)) continue;
+      const x = o.x;
+      if ((o.ownerId != null && gone.has(o.ownerId))
+        || (x.parent != null && gone.has(x.parent) && (!own.has(x.parent) || own.has(id)))
+        || (o.kind === 'edge' && (gone.has(x.from) || gone.has(x.to)))
+        || Object.entries(propRefs(x.type)).some(([p, how]) => {
+          const val = dig(x, p);
+          return (/\bcascade\b/.test(how) && [].concat(val).some(k => gone.has(k)))
+            || (/\bempties\b/.test(how) && Array.isArray(val) && val.length && val.every(k => gone.has(k)));
+        })) {
+        gone.add(id); more = true;
+      }
+    }
+  }
+  const dels = [...ps], hides = [], kept = [];
+  let more = 0;
+  for (const id of uniq) {
+    if (I.P.has(id)) continue;
+    if (fromModel || own.has(id)) { dels.push(id); more++; }
+    else if (gone.has(id)) continue; // cascaded model edge: already deleted by a port or view-own node, never hidden or said kept
+    else if (!lines.has(id) || Array.isArray(Vo.edges)) hides.push({ op: 'hide', id, view: Vo.id });
+    else kept.push(cpName(lines.get(id)));
+  }
+  return { commands: [...hides, ...dels.map(id => ({ op: 'delete', id }))],
+    say: `Deleted ${ps.length === 1 ? 'port ' + cpName(I.P.get(ps[0]).x) : cpPlural(ps.length, 'port')} from the model${fromModel ? '' : ': a port is not hidden from a view'}${more ? `, and ${cpPlural(more, 'other element')}` : ''}${hides.length ? `; hid ${cpPlural(hides.length, 'element')}` : ''}${kept.length ? `; not the ${kept.length === 1 ? 'line' : 'lines'} ${kept.join(', ')}: this view shows every line between its cards, and Shift + Delete deletes ${kept.length === 1 ? 'it' : 'them'}` : ''}` };
 }
 // the Owner field: a component's components and packages; an interface's, an artifact's or a comment's packages. An element of
 // no type is a component here, as drawn, owned and a box for one (audit 31)
@@ -588,11 +768,12 @@ const CP_TYPE = registerDiagramType('uml.component', {
   text: (model, view, id) => { const pic = cpViewPic(model, view), l = cpPicIdx(pic).lineBy.get(id); return l && (l.kind === 'assembly' || l.kind === 'delegation') ? cpLineName(pic, l) : null; },
   rows: (model, view, id) => { const pic = cpViewPic(model, view), x = pic.I.N.get(id); if (!x) return null;
     // its connectors are rows of the Lines table, which lists a line drawn to a port's owner (audit 3), so not again here (audit 17)
-    const ports = () => cpPortsOf(x).filter(p => (pic.I.P.get(p.id) || {}).owner === id).map(p => cpNodeName(model, view, pic, p.id, 1).slice(5));
+    const all = pic.gone(id);
+    const ports = () => cpPortsOf(x).filter(p => (pic.I.P.get(p.id) || {}).owner === id && (all || !isGone(p))).map(p => cpNodeName(model, view, pic, p.id, 1).slice(5));
     if (x.type === 'uml.Component' || !x.type) return ports(); // no type: drawn as a component, with its ports (audit 29)
     // an interface: the operations and attributes its box draws, none as a ball (audit 29)
-    if (x.type === 'uml.Interface') return cpBall(pic.I, view, id) ? [] : CP_ARR(x.members).filter(m => CP_OBJ(m) && (m.type === 'uml.Operation' || m.type === 'uml.Property')).map(rowMember);
-    if (x.type === 'uml.Artifact') return (cpPicIdx(pic).byFrom.get('uml.Manifestation')?.get(id) || []).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
+    if (x.type === 'uml.Interface') return cpBall(pic.I, view, id) ? [] : CP_ARR(x.members).filter(m => CP_OBJ(m) && (all || !isGone(m)) && (m.type === 'uml.Operation' || m.type === 'uml.Property')).map(rowMember);
+    if (x.type === 'uml.Artifact') return (cpPicIdx(pic).byFrom.get('uml.Manifestation')?.get(id) || []).filter(cpLineLive(pic, view, all)).map(l => `manifests ${cpEnd(pic, l.e.to)}`);
     return ports(); }, // any other kind (a class) is drawn with no compartments but with its ports on its border: the PDF prints what the view draws, nothing more (audits 29, 30)
 });
 

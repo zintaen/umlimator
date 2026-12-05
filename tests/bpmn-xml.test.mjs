@@ -1557,3 +1557,358 @@ test('audit 88 [23]: writeBpmnXml preserves lane cycle topology, SubProcess expa
   assert.deepEqual(v1Shapes.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fOuter', 'fSub']);
   assert.deepEqual(defs.diagrams[1].plane.planeElement.filter(x => x.$type === 'bpmndi:BPMNEdge').map(x => x.bpmnElement.id), ['fCol']);
 });
+
+test('audit 91 [16]: dropped boundary events preserve report, onceOf, firstLost.at, skipped, pending, and tagged order alongside fallback view collisions', needs, async () => {
+  const mk = (di, body) => `<?xml version="1.0"?><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:d="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:x="urn:x" id="defs" targetNamespace="x">
+    <category id="cat"><categoryValue id="cv" value="Grp"/></category>
+    <process id="p0" name="Loose">${body}</process>${di}</definitions>`;
+  const body = '<scriptTask id="calc"/><task id="t"/><dataObjectReference id="dr" dataObjectRef="o"/><dataObject id="o"/><group id="g" categoryValueRef="cv"/>'
+    + '<boundaryEvent id="b1" attachedToRef="calc" parallelMultiple="true" categoryValueRef="cv"><outputSet id="os1"/><dataOutput id="do1"/><property id="pr1"/><dataOutputAssociation id="da1"><targetRef>dr</targetRef></dataOutputAssociation><timerEventDefinition/></boundaryEvent>'
+    + '<boundaryEvent id="bKeep" attachedToRef="t" parallelMultiple="true" categoryValueRef="cv"><timerEventDefinition/></boundaryEvent>'
+    + '<boundaryEvent id="b2"><messageEventDefinition/></boundaryEvent>';
+  const diFull = Array.from({ length: 4 }, (_, i) => `<d:BPMNDiagram id="${i === 0 ? 'process' : `process-${i + 1}`}"><d:BPMNPlane/></d:BPMNDiagram>`).join('');
+  const r1 = await read(mk(diFull, body), BpmnModdle());
+  assert.deepEqual(validate(r1.model).filter(p => p.level === 'error'), []);
+  assert.deepEqual(r1.model.nodes.map(n => n.id), ['t', 'dr', 'bKeep', 'g']);
+  assert.deepEqual(r1.model.nodes.find(n => n.id === 'bKeep').props, { definition: 'timer', cancelActivity: true, attachedTo: 't', categoryValueRef: ['g'] });
+  assert.deepEqual(r1.model.edges, []);
+  assert.deepEqual(r1.model.ext.bpmn.skipped.map(s => [s.parent, s.element.id]), [[undefined, 'calc'], [undefined, 'b1'], [undefined, 'b2']]);
+  assert.equal(r1.report[0].line, 'p0');
+  assert.match(r1.report[0].message, /process p0 \("Loose"\), in no pool: .*its id and name not kept/);
+  const lines = r1.report.map(x => `${x.line}:${x.message}`);
+  const okIdx = lines.findIndex(s => s.startsWith('bKeep:the attribute parallelMultiple="true"'));
+  const b1Idx = lines.findIndex(s => s.startsWith('b1:BoundaryEvent whose host calc is not read'));
+  assert.ok(okIdx > 0 && b1Idx > okIdx, JSON.stringify(lines));
+
+  // when "process-3" is free between "process-2" and "process-4", fallback process id is "process-3"
+  const diGap = '<d:BPMNDiagram id="process"><d:BPMNPlane/></d:BPMNDiagram><d:BPMNDiagram id="process-2"><d:BPMNPlane/></d:BPMNDiagram><d:BPMNDiagram id="process-4"><d:BPMNPlane/></d:BPMNDiagram>';
+  const r2 = await read(mk(diGap, '<task id="t"/>').replace('id="p0"', 'id="process-3"'), BpmnModdle());
+  assert.deepEqual(r2.report.filter(x => x.line === 'process-3').map(x => x.message), ['process process-3 ("Loose"), in no pool: its elements are read in no pool, its name not kept']);
+
+  // droppedReport keeps effective report length at BX_MAX (1000) so skip() replaces dropped foreign lines
+  const manyTasks = Array.from({ length: 500 }, (_, i) => `<task id="t${i}" x:k="1"/>`).join('');
+  const manyBes = Array.from({ length: 600 }, (_, i) => `<boundaryEvent id="b${i}" x:k="1"><timerEventDefinition/></boundaryEvent>`).join('');
+  const rCap = await read(mk('', manyTasks + manyBes), BpmnModdle());
+  assert.equal(rCap.report.length, 1001);
+  assert.equal(rCap.report.filter(x => x.line.startsWith('t') && x.message.includes('the attribute x:k')).length, 500);
+  assert.equal(rCap.report.filter(x => x.line.startsWith('b') && x.message.includes('BoundaryEvent on no host')).length, 500);
+  assert.equal(rCap.report[1000].message, '202 more items like these: not listed');
+});
+
+test('audit 91 [16]: readBpmnXml scales linearly for dropped boundary events and colliding fallback process views (timed)', needs, async () => {
+  const D = 'xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:d="http://www.omg.org/spec/BPMN/20100524/DI" id="d" targetNamespace="x"';
+  const measure = async fn => {
+    await fn();
+    await fn();
+    let best = Infinity, out;
+    for (let k = 0; k < 4; k++) {
+      const t0 = performance.now();
+      out = await fn();
+      best = Math.min(best, performance.now() - t0);
+    }
+    return [best, out];
+  };
+
+  // 1) Dropped boundary events + tasks / properties / associations (parsed once by BpmnModdle to isolate readBpmnXml)
+  const mkBETask = (nb, nt) => `<definitions ${D}><process id="p">${
+    Array.from({ length: nb }, (_, i) => `<boundaryEvent id="b${i.toString(36)}"><timerEventDefinition/></boundaryEvent>`).join('')
+  }${Array.from({ length: nt }, (_, i) => `<task id="t${i.toString(36)}"/>`).join('')}</process></definitions>`;
+  const mkBEProp = n => `<definitions ${D}><process id="p">${
+    Array.from({ length: n }, (_, i) => `<boundaryEvent id="b${i.toString(36)}"><timerEventDefinition/><property id="p${i.toString(36)}"/><dataOutputAssociation id="a${i.toString(36)}"/></boundaryEvent>`).join('')
+  }</process></definitions>`;
+  const mk1BEProps = n => `<definitions ${D}><process id="p"><boundaryEvent id="b0"><timerEventDefinition/>${
+    Array.from({ length: n }, (_, i) => `<property id="p${i.toString(36)}"/>`).join('')
+  }</boundaryEvent></process></definitions>`;
+
+  for (const [label, qXml, fXml, checkFn] of [
+    ['dropped BEs + tasks', mkBETask(2000, 5000), mkBETask(8000, 20000), r => r.model.nodes.length === 20000 && r.model.ext.bpmn.skipped.length === 8000],
+    ['dropped BEs + properties + associations', mkBEProp(2200), mkBEProp(8800), r => r.model.nodes.length === 0 && r.model.ext.bpmn.skipped.length === 8800],
+    ['1 dropped BE + many properties', mk1BEProps(10000), mk1BEProps(40000), r => r.model.nodes.length === 0 && r.model.ext.bpmn.skipped[0].element.properties.length === 40000],
+  ]) {
+    assert.ok(fXml.length <= (1 << 20), `${label} exceeds BX_LIMIT: ${fXml.length}`);
+    const qParsed = await BpmnModdle().fromXML(qXml), fParsed = await BpmnModdle().fromXML(fXml);
+    const [qMs] = await measure(() => read(qXml, { async fromXML() { return qParsed; } }));
+    const [fMs, fOut] = await measure(() => read(fXml, { async fromXML() { return fParsed; } }));
+    assert.ok(checkFn(fOut), `${label}: unexpected model shape`);
+    assert.ok(fMs < 8.5 * Math.max(qMs, 2), `${label}: 4x size took ${(fMs / Math.max(qMs, 2)).toFixed(2)}x (${qMs.toFixed(2)}ms vs ${fMs.toFixed(2)}ms)`);
+  }
+
+  // 2) Colliding fallback process view IDs with real BpmnModdle() inside BX_LIMIT
+  const mkViews = n => `<definitions ${D}><process id="p0"><task id="t1"/></process>${
+    Array.from({ length: n }, (_, i) => `<d:BPMNDiagram id="${i === 0 ? 'process' : `process-${i + 1}`}"/>`).join('')
+  }</definitions>`;
+  const qViews = mkViews(7000), fViews = mkViews(28000);
+  assert.ok(fViews.length <= (1 << 20));
+  const [qvMs] = await measure(() => read(qViews, BpmnModdle()));
+  const [fvMs, fvOut] = await measure(() => read(fViews, BpmnModdle()));
+  assert.equal(fvOut.model.views.length, 28000);
+  assert.ok(fvOut.report[0].message.includes('its id not kept'));
+  assert.ok(fvMs < 8.5 * Math.max(qvMs, 2), `fallback views: 4x size took ${(fvMs / Math.max(qvMs, 2)).toFixed(2)}x (${qvMs.toFixed(2)}ms vs ${fvMs.toFixed(2)}ms)`);
+});
+
+test('audit 92 [21]: bxNeedsCopy() and bxSnap() handle hidden and throwing Proxy array indices beyond index 0 in model and geo', needs, async () => {
+  // 1) model.nodes Proxy with ownKeys omitting index 1, nodes[1] throwing
+  for (const [label, keys] of [['omits index 1', ['0', 'length']], ['omits all indices', ['length']]]) {
+    const nodesProxy = new Proxy(
+      [{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }, { id: 't2', type: 'bpmn.Task', label: 'Bad' }],
+      {
+        ownKeys: () => keys,
+        getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+        get(t, k, r) {
+          if (k === '1') throw new Error('NODES[1] BOOM');
+          return Reflect.get(t, k, r);
+        },
+      },
+    );
+    const w = await write({ schemaVersion: 2, root: 'v', nodes: nodesProxy, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, BpmnModdle());
+    assert.ok(w.xml.includes('KeepMe'), `${label}: KeepMe dropped (${JSON.stringify(w.report)})`);
+    assert.ok(w.report.some(r => r.message.includes('NODES[1] BOOM')), `${label}: ${JSON.stringify(w.report)}`);
+  }
+
+  // 2) geo.edges[0].pts Proxy with throwing pts[1] falls back to valid DI without losing model export
+  const validModel = {
+    schemaVersion: 2,
+    root: 'v',
+    nodes: [{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }, { id: 't2', type: 'bpmn.Task', label: 'Next' }],
+    edges: [{ id: 'e1', type: 'bpmn.SequenceFlow', from: 't1', to: 't2' }],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }],
+  };
+  const ptsThrowProxy = new Proxy([[0, 0], [100, 100]], {
+    ownKeys: () => ['0', 'length'],
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get(t, k, r) {
+      if (k === '1') throw new Error('PTS[1] BOOM');
+      return Reflect.get(t, k, r);
+    },
+  });
+  const wGeoThrow = await write(validModel, 'v', {
+    nodes: [{ id: 't1', x: 0, y: 0, w: 100, h: 80 }, { id: 't2', x: 200, y: 0, w: 100, h: 80 }],
+    edges: [{ id: 'e1', pts: ptsThrowProxy }],
+  }, BpmnModdle());
+  assert.ok(wGeoThrow.xml.includes('KeepMe') && wGeoThrow.xml.includes('Next'));
+  assert.deepEqual(wGeoThrow.report, []);
+  const { rootElement: defsThrow } = await BpmnModdle().fromXML(wGeoThrow.xml);
+  const edgeDI = defsThrow.diagrams[0].plane.planeElement.find(x => x.$type === 'bpmndi:BPMNEdge');
+  assert.equal(edgeDI.waypoint.length, 2, 'valid fallback waypoints when pts[1] throws');
+
+  // 3) Hidden valid elements in Proxy model.nodes (with sibling getter or ModelProto) and hidden valid geo pts[1] are preserved
+  const hiddenNodes = new Proxy([{ id: 't1', type: 'bpmn.Task', label: 'KeepMe' }], {
+    ownKeys: () => ['length'],
+    getOwnPropertyDescriptor: (t, k) => (k === '0' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => Reflect.get(t, k, r),
+  });
+  const wTitle = await write({ schemaVersion: 2, root: 'v', get title() { throw new Error('title boom'); }, nodes: hiddenNodes, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, BpmnModdle());
+  assert.ok(wTitle.xml.includes('KeepMe'), JSON.stringify(wTitle.report));
+  assert.ok(!wTitle.report.some(r => /no element written/.test(r.message)), JSON.stringify(wTitle.report));
+
+  class ModelProto {
+    get root() { return 'v'; }
+    get nodes() { return hiddenNodes; }
+    get edges() { return []; }
+    get views() { return [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }]; }
+  }
+  const wProto = await write(new ModelProto(), 'v', null, BpmnModdle());
+  assert.ok(wProto.xml.includes('KeepMe'));
+  assert.deepEqual(wProto.report, []);
+
+  const ptsHiddenValid = new Proxy([[10, 20], [310, 40]], {
+    ownKeys: () => ['0', 'length'],
+    getOwnPropertyDescriptor: (t, k) => (k === '1' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => Reflect.get(t, k, r),
+  });
+  const wGeoValid = await write(validModel, 'v', {
+    nodes: [{ id: 't1', x: 0, y: 0, w: 100, h: 80 }, { id: 't2', x: 300, y: 0, w: 100, h: 80 }],
+    edges: [{ id: 'e1', pts: ptsHiddenValid }],
+  }, BpmnModdle());
+  const { rootElement: defsValid } = await BpmnModdle().fromXML(wGeoValid.xml);
+  const wp = defsValid.diagrams[0].plane.planeElement.find(x => x.$type === 'bpmndi:BPMNEdge').waypoint;
+  assert.deepEqual(wp.map(p => [p.x, p.y]), [[10, 20], [310, 40]]);
+});
+
+test('write rejects huge sparse arrays and huge Proxies cleanly without hanging, while keeping small holey arrays (audit 93)', needs, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const moddleDir = process.env.UMLIMATOR_BPMN_MODDLE || process.cwd();
+  const child = `
+    import assert from 'node:assert/strict';
+    import { createRequire } from 'node:module';
+    import path from 'node:path';
+    const root = process.argv[1];
+    const moddleDir = process.argv[2];
+    const req = createRequire(path.join(moddleDir, 'x.js'));
+    const { BpmnModdle } = req('bpmn-moddle');
+    const { writeBpmnXml } = await import(new URL('src/readers/bpmn-xml.js', root).href);
+
+    const mkSparse = (n, first, tail) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      if (tail !== undefined) a[n - 2] = tail;
+      return a;
+    };
+    const mkProxy = (n, first) => new Proxy(first !== undefined ? [first] : [], {
+      get(t, k, r) { return k === 'length' ? n : Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) {
+        return k === 'length'
+          ? { value: n, writable: true, enumerable: false, configurable: false }
+          : Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys: () => first !== undefined ? ['0', 'length'] : ['length'],
+    });
+
+    const t1 = { id: 't1', type: 'bpmn.Task', label: 'KeepTask' };
+    const t2 = { id: 't2', type: 'bpmn.Task', label: 'NextTask' };
+
+    // 1) Huge sparse arrays & huge Proxy in model.nodes / model.edges / views[].nodeIds / members
+    for (const [label, bad] of [
+      ['nodes-0xffffffff', mkSparse(0xffffffff, t1)],
+      ['nodes-1e7', mkSparse(1e7, t1)],
+      ['nodes-1e6-empty', mkSparse(1e6)],
+      ['nodes-tail', mkSparse(0xffffffff, undefined, t1)],
+      ['nodes-proxy', mkProxy(1e9, t1)],
+    ]) {
+      const m = { schemaVersion: 2, root: 'v', nodes: bad, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] };
+      const r = await writeBpmnXml(m, 'v', null, new BpmnModdle());
+      assert.equal(typeof r.xml, 'string', label);
+      assert.ok(r.report.some(x => x.message.includes('(array too large)')), label + ': ' + JSON.stringify(r.report));
+    }
+
+    // 2) Nested sparse arrays in BX_COLL elements (Participant.members) and Array element in model.nodes
+    const rMembers = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [t1, { id: 'p1', type: 'bpmn.Participant', label: 'P', members: mkSparse(0xffffffff, 't1') }],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't1'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rMembers.xml.includes('KeepTask'));
+    assert.ok(rMembers.report.some(x => x.message.includes('(array too large)')));
+
+    const rElem = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [mkSparse(0xffffffff, 'bad'), t1],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rElem.xml.includes('KeepTask'));
+    assert.ok(rElem.report.some(x => x.message.includes('(array too large)')));
+
+    // 3) Huge sparse arrays in geo.nodes, geo.edges, and geo.edges[0].pts fallback cleanly while keeping model nodes
+    const validModel = { schemaVersion: 2, root: 'v', nodes: [t1, t2], edges: [{ id: 'e1', from: 't1', to: 't2', kind: 'sequence' }], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }] };
+    const rGeo = await writeBpmnXml(validModel, 'v', {
+      nodes: mkSparse(0xffffffff, { id: 't1', x: 0, y: 0, w: 100, h: 80 }),
+      edges: mkSparse(1e7, { id: 'e1', pts: mkSparse(0xffffffff, [0, 0]) }),
+    }, new BpmnModdle());
+    assert.ok(rGeo.xml.includes('KeepTask') && rGeo.xml.includes('NextTask'));
+    assert.deepEqual(rGeo.report, []);
+
+    // 4) Huge sparse viewId in bxTxt does not hang or throw RangeError
+    const rView = await writeBpmnXml(validModel, mkSparse(0xffffffff, 'v'), null, new BpmnModdle());
+    assert.equal(typeof rView.xml, 'string');
+
+    // 5) Normal small holey sparse array still exports all present nodes
+    const rSmall = await writeBpmnXml({
+      schemaVersion: 2, root: 'v',
+      nodes: [t1, , t2],
+      edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }],
+    }, 'v', null, new BpmnModdle());
+    assert.ok(rSmall.xml.includes('KeepTask') && rSmall.xml.includes('NextTask'));
+    assert.equal(rSmall.report.some(x => x.message.includes('(array too large)')), false);
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl, moddleDir], { timeout: 6000, env: process.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, `bpmn sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});
+
+test('audit 94 [19]: every BpmnModdle() test passes needs and skips cleanly when UMLIMATOR_BPMN_MODDLE is unset', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const src = file('./bpmn-xml.test.mjs');
+  for (const block of src.split(/(?=^test\()/m)) {
+    if (!block.startsWith('test(')) continue;
+    const header = block.slice(0, block.indexOf('\n'));
+    if (header.includes('bpmn-moddle is found') || header.includes('audit 94 [19]')) continue;
+    if (/\bBpmnModdle\(\)/.test(block)) assert.match(header, /,\s*needs\s*,/, `missing needs guard on: ${header}`);
+  }
+  const env = { ...process.env };
+  delete env.UMLIMATOR_BPMN_MODDLE;
+  delete env.CI;
+  const testPath = path.resolve(new URL(import.meta.url).pathname);
+  const run = spawnSync(process.execPath, ['--test', '--test-name-pattern=^audit 92 \\[21\\]:', testPath], { env, encoding: 'utf8', timeout: 6000 });
+  assert.equal(run.status, 0, `expected audit 92 [21] to skip cleanly without UMLIMATOR_BPMN_MODDLE:\n${run.stdout}\n${run.stderr}`);
+});
+
+test('writeBpmnXml enforces the 65,536-hole cap on sparse Proxy arrays across bxTooBig, bxNeedsCopy, bxSnap, and bxText (audit 94 [16])', needs, async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const moddleDir = process.env.UMLIMATOR_BPMN_MODDLE || process.cwd();
+  const child = `
+    import assert from 'node:assert/strict';
+    import { createRequire } from 'node:module';
+    import path from 'node:path';
+    const root = process.argv[1];
+    const moddleDir = process.argv[2];
+    const req = createRequire(path.join(moddleDir, 'x.js'));
+    const { BpmnModdle } = req('bpmn-moddle');
+    const { writeBpmnXml } = await import(new URL('src/readers/bpmn-xml.js', root).href);
+
+    const mkSparse = (n, first) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      return a;
+    };
+    const mkProxy = (n, keys = ['length'], first) => new Proxy(mkSparse(n, first), { ownKeys: () => keys });
+
+    const t1 = { id: 't1', type: 'bpmn.Task', label: 'KeepTask' };
+    const t2 = { id: 't2', type: 'bpmn.Task', label: 'NextTask' };
+    const base = { schemaVersion: 2, root: 'v', nodes: [t1, t2], edges: [{ id: 'e1', type: 'bpmn.SequenceFlow', from: 't1', to: 't2' }], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1', 't2'] }] };
+
+    // 1) Sparse Proxy nodes <= 1,000,000 stops at ~65,537 probes instead of walking 1M elements
+    let gets = 0;
+    const countedNodes = new Proxy(mkSparse(1_000_000), {
+      get(t, k, r) { gets++; return Reflect.get(t, k, r); },
+    });
+    const rNodes = await writeBpmnXml({ ...base, nodes: countedNodes }, 'v', null, new BpmnModdle());
+    assert.ok(gets < 100, 'should stop before probing 65,536+ elements, saw gets=' + gets);
+    assert.ok(rNodes.report.some(r => r.message.includes('nodes (array too large)')), JSON.stringify(rNodes.report));
+    assert.equal(rNodes.report.some(r => r.message.includes('elements of other diagrams (1000000)')), false);
+
+    // 2) Sparse Proxy in label / title / members / nodeIds / element / geo / viewId / root is dropped cleanly without 999,999 commas
+    const sp = mkProxy(1_000_000);
+    const amp = new Proxy([], {
+      get: (t, k, r) => (k === 'length' ? 1_000_000 : /^\\d+$/.test(String(k)) ? 0 : Reflect.get(t, k, r)),
+      has: (t, k) => (/^\\d+$/.test(String(k)) ? true : Reflect.has(t, k)),
+      ownKeys: () => ['length'],
+    });
+    for (const badLabel of [sp, amp]) {
+      const rLab = await writeBpmnXml({ ...base, nodes: [{ id: 't1', type: 'bpmn.Task', label: badLabel }, t2] }, 'v', null, new BpmnModdle());
+      assert.ok(rLab.xml.includes('NextTask'));
+      assert.equal(rLab.xml.includes(',,,,'), false);
+      assert.ok(rLab.xml.length < 5000, 'unexpected XML amplification len=' + rLab.xml.length);
+      assert.ok(rLab.report.some(r => r.line === 't1' && r.message.includes('(array too large)')), JSON.stringify(rLab.report));
+    }
+
+    const rElem = await writeBpmnXml({ ...base, nodes: [sp, t1] }, 'v', null, new BpmnModdle());
+    assert.ok(rElem.xml.includes('KeepTask') && rElem.report.some(r => r.message.includes('nodes[0] (array too large)')));
+
+    const rTitle = await writeBpmnXml({ ...base, title: sp, views: [{ id: 'v', diagram: 'bpmn', title: sp, nodeIds: ['t1', 't2'] }] }, 'v', null, new BpmnModdle());
+    assert.ok(rTitle.xml.includes('KeepTask') && rTitle.xml.length < 5000);
+    assert.ok(rTitle.report.some(r => r.message.includes('title (array too large)')));
+
+    const rGeo = await writeBpmnXml(base, 'v', { nodes: sp, edges: [{ id: 'e1', pts: sp }] }, new BpmnModdle());
+    assert.ok(rGeo.xml.includes('KeepTask') && rGeo.xml.includes('NextTask'));
+    assert.deepEqual(rGeo.report, []);
+
+    const rRoot = await writeBpmnXml(sp, 'v', null, new BpmnModdle());
+    assert.equal(rRoot.xml, '');
+    assert.ok(rRoot.report.some(r => r.message.includes('the model cannot be read')));
+
+    // 3) Exact 65,536-hole boundary parity for Proxy arrays
+    const rOk = await writeBpmnXml({ schemaVersion: 2, root: 'v', nodes: mkProxy(65537, ['0', 'length'], t1), edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, new BpmnModdle());
+    assert.ok(rOk.xml.includes('KeepTask'));
+    assert.equal(rOk.report.some(r => r.message.includes('(array too large)')), false);
+
+    for (const over of [mkProxy(65537, ['length']), mkProxy(65538, ['0', 'length'], t1)]) {
+      const rOver = await writeBpmnXml({ schemaVersion: 2, root: 'v', nodes: over, edges: [], views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['t1'] }] }, 'v', null, new BpmnModdle());
+      assert.ok(rOver.report.some(r => r.message.includes('nodes (array too large)')));
+    }
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl, moddleDir], { timeout: 6000, env: process.env, encoding: 'utf8' });
+  assert.equal(run.status, 0, `bpmn sparse proxy guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});

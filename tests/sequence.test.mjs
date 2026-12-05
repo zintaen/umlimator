@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -1124,4 +1125,186 @@ test('audit 86 [9]: SEQ_TYPE.edits.owner and sqProblems forbid lifelines under o
   );
   const toO2 = run(oneEmpty, sqOwner(oneEmpty, V(oneEmpty), 'm1', 'o2'));
   assert.deepEqual([ids(V(toO2).edges), at(toO2, 'm1').parent], [['m2', 'm1'], 'o2']);
+});
+
+test('audit 93 [4]: sqProblems() and sqOwner() terminate cleanly with badAcyc.size > 1 and cyclic fragments', () => {
+  const sqUrl = new URL('../src/uml/sequence.js', import.meta.url).href;
+  const valUrl = new URL('../src/map/validate.js', import.meta.url).href;
+  const layUrl = new URL('../src/map/api.js', import.meta.url).href;
+  const insUrl = new URL('../src/map/insight.js', import.meta.url).href;
+  const code = `
+    import { validate } from ${JSON.stringify(valUrl)};
+    import { layout } from ${JSON.stringify(layUrl)};
+    import { describe } from ${JSON.stringify(insUrl)};
+    import { sqProblems, sqOwner } from ${JSON.stringify(sqUrl)};
+
+    const mk = (edges, fragments) => ({
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'uml.sequence', nodeIds: ['a', 'b'], edges, fragments }],
+    });
+    const M = (id, parent) => ({ id, type: 'uml.Message', from: 'a', to: 'b', label: id, ...(parent ? { parent } : {}), props: { sort: 'call' } });
+    const FR = (id, parent, opId) => ({ id, type: 'uml.CombinedFragment', ...(parent ? { parent } : {}), props: { operator: 'opt' }, members: [{ id: opId, type: 'uml.InteractionOperand', label: opId }] });
+
+    // 1. Self-cycle fragment with occurrence alongside 2 broken acyclic fragments (badAcyc.size === 2)
+    const mSelf = mk(
+      [M('m1', 'op1'), M('m2', 'op2'), M('m3', 'op1'), M('m4', 'op2'), M('mc', 'opc')],
+      [FR('f1', null, 'op1'), FR('f2', null, 'op2'), FR('fc', 'opc', 'opc')],
+    );
+    const pSelf = sqProblems(mSelf, mSelf.views[0]);
+    const vSelf = validate(mSelf);
+    const gSelf = layout(mSelf, 'v1');
+    const dSelf = describe(mSelf, 'v1');
+
+    // 2. 2-cycle + lasso tail + nested broken acyclic fragments (badAcyc.size === 3) and cyclic non-contiguous occurrences
+    const mLasso = mk(
+      [
+        M('o1', 'in1'), M('a1', 'opA'), M('o2', 'in1'), M('a2', 'opA'),
+        M('t1', 'opTail'), M('mid', null), M('c1', 'opc1'), M('t2', 'opTail'), M('c2', 'opc2'),
+      ],
+      [
+        FR('outer', null, 'out1'), FR('inner', 'out1', 'in1'), FR('fA', null, 'opA'),
+        FR('fTail', 'opc1', 'opTail'), FR('fc1', 'opc2', 'opc1'), FR('fc2', 'opc1', 'opc2'),
+      ],
+    );
+    const pLasso = sqProblems(mLasso, mLasso.views[0]);
+
+    // 3. badAcyc.size === 1 alongside cyclic fragment
+    const mOne = mk(
+      [M('m1', 'op1'), M('m2', null), M('m3', 'op1'), M('mc', 'opc')],
+      [FR('f1', null, 'op1'), FR('fc', 'opc', 'opc')],
+    );
+    const pOne = sqProblems(mOne, mOne.views[0]);
+
+    // 4. Sibling sqOwner targeting an empty operand of a self-cyclic or 2-cyclic fragment
+    const mOwnSelf = mk([M('m1', null)], [FR('fc', 'opc', 'opc')]);
+    const owSelf = sqOwner(mOwnSelf, mOwnSelf.views[0], 'm1', 'opc');
+    const mOwnTwo = mk([M('m1', null)], [FR('fc1', 'opc2', 'opc1'), FR('fc2', 'opc1', 'opc2')]);
+    const owTwo = sqOwner(mOwnTwo, mOwnTwo.views[0], 'm1', 'opc1');
+
+    console.log(JSON.stringify({
+      pSelf: pSelf.map(p => [p.rule, p.ids]),
+      vSelfCount: vSelf.filter(p => p.level === 'error').length,
+      gEdges: gSelf.edges.length,
+      dLines: dSelf.split('\\n').length,
+      pLasso: pLasso.map(p => [p.rule, p.ids]),
+      pOne: pOne.map(p => [p.rule, p.ids]),
+      owSelfDone: Array.isArray(owSelf) || typeof owSelf?.error === 'string',
+      owTwoDone: Array.isArray(owTwo) || typeof owTwo?.error === 'string',
+    }));
+  `;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', timeout: 3000 });
+  assert.equal(r.status, 0, `timedOut=${r.error?.code} signal=${r.signal} stderr=${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.deepEqual(out.pSelf, [
+    ['parent-operand', ['fc', 'opc']],
+    ['contiguous', ['f1', 'm1', 'm3']],
+    ['contiguous', ['f2', 'm2', 'm4']],
+  ]);
+  assert.equal(out.vSelfCount, 4);
+  assert.equal(out.gEdges, 5);
+  assert.ok(out.dLines >= 6);
+  assert.deepEqual(out.pLasso, [
+    ['parent-operand', ['fc1', 'opc2']],
+    ['parent-operand', ['fc2', 'opc1']],
+    ['contiguous', ['outer', 'o1', 'o2']],
+    ['contiguous', ['inner', 'o1', 'o2']],
+    ['contiguous', ['fA', 'a1', 'a2']],
+    ['contiguous', ['fTail', 't1', 't2']],
+    ['contiguous', ['fc1', 't1', 'c1', 't2', 'c2']],
+    ['contiguous', ['fc2', 't1', 'c1', 't2', 'c2']],
+  ]);
+  assert.deepEqual(out.pOne, [
+    ['parent-operand', ['fc', 'opc']],
+    ['contiguous', ['f1', 'm1', 'm3']],
+  ]);
+  assert.equal(out.owSelfDone, true);
+  assert.equal(out.owTwoDone, true);
+});
+
+test('audit 95 [5]: sqGuard blocks sqWrap, sqOwner, and sqMoveTo from reparenting shared model edges across sibling views', () => {
+  const mkShared = sibView => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      M('m1', 'A', 'B', 'call', { label: 'go()', props: { sentAt: 1, receivedAt: 2 } }),
+      M('m2', 'A', 'B', 'async', { label: 'ping()', props: { sentAt: 3, receivedAt: 4 } }),
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m1', 'm2'], fragments: [FR('f1', 'opt', null, 'o1')] },
+      sibView,
+    ],
+  });
+
+  // 1. Sibling uml.sequence view sharing m1 refuses sqWrap, sqOwner, sqMoveTo, T.edits.*, and umlimator_edit.mjs move_to_box
+  const mSeq = mkShared({ id: 'v2', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m1'] });
+  assert.match(sqWrap(mSeq, 'v1', ['m1'], 'opt')?.error || '', /parent-operand:/);
+  assert.match(sqOwner(mSeq, 'v1', 'm1', 'o1')?.error || '', /parent-operand:/);
+  assert.match(sqMoveTo(mSeq, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /parent-operand:/);
+  const T = diagramOf(mSeq.views[0]);
+  assert.match(T.edits.wrap(mSeq, mSeq.views[0], ['m1'], 'opt')?.error || '', /parent-operand:/);
+  assert.match(T.edits.owner(mSeq, mSeq.views[0], 'm1', 'o1')?.error || '', /parent-operand:/);
+  assert.match(T.edits.moveTo(mSeq, mSeq.views[0], 'm1', { index: 0, parent: 'o1' })?.error || '', /parent-operand:/);
+
+  const cliEdit = JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: mSeq, steps: [{ tool: 'move_to_box', view: 'v1', id: 'm1', box: 'o1' }] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(cliEdit.error || '', /parent-operand:/);
+
+  // 2. Sibling uml.communication and uml.timing views sharing m1 refuse fragment reparenting
+  const mComm = mkShared({ id: 'c1', diagram: 'uml.communication', nodeIds: ['A', 'B'], edges: [{ id: 'con', type: 'uml.Connector', from: 'A', to: 'B' }, 'm1'] });
+  assert.match(sqWrap(mComm, 'v1', ['m1'], 'opt')?.error || '', /communication-kinds:/);
+  assert.match(sqOwner(mComm, 'v1', 'm1', 'o1')?.error || '', /communication-kinds:/);
+  assert.match(sqMoveTo(mComm, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /communication-kinds:/);
+
+  const mTime = mkShared({ id: 't1', diagram: 'uml.timing', nodeIds: ['A', 'B'], edges: ['m1'],
+    timeline: { unit: 'ms', changes: [{ id: 'ch1', lifeline: 'A', at: 0, state: 'S' }, { id: 'ch2', lifeline: 'B', at: 10, state: 'R' }], constraints: [] } });
+  assert.match(sqWrap(mTime, 'v1', ['m1'], 'opt')?.error || '', /timing-kinds:/);
+  assert.match(sqOwner(mTime, 'v1', 'm1', 'o1')?.error || '', /timing-kinds:/);
+  assert.match(sqMoveTo(mTime, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /timing-kinds:/);
+
+  // 3. Reordering shared top-level message in v1 still succeeds; single-view model.edges edits still succeed; bare apply() still permits raw reparent for validate()
+  const mvTop = sqMoveTo(mSeq, 'v1', 'm2', { by: [0, -1] });
+  assert.ok(Array.isArray(mvTop) && mvTop.length, JSON.stringify(mvTop));
+  assert.deepEqual(errors(apply(mSeq, mvTop)), []);
+
+  const mSingle = structuredClone(mSeq);
+  mSingle.views = [mSingle.views[0]];
+  assert.deepEqual(errors(apply(mSingle, sqWrap(mSingle, 'v1', ['m1'], 'opt'))), []);
+  assert.deepEqual(errors(apply(mSingle, sqOwner(mSingle, 'v1', 'm1', 'o1'))), []);
+
+  const rawBad = apply(mSeq, [{ op: 'reparent', id: 'm1', parent: 'o1' }]);
+  assert.ok(validate(rawBad).some(p => p.level === 'error' && p.rule === 'parent-operand' && p.ids.includes('m1')));
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.sequence views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push({ id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}` }, { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}` });
+      edges.push(
+        M(`m1_${i}`, `a_${i}`, `b_${i}`, 'call'),
+        M(`m2_${i}`, `b_${i}`, `a_${i}`, 'reply', { props: { replyTo: `m1_${i}` } }),
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.sequence', nodeIds: [`a_${i}`, `b_${i}`], edges: [`m1_${i}`, `m2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(errors(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.sequence validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes[0].parent = 'o_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'parent-operand' && p.ids.includes('a_0')));
 });

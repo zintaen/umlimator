@@ -1122,3 +1122,262 @@ test('audit 90 [5]: commRemove handles multi-view Shift+Delete carried() closure
   assert.equal(cliSingle.error, undefined, cliSingle.error);
   assert.deepEqual(errors(cliSingle.model), []);
 });
+
+test('audit 92 [8]: commRemove() preserves carried messages on Delete (fromModel=false) when a parallel connector remains on the view', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+
+  // Case A: inline k1 + inline m1/m2 (call + reply) alongside remaining model k2
+  const modelInline = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [{ id: 'k2', type: 'uml.Connector', from: 'b', to: 'a' }],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b'],
+      edges: [
+        { id: 'k1', type: 'uml.Connector', from: 'a', to: 'b' },
+        'k2',
+        { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'ping()', props: { sort: 'call' } },
+        { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'pong', props: { sort: 'reply', replyTo: 'm1' } },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(modelInline), []);
+  for (const fromModel of [false, true]) {
+    const cmds = T.edits.remove(modelInline, modelInline.views[0], ['k1'], fromModel);
+    assert.deepEqual(cmds, [{ op: 'delete', id: 'k1' }], `inline fromModel=${fromModel}`);
+    const next = apply(modelInline, cmds);
+    assert.deepEqual(errors(next), []);
+    assert.deepEqual(next.views[0].edges.map(x => (typeof x === 'string' ? x : x.id)), ['k2', 'm1', 'm2']);
+    assert.deepEqual(layout(next, 'v').edges.find(e => e.id === 'k2').stack, ['m1', 'm2']);
+  }
+
+  let edCmds = null;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { edCmds = c; }, view: () => 'v', model: () => modelInline, picked: () => [], sel: () => null,
+    geo: () => layout(modelInline, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['k1']);
+  assert.deepEqual(edCmds, [{ op: 'delete', id: 'k1' }]);
+  const cliInline = runEditCliComm(modelInline, [{ tool: 'remove', view: 'v', ids: ['k1'], from_model: false }]);
+  assert.equal(cliInline.error, undefined, cliInline.error);
+  assert.deepEqual(cliInline.commands, [{ op: 'delete', id: 'k1' }]);
+  assert.deepEqual(cliInline.model.views[0].edges.map(x => (typeof x === 'string' ? x : x.id)), ['k2', 'm1', 'm2']);
+  assert.deepEqual(errors(cliInline.model), []);
+
+  // Case B: model k1, k2 and model m1/m2; Delete hides only k1 and keeps m1/m2 on k2
+  const modelShared = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [
+      { id: 'k1', type: 'uml.Connector', from: 'a', to: 'b' },
+      { id: 'k2', type: 'uml.Connector', from: 'b', to: 'a' },
+      { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'ping()', props: { sort: 'call' } },
+      { id: 'm2', type: 'uml.Message', from: 'b', to: 'a', label: 'pong', props: { sort: 'reply', replyTo: 'm1' } },
+    ],
+    views: [{ id: 'v', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['k1', 'k2', 'm1', 'm2'] }],
+  };
+  assert.deepEqual(validate(modelShared), []);
+  const sharedHide = T.edits.remove(modelShared, modelShared.views[0], ['k1'], false);
+  assert.deepEqual(sharedHide, [{ op: 'hide', id: 'k1', view: 'v' }]);
+  assert.deepEqual(apply(modelShared, sharedHide).views[0].edges, ['k2', 'm1', 'm2']);
+  assert.deepEqual(T.edits.remove(modelShared, modelShared.views[0], ['k1'], true), [{ op: 'delete', id: 'k1' }]);
+
+  // Case C: model k1, k2 with inline view.edges m1 (no spurious delete of inline m1)
+  const modelConsInlineMsg = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'A' },
+      { id: 'b', type: 'uml.Lifeline', label: 'B' },
+    ],
+    edges: [
+      { id: 'k1', type: 'uml.Connector', from: 'a', to: 'b' },
+      { id: 'k2', type: 'uml.Connector', from: 'b', to: 'a' },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a', 'b'],
+      edges: ['k1', 'k2', { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'ping()', props: { sort: 'call' } }],
+    }],
+  };
+  assert.deepEqual(validate(modelConsInlineMsg), []);
+  assert.deepEqual(T.edits.remove(modelConsInlineMsg, modelConsInlineMsg.views[0], ['k1'], false), [{ op: 'hide', id: 'k1', view: 'v' }]);
+
+  // Case D: removing both parallel connectors takes carried messages; removing one explicitly selected message removes only that message
+  const bothInline = T.edits.remove(modelInline, modelInline.views[0], ['k1', 'k2'], false);
+  assert.deepEqual(bothInline.commands, [{ op: 'hide', id: 'k2', view: 'v' }, { op: 'delete', id: 'k1' }, { op: 'delete', id: 'm1' }, { op: 'delete', id: 'm2' }]);
+  assert.deepEqual(errors(apply(modelInline, bothInline.commands)), []);
+  const bothShared = T.edits.remove(modelShared, modelShared.views[0], ['k1', 'k2'], false);
+  assert.deepEqual(bothShared.commands, [
+    { op: 'hide', id: 'k1', view: 'v' },
+    { op: 'hide', id: 'k2', view: 'v' },
+    { op: 'hide', id: 'm1', view: 'v' },
+    { op: 'hide', id: 'm2', view: 'v' },
+  ]);
+  assert.deepEqual(errors(apply(modelShared, bothShared.commands)), []);
+  assert.deepEqual(T.edits.remove(modelInline, modelInline.views[0], ['k1', 'm1'], false), {
+    commands: [{ op: 'delete', id: 'k1' }, { op: 'delete', id: 'm1' }],
+    say: 'Deleted connector "A–B" and its 1 message: "pong"',
+  });
+  assert.deepEqual(T.edits.remove(modelInline, modelInline.views[0], ['k1', 'm2'], false), [
+    { op: 'delete', id: 'k1' },
+    { op: 'delete', id: 'm2' },
+  ]);
+
+  // Case E: removing lifeline + connector drops carrier check for that lifeline and hides/deletes cleanly
+  const withLife = T.edits.remove(modelInline, modelInline.views[0], ['a', 'k1'], false);
+  assert.equal(withLife.commands[0].op, 'hide');
+  assert.equal(withLife.commands[0].id, 'a');
+  assert.deepEqual(errors(apply(modelInline, withLife.commands)), []);
+
+  // Case F: parallel self-connectors keep self-messages on remaining self-connector
+  const selfParallel = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }],
+    edges: [
+      { id: 's2', type: 'uml.Connector', from: 'a', to: 'a' },
+    ],
+    views: [{
+      id: 'v',
+      diagram: 'uml.communication',
+      nodeIds: ['a'],
+      edges: [
+        { id: 's1', type: 'uml.Connector', from: 'a', to: 'a' },
+        's2',
+        { id: 'ms', type: 'uml.Message', from: 'a', to: 'a', label: 'tick()', props: { sort: 'async' } },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(selfParallel), []);
+  assert.deepEqual(T.edits.remove(selfParallel, selfParallel.views[0], ['s1'], false), [{ op: 'delete', id: 's1' }]);
+
+  // Case G: two views (v1 has c only, v2 has c + c2): Delete c hides m in v1 but keeps m on c2 in v2
+  const multiView = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      { id: 'c', type: 'uml.Connector', from: 'a', to: 'b' },
+      { id: 'c2', type: 'uml.Connector', from: 'b', to: 'a' },
+      { id: 'm', type: 'uml.Message', from: 'a', to: 'b', label: 'go()', props: { sort: 'async' } },
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['c', 'm'] },
+      { id: 'v2', diagram: 'uml.communication', nodeIds: ['a', 'b'], edges: ['c', 'c2', 'm'] },
+    ],
+  };
+  assert.deepEqual(validate(multiView), []);
+  assert.deepEqual(T.edits.remove(multiView, multiView.views[0], ['c'], false).commands, [
+    { op: 'hide', id: 'c', view: 'v1' },
+    { op: 'hide', id: 'm', view: 'v1' },
+  ]);
+  assert.deepEqual(T.edits.remove(multiView, multiView.views[1], ['c'], false), [{ op: 'hide', id: 'c', view: 'v2' }]);
+});
+
+test('audit 93 [6]: cmFreshId and commConnect strip multi-arrow prefixes when target lifeline id starts with ">"', () => {
+  const T = diagramOf({ diagram: 'uml.communication' });
+  const mk = (from, to, extraEdges = []) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: from, type: 'uml.Lifeline', label: 'A' },
+      ...(from === to ? [] : [{ id: to, type: 'uml.Lifeline', label: 'B' }]),
+    ],
+    edges: extraEdges,
+    views: [{
+      id: 'v1',
+      diagram: 'uml.communication',
+      nodeIds: from === to ? [from] : [from, to],
+      edges: extraEdges.map(e => e.id),
+    }],
+  });
+
+  // 1. Connector between 'a' and '>>b' / '>>>b' / '>b', and 'a-' to '>>b', '>a' to '>>b', self '>>a'
+  for (const [from, to, wantId] of [
+    ['a', '>>b', 'a-b'],
+    ['a', '>>>b', 'a-b'],
+    ['a', '>b', 'a-b'],
+    ['a-', '>>b', 'a--b'],
+    ['>a', '>>b', '>a-b'],
+    ['>>a', '>>a', '>>a-self'],
+  ]) {
+    const m = mk(from, to);
+    assert.deepEqual(validate(m), [], `${from} -> ${to} input valid`);
+    const cmds = commConnect(m, m.views[0], from, to, null, { type: 'uml.Connector' });
+    assert.ok(Array.isArray(cmds), JSON.stringify(cmds));
+    assert.equal(cmds[0].element.id, wantId);
+    assert.equal(cmds[0].element.id.includes('->'), false);
+    const next = apply(m, cmds);
+    assert.deepEqual(errors(next), []);
+    assert.equal(layout(next, 'v1').edges[0].id, wantId);
+  }
+
+  // 2. Collision when 'a-b' already exists falls back to 'a-b-2' without '->'
+  {
+    const m = mk('a', '>>b', [{ id: 'a-b', type: 'uml.Connector', from: 'a', to: 'a' }]);
+    const cmds = T.edits.connect(m, m.views[0], 'a', '>>b', null, { type: 'uml.Connector' });
+    assert.equal(cmds[0].element.id, 'a-b-2');
+    assert.deepEqual(errors(apply(m, cmds)), []);
+  }
+
+  // 3. Message Call without existing connector creates both message and arrow-free connector
+  {
+    const m = mk('a', '>>b');
+    const cmds = commConnect(m, m.views[0], 'a', '>>b', null, { type: 'uml.Message', props: { sort: 'call' } });
+    assert.ok(Array.isArray(cmds) && cmds.length === 2, JSON.stringify(cmds));
+    assert.deepEqual(cmds.map(c => c.element.id), ['m1', 'a-b']);
+    assert.deepEqual(errors(apply(m, cmds)), []);
+  }
+
+  // 4. CLI connect for Connector and Call onto '>>b' and '>>>b'
+  for (const to of ['>>b', '>>>b']) {
+    const m = mk('a', to);
+    const cliConn = runEditCliComm(m, [{ tool: 'connect', view: 'v1', from: 'a', to, type: 'Connector' }]);
+    assert.equal(cliConn.error, undefined, cliConn.error);
+    assert.equal(cliConn.model.edges[0].id, 'a-b');
+    assert.deepEqual(errors(cliConn.model), []);
+
+    const cliCall = runEditCliComm(m, [{ tool: 'connect', view: 'v1', from: 'a', to, type: 'Call', label: 'go()' }]);
+    assert.equal(cliCall.error, undefined, cliCall.error);
+    assert.deepEqual(cliCall.model.edges.map(e => e.id).sort(), ['a-b', 'm1']);
+    assert.deepEqual(errors(cliCall.model), []);
+  }
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.communication views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push({ id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}` }, { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}` });
+      edges.push(
+        { id: `con_${i}`, type: 'uml.Connector', from: `a_${i}`, to: `b_${i}` },
+        { id: `m1_${i}`, type: 'uml.Message', from: `a_${i}`, to: `b_${i}`, label: 'req', props: { sort: 'call' } },
+        { id: `m2_${i}`, type: 'uml.Message', from: `b_${i}`, to: `a_${i}`, label: 'ack', props: { sort: 'reply', replyTo: `m1_${i}` } },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.communication', nodeIds: [`a_${i}`, `b_${i}`], edges: [`con_${i}`, `m1_${i}`, `m2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.communication validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges[1].parent = 'box_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'communication-kinds' && p.ids.includes('m1_0')));
+});

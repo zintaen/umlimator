@@ -900,3 +900,112 @@ test('audit 87 [12]: ucProblems validates use-case-owner on uml.Comment and uml.
     assert.deepEqual(ucProblems(ext, ext.views[1]).filter(p => p.rule === 'use-case-owner'), []);
   }
 });
+
+test('audit 91 [13 sibling]: ucRemove includes local view.nodes extension points and sibling view.nodes endpoint names', () => {
+  // 1) Removing an extension point owned solely by view.nodes with fromModel=false cascades the extend cleanly
+  const local = {
+    schemaVersion: 2,
+    nodes: [U('rv', 'Redeem')],
+    edges: [L('x', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+    views: [{
+      id: 'v',
+      diagram: 'uml.use-case',
+      nodeIds: ['rv', 'co'],
+      nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+    }],
+  };
+  const rLocal = T.edits.remove(local, local.views[0], ['co.pay'], false);
+  assert.ok(rLocal && Array.isArray(rLocal.commands), 'expected cascade delete for view.nodes extension point');
+  assert.deepEqual(rLocal.commands.map(c => c.id), ['co.pay', 'x']);
+  assert.equal(rLocal.say, 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point');
+  assert.deepEqual(validate(apply(local, rLocal.commands)).filter(p => p.level === 'error'), []);
+
+  // 2) Cross-view cascade resolves from/extensionPoint labels residing in sibling view.nodes
+  const cross = {
+    schemaVersion: 2,
+    nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+    edges: [],
+    views: [
+      { id: 'v0', diagram: 'uml.use-case', nodeIds: ['co'] },
+      {
+        id: 'v1',
+        diagram: 'uml.use-case',
+        nodeIds: ['rv', 'co'],
+        nodes: [U('rv', 'Redeem')],
+        edges: [L('x1', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+      },
+    ],
+  };
+  const rCross = T.edits.remove(cross, cross.views[0], ['co.pay'], true);
+  assert.deepEqual(rCross.commands.map(c => c.id), ['co.pay', 'x1']);
+  assert.equal(rCross.say, 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point');
+  assert.deepEqual(validate(apply(cross, rCross.commands)).filter(p => p.level === 'error'), []);
+});
+
+test('audit 92 sibling [12]: ucRemove handles mixed plain-Delete selections of view-owned extension points and model elements', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [A('a1', 'Shopper'), U('rv', 'Redeem')],
+    edges: [L('inc1', 'Include', 'rv', 'co')],
+    views: [{
+      id: 'v0', diagram: 'uml.use-case', nodeIds: ['a1', 'rv', 'co'],
+      nodes: [U('co', 'Checkout', { members: [{ id: 'co.pay', type: 'uml.ExtensionPoint', label: 'payment' }] })],
+      edges: [L('x1', 'Extend', 'rv', 'co', { extensionPoints: ['co.pay'] })],
+    }],
+  };
+  const r = T.edits.remove(m, m.views[0], ['co.pay', 'a1'], false);
+  assert.deepEqual(r, {
+    commands: [{ op: 'hide', id: 'a1', view: 'v0' }, { op: 'delete', id: 'co.pay' }, { op: 'delete', id: 'x1' }],
+    say: 'Deleted extension point "payment" and the extend from "Redeem", which named no other extension point; hid "Shopper"',
+  });
+  const after = apply(m, r.commands);
+  assert.ok(after.nodes.some(n => n.id === 'a1'), 'a1 remains in model.nodes');
+  assert.deepEqual(after.views[0].nodeIds, ['rv', 'co']);
+  assert.deepEqual(after.views[0].edges, []);
+
+  // mixed with model edge (when Array.isArray(v.edges), inc1 hides cleanly) and view.subject skips hiding rv
+  const subj = structuredClone(m);
+  subj.views[0].subject = 'rv';
+  subj.views[0].edges.unshift('inc1');
+  const rSubj = T.edits.remove(subj, subj.views[0], ['co.pay', 'inc1', 'rv'], false);
+  assert.deepEqual(rSubj.commands, [{ op: 'hide', id: 'inc1', view: 'v0' }, { op: 'delete', id: 'co.pay' }, { op: 'delete', id: 'x1' }]);
+  const afterSubj = apply(subj, rSubj.commands);
+  assert.deepEqual(afterSubj.views[0].edges, []);
+  assert.ok(afterSubj.edges.some(e => e.id === 'inc1'));
+  assert.match(rSubj.say, /kept "Redeem"/);
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.use-case views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `sub_${i}`, type: 'uml.Subject', label: `Sys ${i}` },
+        { id: `ac_${i}`, type: 'uml.Actor', label: `User ${i}` },
+        { id: `uc1_${i}`, type: 'uml.UseCase', label: `Buy ${i}`, parent: `sub_${i}`, members: [{ id: `ep_${i}`, type: 'uml.ExtensionPoint', label: 'pay' }] },
+        { id: `uc2_${i}`, type: 'uml.UseCase', label: `Pay ${i}`, parent: `sub_${i}` },
+      );
+      edges.push(
+        { id: `as_${i}`, type: 'uml.Association', from: `ac_${i}`, to: `uc1_${i}` },
+        { id: `ex_${i}`, type: 'uml.Extend', from: `uc2_${i}`, to: `uc1_${i}`, props: { extensionPoints: [`ep_${i}`] } },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.use-case', nodeIds: [`sub_${i}`, `ac_${i}`, `uc1_${i}`, `uc2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.use-case validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges.push({ id: 'cl_bad', type: 'uml.CommentLink', from: 'ac_0', to: 'uc1_0' });
+  assert.ok(validate(qM).some(p => p.rule === 'comment-link' && p.ids.includes('cl_bad')));
+});

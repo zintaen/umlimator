@@ -4,7 +4,7 @@ import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
 import { boxHead, ownersOn, readingOrder } from '../uml/owners.js';
-import { usedIds, jsonText, labelOr } from '../core/model.js';
+import { isGone, usedIds, jsonText, labelOr } from '../core/model.js';
 
 /* ---------- the cloud architecture family: aws, gcp and azure (work package 4a.6, notes/milestone-4a.md §5) ----------
    Groups (a project, a region, a VPC, a subnet…) as stage 2's boxes, nested by parent to any depth as the deployment type
@@ -57,8 +57,13 @@ const CL_NAMES = { __proto__: null, 'gcp/Pub-Sub': 'Pub/Sub', 'aws/Amazon-VPC_NA
 // else CL_NAMES, else the id with hyphens and underscores as spaces; null with no props.icon
 function clIcon(F, D, n) {
   const id = clProps(n).icon; if (typeof id !== 'string' || !id) return null;
-  const T = CL_OBJ(D && D.icons) ? D.icons : {}, k = F.pack + '/' + id, e = Object.hasOwn(T, k) && CL_OBJ(T[k]) ? T[k] : {};
-  return { id, src: typeof e.src === 'string' && /^data:image\//.test(e.src) ? e.src : null, dark: e.dark === true, name: CL_HAS(e.name) ? String(e.name) : CL_NAMES[k] || id.split(/[-_\s]+/).filter(Boolean).join(' ') };
+  const T = CL_OBJ(D && D.icons) ? D.icons : {}, k = F.pack + '/' + id;
+  let ev; try { ev = Object.hasOwn(T, k) ? T[k] : undefined; } catch {}
+  const e = CL_OBJ(ev) ? ev : {};
+  const m = typeof e.src === 'string' ? /^([^;,]*[;,])([\s\S]*)$/.exec(e.src) : null;
+  const head = m ? m[1].replace(/[\t\n\r]/g, '').replace(/^[\0- ]+/, '') : '';
+  const src = /^data:image\/[\w.+-]+[;,]$/i.test(head) ? head + m[2] : null;
+  return { id, src, dark: e.dark === true, name: CL_HAS(e.name) ? String(e.name) : CL_NAMES[k] || id.split(/[-_\s]+/).filter(Boolean).join(' ') };
 }
 // the host gave this family's pack: its legal entry or any icon of it (icon-missing reads only then)
 const clGiven = (F, D) => CL_OBJ(D && D.icons) && Object.keys(D.icons).some(k => k.startsWith(F.pack + '/'));
@@ -67,7 +72,7 @@ const clGiven = (F, D) => CL_OBJ(D && D.icons) && Object.keys(D.icons).some(k =>
 const CLD = { pad: 12, icon: 32, gap: 10, label: 13, llh: 16, name: 11, nlh: 14, text: 180, minW: 180, maxW: 280, minH: 56 }, CL_TILE = CLD.icon * 34 / 28; // svgOf's tile rule
 // a text the author broke (a Mermaid <br>): a line each where they broke it, never one line with a space (audit 23)
 const clWrap = (s, px) => { s = String(s ?? ''); const ls = brLines(s); return ls.length > 1 ? ls : textW(s, px) <= CLD.text ? [s] : wrap2(s, px, CLD.text, true) || [fit(s, px, CLD.text, true)]; };
-const clText = (x, y, t, px, wt, fill, cls, more = '', anchor = 'start') => `<text x="${r2(x)}" y="${r2(y)}"${anchor === 'start' ? '' : ` text-anchor="${anchor}"`} class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const clText = (x, y, t, px, wt, fill, cls, more = '', anchor = 'start') => `<text x="${r2(x)}" y="${r2(y)}"${anchor === 'start' ? '' : ` text-anchor="${anchor}"`} class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 function clParts(n) {
   const label = clWrap(n.label, CLD.label), name = CL_HAS(n.name) && n.name !== n.label ? clWrap(n.name, CLD.name) : [], left = CLD.pad + CL_TILE + CLD.gap;
   const tw = Math.max(widest(label, t => textW(t, CLD.label)), widest(name, t => textW(t, CLD.name))), text = label.length * CLD.llh + (name.length ? 2 + name.length * CLD.nlh : 0);
@@ -99,7 +104,7 @@ SHAPE['cloud-group'] = {
     return clNodeG(n, 'cloud-group', `<path d="${o}" class="n-mask"/><path d="${o}" class="n-body" fill="var(--um-stage-bg)" stroke="var(--um-muted)"${clDash(n.dashed)}/>`
       + `<g class="c-head">${brLines(n.title).map((l, i, a) => clText(n.x + n.w / 2, n.y + n.h / 2 + 4 + (i - (a.length - 1) / 2) * 16, fit(l, 12, n.w - 24), 12, 600, 'var(--um-text)', 'c-name', ` data-o="${esc(n.id)}"`, 'middle')).join('')}</g>`); },
   frame: f => `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="6" fill="none" stroke="var(--um-muted)"${clDash(f.dashed)}/>`
-    + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 18 + i * 16)}" fill="var(--um-text)" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join(''),
+    + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 18 + i * 16)}" fill="var(--um-text)" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join(''),
   titleLh: 16,
 };
 // a user (gcp.User): the map's person, no icon, its name under the head
@@ -227,7 +232,7 @@ const clGeo = F => ({ model, view, pos, memo }) => {
   return { ...g, ...(legal ? { bounds: { ...B, w: Math.max(B.w, tw + 32), h: B.h + 18 }, legal: { x: B.x + 16, y: B.y + B.h + 4, text: F.legal } } : {}),
     slots, legend: clLegend(F, g.nodes, boxes, edges, legal), order: [...readingOrder(pic), ...lines.map(e => e.id)] };
 };
-const clDraw = g => ({ under: '', over: g.legal ? `<text class="cl-legal" x="${r2(g.legal.x)}" y="${r2(g.legal.y)}" fill="var(--um-muted)" style="font:400 10px var(--um-sans)">${esc(g.legal.text)}</text>` : '' });
+const clDraw = g => ({ under: '', over: g.legal ? `<text class="cl-legal" x="${r2(g.legal.x)}" y="${r2(g.legal.y)}" fill="var(--um-muted)" style="font:400 10px var(--um-sans, sans-serif)">${esc(g.legal.text)}</text>` : '' });
 
 /* ---- validators (§5.5). Each problem: { level, rule, path, message, ids } ---- */
 const CL_RULES = {
@@ -239,13 +244,15 @@ const CL_RULES = {
 };
 function clProblems(F, model) {
   const out = [], I = clIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: [...new Set(ids.filter(x => x != null))], message: `${rule}: ${msg}` });
-  const q = id => JSON.stringify(I.at.has(id) ? clName(I.at.get(id)) : String(id)), given = clGiven(F, model), isG = id => (I.at.get(id) || {}).type === F.group;
-  CL_ARR(model && model.nodes).forEach((n, i) => { if (!CL_OBJ(n) || I.at.get(n.id) !== n) return; const path = `nodes[${i}]`, up = n.parent != null && I.at.get(n.parent);
+  const q = id => JSON.stringify(I.at.has(id) ? clName(I.at.get(id)) : String(id)), given = clGiven(F, model);
+  const live = id => { const x = I.at.get(id); return x && !isGone(x) ? x : null; };
+  const isG = id => (live(id) || {}).type === F.group;
+  CL_ARR(model && model.nodes).forEach((n, i) => { if (!CL_OBJ(n) || isGone(n) || I.at.get(n.id) !== n) return; const path = `nodes[${i}]`, up = n.parent != null && live(n.parent);
     if (n.type === F.group) { const k = clKindOf(F, n);
       if (!k) say('error', 'group-kind', `${path}.props.${F.key}`, [n.id], (clProps(n)[F.key] == null ? `${q(n.id)} has no ${F.key}: give it one of ${Object.keys(F.kinds).join(', ')}` : `${q(n.id)}'s ${F.key} ${jsonText(clProps(n)[F.key])} is none of ${Object.keys(F.kinds).join(', ')}`));
-      else if (up && k !== 'generic') { const pk = isG(up.id) ? clKindOf(F, up) : null;
-        if (!isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, which is no group`);
-        else if (pk && pk !== 'generic' && !F.sits[k].includes(pk)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, ${clA(F.kinds[pk])} group: ${F.sits[k].length ? `it sits in ${F.sits[k].map(x => F.kinds[x]).join(' or ')}` : 'it sits in no group'}`); } }
+      else if (up) { const pk = isG(up.id) ? clKindOf(F, up) : null;
+        if (!isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${k === 'generic' ? 'a group' : `${clA(F.kinds[k])} group`}, sits in ${q(up.id)}, which is no group`);
+        else if (k !== 'generic' && pk && pk !== 'generic' && !F.sits[k].includes(pk)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)}, ${clA(F.kinds[k])} group, sits in ${q(up.id)}, ${clA(F.kinds[pk])} group: ${F.sits[k].length ? `it sits in ${F.sits[k].map(x => F.kinds[x]).join(' or ')}` : 'it sits in no group'}`); } }
     if (Object.hasOwn(F.items, n.type) || clU(F, n)) {
       if (up && !isG(up.id)) say('warning', 'group-nesting', `${path}.parent`, [n.id, up.id], `${q(n.id)} sits in ${q(up.id)}, which is no group`);
       if (clU(F, n)) return;
@@ -253,7 +260,7 @@ function clProblems(F, model) {
       if (!ic) say('warning', 'icon-set', `${path}.props.icon`, [n.id], `${q(n.id)} names no icon: it is drawn with a glyph`);
       else if (given && !ic.src) say('warning', 'icon-missing', `${path}.props.icon`, [n.id], `the ${F.pack} pack given has no icon ${jsonText(ic.id)} for ${q(n.id)}: it is drawn with a glyph`); } });
   [...Array.from(CL_ARR(model && model.edges), (e, i) => ({ e, path: `edges[${i}]` })), ...clOwnLines(F, model, I)].forEach(({ e, path }) => {
-    if (!CL_OBJ(e) || e.type !== F.line[0] || !I.at.has(e.from) || !I.at.has(e.to) || !clInside(F, I, e.from, e.to)) return;
+    if (!CL_OBJ(e) || isGone(e) || e.type !== F.line[0] || !I.at.has(e.from) || !I.at.has(e.to) || !clInside(F, I, e.from, e.to)) return;
     say('error', 'line-inside', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and ${q(e.to)}, ${e.from === e.to ? 'a group and itself' : 'a group and something inside it'}: it cannot be drawn`); });
   return out;
 }
@@ -306,6 +313,36 @@ function clOwner(F, model, view, id, parent) {
   if (p && p.type !== F.group && x && (x.parent ?? null) !== parent) return { error: `${clName(p)} is no group: ${x.type === F.group ? 'a group' : 'a service'} sits in a group or in none` };
   const g = clBlocks(F, I, id, parent, model);
   return g == null ? null : { error: clInsideSay(F, I.at.get(g)) };
+}
+// O(N + E) computation of eligible parent groups for x, matching clBlocks(F, I, x.id, n.id, model) == null and excluding x's subtree
+function clOwners(F, model, x, mine) {
+  if (!(mine(x) && x.from == null)) return null;
+  const I = clIndex(model), kids = new Map();
+  for (const [id, n] of I.at) {
+    const p = n.parent;
+    if (p != null && p !== id && I.at.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+  }
+  const subtree = new Set(), subQ = I.at.has(x.id) ? [x.id] : [];
+  if (subQ.length) subtree.add(x.id);
+  for (let i = 0; i < subQ.length; i++) for (const c of kids.get(subQ[i]) || []) if (!subtree.has(c)) { subtree.add(c); subQ.push(c); }
+  const blocked = new Set(), bq = [];
+  if (subtree.size) {
+    for (const e of [...I.E, ...clOwnLines(F, model, I).map(o => o.e)]) {
+      if (e.type !== F.line[0]) continue;
+      const aIn = subtree.has(e.from), bIn = subtree.has(e.to);
+      if (aIn === bIn) continue;
+      const other = aIn ? e.to : e.from;
+      if (I.at.has(other) && !blocked.has(other)) { blocked.add(other); bq.push(other); }
+    }
+    for (let i = 0; i < bq.length; i++) {
+      for (const c of kids.get(bq[i]) || []) if (!blocked.has(c) && !subtree.has(c)) { blocked.add(c); bq.push(c); }
+    }
+  }
+  const out = [];
+  for (const n of I.at.values()) {
+    if (n.type === F.group && !subtree.has(n.id) && !blocked.has(n.id)) out.push({ id: n.id, label: `${clName(n)} [${clKindWord(F, n)}]` });
+  }
+  return out;
 }
 // add: the palette's entry (a group's kind in its props) into the group selected, else at the top
 function clAdd(F, model, view, entry, label, at) {
@@ -393,8 +430,7 @@ function clDef(pack, F) {
     draw: clDraw,
     boxes: (model, view) => clPic(F, model, view).boxes,
     // the Owner field: every group of the family, its kind in brackets, but one a line of it would join it to (line-inside, audit 19)
-    owners: (model, x) => { if (!(mine(x) && x.from == null)) return null; const I = clIndex(model);
-      return CL_ARR(model.nodes).filter(n => CL_OBJ(n) && n.type === F.group && clBlocks(F, I, x.id, n.id, model) == null).map(n => ({ id: n.id, label: `${clName(n)} [${clKindWord(F, n)}]` })); },
+    owners: (model, x) => clOwners(F, model, x, mine),
     validate: model => clProblems(F, model),
     rules: CL_RULES,
     describe: (model, viewId) => clDescribe(F, model, viewId),

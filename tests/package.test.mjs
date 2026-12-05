@@ -16,7 +16,7 @@ import { tablesOf } from '../src/page/print.js';
 import { describe } from '../src/map/insight.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import { svgOf } from '../src/draw/svg.js';
-import { ownersOn, readingOrder, ownerChoices, placeTabs } from '../src/uml/owners.js';
+import { ownerProblems, ownersOn, readingOrder, ownerChoices, placeTabs } from '../src/uml/owners.js';
 import '../src/uml/package.js';
 
 const read = p => JSON.parse(readFileSync(new URL(p, import.meta.url)));
@@ -635,4 +635,84 @@ test('audit 85 #6: describe on uml.package scales near-linearly with packages, n
   const ratio = bf / Math.max(bq, 0.5);
   console.log(`# pkg describe 500=${bq.toFixed(1)}ms 2000=${bf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
   assert.ok(ratio < 6, `expected near-linear uml.package describe (< 6x for 4x), got ${ratio.toFixed(2)}x (${bq.toFixed(1)}ms -> ${bf.toFixed(1)}ms)`);
+});
+
+test('audit 91 [8]: ownersOn() and ownerProblems() scale near-linearly across deeply nested packages, members, and removed boxes (timed)', () => {
+  const measure = (fn, mk, qN, fN) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mq); fn(mf); fn(mq); fn(mf);
+    let tq = Infinity, tf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t0 = performance.now(); fn(mf); tf = Math.min(tf, performance.now() - t0);
+      t0 = performance.now(); fn(mq); tq = Math.min(tq, performance.now() - t0);
+    }
+    return [tq, tf, tf / Math.max(tq, 1)];
+  };
+
+  const mkLines = n => {
+    const nodes = [], edges = [], nodeIds = [], lines = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: 'p' + i, type: 'uml.Package', label: 'P' + i, ...(i ? { parent: 'p' + (i - 1) } : {}) });
+      nodes.push({ id: 'c' + i, type: 'uml.Class', label: 'C' + i, parent: 'p' + i });
+      nodeIds.push('p' + i, 'c' + i);
+      const e = { id: 'e' + i, type: 'uml.Dependency', from: 'c' + i, to: 'p0' };
+      edges.push(e); lines.push({ e, from: 'c' + i, to: 'p0' });
+    }
+    return { m: { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.class', nodeIds }] }, lines };
+  };
+  const mkGoneMem = n => {
+    const nodes = [{ id: 'root', type: 'uml.Package', label: 'Root' }], nodeIds = ['root'];
+    for (let i = 0; i < n; i++) {
+      nodes.push({
+        id: 'p' + i, type: 'uml.Package', label: 'P' + i, parent: i ? 'p' + (i - 1) : 'root', change: 'removed',
+        members: [{ id: 'm' + i + 'a', type: 'uml.Region' }, { id: 'm' + i + 'b', type: 'uml.Region' }],
+      });
+      nodes.push({ id: 'c' + i, type: 'uml.Class', label: 'C' + i, parent: 'm' + i + 'b' });
+      nodeIds.push('p' + i, 'c' + i);
+    }
+    return { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds }] };
+  };
+
+  const probCheck = mkLines(50);
+  const probs = ownerProblems(probCheck.m, probCheck.m.views[0], probCheck.lines);
+  assert.equal(probs.length, 50);
+  const picCheck = ownersOn(mkGoneMem(20), mkGoneMem(20).views[0], { boxTypes: ['uml.Package'], qualify: false, members: ['uml.Region'] });
+  assert.equal(picCheck.counted('root').length, 20);
+
+  const [pq, pf, pRatio] = measure(x => ownerProblems(x.m, x.m.views[0], x.lines), mkLines, 500, 2000);
+  console.log(`# ownerProblems() 500=${pq.toFixed(2)}ms 2000=${pf.toFixed(2)}ms (${pRatio.toFixed(2)}x)`);
+  assert.ok(pRatio < 8, `ownerProblems() expected < 8x for 4x depth, got ${pRatio.toFixed(2)}x (${pq.toFixed(2)}ms -> ${pf.toFixed(2)}ms)`);
+
+  const [gq, gf, gRatio] = measure(m => ownersOn(m, m.views[0], { boxTypes: ['uml.Package'], qualify: false, members: ['uml.Region'] }), mkGoneMem, 500, 2000);
+  console.log(`# ownersOn(members+gone) 500=${gq.toFixed(2)}ms 2000=${gf.toFixed(2)}ms (${gRatio.toFixed(2)}x)`);
+  assert.ok(gRatio < 8, `ownersOn() expected < 8x for 4x depth, got ${gRatio.toFixed(2)}x (${gq.toFixed(2)}ms -> ${gf.toFixed(2)}ms)`);
+});
+
+test('audit 95 [3]: uml.package validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, type: 'uml.Package', label: `P${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.package', nodeIds: [`p${i}`, `p${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# package multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear package validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[1].label = mut.nodes[0].label;
+  assert.equal(validate(mut).filter(p => p.rule === 'package-names').length, 1);
 });

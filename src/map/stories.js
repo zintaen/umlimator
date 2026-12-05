@@ -41,10 +41,11 @@ function storyView(model, viewId) {
   const kindOf = id => { const n = at(id); return T && labelOr(labelIn(id), null) == null && n && typeof n.aria === 'string' ? n.aria.split(',')[0].trim() : ''; };
   const name = id => { const k = kindOf(id); return k ? 'the ' + k[0].toLowerCase() + k.slice(1) : String(labelOr(labelIn(id), id)).replace(/\s+/g, ' ').trim(); };
   // the view's lines as drawn: a map's each model line a drawn line stands for, a typed view's each line between the cards it is drawn between
+  const typed = !!(T && T.layout && (T.layout.run || typeof T.layout === 'function'));
   const lines = [], gone = []; // gone: the lines drawn as removed (a diff's), which tell no flow
   g.edges.forEach(d => {
-    (d.all && !T ? d.all.map(x => ({ ...x, from: x.from, to: x.to })) : [...new Set([d._id, ...arrOf(d.ids)].filter(x => x != null))].map(id => ({ ...(modelLine.get(id) || d), _id: id, from: d.from, to: d.to })))
-      .forEach(x => { if (x.from != null && x.to != null && at(x.from) && at(x.to)) (isGone(d) || isGone(x) ? gone : lines).push({ ...x, drawn: d }); }); });
+    (d.all && !T ? d.all.map(x => ({ ...x, from: x.from, to: x.to })) : [...new Set([d._id, ...arrOf(d.ids)].filter(x => x != null))].map(id => ({ ...(modelLine.get(id) || d), _id: id, from: d.from, to: d.to, ...(typed ? { change: d.change } : {}) })))
+      .forEach(x => { if (x.from != null && x.to != null && at(x.from) && at(x.to)) ((d.all && !typed ? isGone(x) : isGone(d) || isGone(x)) ? gone : lines).push({ ...x, drawn: d }); }); });
   const near = new Set(g.edges.flatMap(d => [d.from + '\u0000' + d.to, d.to + '\u0000' + d.from]));
   const joined = (a, b) => near.has(a + '\u0000' + b);
   // a dependency line, which is no step: its flow field says, else in BPMN any line but a sequence flow (a data association),
@@ -79,6 +80,7 @@ function storyView(model, viewId) {
  *  tour and caption; branches as chapters offered at the step they leave from. options: id, title, chapters (false: none),
  *  audience. Throws when the view has no main flow. */
 export function storyFromFlow(model, viewId, options = {}) {
+  model = unreadable(model).model;
   const { ctx, v, T, TF, g, mine, byId, box, at, kindOf, modelLine, name, lines, joined, bpmn, dep, cards, back, idOf, words, verbal, verb, lineSays } = storyView(model, viewId);
   const id = typeof options.id === 'string' && options.id ? options.id : `flow-${viewId}`;
   const title = typeof options.title === 'string' && options.title.trim() ? options.title : `${String(labelOr(v.title, viewId))}: the main flow`;
@@ -338,7 +340,7 @@ export function storyFromDiff(before, after, viewId, options = {}) {
     items.push({ card: c, h, i });
   });
   const seenL = new Set();
-  [...lines, ...gone].forEach((e, k) => { const h = markOf(e) || (gone.includes(e) ? 'removed' : null), key = idOf(e); if (!h || seenL.has(key)) return; seenL.add(key); items.push({ line: e, h, i: cards.length + 1 + k }); });
+  [...lines, ...gone].forEach((e, k) => { const h = k >= lines.length ? 'removed' : markOf(e), key = idOf(e); if (!h || seenL.has(key)) return; seenL.add(key); items.push({ line: e, h, i: cards.length + 1 + k }); });
   if (T && v.diagram === 'uml.timing' && vBefore && vAfter) {
     const t0 = vBefore.timeline && typeof vBefore.timeline === 'object' ? vBefore.timeline : null;
     const t1 = vAfter.timeline && typeof vAfter.timeline === 'object' ? vAfter.timeline : null;

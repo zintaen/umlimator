@@ -823,3 +823,215 @@ test('audit 90 [12]: sysml.internal-block edits.owner, owners, and add(box) refu
   assert.equal(mem(okPort.model, 'battery.aux')?.type, 'sysml.Port');
   assert.deepEqual(errors(okPort.model), []);
 });
+
+test('audit 91 [15]: clearing itemFlow in Properties panel or set_field removes props.itemFlow cleanly without item-flow warning', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+
+  const base = JSON.parse(readFileSync(new URL('fixtures/sysml-internal-block.json', import.meta.url), 'utf8'));
+  const edgeOf = (m, id = 'dock-charges-battery') => m.edges.find(e => e.id === id);
+  const fieldCmd = (m, path, val) => T.edits.field(m, m.views[0], 'dock-charges-battery', path, val)
+    ?? [{ op: 'set', id: 'dock-charges-battery', path: typeof path === 'string' ? path.split('.') : path, value: val === '' ? undefined : val }];
+
+  // 1) Direct edits.field clearing itemFlow.item removes props.itemFlow while preserving ends, stereotypes, and label
+  const labelled = structuredClone(base);
+  edgeOf(labelled).label = 'ChargeLink';
+  edgeOf(labelled).props.stereotypes = ['flow'];
+  for (const val of [undefined, null, '', '   ']) {
+    for (const path of ['props.itemFlow.item', ['props', 'itemFlow', 'item'], 'props.itemFlow']) {
+      const after = apply(labelled, fieldCmd(labelled, path, val));
+      assert.equal(edgeOf(after).props.itemFlow, undefined, `${JSON.stringify(path)} = ${JSON.stringify(val)}`);
+      assert.deepEqual(edgeOf(after).props.ends, edgeOf(labelled).props.ends);
+      assert.deepEqual(edgeOf(after).props.stereotypes, ['flow']);
+      assert.equal(edgeOf(after).label, 'ChargeLink');
+      assert.deepEqual(validate(after).filter(p => p.rule === 'item-flow'), []);
+      assert.equal(T.text(after, after.views[0], 'dock-charges-battery'), null);
+      assert.equal(layout(after, VID).edges.find(e => e.id === 'dock-charges-battery').item, undefined);
+      assert.deepEqual(T.edits.rename(after, after.views[0], 'dock-charges-battery', 'AuxLink'), [{ op: 'set', id: 'dock-charges-battery', path: 'label', value: 'AuxLink' }]);
+    }
+  }
+
+  // 2) Clearing direction when a non-empty item remains drops only direction; clearing direction with no non-empty item removes props.itemFlow
+  const dirOnly = apply(base, fieldCmd(base, 'props.itemFlow.direction', ''));
+  assert.deepEqual(edgeOf(dirOnly).props.itemFlow, { item: 'DCPower' });
+  assert.deepEqual(validate(dirOnly).map(p => p.rule), ['item-flow']);
+  const clearedAfterDir = apply(dirOnly, fieldCmd(dirOnly, 'props.itemFlow.item', ''));
+  assert.equal(edgeOf(clearedAfterDir).props.itemFlow, undefined);
+  assert.deepEqual(validate(clearedAfterDir).filter(p => p.rule === 'item-flow'), []);
+
+  for (const partial of [{ direction: 'to-from' }, { item: '   ', direction: 'to-from' }, {}, 'bad']) {
+    const mPart = structuredClone(base);
+    edgeOf(mPart).props.itemFlow = partial;
+    const after = apply(mPart, fieldCmd(mPart, ['props', 'itemFlow', 'direction'], undefined));
+    assert.equal(edgeOf(after).props.itemFlow, undefined, `partial ${JSON.stringify(partial)}`);
+    assert.deepEqual(validate(after).filter(p => p.rule === 'item-flow'), []);
+  }
+
+  // 3) Interactive typedEditor Properties panel clearing Item flow (and clearing direction then item) leaves props.itemFlow undefined
+  const mk = (tag, attrs = {}) => {
+    const ls = {};
+    const n = {
+      tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false, className: attrs.class || '',
+      type: attrs.type || '', value: attrs.value ?? '', parentNode: null,
+      setAttribute(k, v) { if (k === 'class') n.className = v; else if (k.startsWith('data-')) n.dataset[k.slice(5)] = v; },
+      removeAttribute() {}, addEventListener(ev, fn) { (ls[ev] ||= []).push(fn); }, removeEventListener() {},
+      dispatch(ev, e = {}) { e.target ||= n; for (let c = n; c; c = c.parentNode) for (const fn of (c._ls?.[ev] || [])) fn(e); },
+      _ls: ls, appendChild(x) { x.parentNode = n; n.children.push(x); return x; }, remove() { n.parentNode = null; },
+      closest: () => null,
+      querySelectorAll(sel) {
+        const out = [], walk = cur => {
+          for (const c of cur.children) {
+            const cls = (c.className || '').split(/\s+/);
+            const ok = sel.startsWith('.') ? cls.includes(sel.slice(1))
+              : sel.startsWith('[data-key="') ? c.dataset.key === sel.slice(11, -2) : false;
+            if (ok) out.push(c);
+            walk(c);
+          }
+        };
+        walk(n); return out;
+      },
+      querySelector(s) { return n.querySelectorAll(s)[0] || null; },
+      contains: () => false,
+      set innerHTML(h) {
+        n._html = h; n.children = [];
+        const stack = [n];
+        for (const m of String(h).matchAll(/<(\/?)(section|ul|li|label|button|input|select|option|textarea|h3|p|div)\b([^>]*)>/gi)) {
+          const [, close, t, raw] = m;
+          if (close) { if (stack.length > 1) stack.pop(); continue; }
+          const a = {};
+          for (const am of raw.matchAll(/([a-zA-Z0-9:-]+)(?:="([^"]*)")?/g)) a[am[1]] = am[2] !== undefined ? am[2].replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') : '';
+          const c = mk(t, a);
+          for (const [k, v] of Object.entries(a)) if (k.startsWith('data-')) c.dataset[k.slice(5)] = v;
+          if (t.toLowerCase() === 'option' && Object.hasOwn(a, 'selected') && stack.at(-1).tagName === 'SELECT') stack.at(-1).value = a.value ?? '';
+          stack.at(-1).appendChild(c);
+          if (t.toLowerCase() !== 'input') stack.push(c);
+        }
+      },
+      get innerHTML() { return n._html; },
+    };
+    return n;
+  };
+  const runUi = (startModel, actions) => {
+    let model = structuredClone(startModel);
+    const prevDoc = globalThis.document;
+    globalThis.document = { createElement: t => mk(t) };
+    try {
+      const host = mk('div'), st = mk('div'); host.appendChild(st);
+      const ed = typedEditor({
+        root: host, stage: st, can: () => true, model: () => model, view: () => VID,
+        sel: () => ({ type: 'edge', ids: ['dock-charges-battery'], view: VID }),
+        picked: () => [{ type: 'edge', ids: ['dock-charges-battery'], view: VID }],
+        geo: () => layout(model, VID), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+        emit: c => { model = apply(model, c); ed.mount(); return true; }, status() {}, say() {}, drawn: () => true, touch() {},
+      });
+      ed.mount();
+      for (const [key, val] of actions) {
+        const el = host.querySelector('.um-props').querySelector(`[data-key="${key}"]`);
+        el.value = val;
+        el.dispatch('change');
+      }
+      return { model, html: host.querySelector('.um-props').innerHTML };
+    } finally {
+      globalThis.document = prevDoc;
+    }
+  };
+  const uiCleared = runUi(base, [['itemFlow.item', '']]);
+  assert.equal(edgeOf(uiCleared.model).props.itemFlow, undefined);
+  assert.deepEqual(validate(uiCleared.model).filter(p => p.rule === 'item-flow'), []);
+  assert.match(uiCleared.html, /value=""[^>]*data-key="itemFlow\.item"/);
+  assert.doesNotMatch(uiCleared.html, /<option value="(?:from-to|to-from)" selected>/);
+
+  const uiBoth = runUi(base, [['itemFlow.direction', ''], ['itemFlow.item', '']]);
+  assert.equal(edgeOf(uiBoth.model).props.itemFlow, undefined);
+  assert.deepEqual(validate(uiBoth.model).filter(p => p.rule === 'item-flow'), []);
+
+  // Creating an item flow from scratch via direction first, then item, still produces valid itemFlow
+  const uiNew = runUi(uiCleared.model, [['itemFlow.direction', 'from-to'], ['itemFlow.item', 'Charge']]);
+  assert.deepEqual(edgeOf(uiNew.model).props.itemFlow, { direction: 'from-to', item: 'Charge' });
+  assert.deepEqual(validate(uiNew.model).filter(p => p.rule === 'item-flow'), []);
+
+  // 4) umlimator_edit.mjs set_field clears model and inline view.edges connectors across path/value forms
+  const edit = (model, steps) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  for (const steps of [
+    [{ tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.item', value: '' }],
+    [{ tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.item', value: '   ' }],
+    [{ tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.item' }],
+    [{ tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.item' }, { tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.direction' }],
+    [{ tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.direction' }, { tool: 'set_field', view: VID, id: 'dock-charges-battery', path: 'props.itemFlow.item' }],
+  ]) {
+    const res = edit(base, steps);
+    assert.equal(res.error, undefined, JSON.stringify(steps));
+    assert.equal(edgeOf(res.model).props.itemFlow, undefined);
+    assert.deepEqual(res.problems.filter(p => p.rule === 'item-flow'), []);
+  }
+
+  const mOwn = structuredClone(base);
+  mOwn.views[0].edges = [{
+    id: 'own-conn', type: 'sysml.Connector', from: 'battery.power', to: 'controller.supply',
+    props: { ends: { from: { part: 'ebike.battery' }, to: { part: 'ebike.controller' } }, itemFlow: { item: 'Aux', direction: 'from-to' } },
+  }];
+  const resOwn = edit(mOwn, [{ tool: 'set_field', id: 'own-conn', path: 'props.itemFlow.item', value: '' }]);
+  assert.equal(resOwn.error, undefined);
+  assert.equal(resOwn.model.views[0].edges[0].props.itemFlow, undefined);
+  assert.deepEqual(resOwn.problems.filter(p => p.rule === 'item-flow'), []);
+});
+
+test('audit 92 [6] sibling: sysml.internal-block adds sysml.Port when subject port is selected', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [{
+      id: 'eb', type: 'sysml.Block', label: 'EBike',
+      members: [{ id: 'eb.pwr', type: 'sysml.Port', label: 'power', props: { valueType: 'Power' } }],
+    }],
+    edges: [],
+    views: [{ id: 'vib', diagram: 'sysml.internal-block', subject: 'eb', nodeIds: ['eb'] }],
+  };
+  const cmds = T.edits.add(m, m.views[0], { type: 'sysml.Port', label: 'Port' }, 'aux : Aux', { sel: ['eb.pwr'] });
+  assert.equal(cmds.error, undefined, cmds.error);
+  assert.equal(cmds[0].op, 'add');
+  assert.equal(cmds[0].owner, 'eb');
+  assert.equal(cmds[0].element.type, 'sysml.Port');
+  const next = apply(m, cmds);
+  assert.deepEqual(validate(next), []);
+  assert.ok(mem(next, cmds[0].element.id)?.label === 'aux');
+});
+
+test('audit 93 [2] sibling: sysml.internal-block rename, remove, and describe guard arrow-containing IDs', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'blk', type: 'sysml.Block', label: 'Bike',
+        members: [
+          { id: 'p1', type: 'sysml.PartProperty', label: 'bat', props: { valueType: 'Bat' } },
+          { id: 'p2', type: 'sysml.PartProperty', label: 'aux', props: { valueType: 'Aux' } },
+          { id: 'sub->pp1', type: 'sysml.Port', label: 'frameOut', props: { kind: 'proxy' } },
+        ],
+      },
+      { id: 'bat', type: 'sysml.Block', label: 'Bat', members: [{ id: 'pp1', type: 'sysml.Port', label: 'pwr', props: { valueType: 'Bat' } }] },
+      { id: 'aux', type: 'sysml.Block', label: 'Aux', members: [{ id: 'pp2', type: 'sysml.Port', label: 'sig' }] },
+      { id: 'ghost->pp1', type: 'uml.Comment', label: 'hello' },
+    ],
+    edges: [],
+    views: [{ id: 'vibd', diagram: 'sysml.internal-block', subject: 'blk', nodeIds: ['blk', 'ghost->pp1'] }],
+  };
+  const v = m.views[0];
+  for (const id of ['v1->pp1', 'p2->pp1', 'ghost->pp1']) {
+    assert.equal(T.edits.remove(m, v, [id], false), null, `remove(false) ${id}`);
+    assert.equal(T.edits.remove(m, v, [id], true), null, `remove(true) ${id}`);
+    assert.equal(T.edits.rename(m, v, id, '«full»'), null, `rename «full» ${id}`);
+    assert.equal(T.edits.rename(m, v, id, '«full» New'), null, `rename «full» New ${id}`);
+  }
+  const desc = describe(m, 'vibd');
+  assert.match(desc, /Comment: hello\./);
+  assert.match(desc, /Proxy port frameOut of Bike\./);
+  assert.equal((desc.match(/Port pwr\b/g) || []).length, 1);
+
+  // Real port on part still accepts kind keyword with either view object or string view ID
+  for (const vidArg of [v, v.id]) {
+    const res = T.edits.rename(m, vidArg, 'p1->pp1', '«full»');
+    assert.deepEqual(res.commands, [{ op: 'set', id: 'pp1', path: 'props.kind', value: 'full' }]);
+  }
+});

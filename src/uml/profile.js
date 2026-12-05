@@ -1,10 +1,10 @@
-import { kindWord, registerDiagramType } from '../core/registry.js';
+import { aKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { CLASSIFIERS, classAdd, classNameField, classOwner, classOwners, classRename, closesCycle, commentConnect, compartmentsOf, CLASS_DEF, CLASS_LINES, CLASS_TYPE, RULES, multBounds, rowMember, classProblems, drawnLines, lineName, typeGeo, umlModelMemo } from './class.js';
-import { OWN_BOXES, OWNER_RULES, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, viewLines, modelLines } from './owners.js';
+import { OWN_BOXES, OWNER_RULES, PROFILE_OWNED, boxHead, holdsLine, ownerProblems, ownersOn, readingOrder, modelLines, umlPassMemo } from './owners.js';
 import { STY_RULES, UML_META, appliedOf, metaKnown, styKey } from './stereotypes.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
 /* ---------- the profile diagram, uml.profile (work package 6.3, notes/stage-6.md §4) ----------
    A profile (a package with «profile») holding its stereotypes («stereotype», their tag definitions as attribute rows),
@@ -107,19 +107,21 @@ const prBare = (model, m) => { const P = PR_OBJ(m.props) ? m.props : {}, A = app
   const st = PR_ARR(P.stereotypes).filter(s => !A.some(e => e.key === s || k(elName(e.stereotype)) === k(s)));
   return rowMember({ ...m, props: { ...P, stereotypes: st.length ? st : undefined } }); };
 function prRows(model, x, I = prIndex(model)) {
-  const nm = id => prName(I.at.get(id)), from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))), to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from)));
+  const nm = id => prName(I.at.get(id)), all = prGone(x), live = y => y != null && (all || !prGone(y));
+  const from = (t, id) => (I.from ? I.from(t, id) : I.of(t).filter(e => e.from === id && I.at.has(e.to))).filter(e => live(e) && live(I.at.get(e.to)));
+  const to = (t, id) => (I.to ? I.to(t, id) : I.of(t).filter(e => e.to === id && I.at.has(e.from))).filter(e => live(e) && live(I.at.get(e.from)));
   if (x.type === 'uml.Profile') return [
     ...appliedOf(model, x.id).map(prSay),
-    ...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
+    ...(I.kids ? I.kids(x.id) : [...I.at.values()].filter(n => n.parent === x.id && (n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference'))).filter(live).map(n => (n.type === 'uml.Stereotype' ? `«${prName(n)}»` : `metaclass ${prName(n)}`)),
     ...to('uml.ProfileApplication', x.id).map(e => `applied to ${nm(e.from)}`),
   ];
   if (x.type === 'uml.Stereotype') return [...from('uml.Extension', x.id).map(e => `extends ${nm(e.to)}${PR_OBJ(e.props) && e.props.isRequired === true ? ' {required}' : ''}`),
-    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property').map(rowMember)];
+    ...from('uml.Generalization', x.id).map(e => `a kind of «${nm(e.to)}»`), ...PR_ARR(x.members).filter(m => PR_OBJ(m) && m.type === 'uml.Property' && live(m)).map(rowMember)];
   if (x.type === 'uml.MetaclassReference') return to('uml.Extension', x.id).map(e => `extended by «${nm(e.from)}»`);
   // any other element: its stereotypes, then its members as prNode draws them: a stereotyped one with its stereotypes; an
   // enumeration's compartments as drawn under its tag compartments, the literals first, no member it does not draw (audit 27, 32)
   const said = m => (appliedOf(model, m.id).length ? `${prBare(model, m)}: ${appliedOf(model, m.id).map(prSay).join('; ')}` : rowMember(m));
-  const ms = x.type === 'uml.Enumeration' ? compartmentsOf(x).flatMap(c => c.members) : PR_ARR(x.members).filter(m => PR_OBJ(m) && appliedOf(model, m.id).length);
+  const ms = x.type === 'uml.Enumeration' ? compartmentsOf(x).flatMap(c => c.members).filter(live) : PR_ARR(x.members).filter(m => PR_OBJ(m) && live(m) && appliedOf(model, m.id).length);
   return [...appliedOf(model, x.id).map(prSay), ...ms.map(said)];
 }
 // "Stereotype owned, extends Class {required}, team: String"; "Class Order: «entity» table = orders; «owned» required"
@@ -140,7 +142,7 @@ function prAria(model, x, drawn, I) {
 // brought back removed is not read: the page draws the model after, and diff() marks the card when it drew otherwise before (as
 // the IDEF1X entity's, src/er/er.js), nor are its members (audit 54: a removed stereotype's tag definitions, read by every card in
 // its profile's scope, marked them changed on the diff page, drawn as before)
-const prGone = x => PR_OBJ(x) && typeof x.change === 'string' && x.change.toLowerCase() === 'removed';
+const prGone = isGone;
 function prReads(model, I, x) {
   const { isLive, appByFrom, stPack, profPack } = I.readsPrep();
   const mine = new Set([x.id, ...PR_ARR(x.members).filter(m => PR_OBJ(m) && typeof m.id === 'string').map(m => m.id)]);
@@ -179,7 +181,7 @@ function prNode(d, n, model, pic, view) {
   if (d.shape !== 'classifier') return { ...d, aria };
   if (n.type === 'uml.Stereotype') return { ...d, shape: 'profiled', aria, compartments: d.compartments.filter(c => c.name === 'attributes') };
   d = prRead(d, prReads(model, I, n));
-  const tags = appliedOf(model, n.id).map(e => ({ name: `«${e.key}»`, members: [row(`«${e.key}»`), ...prTags(e).map(row)] })), has = m => PR_OBJ(m) && appliedOf(model, m.id).length > 0;
+  const tags = appliedOf(model, n.id).map(e => ({ name: `«${e.key}»`, members: [row(`«${e.key}»`), ...prTags(e).map(row)] })), has = m => PR_OBJ(m) && (prGone(n) || !prGone(m)) && appliedOf(model, m.id).length > 0;
   const mrow = m => { const A = appliedOf(model, m.id), t = A.flatMap(prTags); return row(`${A.map(e => `«${e.key}»`).join(' ')} ${prBare(model, m)}${t.length ? ` {${t.join(', ')}}` : ''}`); };
   // a metaclass and an enumeration keep their own compartments (none; the literals), the tag compartments over them
   if (n.type === 'uml.MetaclassReference' || n.type === 'uml.Enumeration') return { ...d, shape: 'profiled', aria, compartments: [...tags, ...d.compartments.map(c => ({ ...c, members: c.members.map(m => (has(m) ? mrow(m) : m)) }))] };
@@ -211,17 +213,50 @@ const PR_RULES = {
   'application-ends': 'a profile application runs from a package to a profile, not from a profile to itself',
   'metaclass-known': 'a metaclass reference names a UML metaclass',
 };
-function prProblems(model, view) {
-  const out = [], I = prIndex(model), q = id => JSON.stringify(I.at.has(id) ? prName(I.at.get(id)) : String(id)), say = (rule, path, ids, msg, level = 'error') => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const seen = new Map(), names = (k, id, path, what) => { const was = seen.get(k); if (was) say('stereotype-names', path, [was, id], `${q(id)} and ${q(was)} are one name ${what} (${was}, ${id})`); else seen.set(k, id); };
-  PR_ARR(model && model.nodes).forEach((n, i) => { if (!PR_OBJ(n) || I.at.get(n.id) !== n) return; const path = `nodes[${i}]`;
-    if ((n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') && I.ty(n.parent) !== 'uml.Profile') say('profile-owns', path, [n.id, n.parent], `${prWord(n.type).toLowerCase()} ${q(n.id)} is owned by ${n.parent != null && I.at.has(n.parent) ? q(n.parent) + ', not a profile' : 'no profile'}`);
-    if (n.type === 'uml.Stereotype' && I.ty(n.parent) === 'uml.Profile') names(`s\u0000${n.parent}\u0000${styKey(prName(n))}`, n.id, path, `in ${q(n.parent)}`);
+const prProbCtx = umlPassMemo(model => {
+  const safeM = PR_OBJ(model) ? model : {}, nodes = PR_ARR(safeM.nodes), edges = PR_ARR(safeM.edges);
+  const at = new Map(), taken = new Set(), viewIdx = new Map();
+  nodes.forEach(n => { if (PR_OBJ(n)) { if (n.id != null) taken.add(n.id); if (typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); } });
+  edges.forEach(e => { if (PR_OBJ(e) && e.id != null) taken.add(e.id); });
+  PR_ARR(safeM.views).forEach((v, i) => { if (PR_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  const q = id => JSON.stringify(at.has(id) ? prName(at.get(id)) : String(id));
+  const liveNode = id => { const x = at.get(id); return x && !isGone(x) ? x : null; };
+  const liveTy = id => (liveNode(id) || {}).type;
+  const nodeProbs = [], seen = new Map();
+  const sayNode = (rule, path, ids, msg, level = 'error') => nodeProbs.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const names = (k, id, path, what) => { const was = seen.get(k); if (was) sayNode('stereotype-names', path, [was, id], `${q(id)} and ${q(was)} are one name ${what} (${was}, ${id})`); else seen.set(k, id); };
+  nodes.forEach((n, i) => {
+    if (!PR_OBJ(n) || at.get(n.id) !== n || isGone(n)) return;
+    const path = `nodes[${i}]`;
+    if ((n.type === 'uml.Stereotype' || n.type === 'uml.MetaclassReference') && liveTy(n.parent) !== 'uml.Profile') sayNode('profile-owns', path, [n.id, n.parent], `${prWord(n.type).toLowerCase()} ${q(n.id)} is owned by ${n.parent != null && liveNode(n.parent) ? q(n.parent) + ', not a profile' : 'no profile'}`);
+    if (n.type === 'uml.Stereotype' && liveTy(n.parent) === 'uml.Profile') names(`s\u0000${n.parent}\u0000${styKey(prName(n))}`, n.id, path, `in ${q(n.parent)}`);
     if (n.type === 'uml.Profile') names(`p\u0000${prName(n)}`, n.id, path, 'for two profiles');
-    if (n.type === 'uml.MetaclassReference' && !metaKnown(prName(n))) say('metaclass-known', path, [n.id], `${q(n.id)} is no UML metaclass`, 'warning'); });
-  viewLines(model, view).forEach(([e, path]) => { if (!PR_OBJ(e)) return; const ends = [...new Set([e.id, e.from, e.to])], k = id => (I.at.has(id) ? prWord(I.ty(id)).toLowerCase() : 'nothing');
-    if (e.type === 'uml.Extension' && (I.ty(e.from) !== 'uml.Stereotype' || I.ty(e.to) !== 'uml.MetaclassReference')) say('extension-ends', path, ends, `${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a stereotype to a metaclass`);
-    if (e.type === 'uml.ProfileApplication' && (!OWN_BOXES.includes(I.ty(e.from)) || I.ty(e.to) !== 'uml.Profile' || e.from === e.to)) say('application-ends', path, ends, `${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a package to a profile${e.from === e.to ? ' other than itself' : ''}`); });
+    if (n.type === 'uml.MetaclassReference' && !metaKnown(prName(n))) sayNode('metaclass-known', path, [n.id], `${q(n.id)} is no UML metaclass`, 'warning');
+  });
+  const checkEdge = (e, path, list) => {
+    if (!PR_OBJ(e) || isGone(e)) return;
+    const ends = [...new Set([e.id, e.from, e.to])].filter(x => x != null), k = id => (liveNode(id) ? prWord(liveTy(id)).toLowerCase() : 'nothing');
+    if (e.type === 'uml.Extension' && (liveTy(e.from) !== 'uml.Stereotype' || liveTy(e.to) !== 'uml.MetaclassReference'))
+      list.push({ level: 'error', rule: 'extension-ends', path, ids: ends, message: `extension-ends: ${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a stereotype to a metaclass` });
+    if (e.type === 'uml.ProfileApplication' && (!OWN_BOXES.includes(liveTy(e.from)) || liveTy(e.to) !== 'uml.Profile' || e.from === e.to))
+      list.push({ level: 'error', rule: 'application-ends', path, ids: ends, message: `application-ends: ${e.id} runs from ${q(e.from)} (${k(e.from)}) to ${q(e.to)} (${k(e.to)}): from a package to a profile${e.from === e.to ? ' other than itself' : ''}` });
+  };
+  const modelEdgeProbs = [];
+  edges.forEach((e, i) => checkEdge(e, `edges[${i}]`, modelEdgeProbs));
+  return { taken, viewIdx, nodeProbs, modelEdgeProbs, checkEdge };
+});
+function prProblems(model, view) {
+  const ctx = prProbCtx(model, view, 0), out = [...ctx.nodeProbs, ...ctx.modelEdgeProbs];
+  const vi = PR_OBJ(view) && ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+  if (vi >= 0) {
+    const seenV = new Set();
+    PR_ARR(view.edges).forEach((e, j) => {
+      if (PR_OBJ(e) && typeof e.id === 'string' && !ctx.taken.has(e.id) && !seenV.has(e.id) && String(e.type || '').startsWith('uml.')) {
+        seenV.add(e.id);
+        ctx.checkEdge(e, `views[${vi}].edges[${j}]`, out);
+      }
+    });
+  }
   return out;
 }
 
@@ -246,16 +281,30 @@ function prDist(a, b) {
   for (let i = 1; i <= a.length; i++) { const next = [i]; for (let j = 1; j <= b.length; j++) next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); row = next; }
   return row[b.length];
 }
-// add: a stereotype, a metaclass or an enumeration goes into the profile selected (or the one holding what is selected), else
-// the view's first; a metaclass not in the table offers the nearest names; anything else delegates to classAdd (package-names, stereotype-names)
+// add: a stereotype, a metaclass or an enumeration goes into the given box (at.box / at.parent) when provided, else the
+// profile selected (or the one holding what is selected), else the view's first; a metaclass not in the table offers the
+// nearest names; anything else delegates to classAdd (package-names, stereotype-names)
 function prAdd(model, view, entry, label, at) {
   if (!PR_OBJ(entry) || !PR_DEFS.includes(entry.type)) return classAdd(model, view, entry, label, at);
-  const I = prIndex(model), prof = id => (I.ty(id) === 'uml.Profile' ? id : I.ty((I.at.get(id) || {}).parent) === 'uml.Profile' ? I.at.get(id).parent : null);
-  const p = PR_ARR(at && at.sel).map(prof).find(x => x) ?? PR_ARR(view.nodeIds).map(id => (I.ty(id) === 'uml.Profile' ? id : null)).find(x => x);
-  if (!p) return { error: 'Add a profile first' };
+  const I = prIndex(model), box = PR_OBJ(at) ? (at.box !== undefined ? at.box : at.parent) : undefined;
+  const nm = String(label ?? '').trim(), lo = nm.toLowerCase(); // a metaclass with no name is added unnamed (metaclass-known then warns)
+  let p;
+  if (box != null) {
+    const b = I.at.get(box);
+    if (!b) return { error: `No owner ${jsonText(box)}` };
+    if (entry.type === 'uml.Enumeration') {
+      if (!OWN_BOXES.includes(b.type)) return { error: `owner-kinds: ${JSON.stringify(nm || 'Enumeration')} cannot be owned by ${JSON.stringify(prName(b))}, ${aKind(PR_TYPE, b)}: not a package` };
+    } else if (b.type !== 'uml.Profile') {
+      return { error: `A ${entry.type === 'uml.Stereotype' ? 'stereotype' : 'metaclass'} is owned by a profile` };
+    }
+    p = box;
+  } else {
+    const prof = id => (I.ty(id) === 'uml.Profile' ? id : I.ty((I.at.get(id) || {}).parent) === 'uml.Profile' ? I.at.get(id).parent : null);
+    p = PR_ARR(at && at.sel).map(prof).find(x => x) ?? PR_ARR(view && view.nodeIds).map(id => (I.ty(id) === 'uml.Profile' ? id : null)).find(x => x);
+    if (!p) return { error: 'Add a profile first' };
+  }
   const add = name => [{ op: 'add', element: { id: prNewId(model, { 'uml.Stereotype': 'stereotype', 'uml.MetaclassReference': 'metaclass', 'uml.Enumeration': 'enumeration' }[entry.type]), type: entry.type, ...(name ? { label: name } : {}), parent: p }, view: view.id }];
-  const nm = String(label ?? ''), lo = nm.toLowerCase(); // a metaclass with no name is added unnamed (metaclass-known then warns)
-  // a name the profile has already: refused, in the rule's words (stereotype-names, classifier-names) (audit 20)
+  // a name the profile or package has already: refused, in the rule's words (stereotype-names, classifier-names) (audit 20)
   const shown = new Set(PR_ARR(view && view.nodeIds)), ty = n => (!n.type && shown.has(n.id) ? 'uml.Class' : n.type);
   const kin = PR_ARR(model.nodes).filter(n => PR_OBJ(n) && I.at.get(n.id) === n && n.parent === p), pn = prName(I.at.get(p));
   if (nm && entry.type === 'uml.Stereotype' && kin.some(n => n.type === 'uml.Stereotype' && styKey(prName(n)) === styKey(nm)))
@@ -293,6 +342,7 @@ const PR_TYPE = registerDiagramType('uml.profile', {
   layout: prGeo,
   boxes: (model, view) => { const pic = ownersOn(model, view), I = prIndex(model); PR_PIC_IDX.set(pic, I); return pic.boxes.map(b => prBox(b, model, pic, I)); },
   owners: classOwners,
+  ownerRequired: PROFILE_OWNED,
   // a stereotype's rows are its tag definitions, in the class type's member syntax; an enumeration's its literals
   // (audit 19): a stereotype takes no operation, which this view would never draw, name or print
   member: { ...CLASS_TYPE.member, holds: n => n.type === 'uml.Stereotype' || n.type === 'uml.Enumeration',

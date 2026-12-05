@@ -321,7 +321,9 @@ function mmrWrite(model, viewId) {
     if (d > MMR_DEEP && !deep) { deep = true; lose(n.id, `deeper than ${MMR_DEEP} levels, so it and what lies below it are written at level ${MMR_DEEP}`); }
     const lab = mermaidText(n.label), label = str(lab) ? lab : ''; // a number or true as its text (audit 31)
     if (!str(lab)) lose(n.id, has(lab) ? 'its label, which is not text' : 'no label, read as an empty one');
-    const sh = MMR_OPEN.get(mer.shape), md = mer.markdown === true, side = Object.hasOwn(present, n.id) && isObj(present[n.id]) ? present[n.id].side : undefined;
+    let pEntry; try { pEntry = Object.hasOwn(present, n.id) ? present[n.id] : undefined; } catch {}
+    let pSide; if (isObj(pEntry)) { try { pSide = Object.hasOwn(pEntry, 'side') ? pEntry.side : undefined; } catch {} }
+    const sh = MMR_OPEN.get(mer.shape), md = mer.markdown === true, side = pSide;
     if (/\r/.test(label)) lose(n.id, 'a carriage return in its label, written as a line break');
     if (has(mer.shape) && !sh) lose(n.id, `shape ${mermaidSaid(mer.shape)}, which Mermaid's mindmap does not have`);
     if (side === 'left' || side === 'right') out.push(`${pad}%% side: ${side}`);

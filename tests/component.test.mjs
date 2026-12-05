@@ -7,8 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
+import { diff } from '../src/map/diff.js';
 import { history } from '../src/core/history.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
@@ -250,7 +252,7 @@ test('B on an interface: a ball, and back; other keys and elements are the canva
   assert.ok(!T.owners(CM, CM.nodes.find(n => n.id === 'shop-api')).some(o => ['shop-api', 'checkout-component'].includes(o.id)), 'nor what it holds');
   // a selection of a port and more: the port deleted, the rest hidden (Delete) or deleted (Shift + Delete), both said
   const mix = T.edits.remove(CM, v, ['shop-api.orders', 'storefront-component'], false);
-  assert.deepEqual(mix.commands, [{ op: 'delete', id: 'shop-api.orders' }, { op: 'hide', id: 'storefront-component', view: V }]); assert.match(mix.say, /^Deleted port orders from the model: a port is not hidden from a view; hid 1 element$/);
+  assert.deepEqual(mix.commands, [{ op: 'hide', id: 'storefront-component', view: V }, { op: 'delete', id: 'shop-api.orders' }]); assert.match(mix.say, /^Deleted port orders from the model: a port is not hidden from a view; hid 1 element$/);
   assert.deepEqual(T.edits.remove(CM, v, ['shop-api.orders', 'storefront-component'], true).commands, [{ op: 'delete', id: 'shop-api.orders' }, { op: 'delete', id: 'storefront-component' }]);
   assert.equal(T.owners(CM, CM.edges[0]), null);
 });
@@ -1294,4 +1296,164 @@ test('audit 88 [5]: cpOwner enforces component and package owner kinds matching 
   assert.match(T.edits.rename(m, v, 'iface.m2', 'list').error, /^member-names:/);
   assert.match(T.edits.rename(m, v, 'cls.b', 'x').error, /^member-names:/);
   assert.deepEqual(T.edits.rename(m, v, 'comp1.p2', 'in'), [{ op: 'set', id: 'comp1.p2', path: 'label', value: 'in' }]);
+});
+
+test('audit 91 [4]: cpRemove emits hide before delete and omits cascaded edges from hides and kept-line hints', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  // 1. View listing view.edges: hides precede deletes and cascaded incident model lines are never hidden
+  const m1 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'API', members: [{ id: 'p1', type: 'uml.Port', label: 'orders' }] },
+      { id: 'c2', type: 'uml.Component', label: 'Worker' },
+      { id: 'i1', type: 'uml.Interface', label: 'Orders' },
+    ],
+    edges: [
+      E('e1', 'InterfaceRealization', 'p1', 'i1'),
+      E('e2', 'Usage', 'c2', 'i1'),
+    ],
+    views: [{ id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'i1'], edges: ['e1', 'e2'] }],
+  };
+  for (const ids of [['p1', 'e1'], ['e1', 'p1']]) {
+    const r = T.edits.remove(m1, m1.views[0], ids, false);
+    assert.deepEqual(r.commands, [{ op: 'delete', id: 'p1' }]);
+    assert.equal(r.say, 'Deleted port orders from the model: a port is not hidden from a view');
+    const after = apply(m1, r.commands);
+    assert.equal(after.edges.some(e => e.id === 'e1'), false);
+    assert.equal(after.edges.some(e => e.id === 'e2'), true);
+    const cli = edit(m1, { tool: 'remove', view: 'vc', ids, from_model: false });
+    assert.equal(cli.error, undefined);
+    assert.deepEqual(cli.commands, [{ op: 'delete', id: 'p1' }]);
+  }
+
+  const rMixed = T.edits.remove(m1, m1.views[0], ['p1', 'e1', 'e2', 'c2'], false);
+  assert.deepEqual(rMixed.commands, [
+    { op: 'hide', id: 'e2', view: 'vc' },
+    { op: 'hide', id: 'c2', view: 'vc' },
+    { op: 'delete', id: 'p1' },
+  ]);
+  assert.equal(rMixed.say, 'Deleted port orders from the model: a port is not hidden from a view; hid 2 elements');
+  const mAfterMixed = apply(m1, rMixed.commands);
+  assert.equal(mAfterMixed.edges.some(e => e.id === 'e1'), false);
+  assert.equal(mAfterMixed.edges.some(e => e.id === 'e2'), true);
+  assert.deepEqual(mAfterMixed.views[0].nodeIds, ['c1', 'i1']);
+  assert.deepEqual(mAfterMixed.views[0].edges, []);
+
+  // 2. View without view.edges: view-own component and nested view-own child cascade to ports/edges; model child is lifted
+  const m2Base = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'C1', members: [{ id: 'p2', type: 'uml.Port', label: 'p2' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'I1' },
+      { id: 'mChild', type: 'uml.Component', label: 'ModelChild', parent: 'vcOwn', members: [{ id: 'mChild.p', type: 'uml.Port', label: 'mp' }] },
+    ],
+    edges: [
+      E('e3', 'InterfaceRealization', 'vcOwn.p', 'i1'),
+      E('e4', 'InterfaceRealization', 'vcChild.p', 'i1'),
+      E('e5', 'Usage', 'c1', 'i1'),
+      E('e6', 'InterfaceRealization', 'mChild.p', 'i1'),
+    ],
+    views: [{
+      id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'i1', 'vcOwn', 'vcChild', 'mChild'],
+      nodes: [
+        { id: 'vcOwn', type: 'uml.Component', label: 'Own', members: [{ id: 'vcOwn.p', type: 'uml.Port', label: 'vp' }] },
+        { id: 'vcChild', type: 'uml.Component', label: 'OwnChild', parent: 'vcOwn', members: [{ id: 'vcChild.p', type: 'uml.Port', label: 'cp' }] },
+      ],
+    }],
+  });
+  const m2 = m2Base();
+  const r2 = T.edits.remove(m2, m2.views[0], ['p2', 'vcOwn', 'e3', 'e4', 'e5', 'e6'], false);
+  assert.deepEqual(r2.commands, [{ op: 'delete', id: 'p2' }, { op: 'delete', id: 'vcOwn' }]);
+  assert.equal(r2.say, 'Deleted port p2 from the model: a port is not hidden from a view, and 1 other element; not the lines e5, e6: this view shows every line between its cards, and Shift + Delete deletes them');
+  const m2After = apply(m2, r2.commands);
+  assert.deepEqual(m2After.edges.map(e => e.id), ['e5', 'e6']);
+  assert.equal(m2After.nodes.find(n => n.id === 'mChild').parent, undefined);
+
+  // Same selection when view.edges lists all lines: e3/e4 omitted from hides, e5/e6 hidden before deletes
+  const m2Listed = m2Base();
+  m2Listed.views[0].edges = ['e3', 'e4', 'e5', 'e6'];
+  const r2L = T.edits.remove(m2Listed, m2Listed.views[0], ['p2', 'vcOwn', 'e3', 'e4', 'e5', 'e6'], false);
+  assert.deepEqual(r2L.commands, [
+    { op: 'hide', id: 'e5', view: 'vc' },
+    { op: 'hide', id: 'e6', view: 'vc' },
+    { op: 'delete', id: 'p2' },
+    { op: 'delete', id: 'vcOwn' },
+  ]);
+  assert.equal(r2L.say, 'Deleted port p2 from the model: a port is not hidden from a view, and 1 other element; hid 2 elements');
+  assert.deepEqual(apply(m2Listed, r2L.commands).edges.map(e => e.id), ['e5', 'e6']);
+});
+
+test('audit 92 [5]: component diff aria, describe, and tablesOf exclude removed realizations, usages, and manifestations on staying nodes', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'Shop API', members: [{ id: 'p1', type: 'uml.Port', label: 'orders' }] },
+      { id: 'c2', type: 'uml.Component', label: 'Storefront', members: [{ id: 'p2', type: 'uml.Port', label: 'req' }] },
+      { id: 'i1', type: 'uml.Interface', label: 'Orders' },
+      { id: 'art', type: 'uml.Artifact', label: 'shop.jar' },
+    ],
+    edges: [
+      { id: 'rel', type: 'uml.InterfaceRealization', from: 'p1', to: 'i1' },
+      { id: 'use', type: 'uml.Usage', from: 'p2', to: 'i1' },
+      { id: 'man', type: 'uml.Manifestation', from: 'art', to: 'c1' },
+    ],
+    views: [{ id: 'vc', diagram: 'uml.component', nodeIds: ['c1', 'c2', 'i1', 'art'], present: { i1: { as: 'ball' } } }],
+  });
+  const aria = (m, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(svgOf(layout(m, 'vc')))?.[1]?.replace(/, (?:changed|added|removed)$/, '');
+
+  const afterDel = apply(mk(), [{ op: 'delete', id: 'rel' }, { op: 'delete', id: 'man' }]);
+  const dDel = diff(mk(), afterDel).model;
+  assert.equal(aria(dDel, 'p1'), aria(afterDel, 'p1'));
+  assert.equal(aria(dDel, 'i1'), aria(afterDel, 'i1'));
+  assert.equal(aria(dDel, 'art'), aria(afterDel, 'art'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'c1'), T.rows(afterDel, afterDel.views[0], 'c1'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'art'), T.rows(afterDel, afterDel.views[0], 'art'));
+  assert.ok(!describe(dDel, 'vc').includes('provides Orders'));
+  assert.ok(!describe(dDel, 'vc').includes('manifests Shop API'));
+
+  // View hide via diffMarks.marks & nodeOverrides omits hidden edges on staying port
+  const afterHide = apply(mk(), [{ op: 'hide', id: 'i1', view: 'vc' }]);
+  const dHide = diff(mk(), afterHide).model;
+  assert.equal(aria(dHide, 'p1'), aria(afterHide, 'p1'));
+
+  // Removed Artifact still reports its before manifestation
+  const afterArt = apply(mk(), [{ op: 'delete', id: 'art' }]);
+  const dArt = diff(mk(), afterArt).model;
+  assert.equal(aria(dArt, 'art'), 'Artifact shop.jar, manifests Shop API');
+  assert.deepEqual(T.rows(dArt, dArt.views[0], 'art'), ['manifests Shop API']);
+});
+
+test('audit 95 [3]: uml.component validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `cp${i}`, type: 'uml.Component', label: `Cp${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.component', nodeIds: [`cp${i}`, `cp${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# component multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear component validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.edges.push({ id: 'bad', type: 'uml.InterfaceRealization', from: 'cp0', to: 'cp1' });
+  assert.ok(validate(mut).some(p => p.rule === 'provided-ends'));
 });

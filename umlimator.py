@@ -67,10 +67,11 @@ def visual_cmd(tmp, *args, docs=None):
     self-contained HTML file, as before. visual.py writes pages from its TEMPLATE path, so it runs with TEMPLATE
     pointed at that page, written into the directory `tmp`. docs: the href of render's "Back to Docs" link, or None."""
     page = Path(tmp) / "template.html"
-    html = PAGE.read_text(encoding="utf-8").replace("/*__UMLIMATOR_THEME__*/", THEME.read_text(encoding="utf-8"), 1)
-    if docs is not None:
-        html = html.replace("/*__UMLIMATOR_DOCS__*/null", script_json(docs), 1)
-    page.write_text(html.replace("/*__UMLIMATOR_LIB__*/", LIB.read_text(encoding="utf-8"), 1), encoding="utf-8")
+    fill = {"/*__UMLIMATOR_THEME__*/": THEME.read_text(encoding="utf-8"),
+            "/*__UMLIMATOR_LIB__*/": LIB.read_text(encoding="utf-8"),
+            **({"/*__UMLIMATOR_DOCS__*/null": script_json(docs)} if docs is not None else {})}
+    tpl = PAGE.read_text(encoding="utf-8")
+    page.write_text(re.sub("|".join(map(re.escape, fill)), lambda x: fill.pop(x.group(0), x.group(0)), tpl), encoding="utf-8")
     run = ("import importlib.util, pathlib, sys\n"
            "def load(name, path): s = importlib.util.spec_from_file_location(name, path); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); return m\n"
            "v, u = load('visual', sys.argv[1]), load('umlimator', sys.argv[2]); v.TEMPLATE = pathlib.Path(sys.argv[3])\n"
@@ -120,12 +121,17 @@ def script_json(x):
 def write_page(v, out, data):
     """upstream's write_page (visual.py `v`), with the model and the title filled in one pass: upstream fills the title after
     the model is in, so model text holding __VISUAL_TITLE__ took the title, and a backslash in it left the data block no
-    JSON (audit 20). Then data_lt."""
+    JSON (audit 20). Skip #umlimator-docs and fill each placeholder once so substituted --docs or library text is never
+    re-scanned (audit 91). Then data_lt."""
     t = v.TEMPLATE.read_text(encoding="utf8")
     if v.PLACEHOLDER not in t:
         sys.exit("template placeholder missing")
     fill = {v.PLACEHOLDER: json.dumps(data, ensure_ascii=False).replace("</", "<\\/"), "__VISUAL_TITLE__": v.escape(data.get("title", "Visual"))}
-    Path(out).write_text(re.sub("|".join(map(re.escape, fill)), lambda x: fill[x.group(0)], t), encoding="utf8")
+    pat = re.compile(r'<script id="umlimator-docs"[^>]*>.*?</script>|' + "|".join(map(re.escape, fill)), re.S)
+    rendered = pat.sub(lambda x: fill.pop(x.group(0), x.group(0)), t)
+    if v.PLACEHOLDER in fill:
+        sys.exit("template placeholder missing")
+    Path(out).write_text(rendered, encoding="utf8")
     data_lt(out)
 
 
@@ -235,37 +241,60 @@ BY_ID = {"layout", "nodeOverrides", "present", "authors", "icons", "tags"}  # ma
 
 
 def upstream_view(d):
-    """The model as upstream's validate_map is shown it. umlimator allows two things that visual.py rejects: a card that
-    opens a view the host loads later (#47), and a line that ends on a container (#28); in schema version 2, also a line
-    that ends on a member and a sequence view's interaction use, which has no ends (F3). The copy it checks leaves out
-    such an opensView and such a use, and lists each container's and member's id as a card's, so a line's other end is
-    still checked (and named)."""
+    """The model as upstream's validate_map is shown it. umlimator allows things that visual.py rejects: a card that
+    opens a view the host loads later (#47), a line or map tour stop on a non-empty container (#28), and in schema
+    version 2, a line that ends on a member and a sequence view's interaction use, which has no ends (F3). The copy it
+    checks leaves out such an opensView, such a use, and validated non-empty container stops in map views' tour, and
+    lists each container's and member's id as a card's, so a line's other end is still checked (and named)."""
     d = json.loads(json.dumps(d))
     views = d.get("views") or []
-    vids = {v.get("id") for v in views}
-    for n in [*d.get("nodes", []), *(x for v in views for x in [*(v.get("nodes") or []), *(v.get("nodeOverrides") or {}).values()])]:
+    vids = {v.get("id") for v in views if isinstance(v, dict)}
+    for n in [*(d.get("nodes") or []), *(x for v in views if isinstance(v, dict) for x in [*(v.get("nodes") or []), *(v.get("nodeOverrides") or {}).values()])]:
         if isinstance(n, dict) and n.get("opensView") not in vids:
             n.pop("opensView", None)
     # ponytail: any view's box counts in every view, so a view's own line to another view's box passes; the map drops it
-    ids = {n.get("id") for n in [*d.get("nodes", []), *(n for v in views for n in v.get("nodes") or [])] if isinstance(n, dict)}
-    boxes = {c.get("id") for v in views for c in v.get("containers") or [] if isinstance(c, dict) and c.get("id")}
+    all_nodes = cards(d)
+    ids = {n.get("id") for n in all_nodes if isinstance(n, dict)}
+    boxes = {c.get("id") for v in views if isinstance(v, dict) for c in v.get("containers") or [] if isinstance(c, dict) and c.get("id")}
     # schema version 2: a member (an attribute, a port) may be a line's end; upstream knows cards only, so each member is
     # listed as a card too (risks.md F3)
     members = []  # only in version 2: a version-1 model's own `members` field means nothing to the map
     # a stack, not recursion, in document order: members nested 1,000 deep ended render in a RecursionError (audit 36)
-    kids = lambda x: [m for m in x.get("members") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
-    todo = [m for n in reversed(d.get("nodes", [])) if isinstance(n, dict) for m in reversed(kids(n))] if d.get("schemaVersion") == 2 else []
+    kids = lambda x: [m for m in (x.get("members") if isinstance(x.get("members"), list) else []) if isinstance(m, dict) and isinstance(m.get("id"), str)]
+    todo = [m for n in reversed(all_nodes) if isinstance(n, dict) for m in reversed(kids(n))] if d.get("schemaVersion") == 2 else []
     while todo:
         m = todo.pop()
         members.append(m["id"])
         todo += reversed(kids(m))
+    # map views allow non-empty container boxes (directly or transitively holding >= 1 visible card in nodeIds) in tour
+    # (src/map/validate.js:229); leave empty, off-view, or unknown container ids intact so visual.py still rejects them
+    for v in views:
+        if not isinstance(v, dict) or (d.get("schemaVersion") == 2 and v.get("diagram") not in (None, "map")):
+            continue
+        mine = {x for x in (v.get("nodeIds") if isinstance(v.get("nodeIds"), list) else ()) if isinstance(x, str)}
+        view_boxes = {}
+        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+            if isinstance(c, dict) and isinstance(cid := c.get("id"), str) and cid and cid not in view_boxes and cid not in mine:
+                view_boxes[cid] = c
+        full = set()
+        for c in v.get("containers") if isinstance(v.get("containers"), list) else ():
+            if not isinstance(c, dict):
+                continue
+            c_nids = c.get("nodeIds") if isinstance(c.get("nodeIds"), list) else ()
+            if any(isinstance(nid, str) and nid in mine for nid in c_nids):
+                p = c.get("id")
+                while isinstance(p, str) and p in view_boxes and p not in full:
+                    full.add(p)
+                    p = view_boxes[p].get("parent")
+        if isinstance(v.get("tour"), list) and full:
+            v["tour"] = [x for x in v["tour"] if not (isinstance(x, str) and x in full)]
     # and a sequence view's interaction uses (between its messages in `edges`, with no ends) are not lines: upstream would
     # call each "an unknown end" (F3), so the copy leaves them out; any other line with no ends is still reported
     for v in views if d.get("schemaVersion") == 2 else []:
-        if v.get("diagram") == "uml.sequence" and isinstance(v.get("edges"), list):
+        if isinstance(v, dict) and v.get("diagram") == "uml.sequence" and isinstance(v.get("edges"), list):
             v["edges"] = [e for e in v["edges"] if not (isinstance(e, dict) and e.get("type") == "uml.InteractionUse")]
     # a member that shares a node's id stays listed, so upstream says the id is used twice, as validate() does
-    d["nodes"] = [*d.get("nodes", []), *({"id": b} for b in sorted(boxes - ids)), *({"id": m} for m in members if m not in boxes)]
+    d["nodes"] = [*(d.get("nodes") or []), *({"id": b} for b in sorted(boxes - ids)), *({"id": m} for m in members if m not in boxes)]
     return d
 
 
@@ -631,7 +660,7 @@ def read_model(path):
     return m
 
 
-def page_model(model_path, out, source=None):
+def page_model(model_path, out, source=None, view_sources=None):
     """The model as rendered: with an `icons` table of every icon its nodes name (`icon`): a Lucide line icon as its
     inner markup, drawn in the card's kind colour; a brand mark as a data URI on a white tile, never recoloured.
     Returns the path of a temporary copy next to the model, so relative paths still resolve. The copy's name is its
@@ -645,7 +674,7 @@ def page_model(model_path, out, source=None):
     vs = [v for v in m.get("views") or [] if isinstance(v, dict)]
     if "title" not in m and not next((v for v in vs if not v.get("parent")), vs[0] if vs else {}).get("title"):  # as visual.py's load_map
         m["title"] = Path(source or model_path).stem  # the model file's name, never the copy's the engine reads (.name.1a2b3c4d.icons, audit 31)
-    own_media(m, Path(model_path).resolve().parent, source or model_path)  # ENGINE_ONLY keys dropped there too
+    own_media(m, Path(model_path).resolve().parent, source or model_path, view_sources=view_sources)  # ENGINE_ONLY keys dropped there too
     # visual.py records the checkout's root relative to the page; for a page outside the checkout that path climbs
     # through the folders above it (a home folder, a user name) into a page that gets shared
     # bytes, as the file system names the folder: a locale's code page (Latin-1) read a checkout path's letters as mojibake (audit 74)
@@ -731,7 +760,7 @@ def fetched(url):
     return bool(re.match(r"[a-z][a-z0-9+.-]*:|[\\/]{2}", u, re.I))
 
 
-def own_media(m, folder, said):
+def own_media(m, folder, said, view_sources=None):
     """The model with nothing a page, its stills or the diff Action's browser would fetch from an address the model names
     (risks.md S1, S2): intake logos embedded as own_logos does; an author's avatar kept only as a data: image (the engine
     inlines the author's GitHub picture in its place, or the page draws initials); an example's thumbnail or full image
@@ -743,7 +772,7 @@ def own_media(m, folder, said):
     on each version, which kept the keys while only page_model dropped them, audit 33)."""
     for k in ENGINE_ONLY:
         m.pop(k, None)
-    own_logos(m, folder, said)
+    own_logos(m, folder, said, view_sources=view_sources)
     if m.pop("icons", None):
         print(f"{said}: icons is built by render from the icon manifest and fetched packs; the model's own table is left out", file=sys.stderr)
     image = lambda x: DATA_IMAGE.match(x) is not None
@@ -769,14 +798,16 @@ def own_media(m, folder, said):
                     print(f"{said}: {at}.examples[{j}].{k} names an address the page would fetch; it is left out (a path beside the page, or a data: image)", file=sys.stderr)
 
 
-def own_logos(m, folder, said):
+def own_logos(m, folder, said, view_sources=None):
     """Each view's intake `logo` embedded here, before the engine (which reads any path it is given, risks.md S1): an SVG
     file inside the model's own folder, a symbolic link's target included, as a data URI. A path that leaves the folder,
     an absolute path, a file that is not an SVG, and a data URI that is not an image are dropped, each said in one line,
-    so a page never carries an unrelated local file (a key, a token in .git/config) (audit 18)."""
+    so a page never carries an unrelated local file (a key, a token in .git/config) (audit 18). `view_sources`: optional
+    mapping `{view_index: (folder, said)}` for views carried from another model (removed views in a cross-directory diff)."""
     folder = folder.resolve()
     lst = lambda x: x if isinstance(x, list) else []  # timelapse reads old versions, which render's not_objects never saw
     for i, v in enumerate(lst(m.get("views"))):
+        vfolder, vsaid = (Path(view_sources[i][0]).resolve(), view_sources[i][1]) if view_sources and i in view_sources else (folder, said)
         for j, src in enumerate(lst(v.get("intake")) if isinstance(v, dict) else []):
             logo = src.get("logo") if isinstance(src, dict) else None
             if not isinstance(logo, str) or not logo:
@@ -787,8 +818,8 @@ def own_logos(m, folder, said):
                 why = "a data URI that is not an image"
             else:
                 try:
-                    f, b = (folder / logo).resolve(), b""
-                    if Path(logo).is_absolute() or not f.is_relative_to(folder):
+                    f, b = (vfolder / logo).resolve(), b""
+                    if Path(logo).is_absolute() or not f.is_relative_to(vfolder):
                         why = "a path outside the model's folder"
                     elif f.suffix.lower() != ".svg" or not f.is_file():
                         why = "no SVG file in the model's folder"
@@ -802,7 +833,7 @@ def own_logos(m, folder, said):
                     src["logo"] = "data:image/svg+xml;base64," + base64.b64encode(b).decode()
                     continue
             del src["logo"]
-            print(f"{said}: views[{i}].intake[{j}].logo is {why}; it is left out", file=sys.stderr)
+            print(f"{vsaid}: views[{i}].intake[{j}].logo is {why}; it is left out", file=sys.stderr)
 
 
 _temps = set()  # temp_json's copies still on disk: removed however the process ends, SIGTERM (exit 143) included
@@ -1005,7 +1036,7 @@ def quiet(*a, **k):
     pass
 
 
-def render_model(m, near, out, base=None, base_near=None, **bound):
+def render_model(m, near, out, base=None, base_near=None, view_sources=None, **bound):
     """A model made here (a diff, a drift) as a page, without its layout check: a copy sits next to the file `near` for
     the render, so it is drawn as that file would be. base: the model before an edit, which the page draws it against
     (stableFrom): the cards the edit left alone keep their cells (docs/diagrams/notes/layout-flow.md section 8). base_near:
@@ -1013,7 +1044,7 @@ def render_model(m, near, out, base=None, base_near=None, **bound):
     run()'s timeout and started, for the engine's run (the MCP server stops a render that runs too long, or is cancelled)."""
     tmp = temp_json(m, near, ".change.json")
     try:
-        model = page_model(tmp, out, source=near)
+        model = page_model(tmp, out, source=near, view_sources=view_sources)
         try:
             rep = render(argparse.Namespace(out=str(out), no_check=True, bound=bound), model, show=quiet)
         finally:
@@ -1107,7 +1138,22 @@ def diff_page(before, after, near, out, stills=None, unchanged=True, stable=True
         if told:
             m["stories"] = [*(m.get("stories") if isinstance(m.get("stories"), list) else []), *told]
     m["title"] = f"{title_of(m, near)}: what changed"
-    rep = render_model(m, near, out, d.get("stableFrom") if stable else None, before_near)
+    view_sources = None
+    if before_near is not None:
+        lst = lambda x: x if isinstance(x, list) else []
+        def vkey(v):
+            vid = v.get("id") if isinstance(v, dict) else None
+            return None if vid is None else (type(vid), vid) if isinstance(vid, (str, int, float, bool)) else json.dumps(vid, sort_keys=True)
+        before_ids = {k for v in (lst(before.get("views")) if isinstance(before, dict) else []) if (k := vkey(v)) is not None}
+        after_ids = {k for v in (lst(after.get("views")) if isinstance(after, dict) else []) if (k := vkey(v)) is not None}
+        gone_ids = before_ids - after_ids
+        bfolder = Path(before_near).resolve().parent
+        view_sources = {
+            i: (bfolder, before_near)
+            for i, v in enumerate(lst(m.get("views")))
+            if (k := vkey(v)) is not None and k in gone_ids
+        } or None
+    rep = render_model(m, near, out, d.get("stableFrom") if stable else None, before_near, view_sources=view_sources)
     pngs, failed = shots(out, stills, d["views"])
     return {"out": rep["out"], "summary": d["summary"], "views": d["views"], **({"stories": [s["id"] for s in told]} if story else {}),
             "stills": pngs, **({"stillsFailed": failed} if failed else {}), "model": m}
@@ -1274,10 +1320,14 @@ def diff_since(a):
             continue  # JSON, but not a map model
         if was != name and before == after:
             continue  # only moved: nothing on the map changed, so no page and no stills (audit 24)
-        stem = name.replace("/", "-")[:-5] if name.endswith(".json") else name.replace("/", "-")
-        # a model in a dot folder (.github/maps/x.json): a page and stills folder named .github-maps-x would be hidden,
-        # and the Action's artifact leaves hidden names out (audit 25); its dot written as still_names writes one
+        # a model in a dot folder (.github/maps/x.json) or literally named .json at the root: a page and stills folder
+        # named .github-maps-x or .html would be hidden, and the Action's artifact leaves hidden names out (audit 25); its
+        # leading dot is written as still_names writes one before stripping .json so root .json becomes %2Ejson, not ''
+        # (which made out / stem equal out itself and spilled .stills/ and view images into --out root)
+        stem = name.replace("/", "-")
         stem = "%2E" + stem[1:] if stem.startswith(".") else stem
+        if stem.endswith(".json"):
+            stem = stem[:-5]
         # a name holding " : < > | * ? or a control character: the Action's artifact refuses the whole upload (audit 27)
         stem = NOT_IN_NAMES.sub(lambda c: f"%{ord(c[0]):02X}", stem)
         # a deep path: a file name holds 255 bytes, so a long stem is cut and hashed as still_names cuts a view id (audit 26)
@@ -1788,12 +1838,13 @@ def still_keys(page, opts):
     raw_edges = data.get("edges") if isinstance(data.get("edges"), list) else []
     # a view's own cards join the model's, as the page's mapContext has them (audit 7): another view may list one
     V = {v["id"]: v for v in views}
-    N = {n["id"]: n for n in [*raw_nodes, *(n for v in views for n in (v.get("nodes") if isinstance(v.get("nodes"), list) else []))] if isinstance(n, dict) and isinstance(n.get("id"), str)}
+    all_nodes = [*raw_nodes, *(n for v in views for n in (v.get("nodes") if isinstance(v.get("nodes"), list) else []))]
+    N = {n["id"]: n for n in all_nodes if isinstance(n, dict) and isinstance(n.get("id"), str)}
     icons = data.get("icons") if isinstance(data.get("icons"), dict) else {}
     authors = data.get("authors") if isinstance(data.get("authors"), dict) else {}
     owner = {}  # each member's (a port's) card, at any depth: walked with a list, not recursion
-    for n in raw_nodes:
-        if not isinstance(n, dict):
+    for n in all_nodes:
+        if not isinstance(n, dict) or not isinstance(n.get("id"), str):
             continue
         todo = list(n.get("members")) if isinstance(n.get("members"), list) else []
         while todo:

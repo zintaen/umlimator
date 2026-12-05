@@ -21,6 +21,32 @@ function registerDiagramType(name, def = {}) {
    views[i].nodes[j]. A type that reads view.nodes itself says ownNodes: false. Its edits are held to one rule too (ownGuard):
    a model node never has a parent other views lack */
 const R_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), R_ARR = x => (Array.isArray(x) ? x : []);
+function ownMergeMeta(model, views) {
+  const base = R_ARR(R_OBJ(model) ? model.nodes : null), all = R_ARR(R_OBJ(model) ? model.views : null);
+  const viewsSet = new Set(), viewIdx = new Map(), viewLen = new Map();
+  all.forEach((v, i) => { if (!viewIdx.has(v)) viewIdx.set(v, i); });
+  if (!views.some(v => R_ARR(R_OBJ(v) ? v.nodes : null).length)) {
+    for (const v of views) { viewsSet.add(v); viewLen.set(v, 0); }
+    return { o: { model, at: [], k: base.length }, dup: new Set(), viewsSet, viewIdx, viewLen };
+  }
+  const baseIds = new Set(base.filter(R_OBJ).map(n => n.id)), ids = new Set(baseIds), add = [], at = [];
+  const firstView = new Map(), dup = new Set();
+  for (const v of views) {
+    viewsSet.add(v);
+    const vi = viewIdx.get(v) ?? -1, vns = R_ARR(R_OBJ(v) ? v.nodes : null);
+    viewLen.set(v, vns.length);
+    for (let j = 0; j < vns.length; j++) {
+      const n = vns[j];
+      if (!R_OBJ(n) || typeof n.id !== 'string') continue;
+      if (!baseIds.has(n.id)) {
+        if (firstView.has(n.id) && firstView.get(n.id) !== v) dup.add(n.id);
+        else if (!firstView.has(n.id)) firstView.set(n.id, v);
+      }
+      if (!ids.has(n.id)) { ids.add(n.id); add.push(n); at.push([vi, j]); }
+    }
+  }
+  return { o: { model: add.length ? { ...model, nodes: [...base, ...add] } : model, at, k: base.length }, dup, viewsSet, viewIdx, viewLen };
+}
 function ownMerge(model, views) {
   // no view with own nodes: the model as it is, read in no time, as a type's hook asks it once a line (audit 69)
   if (!views.some(v => R_ARR(R_OBJ(v) ? v.nodes : null).length)) return { model, at: [], k: R_ARR(R_OBJ(model) ? model.nodes : null).length };
@@ -91,6 +117,7 @@ function ownGuard(model, r) {
 // views) stays one function
 const OWN_WRAPS = new Map(), ownWrap = (kind, f, make) => { const w = OWN_WRAPS.get(kind) || OWN_WRAPS.set(kind, new WeakMap()).get(kind);
   if (!w.has(f)) w.set(f, Object.assign(make(f), f)); return w.get(f); }; // a hook's own fields (rename.empty, layout.rank) stay
+const OWN_VALIDATE_ALL = new WeakMap(), OWN_NULL_VIEW = Symbol('null-view');
 function withOwnNodes(def) {
   const out = { ...def }, L = def.layout, views = model => R_ARR(R_OBJ(model) ? model.views : null), viewOf = (model, id) => views(model).find(v => R_OBJ(v) && v.id === id);
   const M = (model, view) => ownModel(model, R_OBJ(view) ? view : viewOf(model, view)); // a view, or its id (mindmap's hooks take either)
@@ -112,8 +139,26 @@ function withOwnNodes(def) {
   if (typeof def.validate === 'function') out.validate = def.validate.length < 2 ? ownWrap('validate1', def.validate, f => model => { const o = all(model); return said(o, f(o.model)); })
     // a view's, its own nodes first, then the other typed views' (audit 24: a model line from one view's own node is not "from
     // nothing" to another view's rules); a problem at another view's own node is that view's to say, not this one's
-    : ownWrap('validate', def.validate, f => (model, view) => { const vs = typed(model), o = ownMerge(model, [view, ...vs.filter(v => v !== view)]), vi = views(model).indexOf(view);
-      return said(o, f(o.model, view)).filter(p => { const r = /^views\[(\d+)\]\.nodes\[/.exec(String((R_OBJ(p) ? p.path : '') ?? '')); return !r || Number(r[1]) === vi || !o.at.some(([i]) => i === Number(r[1])); }); });
+    : ownWrap('validate', def.validate, f => (model, view) => {
+      const hasOwn = R_OBJ(view) && R_ARR(view.nodes).length > 0;
+      const ns = R_OBJ(model) && Array.isArray(model.nodes) ? model.nodes : null, mvs = R_OBJ(model) && Array.isArray(model.views) ? model.views : null;
+      const nn = ns ? ns.length : 0, vn = mvs ? mvs.length : 0, vk = R_OBJ(view) ? view : OWN_NULL_VIEW;
+      let c = R_OBJ(model) ? OWN_VALIDATE_ALL.get(model) : null;
+      if (c && c.nodes === ns && c.views === mvs && c.nn === nn && c.vn === vn && !c.seen.has(vk)
+        && (!c.viewsSet.has(view) || c.viewLen.get(view) === (hasOwn ? view.nodes.length : 0))) {
+        c.seen.add(vk);
+      } else {
+        c = { nodes: ns, views: mvs, nn, vn, seen: new Set([vk]), ...ownMergeMeta(model, typed(model)) };
+        if (R_OBJ(model)) OWN_VALIDATE_ALL.set(model, c);
+      }
+      const o = hasOwn && (!c.viewsSet.has(view) || view.nodes.some(n => R_OBJ(n) && typeof n.id === 'string' && c.dup.has(n.id)))
+        ? ownMerge(model, [view, ...typed(model).filter(v => v !== view)])
+        : c.o;
+      const res = f(o.model, view);
+      if (!o.at.length) return res;
+      const vi = c.viewIdx.has(view) ? c.viewIdx.get(view) : views(model).indexOf(view);
+      const ownViews = o.ownViews || (o.ownViews = new Set(o.at.map(([i]) => i)));
+      return said(o, res).filter(p => { const r = /^views\[(\d+)\]\.nodes\[/.exec(String((R_OBJ(p) ? p.path : '') ?? '')); return !r || Number(r[1]) === vi || !ownViews.has(Number(r[1])); }); });
   if (typeof def.describe === 'function') out.describe = ownWrap('describe', def.describe, f => (model, viewId) => f(M(model, viewOf(model, viewId)), viewId));
   if (R_OBJ(def.edits)) { const ed = {}; Object.getOwnPropertyNames(def.edits).forEach(k => { const d = Object.getOwnPropertyDescriptor(def.edits, k);
       // remove tells a view's own node from the model's: it gets the model as it is
@@ -150,7 +195,8 @@ function withOwnNodes(def) {
    opens on a palette entry; a line's cut, its label's width (150); rows(model, view, id) and word(model, id), the PDF's.
    Stage 5's: a line's fromPort, toPort, inner, portRank, a box's pad, round, head, a view's labelGaps (src/typed/layout.js);
    edits.member, edits.key (src/typed/edit.js). Audit 18's: steps true, a view whose lines are numbered by their order in its
-   edges (a C4 dynamic view), so diff() says a reorder as it does a map's sequence. Audit 21's: unnamed, the element types
+   edges (a C4 dynamic view), so diff() says a reorder as it does a map's sequence; listedEdges true, a view that draws only
+   its listed view.edges (none when omitted). Audit 21's: unnamed, the element types
    whose label nothing draws nor says (a combined fragment, a transition): the properties panel offers them no Name field.
    Audit 40's: touches(model, view) -> ids, the elements and lines outside the view's own whose change changes its picture (a
    required stereotype's extension, an identifying relationship that makes a shown entity dependent): diff() lists the view

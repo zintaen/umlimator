@@ -167,6 +167,91 @@ try {
       { vw, vh, startClosed, opened, olW: Math.round(olR.width), minColW, activeFit, btnOk, itemOk, view: f.contentWindow.__h.view, closedAfter });
     f.remove();
   }
+
+  // audit 92 finding 23: phone-width and narrow-container .hint.msg toast stays clear of .ctl and visible on top of overlays
+  const clearOf = (a, b) => !b || !(a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+  const textHit = (doc, sr, h) => {
+    const rng = doc.createRange();
+    if (h.firstChild) rng.selectNodeContents(h.firstChild);
+    const tr = h.firstChild ? rng.getBoundingClientRect() : h.getBoundingClientRect();
+    const cx = tr.left + tr.width / 2, cy = tr.top + tr.height / 2;
+    const hitDoc = doc.elementFromPoint(cx, cy), hitSh = sr.elementFromPoint(cx, cy);
+    return { hitDoc, hitSh, cx: Math.round(cx), cy: Math.round(cy) };
+  };
+  for (const [vw, vh, hash] of [[375, 667, '#view=nope'], [320, 568, '#view=nope&lens=nope&story=nope'], [414, 896, '#view=nope']]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.src = `fixtures/integration.html${hash}&shot=1`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !f.contentDocument?.getElementById('m-hint')?.classList.contains('msg'); i++) await wait(25);
+    await wait(60);
+    const fd = f.contentDocument, h = fd.getElementById('m-hint'), sr = fd.querySelector('#m-canvas .umlimator')?.shadowRoot;
+    const ctl = sr?.querySelector('.ctl'), hr = h.getBoundingClientRect(), cr = ctl?.getBoundingClientRect();
+    const { hitDoc, hitSh } = textHit(fd, sr, h);
+    check(`audit 92 [23]: mountPage() ${hash} toast at ${vw}x${vh} stays clear of .ctl and unoccluded`,
+      h.classList.contains('msg') && hr.width > 0 && hr.top >= 0 && hr.left >= 0 && hr.right <= vw + 1 && hr.bottom <= vh + 1
+      && clearOf(hr, cr) && hitDoc === h && hitSh === h,
+      { vw, vh, hr: [hr.left, hr.top, hr.right, hr.bottom].map(Math.round), cr: cr && [cr.left, cr.top, cr.right, cr.bottom].map(Math.round), hitDoc: hitDoc?.id || hitDoc?.className, hitSh: hitSh?.className });
+    f.remove();
+  }
+  {
+    // Tapping a lens in mountPage() on 375x667 shows both .um-lens (above .ctl) and #m-hint.msg: toast stays clear of .ctl and above .um-lens
+    const f = document.createElement('iframe');
+    f.style.cssText = 'width:375px;height:667px;border:0;display:block';
+    f.src = 'fixtures/integration.html#view=system&shot=1';
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !(f.contentWindow?.umlimatorMap?.view && !f.contentDocument?.getElementById('m-ghosts')); i++) await wait(25);
+    await wait(20);
+    f.contentWindow?.umlimatorMap?.select(null);
+    await wait(20);
+    const fd = f.contentDocument;
+    fd.getElementById('m-lenses')?.click();
+    await wait(40);
+    fd.querySelector('#m-lenses-pop [data-lens]:not([data-lens=""])')?.click();
+    for (let i = 0; i < 100 && !fd.getElementById('m-hint')?.classList.contains('msg'); i++) await wait(20);
+    await wait(40);
+    const h = fd.getElementById('m-hint'), sr = fd.querySelector('#m-canvas .umlimator')?.shadowRoot;
+    const ctl = sr?.querySelector('.ctl'), hr = h.getBoundingClientRect(), cr = ctl?.getBoundingClientRect();
+    const { hitDoc, hitSh } = textHit(fd, sr, h);
+    const hasUmLens = !!sr?.querySelector('.um-lens');
+    check('audit 92 [23]: mountPage() lens toast with .um-lens at 375x667 stays clear of .ctl and on top of .um-lens',
+      h.classList.contains('msg') && hasUmLens && clearOf(hr, cr) && hitDoc === h && hitSh === h,
+      { hr: [hr.left, hr.top, hr.right, hr.bottom].map(Math.round), cr: cr && [cr.left, cr.top, cr.right, cr.bottom].map(Math.round), hitDoc: hitDoc?.id || hitDoc?.className, hitSh: hitSh?.className, cls: h?.className, txt: h?.textContent, opt: !!fd.querySelector('#m-lenses-pop [data-lens]:not([data-lens=""])'), lensBtn: fd.getElementById('m-lenses')?.textContent?.trim(), umLens: hasUmLens });
+    f.remove();
+  }
+  const hintModel = JSON.stringify({
+    nodes: [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta' }],
+    edges: [{ from: 'a', to: 'b', label: 'calls' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b'] }],
+  });
+  for (const [label, vw, vh, cw, ch, ed, ctrl] of [
+    ['phone 375x667', 375, 667, 375, 667, false, true],
+    ['phone 360x640', 360, 640, 360, 640, false, true],
+    ['phone 331x568 editable', 331, 568, 331, 568, true, true],
+    ['phone 320x568', 320, 568, 320, 568, false, true],
+    ['phone 375x667 controls:false', 375, 667, 375, 667, false, false],
+    ['desktop 1200x800 narrow 400x400', 1200, 800, 400, 400, false, true],
+  ]) {
+    const f = document.createElement('iframe');
+    f.style.cssText = `width:${vw}px;height:${vh}px;border:0;display:block`;
+    f.srcdoc = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="${themeHref}"><body style="margin:0"><div id="m" style="width:${cw}px;height:${ch}px;position:relative"></div>`
+      + `<script type="module">import { render } from '${coreHref}'; window.__h = render(document.getElementById('m'), ${hintModel}, { hints: true, legend: true, controls: ${ctrl}, editable: ${ed}, ease: false });<\/script></body>`;
+    await new Promise(r => { f.addEventListener('load', r, { once: true }); document.body.appendChild(f); });
+    for (let i = 0; i < 400 && !f.contentDocument.querySelector('.umlimator')?.shadowRoot?.querySelector('.hint'); i++) await wait(25);
+    await wait(50);
+    const fd = f.contentDocument, sr = fd.querySelector('.umlimator').shadowRoot;
+    sr.querySelector('.stage').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, composed: true, cancelable: true }));
+    await wait(40);
+    const h = sr.querySelector('.hint'), ctl = sr.querySelector('.ctl');
+    const hr = h.getBoundingClientRect(), cr = ctl?.getBoundingClientRect(), srR = sr.querySelector('.stage').getBoundingClientRect();
+    const { hitSh } = textHit(fd, sr, h);
+    check(`audit 92 [23]: render({ hints:true }) ${label} toast stays inside stage, clear of .ctl, and unoccluded`,
+      h.classList.contains('msg') && h.textContent === 'Already at the top' && hr.width > 0
+      && hr.left >= srR.left - 1 && hr.right <= srR.right + 1 && hr.top >= srR.top - 1 && hr.bottom <= srR.bottom + 1
+      && (!ctrl || (!!cr && clearOf(hr, cr))) && hitSh === h,
+      { label, hr: [hr.left, hr.top, hr.right, hr.bottom].map(Math.round), cr: cr && [cr.left, cr.top, cr.right, cr.bottom].map(Math.round), hitSh: hitSh?.tagName + '.' + hitSh?.className });
+    f.remove();
+  }
 } catch (err) {
   out.fail.push('threw: ' + (err && err.stack || err));
 }

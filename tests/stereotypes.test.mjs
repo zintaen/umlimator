@@ -422,3 +422,227 @@ test('Finding [3]: inherited enum tags preserve defining profile defProf for tag
     key: 'p:Leaf:scope', path: ['tags', 'Leaf', 'scope'], label: '«Leaf» scope', kind: 'enum', options: ['PUBLIC', 'INTERNAL'],
   });
 });
+
+test('audit 92 [4]: stereotypes index excludes deleted profiles, stereotypes, relations, and tags for staying elements while keeping them for removed cards', () => {
+  const base = () => ({
+    schemaVersion: 2,
+    nodes: [
+      N('prof', 'Profile', 'Conv', null),
+      N('mc', 'MetaclassReference', 'Class', 'prof'),
+      N('mcP', 'MetaclassReference', 'Property', 'prof'),
+      N('en', 'Enumeration', 'Kind', 'prof', { members: [N('l1', 'EnumerationLiteral', 'A'), N('lDel', 'EnumerationLiteral', 'OLD', null, { change: 'removed' })] }),
+      N('baseSt', 'Stereotype', 'Tracked', 'prof', { members: [P('pBase', 'owner', 'String', { multiplicity: '0..1' })] }),
+      N('ent', 'Stereotype', 'Entity', 'prof', { members: [P('pTbl', 'table', 'String', { multiplicity: '1' }), P('pKind', 'kind', 'Kind', { multiplicity: '0..1' })] }),
+      N('col', 'Stereotype', 'Column', 'prof'),
+      N('pkg', 'Package', 'Sales'),
+      N('ord', 'Class', 'Order', 'pkg', {
+        props: { stereotypes: ['Entity'], tags: { Entity: { table: 'orders', kind: 'A' } } },
+        members: [P('ord.id', 'id', 'String', { stereotypes: ['Column'] })],
+      }),
+      N('dead', 'Class', 'OldOrder', 'pkg', {
+        change: 'removed',
+        props: { stereotypes: ['Entity'], tags: { Entity: { table: 'old_orders', kind: 'OLD' } } },
+      }),
+    ],
+    edges: [
+      E('pa', 'ProfileApplication', 'pkg', 'prof'),
+      E('ext', 'Extension', 'ent', 'mc'),
+      E('extC', 'Extension', 'col', 'mcP'),
+      E('gen', 'Generalization', 'ent', 'baseSt'),
+    ],
+    views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'en', 'baseSt', 'ent', 'pkg', 'ord', 'dead'] }],
+  });
+
+  // 1) Deleted stereotype: staying card omits it & its tags in appliedOf/tagFields; cleared props have 0 problems; dangling explicit custom stereotype matches after's stereotype-unknown
+  const mDelSt = base();
+  by(mDelSt, 'ent').label = 'Record';
+  by(mDelSt, 'ord').props = { stereotypes: ['Record'], tags: { Record: { table: 'orders' } } };
+  by(mDelSt, 'dead').props = { stereotypes: ['Record'], tags: { Record: { table: 'old_orders' } } };
+  by(mDelSt, 'ent').change = 'removed';
+  assert.deepEqual(appliedOf(mDelSt, 'ord'), []);
+  assert.deepEqual(tagFields(mDelSt, by(mDelSt, 'ord')), []);
+  assert.deepEqual(appliedOf(mDelSt, 'dead').map(e => e.key), ['Record']);
+  assert.deepEqual(stereoProblems(mDelSt).map(p => [p.rule, p.ids]), [['stereotype-unknown', ['ord']], ['tag-defined', ['ord']]]);
+  by(mDelSt, 'ord').props = {};
+  assert.deepEqual(stereoProblems(mDelSt), []);
+
+  // 2) Deleted ProfileApplication: staying card in pkg drops applied stereotype; removed card keeps it
+  const mDelApp = base();
+  mDelApp.edges.find(e => e.id === 'pa').change = 'removed';
+  by(mDelApp, 'ord').props = {};
+  mDelApp.edges.find(e => e.id === 'ext').props = { isRequired: true };
+  assert.deepEqual(appliedOf(mDelApp, 'ord'), []);
+  assert.deepEqual(appliedOf(mDelApp, 'dead').map(e => e.key), ['Entity']);
+
+  // 3) Deleted Generalization + deleted required tag on staying stereotype: inherited/removed tags omitted
+  const mDelRel = base();
+  mDelRel.edges.find(e => e.id === 'gen').change = 'removed';
+  by(mDelRel, 'ent').members.push({ ...P('pReqDel', 'droppedReq', 'String', { multiplicity: '1' }), change: 'removed' });
+  const ordTags = appliedOf(mDelRel, 'ord')[0].tags.map(t => t.name);
+  assert.deepEqual(ordTags, ['table', 'kind']);
+  assert.deepEqual(tagFields(mDelRel, by(mDelRel, 'ord')).map(f => f.label), ['«Entity» table', '«Entity» kind']);
+  assert.deepEqual(stereoProblems(mDelRel), []);
+
+  // 4) Deleted whole Profile while staying card holds stale stereotype/tags: stereoProblems matches no-profile model ([])
+  const mDelProf = base();
+  by(mDelProf, 'prof').change = 'removed';
+  assert.deepEqual(appliedOf(mDelProf, 'ord'), []);
+  assert.deepEqual(tagFields(mDelProf, by(mDelProf, 'ord')), []);
+  assert.deepEqual(appliedOf(mDelProf, 'dead').map(e => e.key), ['Entity']);
+  assert.deepEqual(stereoProblems(mDelProf), []);
+});
+
+test('audit 93 [1]: styBuild indexes views[].nodes before resolving model.edges owners', () => {
+  const mk = ({ subPkgInView = false, fromMember = false, c1Gone = false, depGone = false } = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      N('prof', 'Profile', 'Gov'),
+      N('mc', 'MetaclassReference', 'Dependency', 'prof'),
+      N('st', 'Stereotype', 'reviewed', 'prof', { members: [P('st.by', 'reviewer', 'String')] }),
+      N('stAbs', 'Stereotype', 'baseDep', 'prof', { props: { isAbstract: true } }),
+      N('pkg', 'Package', 'App'),
+      ...(subPkgInView ? [] : [N('sub', 'Package', 'Sub', 'pkg')]),
+      N('c2', 'Class', 'B', 'pkg'),
+    ],
+    edges: [
+      E('ext1', 'Extension', 'st', 'mc', { parent: 'prof' }),
+      E('ext2', 'Extension', 'stAbs', 'mc', { parent: 'prof' }),
+      E('pa1', 'ProfileApplication', 'pkg', 'prof'),
+      E('dep1', 'Dependency', fromMember ? 'c1.a' : 'c1', 'c2', {
+        props: { stereotypes: ['reviewed'], tags: { reviewed: { reviewer: 'Alice' } } },
+        ...(depGone ? { change: 'removed' } : {}),
+      }),
+    ],
+    views: [
+      { id: 'vp', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'st', 'stAbs', 'pkg'] },
+      {
+        id: 'vc',
+        diagram: 'uml.class',
+        nodes: [
+          ...(subPkgInView ? [N('sub', 'Package', 'Sub', 'pkg')] : []),
+          N('c1', 'Class', 'A', subPkgInView ? 'sub' : 'pkg', {
+            ...(c1Gone ? { change: 'removed' } : {}),
+            members: [N('c1.a', 'Property', 'a')],
+          }),
+        ],
+        nodeIds: ['pkg', ...(subPkgInView ? ['sub'] : []), 'c1', 'c2'],
+      },
+    ],
+  });
+
+  // 1) Valid edge from view.nodes node inherits package profile scope across validate, appliedOf, and tagFields
+  for (const opts of [{}, { subPkgInView: true }, { fromMember: true }]) {
+    const mOk = mk(opts);
+    assert.deepEqual(validate(mOk), [], JSON.stringify(opts));
+    assert.deepEqual(appliedOf(mOk, 'dep1').map(a => ({ key: a.key, st: a.stereotype.id, prof: a.profile.id })), [
+      { key: 'reviewed', st: 'st', prof: 'prof' },
+    ], JSON.stringify(opts));
+    assert.deepEqual(tagFields(mOk, mOk.edges[3]).map(f => f.key), ['p:reviewed:reviewer'], JSON.stringify(opts));
+
+    // 2) Invalid abstract stereotype + missing required tag on edge from view.nodes emits real diagnostics, not stereotype-applied
+    const mBad = mk(opts);
+    mBad.edges[3].props = { stereotypes: ['reviewed', 'baseDep'] };
+    const probs = validate(mBad);
+    assert.deepEqual(probs.map(p => [p.level, p.rule, p.path]), [
+      ['error', 'stereotype-abstract', 'edges[3].props.stereotypes[1]'],
+      ['warning', 'tag-required', 'edges[3].props.tags'],
+    ], JSON.stringify(opts));
+  }
+
+  // 3) Removed view.nodes source keeps pre-deletion appliedOf when dep1 is also removed, while live validation skips removed c1
+  const mDiffGone = mk({ c1Gone: true, depGone: true });
+  assert.deepEqual(appliedOf(mDiffGone, 'dep1').map(a => a.key), ['reviewed']);
+  const mLiveWarn = mk({ c1Gone: true, depGone: false });
+  assert.deepEqual(validate(mLiveWarn).map(p => p.rule), ['stereotype-applied', 'tag-defined']);
+
+  // 4) View-local view.edges lines remain unscoped (audit 24/25)
+  const mOwnEdge = mk();
+  mOwnEdge.edges.pop();
+  mOwnEdge.views[1].edges = [E('vdep', 'Dependency', 'c1', 'c2', { props: { stereotypes: ['reviewed'] } })];
+  assert.deepEqual(validate(mOwnEdge).map(p => [p.rule, p.path]), [
+    ['stereotype-applied', 'views[1].edges[0].props.stereotypes[0]'],
+  ]);
+});
+
+test('audit 94 [1]: styDefs handles id-less, numeric-id, and colliding-id Property members without throwing', async () => {
+  const { layout, check } = await import('../src/map/api.js');
+  const { describe } = await import('../src/map/insight.js');
+  const mk = (subMem, extra = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Profile', 'P'),
+      N('mc', 'MetaclassReference', 'Class', 'p'),
+      N('base', 'Stereotype', 'Base', 'p', {
+        members: [extra.baseMem || P('base.t', 't', 'String')],
+      }),
+      N('sub', 'Stereotype', 'Sub', 'p', {
+        members: [subMem],
+      }),
+      N('pkg', 'Package', 'Pkg'),
+      N('c', 'Class', 'Order', 'pkg', {
+        props: { stereotypes: ['Sub'], tags: { Sub: { t: 42 } } },
+      }),
+    ],
+    edges: [
+      E('e', 'Extension', 'base', 'mc'),
+      E('g', 'Generalization', 'sub', 'base'),
+      E('a', 'ProfileApplication', 'pkg', 'p'),
+    ],
+    views: [
+      { id: 'vp', diagram: 'uml.profile', nodeIds: ['p', 'mc', 'base', 'sub'] },
+      { id: 'vp2', diagram: 'uml.profile', nodeIds: ['pkg', 'c'] },
+      { id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'c'] },
+    ],
+  });
+
+  for (const subMem of [
+    { type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+    { id: 123, type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+    { id: 'sub', type: 'uml.Property', label: 't', props: { valueType: 'Integer' } },
+  ]) {
+    const m = mk(subMem);
+    // Repeated validate/layout calls must not throw or poison STY_SEEN caches
+    for (let k = 0; k < 2; k++) {
+      const probs = validate(m);
+      const td = probs.filter(x => x.rule === 'tag-defined');
+      assert.equal(td.length, 1);
+      assert.equal(td[0].path, 'nodes[3].members[0]');
+      assert.deepEqual(td[0].ids, typeof subMem.id === 'string' ? [subMem.id, 'base.t'] : ['base.t']);
+      assert.match(td[0].message, /redefines tag "t"/);
+    }
+    assert.ok(layout(m, 'vp').nodes.some(x => x.id === 'sub'));
+    const gp2 = layout(m, 'vp2');
+    assert.ok(gp2.byId.c.compartments.some(c => /Sub/.test(c.name) && c.members.some(row => row.label === 't = 42')));
+    assert.ok(layout(m, 'vc').byId.c);
+    assert.deepEqual(check(m, 'vp'), []);
+    assert.match(describe(m, 'vc'), /Order \(Sub\)/);
+    assert.deepEqual(appliedOf(m, 'c').map(x => x.key), ['Sub']);
+    assert.deepEqual(tagFields(m, m.nodes[5]).map(f => f.key), ['p:Sub:t']);
+  }
+
+  // Base member without id redefined by a valid string-id member filters non-string ids cleanly
+  const mBaseIdLess = mk(P('sub.t', 't', 'Integer'), {
+    baseMem: { type: 'uml.Property', label: 't', props: { valueType: 'String' } },
+  });
+  const tdBase = validate(mBaseIdLess).filter(x => x.rule === 'tag-defined');
+  assert.equal(tdBase.length, 1);
+  assert.equal(tdBase[0].path, 'nodes[3].members[0]');
+  assert.deepEqual(tdBase[0].ids, ['sub.t']);
+
+  // Multi-parent tag clash where inherited parents have id-less members also emits string-only ids
+  const mClash = {
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Profile', 'P'),
+      N('a', 'Stereotype', 'A', 'p', { members: [{ type: 'uml.Property', label: 't', props: { valueType: 'String' } }] }),
+      N('b', 'Stereotype', 'B', 'p', { members: [{ type: 'uml.Property', label: 't', props: { valueType: 'Boolean' } }] }),
+      N('child', 'Stereotype', 'Child', 'p'),
+    ],
+    edges: [E('g1', 'Generalization', 'child', 'a'), E('g2', 'Generalization', 'child', 'b')],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['p', 'a', 'b', 'child'] }],
+  };
+  const clashProbs = validate(mClash).filter(x => x.rule === 'tag-defined');
+  assert.equal(clashProbs.length, 1);
+  assert.deepEqual(clashProbs[0].ids, ['child']);
+  assert.match(clashProbs[0].message, /inherits tag "t"/);
+});

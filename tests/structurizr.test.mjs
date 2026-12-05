@@ -619,3 +619,129 @@ test('audit 84 [29]: readStructurizr scrubs XML-illegal characters from dynamic 
   });
   for (const r of sib.report) assert.ok(!rawRe.test(r.message), `Sibling raw char leaked in ${JSON.stringify(r)}`);
 });
+
+test('audit 91 [17]: readStructurizr preserves impliedStep, deduplicated wrong-level elements, and deduplicated owner exclusions across multi-view workspaces', () => {
+  const ws = {
+    model: {
+      softwareSystems: [
+        {
+          id: 'sub', name: 'Sub',
+          containers: [
+            { id: 'c0', name: 'C0', components: [{ id: 'k0', name: 'K0' }] },
+            { id: 'c1', name: 'C1', relationships: [{ id: 'r1', sourceId: 'c1', destinationId: 's1', description: 'uses' }] },
+          ],
+          relationships: [{ id: 'imp', sourceId: 'sub', destinationId: 's1', linkedRelationshipId: 'r1', description: 'uses' }],
+        },
+        ...Array.from({ length: 7 }, (_, i) => ({
+          id: `s${i + 1}`, name: `S${i + 1}`,
+          containers: [{ id: `ct${i + 1}`, name: `Ct${i + 1}`, components: [{ id: `cp${i + 1}`, name: `Cp${i + 1}` }] }],
+        })),
+      ],
+    },
+    views: {
+      systemLandscapeViews: [{
+        key: 'land',
+        elements: [
+          { id: 'sub' },
+          ...Array.from({ length: 7 }, (_, i) => [{ id: `ct${i + 1}` }, { id: `ct${i + 1}` }, { id: `cp${i + 1}` }]).flat(),
+        ],
+      }],
+      containerViews: [{
+        key: 'cont',
+        softwareSystemId: 'sub',
+        elements: Array.from({ length: 7 }, (_, i) => [{ id: `s${i + 1}` }, { id: `ct${i + 1}` }, { id: `s${i + 1}` }]).flat(),
+      }],
+      dynamicViews: [{
+        key: 'dyn',
+        elements: [{ id: 'sub' }, { id: 's1' }],
+        relationships: [{ id: 'imp', order: '1' }],
+      }],
+    },
+  };
+  const { model, report } = read(ws);
+  assert.deepEqual(check(model, 'c4'), []);
+  const land = model.views.find(v => v.id === 'land');
+  const cont = model.views.find(v => v.id === 'cont');
+  const dyn = model.views.find(v => v.id === 'dyn');
+  assert.deepEqual(land.nodeIds, ['sub']);
+  assert.deepEqual(cont.nodeIds, ['sub', ...Array.from({ length: 7 }, (_, i) => `ct${i + 1}`)]);
+  assert.deepEqual(dyn.edges, ['sub-s1']);
+  assert.equal(
+    report.find(r => r.path === 'views.systemLandscapeViews[0].elements').message,
+    'view land: Ct1, a container; Cp1, a component; Ct2, a container; Cp2, a component; Ct3, a container; and 9 more, are not drawn in a system landscape view: not shown',
+  );
+  assert.equal(
+    report.find(r => r.path === 'views.containerViews[0].elements').message,
+    'view cont: S1, a software system; S2, a software system; S3, a software system; S4, a software system; S5, a software system; and 2 more, are listed with what they hold, and only the view\'s subject is drawn as a boundary: not shown',
+  );
+});
+
+test('audit 91 [17]: readStructurizr scales linearly on dynamicViews impliedStep, repeated wrong-level elements, and multi-system owners (timed)', () => {
+  const measure = fn => {
+    fn();
+    fn();
+    let best = Infinity, out;
+    for (let k = 0; k < 5; k++) {
+      const t0 = performance.now();
+      out = fn();
+      best = Math.min(best, performance.now() - t0);
+    }
+    return [best, out];
+  };
+
+  // 1) dynamicViews impliedStep with many model elements inside SZ_LIMIT
+  const mkImplied = n => JSON.stringify({
+    model: {
+      people: Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `P${i}` })),
+      softwareSystems: [
+        {
+          id: 's0', name: 'S0',
+          containers: [{ id: 'c0', name: 'C0', relationships: [{ id: 'r0', sourceId: 'c0', destinationId: 'c1', description: 'u' }] }],
+          relationships: [{ id: 'i0', sourceId: 's0', destinationId: 's1', linkedRelationshipId: 'r0', description: 'u' }],
+        },
+        { id: 's1', name: 'S1', containers: [{ id: 'c1', name: 'C1' }] },
+      ],
+    },
+    views: { dynamicViews: Array.from({ length: n }, (_, k) => ({ key: `d${k}`, elements: [{ id: 's0' }, { id: 's1' }], relationships: [{ id: 'i0' }] })) },
+  });
+  const qImp = mkImplied(2000), fImp = mkImplied(8000);
+  assert.ok(fImp.length <= (1 << 20), fImp.length);
+  const [qImpMs] = measure(() => read(qImp));
+  const [fImpMs, fImpOut] = measure(() => read(fImp));
+  assert.equal(fImpOut.model.views.length, 8000);
+  assert.ok(fImpMs < 8 * Math.max(qImpMs, 2), `impliedStep: 4x took ${(fImpMs / Math.max(qImpMs, 2)).toFixed(2)}x (${qImpMs.toFixed(2)}ms vs ${fImpMs.toFixed(2)}ms)`);
+
+  // 2) wrong-level elements deduplication across 40 views within SZ_MAX / SZ_WORK
+  const mkWrong = (n, nv = 40) => ({
+    model: { softwareSystems: [{ id: 's1', name: 'S', containers: [{ id: 'ct1', name: 'Ct', components: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, name: `C${i}` })) }] }] },
+    views: { systemLandscapeViews: Array.from({ length: nv }, (_, k) => ({ key: `v${k}`, elements: Array.from({ length: n }, (_, i) => ({ id: `c${i}` })) })) },
+  });
+  const qWr = mkWrong(2498), fWr = mkWrong(9992);
+  const [qWrMs] = measure(() => read(qWr));
+  const [fWrMs, fWrOut] = measure(() => read(fWr));
+  assert.equal(fWrOut.model.views.length, 40);
+  assert.ok(fWrOut.report[0].message.includes('and 9987 more'));
+  assert.ok(fWrMs < 8 * Math.max(qWrMs, 2), `wrong elements: 4x took ${(fWrMs / Math.max(qWrMs, 2)).toFixed(2)}x (${qWrMs.toFixed(2)}ms vs ${fWrMs.toFixed(2)}ms)`);
+
+  // 3) owner exclusions deduplication across containerViews within SZ_MAX / SZ_WORK
+  const mkOwners = (n, nv = 40) => ({
+    model: {
+      softwareSystems: [
+        { id: 'sub', name: 'Sub', containers: [{ id: 'sc', name: 'SC' }] },
+        ...Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: `S${i}`, containers: [{ id: `c${i}`, name: `C${i}` }] })),
+      ],
+    },
+    views: {
+      containerViews: Array.from({ length: nv }, (_, k) => ({
+        key: `v${k}`, softwareSystemId: 'sub',
+        elements: Array.from({ length: n }, (_, i) => [{ id: `s${i}` }, { id: `c${i}` }]).flat(),
+      })),
+    },
+  });
+  const qOw = mkOwners(1248), fOw = mkOwners(4992);
+  const [qOwMs] = measure(() => read(qOw));
+  const [fOwMs, fOwOut] = measure(() => read(fOw));
+  assert.equal(fOwOut.model.views.length, 40);
+  assert.ok(fOwOut.report[0].message.includes('and 4987 more'));
+  assert.ok(fOwMs < 8 * Math.max(qOwMs, 2), `owners: 4x took ${(fOwMs / Math.max(qOwMs, 2)).toFixed(2)}x (${qOwMs.toFixed(2)}ms vs ${fOwMs.toFixed(2)}ms)`);
+});

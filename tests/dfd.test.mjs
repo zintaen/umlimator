@@ -820,3 +820,45 @@ test('audit 85 [16]: validate() arrangeProblems scales near-linearly (<= 8x for 
   const ratio = tf / Math.max(tq, 1);
   assert.ok(ratio <= 8, `dfd arrange:'flow' validate(): expected <= 8x for 4x size, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
 });
+
+test('audit 92 [13]: dfdProblems checks dfd-flow-process, dfd-flow-label, and dfd-process-io when flows reference nested members or boxes', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      X('e1', 'Customer'),
+      P('p1', 'Take order', '1'),
+      P('p2', 'Save order', '2'),
+      S('s1', 'Orders', 'D1'),
+      { id: 't1', type: 'er.Table', label: 'OrdersTbl', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      { id: 'k1', type: 'uml.Class', label: 'Cart', members: [{ id: 'prop1', type: 'uml.Property', label: 'items' }] },
+    ],
+    edges: [
+      F('ok_in1', 'e1', 'p1', 'req'),
+      F('ok_out1', 'p1', 's1', 'rec'),
+      F('ok_in2', 's1', 'p2', 'rec'),
+      F('df_store_col', 's1', 'col_pk', 'row'),
+      F('df_col_box', 'col_pk', 'box1', 'ref'),
+      F('df_proc_col_nolabel', 'p1', 'col_pk'),
+      F('df_proc2_col', 'p2', 'col_pk', 'out'),
+      F('df_miss', 's1', 'no_such_id'),
+    ],
+    views: [{
+      id: 'vdfd', title: 'DFD', diagram: 'dfd',
+      nodeIds: ['e1', 'p1', 'p2', 's1'],
+      containers: [{ id: 'box1', label: 'Zone', nodeIds: ['p1'] }],
+      edges: ['ok_in1', 'ok_out1', 'ok_in2', 'df_store_col', 'df_col_box', 'df_proc_col_nolabel', 'df_proc2_col', 'df_miss', F('df_in_nolabel', 'p1', 'box1')],
+    }],
+  };
+  const got = validate(m);
+  const byRule = rule => got.filter(p => p.rule === rule);
+  const fpIds = new Set(byRule('dfd-flow-process').map(p => p.ids[0]));
+  assert.ok(fpIds.has('df_store_col') && fpIds.has('df_col_box'), `expected dfd-flow-process, got ${JSON.stringify(got)}`);
+  assert.ok(!fpIds.has('df_miss'), 'missing id is not duplicated as dfd-flow-process');
+
+  const flIds = new Set(byRule('dfd-flow-label').map(p => p.ids[0]));
+  assert.ok(flIds.has('df_proc_col_nolabel') && flIds.has('df_in_nolabel'), `expected dfd-flow-label, got ${JSON.stringify(got)}`);
+  assert.ok(!flIds.has('df_miss'), 'missing id is not duplicated as dfd-flow-label');
+
+  const ioMsgs = byRule('dfd-process-io').map(p => p.message);
+  assert.ok(ioMsgs.some(s => s.includes('2 Save order') && s.includes('no flow out')), `undrawn flow to member must not satisfy dfd-process-io: ${JSON.stringify(ioMsgs)}`);
+});

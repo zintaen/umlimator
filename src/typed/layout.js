@@ -429,4 +429,46 @@ function goneLines(view, ids, taken) {
     && typeof x.from === 'string' && typeof x.to === 'string' && x.from !== x.to && ids.has(x.from) && ids.has(x.to) && seen.add(x.id))
     .map(x => ({ id: x.id, from: x.from, to: x.to, ...(typeof x.label === 'string' && x.label ? { label: x.label } : {}) }));
 }
-export { VIEW_GEO, VIEW_PAINT, geometryKey, goneLines, layoutTyped, typedLines };
+/** Indexes non-top-level endpoints (nested members, edges, fragments, timeline items, and view container boxes) absent from topIds. */
+function extraEnds(model, topIds, view) {
+  const obj = x => x !== null && typeof x === 'object' && !Array.isArray(x), arr = x => (Array.isArray(x) ? x : []);
+  const at = new Map(), mem = new Set(), edge = new Set(), frag = new Set(), allBoxes = new Map(), viewBoxes = new Map(), seen = new Set();
+  const walk = (x0, owner, tag) => {
+    for (const s = [[x0, owner, tag]]; s.length;) {
+      const [x, up, kindTag] = s.pop();
+      if (!obj(x) || seen.has(x)) continue;
+      seen.add(x);
+      if (typeof x.id === 'string' && !topIds.has(x.id) && !at.has(x.id)) {
+        at.set(x.id, x);
+        if (up) mem.add(x.id);
+        else if (kindTag === 'edge') edge.add(x.id);
+        else if (kindTag === 'frag') frag.add(x.id);
+      }
+      const ms = arr(x.members);
+      for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], x, 'mem']);
+    }
+  };
+  arr(model && model.nodes).forEach(n => walk(n, null, 'node'));
+  arr(model && model.edges).forEach(e => { if (obj(e) && e.type != null) walk(e, null, 'edge'); });
+  const views = arr(model && model.views), vi = views.indexOf(view);
+  const putView = (v, key) => {
+    if (!obj(v)) return;
+    const vb = new Map();
+    arr(v.containers).forEach(c => {
+      if (obj(c) && typeof c.id === 'string') {
+        if (!allBoxes.has(c.id)) allBoxes.set(c.id, c);
+        if (!vb.has(c.id)) vb.set(c.id, c);
+      }
+    });
+    viewBoxes.set(key, vb);
+    if (v.diagram == null || v.diagram === 'map') return;
+    arr(v.nodes).forEach(n => walk(n, null, 'node'));
+    arr(v.edges).forEach(e => walk(e, null, 'edge'));
+    arr(v.fragments).forEach(f => walk(f, null, 'frag'));
+    if (obj(v.timeline)) ['changes', 'constraints'].forEach(k => arr(v.timeline[k]).forEach(c => walk(c, null, 'frag')));
+  };
+  views.forEach((v, idx) => putView(v, idx));
+  if (obj(view) && vi < 0) putView(view, -1);
+  return { at, mem, edge, frag, allBoxes, viewBoxes };
+}
+export { VIEW_GEO, VIEW_PAINT, extraEnds, geometryKey, goneLines, layoutTyped, typedLines };

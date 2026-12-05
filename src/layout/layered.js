@@ -365,6 +365,7 @@ function layoutGraph(dg, map) {
     let cur = start, left = FAN_TRIES;
     const ways = e => [['fromSide', far[e.fs]], ['toSide', far[e.ts]], ['foot', e.to]].map(([k, s]) => {
       if (k !== 'foot') return !e[k] && s && { key: e.from + '>' + e.to + k, d: { ...bestDg, edges: bestDg.edges.map(x => x.from === e.from && x.to === e.to ? { ...x, [k]: s } : x) } };
+      if (!bestDg.nodes.some(n => n.id === s)) return null;
       const nodes = bestDg.nodes.map(n => ({ ...n })), me = nodes.find(n => n.id === s), col = nodes.filter(n => n !== me && n.col === me.col), rows = col.filter(n => lined.has(n.id)).map(n => n.row);
       if (!rows.length || me.row > Math.max(...rows)) return null; const r = Math.max(...rows) + 1;
       col.forEach(n => { if (!lined.has(n.id) && n.row > r - 1) n.row++; }); me.row = r; // cards with no line stay under it
@@ -400,10 +401,11 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const cols = dg.abs ? [] : [...new Set(nodes.map(n => n.col))].sort((a, b) => a - b);
   const colX = {}, colW = {}; let x = 0;
   // a card with no line, in a row under every card that has one, sits in a row of its own (#46): it never widens a column
-  const ends = new Set((dg.edges || []).filter(e => e.from !== e.to).flatMap(e => [e.from, e.to])), low = Math.max(-Infinity, ...nodes.filter(n => ends.has(n.id)).map(n => n.row));
+  const ends = new Set((dg.edges || []).filter(e => e.from !== e.to).flatMap(e => [e.from, e.to]));
+  let low = -Infinity; for (const n of nodes) if (ends.has(n.id) && n.row > low) low = n.row;
   if (low === -Infinity) ends.clear(); // no lines at all: no such row
   const boxed = new Set((dg.containers || []).flatMap(f => f.nodeIds || [])); // a box's row keeps to the box's columns
-  nodes.forEach(n => { n.aside = map && !dg.abs && !ends.has(n.id) && n.row > low && !boxed.has(n.id); });
+  nodes.forEach(n => { n.aside = map && !dg.abs && low > -Infinity && !ends.has(n.id) && n.row > low && !boxed.has(n.id); });
   cols.forEach(c => { const ns = nodes.filter(n => n.col === c && !n.aside); if (ns.length) colW[c] = Math.max(...ns.map(n => n.w)); });
   // a labelled line between neighbouring columns gets a gap wide enough for its label and 27 px of line on each side (a
   // numbered line with no label: for its step mark). A typed view's too, so lines between one pair keep their own labels (risks.md F2)
@@ -448,7 +450,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const loops = Object.create(null), LP = dg.typed && !dg.abs ? TYPED.loops(loops, dg, { byId, extraX, extraY, STUB, RG, CG, SEP, gapAfter }) : null;
   const rows = dg.typed && TYPED.rows(dg, nodes, pitch, NH, RG); // a typed view's rows (src/typed/layout.js)
   const gap = c => Math.max(CG, gapAfter[c] || 0) + (extraX[c] || 0);
-  const cx = c => Number.isInteger(c) ? colX[c] : colX[Math.floor(c)] + (c % 1) * ((colW[Math.floor(c)] || NW) + gap(Math.floor(c)));
+  const cx = c => { const k = Math.floor(c); return Number.isInteger(c) ? colX[c] : colX[k] + (c - k) * ((colW[k] || NW) + gap(k)); };
   let eyKeys = [], eySum = [0];
   const syncEy = () => { const entries = Object.entries(extraY).map(([k, v]) => [+k, v]).sort((a, b) => a[0] - b[0]);
     eyKeys = entries.map(e => e[0]); eySum = [0]; for (let i = 0; i < entries.length; i++) eySum.push(eySum[i] + entries[i][1]); };
@@ -779,7 +781,7 @@ function layoutPass(dg, map, room, last) { // room: { x: { col: px }, y: { row: 
   const families = framesNow();
   families.forEach(f => (f.tabs || []).forEach(t => tagRects.push({ x: t.x - 2, y: f.y - 10, w: t.w + 4, h: 19 }))); // lines and labels keep off a box's tabs
   // intake sources: brand badges stacked left of the node they feed, each with its own short feeds line
-  const intake = map ? (dg.intake || []).filter(b => byId[b.to]).map((b, i, all) => {
+  const intake = map ? (Array.isArray(dg.intake) ? dg.intake : []).filter(b => b && typeof b === 'object' && !Array.isArray(b) && byId[b.to]).map((b, i, all) => {
     const n = byId[b.to], mine = all.filter(o => o.to === b.to), k = mine.indexOf(b), off = k - (mine.length - 1) / 2;
     const cx = n.x - 72, cy = n.y + n.h / 2 + off * 34, py = n.y + n.h / 2 + off * Math.min(16, (n.h - 20) / Math.max(1, mine.length - 1));
     const ex = n.x - 38 + Math.abs(off) * 6; // nested elbows: an outer badge turns nearer the card, so lines never cross

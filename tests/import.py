@@ -1719,4 +1719,247 @@ ok("structurizr · style lookup scales linearly under 1 MiB for 4x elements, tag
    and card(sz_mf, "last").get("shape") == "hexagon"
    and sz_unq == [] and sz_unf == [],
    (round(sz_q_dt, 3), round(sz_f_dt, 3), round(sz_f_dt / max(sz_q_dt, 1e-6), 1), len(sz_mf["nodes"]), card(sz_mf, "last")))
+
+# audit 91 #18: exact-case duplicate aliases in structurizr() report in unread and keep the first declaration
+m_dup_same, un_dup_same = imp.read("structurizr", """workspace {
+  model {
+    a = person "First"
+    a = person "Second"
+    b = person "Target"
+    a -> b "Uses"
+  }
+}
+""", "dup_same")
+ok("structurizr · exact-case duplicate top-level alias is reported and keeps references on the first (audit 91)",
+   [(e["from"], e["to"]) for e in m_dup_same["edges"]] == [("a", "b")]
+   and un_dup_same == [(4, "a: duplicate identifier; references name the first")]
+   and u.js("validate", m_dup_same) == [],
+   (m_dup_same["edges"], un_dup_same))
+
+m_dup_nest, un_dup_nest = imp.read("structurizr", """workspace {
+  model {
+    s = softwareSystem "S" {
+      c = container "FirstC"
+      c = container "SecondC"
+      c -> b "Inside"
+    }
+    b = person "Target"
+    s.c -> b "Uses"
+    c -> b "Bare"
+  }
+}
+""", "dup_nest")
+ok("structurizr · exact-case duplicate nested alias is reported and keeps hierarchical and bare references on the first (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_dup_nest["edges"]] == [("c", "b", "Inside"), ("c", "b", "Uses"), ("c", "b", "Bare"), ("s", "b", "Inside")]
+   and un_dup_nest == [(5, "s.c: duplicate identifier; references name the first")]
+   and u.js("validate", m_dup_nest) == [],
+   (m_dup_nest["edges"], un_dup_nest))
+
+m_dup_mix3, un_dup_mix3 = imp.read("structurizr", """workspace {
+  model {
+    a = person "First"
+    A = person "Second"
+    a = person "Third"
+    s1 = softwareSystem "S1" {
+      c = container "S1C"
+    }
+    s2 = softwareSystem "S2" {
+      c = container "S2C1"
+      c = container "S2C2"
+    }
+    b = person "Target"
+    a -> b "T1"
+    s2.c -> b "T2"
+    c -> b "Ambiguous"
+  }
+}
+""", "dup_mix3")
+ok("structurizr · mixed and exact-case duplicates report each collision and do not duplicate bare ambiguity candidates (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_dup_mix3["edges"]] == [("a", "b", "T1"), ("s2-c", "b", "T2"), ("s2", "b", "T2")]
+   and un_dup_mix3 == [
+       (4, "A: Structurizr reads identifiers ignoring case, so this is a again; references name a"),
+       (5, "a: duplicate identifier; references name the first"),
+       (11, "s2.c: duplicate identifier; references name the first"),
+       (16, "c -> b: c names s1.c, s2.c: write the one it means"),
+   ]
+   and u.js("validate", m_dup_mix3) == [],
+   (m_dup_mix3["edges"], un_dup_mix3))
+
+m_nondup, un_nondup = imp.read("structurizr", """workspace {
+  model {
+    s = softwareSystem "S" {
+      c = container "NestedC"
+    }
+    c = person "TopC"
+    b = person "Target"
+    s.c -> b "Nested"
+    c -> b "Top"
+  }
+}
+""", "nondup")
+ok("structurizr · top-level alias sharing a bare name with an earlier nested element is not flagged duplicate (audit 91)",
+   [(e["from"], e["to"], e.get("label")) for e in m_nondup["edges"]] == [("c", "b", "Nested"), ("TopC", "b", "Top"), ("s", "b", "Nested")]
+   and un_nondup == []
+   and u.js("validate", m_nondup) == [],
+   (m_nondup["edges"], un_nondup))
+
+# audit 93 [17, 18]: Kubernetes ExternalName Service missing/non-text externalName fallback + diagnostic, and Mermaid class trailing tokens via CLI
+k8s_ext = {
+    "kind": "List",
+    "items": [
+        {"kind": "Service", "metadata": {"name": "ext-ok"}, "spec": {"type": "ExternalName", "externalName": "db.example.com"}},
+        {"kind": "Service", "metadata": {"name": "ext-missing"}, "spec": {"type": "ExternalName"}},
+        {"kind": "Service", "metadata": {"name": "ext-null"}, "spec": {"type": "ExternalName", "externalName": None}},
+        {"kind": "Service", "metadata": {"name": "ext-empty"}, "spec": {"type": "ExternalName", "externalName": "  "}},
+        {"kind": "Service", "metadata": {"name": "ext-list"}, "spec": {"type": "ExternalName", "externalName": ["db.example.com"]}},
+        {"kind": "Service", "metadata": {"name": "ext-bool"}, "spec": {"type": "ExternalName", "externalName": True}},
+        {"kind": "Service", "metadata": {"name": "ext-obj"}, "spec": {"type": "ExternalName", "externalName": {"host": "db"}}},
+        {"kind": "Service", "metadata": {"name": "ext-num"}, "spec": {"type": "ExternalName", "externalName": 0}},
+    ],
+}
+m_ext, un_ext = imp.read("kubernetes", json.dumps(k8s_ext), "ext")
+ok("kubernetes · ExternalName Service falls back to ExternalName and reports non-text externalName without writing None (audit 93)",
+   [(n["id"], n["kind"], n.get("sublabel")) for n in m_ext["nodes"]] == [
+       ("svc-ext-ok", "external", "Service · db.example.com"),
+       ("svc-ext-missing", "external", "Service · ExternalName"),
+       ("svc-ext-null", "external", "Service · ExternalName"),
+       ("svc-ext-empty", "external", "Service · ExternalName"),
+       ("svc-ext-list", "external", "Service · ExternalName"),
+       ("svc-ext-bool", "external", "Service · ExternalName"),
+       ("svc-ext-obj", "external", "Service · ExternalName"),
+       ("svc-ext-num", "external", "Service · 0"),
+   ]
+   and un_ext == [
+       ("items[4]", 'Service ext-list: externalName ["db.example.com"] is not text: not imported'),
+       ("items[5]", "Service ext-bool: externalName true is not text: not imported"),
+       ("items[6]", 'Service ext-obj: externalName {"host": "db"} is not text: not imported'),
+   ]
+   and not re.search(r"Service · None|True", json.dumps(m_ext) + json.dumps(un_ext))
+   and u.js("validate", m_ext) == [],
+   (m_ext["nodes"], un_ext))
+
+with tempfile.TemporaryDirectory() as tmp93:
+    t93 = Path(tmp93)
+    (t93 / "k8s-ext.json").write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+        {"kind": "Service", "metadata": {"name": "missing-ext"}, "spec": {"type": "ExternalName"}},
+        {"kind": "Service", "metadata": {"name": "bad-ext"}, "spec": {"type": "ExternalName", "externalName": ["db.example.com"]}},
+    ]}), encoding="utf-8")
+    r_k8s = run("import", str(t93 / "k8s-ext.json"), "--out", str(t93 / "k8s-out.json"))
+    m_k8s_cli = json.loads((t93 / "k8s-out.json").read_text(encoding="utf-8")) if r_k8s.returncode == 0 else {"nodes": []}
+    ok("kubernetes · CLI import writes Service · ExternalName and reports non-text externalName (audit 93)",
+       r_k8s.returncode == 0
+       and json.loads(r_k8s.stdout).get("unread") == 1
+       and [n.get("sublabel") for n in m_k8s_cli["nodes"]] == ["Service · ExternalName", "Service · ExternalName"]
+       and "items[1]: Service bad-ext: externalName [\"db.example.com\"] is not text: not imported" in r_k8s.stderr,
+       (r_k8s.stdout, r_k8s.stderr, m_k8s_cli))
+    (t93 / "trail.mmd").write_text('classDiagram\nnote "hi" class B\n<<interface>> A class C\n', encoding="utf-8")
+    r_cls = run("import", str(t93 / "trail.mmd"), "--out", str(t93 / "trail-out.json"))
+    m_cls_cli = json.loads((t93 / "trail-out.json").read_text(encoding="utf-8")) if r_cls.returncode == 0 else {"nodes": []}
+    ok("mermaid · CLI classDiagram import reports trailing tokens after note and <<...>> annotations (audit 93)",
+       r_cls.returncode == 0
+       and json.loads(r_cls.stdout).get("unread") == 2
+       and [n["id"] for n in m_cls_cli["nodes"]] == ["note-1", "A"]
+       and ':2: skipped: note: "class B" is not read' in r_cls.stderr
+       and ':3: skipped: <<interface>> A: "class C" is not read' in r_cls.stderr,
+       (r_cls.stdout, r_cls.stderr, m_cls_cli))
+
+# audit 94 [17]: structurizr() ambiguous bare-alias and tag clip messages match full join while scaling linearly under 1 MiB
+def best_warm(fn, warmup=2, k=3):
+    for _ in range(warmup):
+        fn()
+    return best_of(fn, k=k)
+
+
+def sz_twice_dsl(n):
+    return (
+        'workspace {\n  model {\n    u = person "U"\n'
+        + "".join(f'    s{i} = softwareSystem "S{i}" {{\n      api = container "A{i}"\n    }}\n' for i in range(n))
+        + ('    u -> api "x"\n' * n)
+        + '  }\n  views {\n    systemLandscape "all" {\n      include *\n    }\n  }\n}\n'
+    )
+
+
+sz94_q, sz94_f = sz_twice_dsl(1250), sz_twice_dsl(5000)
+assert len(sz94_f) <= imp.LIMIT
+sz94_qt = best_warm(lambda: imp.read("structurizr", sz94_q, "q94"))
+sz94_ft = best_warm(lambda: imp.read("structurizr", sz94_f, "f94"))
+sz94_full_expected = imp.clip(", ".join(f"s{i}.api" for i in range(5000)), 80)
+_, sz94_run = imp.read("structurizr", sz94_f, "f94")
+ok("structurizr · ambiguous bare-alias relationships report exact clipped candidates and scale linearly under 1 MiB (timed)",
+   sz94_ft < 8 * max(sz94_qt, 0.002)
+   and len(sz94_run) == 5000
+   and sz94_run[0][1] == f"u -> api: api names {sz94_full_expected}: write the one it means"
+   and sz94_run[-1][1] == f"u -> api: api names {sz94_full_expected}: write the one it means",
+   (round(sz94_qt, 4), round(sz94_ft, 4), round(sz94_ft / max(sz94_qt, 1e-6), 2), len(sz94_run), sz94_run[-1]))
+
+sz94_edge = (
+    'workspace {\n  model {\n    u = person "U"\n'
+    + "".join(f'    sys{i} = softwareSystem "S{i}" {{\n      api = container "A{i}"\n      db = container "B{i}"\n    }}\n' for i in range(55))
+    + '    p0 = softwareSystem "P0" {\n      svc = container "Svc0"\n    }\n'
+    + '    p1 = softwareSystem "P1" {\n      svc = container "Svc1"\n    }\n'
+    + '    u -> Api "dst"\n'
+    + '    API -> u "src"\n'
+    + '    u -> db "other"\n'
+    + '    u -> svc "two"\n'
+    + '    sys0.api -> sys1.db "Call" "HTTP" "' + ",".join(f"tag{j}" for j in range(45)) + '"\n'
+    + "  }\n}\n"
+)
+_, un94_edge = imp.read("structurizr", sz94_edge, "e94")
+api_clip = imp.clip(", ".join(f"sys{i}.api" for i in range(55)), 80)
+db_clip = imp.clip(", ".join(f"sys{i}.db" for i in range(55)), 80)
+tags_clip = imp.clip(", ".join(f"tag{j}" for j in range(45)), 60)
+ok("structurizr · ambiguous bare-alias cache keeps written alias case, distinct aliases, short lists, and long tag lists exact",
+   [t for _, t in un94_edge] == [
+       f"u -> Api: Api names {api_clip}: write the one it means",
+       f"API -> u: API names {api_clip}: write the one it means",
+       f"u -> db: db names {db_clip}: write the one it means",
+       "u -> svc: svc names p0.svc, p1.svc: write the one it means",
+       f"sys0.api -> sys1.db: tags {tags_clip} are not imported",
+   ],
+   un94_edge)
+
+# audit 94 [18]: kubernetes() namespace box grouping runs in O(N) while preserving sorted namespace order and nodeIds order
+def k8s_ns_doc(n):
+    return json.dumps({
+        "apiVersion": "v1",
+        "kind": "List",
+        "items": [{"apiVersion": "v1", "kind": "Service", "metadata": {"name": "svc", "namespace": f"ns{i}"}} for i in range(n)],
+    }, separators=(",", ":"))
+
+
+k94_q, k94_f = k8s_ns_doc(3000), k8s_ns_doc(12000)
+assert len(k94_f) <= imp.LIMIT
+k94_qt = best_warm(lambda: imp.read("kubernetes", k94_q, "kq94"))
+k94_ft = best_warm(lambda: imp.read("kubernetes", k94_f, "kf94"))
+m_k94, un_k94 = imp.read("kubernetes", k94_f, "kf94")
+ok("kubernetes · distinct-namespace cluster boxes scale linearly under 1 MiB (timed)",
+   k94_ft < 8 * max(k94_qt, 0.002)
+   and un_k94 == []
+   and len(m_k94["nodes"]) == 12000
+   and len(m_k94["views"][0]["containers"]) == 12000
+   and m_k94["views"][0]["containers"][0] == {"id": "namespace-ns0", "label": "ns0", "nodeIds": ["svc-svc"]}
+   and m_k94["views"][0]["containers"][-1] == {"id": "namespace-ns9999", "label": "ns9999", "nodeIds": ["svc-svc-ns9999"]},
+   (round(k94_qt, 4), round(k94_ft, 4), round(k94_ft / max(k94_qt, 1e-6), 2)))
+
+k94_order_doc = json.dumps({
+    "apiVersion": "v1",
+    "kind": "List",
+    "items": [
+        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "a1", "namespace": "ns-b"}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "s1", "namespace": "ns-a"}},
+        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "a2", "namespace": "ns-b"}},
+        {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "s2", "namespace": "ns-a"}},
+    ],
+})
+m_k94_ord, un_k94_ord = imp.read("kubernetes", k94_order_doc, "ko94")
+m_k94_one, un_k94_one = imp.read("kubernetes", json.dumps({"apiVersion": "v1", "kind": "Service", "metadata": {"name": "solo", "namespace": "only"}}), "k194")
+ok("kubernetes · namespace boxes keep sorted container order, per-namespace nodeIds order, and omit single-namespace box",
+   un_k94_ord == [] and un_k94_one == []
+   and u.js("validate", m_k94_ord) == [] and u.js("validate", m_k94_one) == []
+   and m_k94_ord["views"][0]["containers"] == [
+       {"id": "namespace-ns-a", "label": "ns-a", "nodeIds": ["svc-s1", "svc-s2"]},
+       {"id": "namespace-ns-b", "label": "ns-b", "nodeIds": ["deploy-a1", "deploy-a2"]},
+   ]
+   and m_k94_one["views"][0].get("containers", []) == [],
+   (m_k94_ord["views"][0]["containers"], m_k94_one["views"][0].get("containers")))
 sys.exit(1 if failed else 0)

@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { measured } from '../src/core/text.js';
 import { apply } from '../src/core/apply.js';
@@ -660,4 +661,122 @@ test('audit 88 [3]: flow.Connector truncates overflowing short CJK and wide labe
     const text = svg.match(/<text[^>]*>([^<]*)<\/text>/)?.[1];
     assert.equal(text, single, `${single} stays untruncated`);
   }
+});
+
+test('audit 92 [13]: fcProblems flags flow-ends on nested member, edge, fragment, and container box ends without duplicating missing-id errors', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('s', 'Terminator', 'Start'),
+      N('p', 'Process', 'Step'),
+      N('e', 'Terminator', 'End'),
+      { id: 't1', type: 'er.Table', label: 'Orders', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      { id: 'k1', type: 'uml.Class', label: 'Cart', members: [{ id: 'prop1', type: 'uml.Property', label: 'items' }] },
+    ],
+    edges: [
+      F('ok1', 's', 'p'),
+      F('ok2', 'p', 'e'),
+      F('f_mem_to', 'p', 'col_pk'),
+      F('f_mem_from', 'col_pk', 'p'),
+      F('f_mem_both', 'col_pk', 'prop1'),
+      F('f_box', 'p', 'box1'),
+      F('f_edge', 'p', 'd1'),
+      F('f_frag', 'p', 'frag1'),
+      F('f_v2mem', 'p', 'v2_col'),
+      F('f_miss', 'p', 'no_such_id'),
+      { id: 'd1', type: 'uml.Dependency', from: 'k1', to: 't1', label: 'uses' },
+    ],
+    views: [
+      {
+        id: 'vfc', diagram: 'flowchart', nodeIds: ['s', 'p', 'e'],
+        containers: [{ id: 'box1', label: 'Group', nodeIds: ['p'] }],
+        edges: [F('f_in_mem', 's', 'col_pk'), F('f_in_box', 's', 'box1')],
+      },
+      {
+        id: 'vseq', diagram: 'uml.sequence', nodeIds: ['k1'],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', label: 'opt', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'ok' }] }],
+      },
+      {
+        id: 'ver', diagram: 'er', nodeIds: ['t2'],
+        nodes: [{ id: 't2', type: 'er.Table', label: 'Local', members: [{ id: 'v2_col', type: 'er.Column', label: 'local_id' }] }],
+      },
+    ],
+  };
+  const errs = validate(m).filter(p => p.rule === 'flow-ends');
+  const byEdge = new Set(errs.map(p => p.ids[0]));
+  for (const id of ['f_mem_to', 'f_mem_from', 'f_mem_both', 'f_box', 'f_edge', 'f_frag', 'f_v2mem', 'f_in_mem', 'f_in_box']) {
+    assert.ok(byEdge.has(id), `expected flow-ends error for ${id}, got ${JSON.stringify(errs)}`);
+  }
+  assert.ok(!byEdge.has('f_miss'), 'missing id is core error, not duplicated by flow-ends');
+  assert.ok(errs.every(p => p.level === 'error'));
+});
+
+test('audit 95 [10]: validate() scales linearly across multi-view flowchart models under 1 MiB (timed)', () => {
+  const buildFlowViews = (count, { listEdges = false, useOwnNodes = false, badEnd = false } = {}) => {
+    const nodes = [N('st', 'Terminator', 'Start'), N('en', 'Terminator', 'End')];
+    const edges = [];
+    const views = [];
+    for (let i = 0; i < count; i++) {
+      const p = `p_${i}`;
+      nodes.push(N(p, 'Process', `Step ${i}`));
+      edges.push(F(`e1_${i}`, 'st', p));
+      edges.push(F(`e2_${i}`, p, 'en'));
+      const v = { id: `v_${i}`, diagram: 'flowchart', nodeIds: ['st', p, 'en'] };
+      if (listEdges) v.edges = [`e1_${i}`, `e2_${i}`];
+      if (useOwnNodes || (badEnd && i === 0)) {
+        v.nodes = useOwnNodes ? [N(`n_${i}`, 'Comment', 'Note')] : [{ id: 'b_bad', type: 'uml.Class', label: 'Foreign' }];
+      }
+      views.push(v);
+    }
+    if (badEnd) edges.push(F('e_bad', 'p_0', 'b_bad'));
+    const m = { schemaVersion: 2, nodes, edges, views };
+    assert.ok(Buffer.byteLength(JSON.stringify(m)) < 1024 * 1024, `expected < 1 MiB for ${count} views`);
+    return m;
+  };
+  const benchPair = (mQ, mN) => {
+    for (let w = 0; w < 2; w++) { validate(mQ); validate(mN); }
+    let dq = Infinity, dn = Infinity, outQ = null, outN = null;
+    for (let i = 0; i < 5; i++) {
+      let t0 = performance.now();
+      const rn = validate(mN);
+      dn = Math.min(dn, performance.now() - t0);
+      t0 = performance.now();
+      const rq = validate(mQ);
+      dq = Math.min(dq, performance.now() - t0);
+      if (i === 0) { outQ = rq; outN = rn; }
+    }
+    return [dq, dn, outQ, outN];
+  };
+  for (const opts of [{}, { listEdges: true }, { useOwnNodes: true }, { badEnd: true }]) {
+    const mQ = buildFlowViews(300, opts), mN = buildFlowViews(1200, opts);
+    const [dq, dn, outQ, outN] = benchPair(mQ, mN);
+    const ratio = dn / Math.max(dq, 1);
+    assert.ok(ratio < 8, `${JSON.stringify(opts)}: 4x multi-view growth ${dq.toFixed(2)}ms -> ${dn.toFixed(2)}ms (${ratio.toFixed(2)}x) should be linear`);
+    if (opts.badEnd) {
+      assert.ok(outQ.some(p => p.rule === 'flow-ends') && outN.some(p => p.rule === 'flow-ends'));
+    } else {
+      assert.deepEqual(outQ, []);
+      assert.deepEqual(outN, []);
+    }
+  }
+});
+
+test('audit 95 [10]: flowchart validator cache invalidates cleanly on in-place model/view mutations and matches T.validate', () => {
+  const m = one([N('st', 'Terminator', 'Start'), N('p1', 'Process', 'Step 1'), N('en', 'Terminator', 'End')], [F('f1', 'st', 'p1'), F('f2', 'p1', 'en')]);
+  assert.deepEqual(validate(m), []);
+  // In-place array & view mutation
+  m.nodes.push({ id: 'u1', type: 'uml.Class', label: 'Foreign' });
+  m.edges.push(F('f_ext', 'p1', 'u1'));
+  m.views[0].nodeIds.push('u1');
+  assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['flow-ends', ['f_ext', 'u1']]]);
+  assert.deepEqual(T.validate(m, m.views[0]).map(p => [p.rule, p.ids]), [['flow-ends', ['f_ext', 'u1']]]);
+  // In-place pop & nodeIds mutation
+  m.edges.pop();
+  m.nodes.pop();
+  m.views[0].nodeIds.pop();
+  assert.deepEqual(validate(m), []);
+  m.nodes.push(N('p2', 'Process', 'Orphan'));
+  m.views[0].nodeIds.push('p2');
+  assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['reachable', ['p2']]]);
+  assert.deepEqual(T.validate(m, m.views[0]).map(p => [p.rule, p.ids]), [['reachable', ['p2']]]);
 });

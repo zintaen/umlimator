@@ -163,7 +163,7 @@
 |---|---|
 | `UmlTimingElementType` | `uml.Lifeline` |
 | `UmlTimingLineType` | `uml.Message` |
-| `UmlTimingLifelineProps` | `represents`, `states` (top to bottom), `stereotypes`, `tags` |
+| `UmlTimingLifelineProps` | `represents`, `states` (top to bottom), `stereotypes` |
 | `UmlTimingMessageProps` | `sort` (`call`, `async`, `reply`), `replyTo`, `sentAt`, `receivedAt`, `stereotypes` |
 | `UmlTimeline` | `unit`, `changes`, `constraints` |
 | `UmlTimingChange` | `{ id, lifeline, at, state }` |

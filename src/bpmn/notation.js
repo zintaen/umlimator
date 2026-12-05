@@ -55,7 +55,7 @@ function bpmnName(n) {
 
 const bpNode = (n, shape, inner) => `<g class="node ${shape}" data-id="${esc(n.id)}" data-shape="${shape}" tabindex="-1" role="img" aria-label="${esc(n.aria || bpmnName({ ...n, shape }))}">${inner}</g>`;
 const bpBody = (d, more = '') => `<path d="${d}" class="n-mask"/><path d="${d}" class="n-body" fill="${BP.bg}" stroke="${BP.line}"${more}/>`;
-const bpText = (x, y, t, px, wt, anchor = 'middle') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${anchor}" class="c-name" fill="${BP.ink}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const bpText = (x, y, t, px, wt, anchor = 'middle') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${anchor}" class="c-name" fill="${BP.ink}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 // sw: the line width, written once (a second stroke-width on one tag is not well-formed XML and the page kept the first, audit 45)
 const bpMark = (d, fill = 'none', more = '', sw = 1.5) => `<path d="${d}" class="bp-mark" fill="${fill}" stroke="${fill === BP.ink ? BP.ink : BP.line}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"${more}/>`;
 const bpCircle = (cx, cy, r) => `M${r2(cx - r)} ${r2(cy)}A${r2(r)} ${r2(r)} 0 1 0 ${r2(cx + r)} ${r2(cy)}A${r2(r)} ${r2(r)} 0 1 0 ${r2(cx - r)} ${r2(cy)}Z`;
@@ -82,7 +82,7 @@ SHAPE['bpmn-task'] = {
 // a name the author broke: a line each, 16 px apart, in the header room its head grew (titleLh: src/uml/owners.js, audit 27)
 SHAPE['bpmn-frame'] = {
   frame: f => `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="10" stroke="${BP.line}"/>`
-    + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 17 + i * BP.nlh)}" fill="${BP.ink}" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join(''),
+    + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 17 + i * BP.nlh)}" fill="${BP.ink}" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join(''),
   titleLh: BP.nlh,
 };
 

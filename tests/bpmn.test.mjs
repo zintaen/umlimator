@@ -513,8 +513,9 @@ test('performance (§14, S16): the stress view\'s full layout and the common edi
   const M = stress(), g0 = layout(M, 'all'), band = id => g0.bands.find(b => b.id === id);
   const edits = { documentation: [{ op: 'set', id: 'P0n1', path: 'props.documentation', value: 'Checked twice.' }], 'a task renamed': [{ op: 'set', id: 'P1n7', path: 'label', value: 'Check the order against the stock ledger' }],
     'a sequence flow\'s name': [{ op: 'set', id: 's-P0n3', path: 'label', value: 'when the stock is short' }],
-    'a flow node moved to another lane': bzMoveTo(M, M.views[0], 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }),
+    'a flow node moved to another lane': bzMoveTo(M, M.views[0], 'P0n13', { pt: [g0.byId.P0n13.x + g0.byId.P0n13.w / 2, band('c').y + band('c').h / 2], geo: g0 }),
     'a boundary event\'s side': bzMoveTo(M, M.views[0], 'be0', { by: [0, -1], geo: g0 }) };
+  assert.match(bzMoveTo(M, M.views[0], 'P0n13', { pt: [band('c').x + band('c').w / 2, band('c').y + band('c').h / 2], geo: g0 }).error, /^sequence-scope:/);
   assert.deepEqual(edits['a flow node moved to another lane'], [{ op: 'reparent', id: 'P0n13', parent: 'c' }]);
   const draw = (m, memos) => mapContext(m, { memos }).buildView('all').markup;
   const memos = {}; draw(M, memos); Object.values(edits).forEach(c => { draw(apply(M, c), memos); draw(M, memos); }); // the warm-up
@@ -1698,12 +1699,13 @@ test('audit 88 [16]: bzKey A on BoundaryEvent only offers pool activities listed
       N('be1', 'BoundaryEvent', 'BE1', { parent: 'l1', props: { attachedTo: 't_shown', definition: 'timer' } }),
       N('sub_be', 'BoundaryEvent', 'SubBE', { parent: 'sub1', props: { attachedTo: 'sub_in1', definition: 'timer' } }),
       N('esc', 'Task', 'Esc', { parent: 'l1' }),
+      N('e_end', 'EndEvent', 'Done', { parent: 'l1', props: { definition: 'none' } }),
     ],
     edges: [
-      F('e1', 'be1', 'esc'),
+      F('e1', 'be1', 'e_end'),
     ],
     views: [
-      { id: 'v1', diagram: 'bpmn', title: 'Main', nodeIds: ['p1', 't_shown', 'be1', 'esc', 'sub1'], present: { be1: { side: 'bottom' } } },
+      { id: 'v1', diagram: 'bpmn', title: 'Main', nodeIds: ['p1', 't_shown', 'be1', 'esc', 'sub1', 'e_end'], present: { be1: { side: 'bottom' } } },
       { id: 'vsub', diagram: 'bpmn', title: 'Sub View', subject: 'sub1', nodeIds: ['sub_in1', 'sub_be', 'sub_in2'] },
       { id: 'v_alone', diagram: 'bpmn', title: 'Alone', nodeIds: ['p1', 't_shown', 'be1'] },
     ],
@@ -1718,6 +1720,8 @@ test('audit 88 [16]: bzKey A on BoundaryEvent only offers pool activities listed
     const gEsc = layout(afterEsc, 'v1');
     assert.equal(gEsc.byId.be1.shape, 'bpmn-event');
     assert.equal(gEsc.byId.be1.owner, 'esc');
+    assert.ok(gEsc.edges.some(e => e.id === 'e1'));
+    assert.deepEqual(check(afterEsc, 'v1').filter(p => /not drawn/.test(p.message)), []);
 
     // SubProcess view excludes outer pool activities (ShownTask, HiddenTask, Esc)
     const rSub = bzKey(m, V(m, 'vsub'), ['sub_be'], k);
@@ -1979,4 +1983,753 @@ test('audit 90 [14]: multi-view inline view.edges and view.nodes BoundaryEvents 
   };
   assert.deepEqual(T.owners(mOwn, mOwn.views[0].nodes[0], V(mOwn, 'v1')).map(o => o.id), ['p1', 'p2']);
   assert.deepEqual(T.edits.owner(mOwn, V(mOwn, 'v1'), 'tOwn', 'p2'), [{ op: 'reparent', id: 'tOwn', parent: 'p2' }]);
+});
+
+test('audit 91 [14]: bzRemove() lifts surviving cyclic lanes and held nodes to the pool without self-parents or deleted ancestors', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+
+  // 1) 2-lane cycle l1 <-> l2: deleting one lifts surviving lane and its held task to pool; deleting both succeeds in apply() & edit
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+      N('s1', 'StartEvent', 'S', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'E', { parent: 'l2', props: { definition: 'none' } }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'e1'] }],
+  };
+  for (const fromModel of [false, true]) {
+    const r1 = bzRemove(m2, V(m2, 'v'), ['l1'], fromModel);
+    const a1 = apply(m2, r1.commands);
+    assert.deepEqual(a1.nodes[0].members, [{ id: 'l2', type: 'bpmn.Lane', label: 'L2' }], `2-cycle single fromModel=${fromModel}`);
+    assert.equal(a1.nodes.find(n => n.id === 's1').parent, 'p1');
+    assert.equal(a1.nodes.find(n => n.id === 't1').parent, 'p1');
+    assert.equal(a1.nodes.find(n => n.id === 't2').parent, 'l2');
+    assert.deepEqual(errors(a1), []);
+    assert.match(r1.say, /2 flow nodes now in no lane of Pool/);
+    assert.ok(layout(a1, 'v').bands.some(b => b.id === 'l2'));
+
+    const r12 = bzRemove(m2, V(m2, 'v'), ['l1', 'l2'], fromModel);
+    const a12 = apply(m2, r12.commands);
+    assert.deepEqual(a12.nodes[0].members, [], `2-cycle both fromModel=${fromModel}`);
+    for (const nid of ['s1', 't1', 't2', 'e1']) assert.equal(a12.nodes.find(n => n.id === nid).parent, 'p1');
+    assert.deepEqual(validate(a12), []);
+  }
+  const ed12 = runEdit(m2, [{ tool: 'remove', view: 'v', ids: ['l1', 'l2'], from_model: true }]);
+  assert.equal(ed12.error, undefined);
+  assert.deepEqual(ed12.model.nodes[0].members, []);
+
+  // 2) 3-lane cycle l1 -> l2 -> l3 -> l1: deleting one breaks the remaining 2-lane cycle too
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l3'), L('l3', 'L3', 'l1')] }),
+      N('s1', 'StartEvent', 'S', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+      N('e1', 'EndEvent', 'E', { parent: 'l3', props: { definition: 'none' } }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'e1'] }],
+  };
+  const a3 = apply(m3, bzRemove(m3, V(m3, 'v'), ['l1'], true).commands);
+  assert.deepEqual(a3.nodes[0].members.map(m => [m.id, m.parent]), [['l2', undefined], ['l3', undefined]]);
+  assert.equal(a3.nodes.find(n => n.id === 't1').parent, 'p1');
+  assert.equal(a3.nodes.find(n => n.id === 't2').parent, 'l2');
+  assert.equal(a3.nodes.find(n => n.id === 'e1').parent, 'l3');
+  assert.deepEqual(errors(a3), []);
+
+  // 3) Tail into cycle (l4 -> l3 -> l1 <-> l2): deleting l3 lifts l4 to pool instead of attaching it to the cycle
+  const mTail = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l1'), L('l4', 'L4', 'l3')] }),
+      N('t4', 'Task', 'T4', { parent: 'l4' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't4'] }],
+  };
+  const aTail = apply(mTail, bzRemove(mTail, V(mTail, 'v'), ['l3'], false).commands);
+  assert.equal(aTail.nodes[0].members.find(m => m.id === 'l4').parent, undefined);
+  assert.equal(aTail.nodes[1].parent, 'l4');
+
+  // 4) >= 65-deep acyclic lane chain: deleting all 70 lanes (and deleting top 66 leaving l66..l69) applies cleanly
+  const deepMembers = Array.from({ length: 70 }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined));
+  const mDeep = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: deepMembers }), N('t', 'Task', 'T', { parent: 'l69' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  const aDeepAll = apply(mDeep, bzRemove(mDeep, V(mDeep, 'v'), deepMembers.map(l => l.id), true).commands);
+  assert.deepEqual(aDeepAll.nodes[0].members, []);
+  assert.equal(aDeepAll.nodes[1].parent, 'p1');
+  const aDeepTop = apply(mDeep, bzRemove(mDeep, V(mDeep, 'v'), deepMembers.slice(0, 66).map(l => l.id), true).commands);
+  assert.equal(aDeepTop.nodes[0].members[0].id, 'l66');
+  assert.equal(aDeepTop.nodes[0].members[0].parent, undefined);
+  assert.equal(aDeepTop.nodes[1].parent, 'l69');
+  assert.deepEqual(errors(aDeepTop), []);
+});
+
+test('audit 92 [14]: bzRemove() preserves lane order, held tasks, and multi-pool/wide/nested semantics', () => {
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+  // 1) 60-deep lane chain: deleting l0 keeps l1..l59 in order with l1 at top and t in l59
+  const deepMembers = Array.from({ length: 60 }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined));
+  const mDeep = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: deepMembers }), N('t', 'Task', 'T', { parent: 'l59' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  for (const fm of [false, true]) {
+    const r = bzRemove(mDeep, V(mDeep, 'v'), ['l0'], fm);
+    const a = apply(mDeep, r.commands);
+    assert.deepEqual(a.nodes[0].members.map(m => [m.id, m.parent ?? null]), deepMembers.slice(1).map((m, i) => [m.id, i ? `l${i}` : null]));
+    assert.equal(a.nodes[1].parent, 'l59');
+    assert.deepEqual(errors(a), []);
+  }
+
+  // 2) Wide depth-2 lane: l0 holds 100 sibling lanes, followed by tail lane after0
+  const wideMembers = [L('l0', 'L0'), ...Array.from({ length: 100 }, (_, i) => L(`s${i}`, `S${i}`, 'l0')), L('after0', 'After0')];
+  const mWide = {
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: wideMembers }), N('t', 'Task', 'T', { parent: 's42' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  };
+  const aWide = apply(mWide, bzRemove(mWide, V(mWide, 'v'), ['l0'], false).commands);
+  assert.deepEqual(aWide.nodes[0].members.map(m => m.id), [...Array.from({ length: 100 }, (_, i) => `s${i}`), 'after0']);
+  assert.ok(aWide.nodes[0].members.slice(0, 100).every(m => m.parent === undefined));
+  assert.equal(aWide.nodes[1].parent, 's42');
+  assert.deepEqual(errors(aWide), []);
+
+  // 3) Multi-pool and nested SubProcess removal + umlimator_edit.mjs path
+  const mMulti = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'Pool 1', { members: [L('l0', 'L0'), L('l1', 'L1', 'l0'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l2')] }),
+      N('p2', 'Participant', 'Pool 2', { members: [L('q0', 'Q0'), L('q1', 'Q1', 'q0')] }),
+      N('sub0', 'SubProcess', 'Sub0', { parent: 'l1' }),
+      N('sub1', 'SubProcess', 'Sub1', { parent: 'sub0' }),
+      N('t1', 'Task', 'T1', { parent: 'sub1' }),
+      N('t2', 'Task', 'T2', { parent: 'q1' }),
+    ],
+    edges: [F('f1', 't1', 't2', 'MessageFlow')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 'p2', 'sub0', 'sub1', 't1', 't2'] }],
+  };
+  const aMulti = apply(mMulti, bzRemove(mMulti, V(mMulti, 'v'), ['l0', 'l2', 'q0'], false).commands);
+  assert.deepEqual(aMulti.nodes[0].members.map(m => [m.id, m.parent ?? null]), [['l1', null], ['l3', 'l1']]);
+  assert.deepEqual(aMulti.nodes[1].members.map(m => [m.id, m.parent ?? null]), [['q1', null]]);
+  assert.equal(aMulti.nodes.find(n => n.id === 'sub0').parent, 'l1');
+  assert.equal(aMulti.nodes.find(n => n.id === 't2').parent, 'q1');
+
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const ed = JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model: mDeep, steps: [{ tool: 'remove', view: 'v', ids: ['l0'], from_model: false }] }), encoding: 'utf8' }));
+  assert.equal(ed.error, undefined);
+  assert.equal(ed.model.nodes[0].members.length, 59);
+  assert.equal(ed.model.nodes[0].members[0].id, 'l1');
+});
+
+test('audit 92 [14]: bzRemove() scales near-linearly when removing a lane above deep and wide nested lanes (timed)', () => {
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+  const mkDeep = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: Array.from({ length: n }, (_, i) => L(`l${i}`, `L${i}`, i ? `l${i - 1}` : undefined)) }), N('t', 'Task', 'T', { parent: `l${n - 1}` })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  });
+  const mkWide = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool', { members: [L('l0', 'L0'), ...Array.from({ length: n - 1 }, (_, i) => L(`s${i}`, `S${i}`, 'l0'))] }), N('t', 'Task', 'T', { parent: 's0' })],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't'] }],
+  });
+  const mkPoolSubs = n => ({
+    schemaVersion: 2,
+    nodes: [N('p1', 'Participant', 'Pool'), ...Array.from({ length: n }, (_, i) => N(`sub${i}`, 'SubProcess', `S${i}`, { parent: i ? `sub${i - 1}` : 'p1' }))],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1'] }],
+  });
+  const measure = (mk, qN, fN, fn, trials = 3) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mk(12)); fn(mk(12));
+    let bq = Infinity, bf = Infinity, outF;
+    for (let i = 0; i < trials; i++) {
+      let t = performance.now(); fn(mq); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); outF = fn(mf); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, bf / Math.max(bq, 1), outF];
+  };
+
+  // First check 30 -> 120 so unfixed O(N^4) / O(N^3) fails cleanly before running larger sizes
+  const [dq30, df120, rDeepSmall] = measure(mkDeep, 30, 120, m => bzRemove(m, m.views[0], ['l0'], false));
+  assert.ok(rDeepSmall < 8, `deep bzRemove 30->120 grew ${rDeepSmall.toFixed(2)}x (${dq30.toFixed(2)}ms -> ${df120.toFixed(2)}ms)`);
+  const [wq30, wf120, rWideSmall] = measure(mkWide, 30, 120, m => bzRemove(m, m.views[0], ['l0'], false));
+  assert.ok(rWideSmall < 8, `wide bzRemove 30->120 grew ${rWideSmall.toFixed(2)}x (${wq30.toFixed(2)}ms -> ${wf120.toFixed(2)}ms)`);
+
+  // Larger sizes with >= 1 ms baseline to guard sub-ms jitter
+  const [dq, df, rDeep, outDeep] = measure(mkDeep, 1000, 4000, m => bzRemove(m, m.views[0], ['l0'], false), 4);
+  assert.ok(rDeep < 8, `deep bzRemove 1000->4000 grew ${rDeep.toFixed(2)}x (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms)`);
+  assert.equal(outDeep.commands.length, 8001);
+  const aDeep = apply(mkDeep(4000), outDeep.commands);
+  assert.equal(aDeep.nodes[0].members.length, 3999);
+  assert.deepEqual(errors(aDeep), []);
+
+  const [sq, sf, rSub, outSub] = measure(mkPoolSubs, 1500, 6000, m => bzRemove(m, m.views[0], ['p1'], true), 4);
+  assert.ok(rSub < 8, `pool-subs bzRemove 1500->6000 grew ${rSub.toFixed(2)}x (${sq.toFixed(2)}ms -> ${sf.toFixed(2)}ms)`);
+  assert.match(outSub.say, /and the 6000 elements it holds/);
+});
+
+test('audit 93 [12]: bzKey A and bzMoveTo on BoundaryEvent exclude activities targeted by an outgoing SequenceFlow', async () => {
+  const lib = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf };\n'
+  ).toString('base64'));
+  const base = {
+    schemaVersion: 2,
+    nodes: [
+      N('p', 'Participant', 'P'),
+      N('s', 'StartEvent', 'Start', { parent: 'p', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p' }),
+      N('t2', 'Task', 'T2', { parent: 'p' }),
+      N('t3', 'Task', 'T3', { parent: 'p' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } }),
+      N('e', 'EndEvent', 'End', { parent: 'p', props: { definition: 'none' } }),
+    ],
+    edges: [
+      F('f1', 's', 't1'), F('f2', 't1', 't2'), F('f3', 'be', 't2'), F('f4', 't2', 't3'), F('f5', 't3', 'e'),
+    ],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 't3', 'be', 'e'] }],
+  };
+  for (const k of ['a', 'A']) {
+    const r = bzKey(base, base.views[0], ['be'], k);
+    assert.deepEqual(r.pick, ['T3'], `key ${k} excludes T2`);
+  }
+  const gBase = layout(base, 'v'), t2Box = gBase.byId.t2, t3Box = gBase.byId.t3, t1Box = gBase.byId.t1;
+  assert.deepEqual(
+    bzMoveTo(base, base.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }),
+    { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' }
+  );
+  // Side change on current host t1 and drop onto t3 still succeed
+  assert.deepEqual(
+    bzMoveTo(base, base.views[0], 'be', { pt: [t1Box.x + t1Box.w / 2, t1Box.y], geo: gBase }),
+    [{ op: 'set', view: 'v', path: ['present', 'be', 'side'], value: 'top' }]
+  );
+  const okT3 = bzMoveTo(base, base.views[0], 'be', { pt: [t3Box.x + t3Box.w / 2, t3Box.y + t3Box.h], geo: gBase });
+  assert.ok(Array.isArray(okT3) && okT3[0].value === 't3');
+  assert.ok(layout(apply(base, okT3), 'v').edges.some(x => x.id === 'f3'));
+
+  // Inline view.edges in same view
+  const mInline = structuredClone(base);
+  mInline.edges = mInline.edges.filter(x => x.id !== 'f3');
+  mInline.views[0].edges = ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')];
+  assert.deepEqual(bzKey(mInline, mInline.views[0], ['be'], 'A').pick, ['T3']);
+  assert.ok('error' in bzMoveTo(mInline, mInline.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }));
+
+  // Sibling BPMN view v2 inline v2.edges when be is a model node
+  const mSib = structuredClone(base);
+  mSib.edges = mSib.edges.filter(x => x.id !== 'f3');
+  mSib.views.push({ id: 'v2', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 't3', 'be', 'e'], edges: ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')] });
+  assert.deepEqual(bzKey(mSib, mSib.views[0], ['be'], 'A').pick, ['T3']);
+  assert.ok('error' in bzMoveTo(mSib, mSib.views[0], 'be', { pt: [t2Box.x + t2Box.w / 2, t2Box.y + t2Box.h], geo: gBase }));
+
+  // View-owned BE in v1.nodes checks v1's inline edges and ignores unrelated v2 inline edges colliding on id
+  const mOwn = structuredClone(base);
+  mOwn.nodes = mOwn.nodes.filter(n => n.id !== 'be');
+  mOwn.edges = mOwn.edges.filter(x => x.id !== 'f3');
+  mOwn.views[0].nodes = [N('be', 'BoundaryEvent', 'BE', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } })];
+  mOwn.views.push({ id: 'v2', diagram: 'bpmn', nodeIds: ['p', 's', 't1', 't2', 'be', 'e'], nodes: [N('be', 'BoundaryEvent', 'Other', { parent: 'p', props: { attachedTo: 't1', definition: 'timer' } })], edges: [F('f3', 'be', 't2')] });
+  assert.deepEqual(bzKey(mOwn, mOwn.views[0], ['be'], 'A').pick, ['T2', 'T3']);
+  mOwn.views[0].edges = ['f1', 'f2', 'f4', 'f5', F('f3', 'be', 't2')];
+  assert.deepEqual(bzKey(mOwn, mOwn.views[0], ['be'], 'A').pick, ['T3']);
+
+  // Fixture + built bundle check
+  const fix = JSON.parse(readFileSync(new URL('./fixtures/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
+  fix.edges.push(F('f-to-cancel', 'payment-timeout', 'cancel-order'));
+  const fv = fix.views[0], Tlib = lib.diagramOf(fv), gFix = lib.layout(fix, fv.id), cBox = gFix.byId['cancel-order'];
+  const rFix = Tlib.edits.key(fix, fv, ['payment-timeout'], 'A');
+  assert.ok(rFix.pick.length > 0 && !rFix.pick.includes('Cancel order'), `bundle picker excludes Cancel order: ${rFix.pick}`);
+  assert.deepEqual(
+    Tlib.edits.moveTo(fix, fv, 'payment-timeout', { pt: [cBox.x + cBox.w / 2, cBox.y + cBox.h], geo: gFix }),
+    { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' }
+  );
+});
+
+test('audit 93 [13]: bzRemove() ownedCount counts elements inside cyclic lanes when deleting a pool', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const L = (id, label, parent) => ({ id, type: 'bpmn.Lane', label, ...(parent != null ? { parent } : {}) });
+
+  // 1) 2-lane cycle l1 <-> l2 holding t1, t2
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['pool', 't1', 't2'] }],
+  };
+  const r2 = bzRemove(m2, m2.views[0], ['pool'], true);
+  assert.equal(r2.say, 'Deleted pool P and the 2 elements it holds');
+  assert.equal(apply(m2, r2.commands).nodes.length, 0);
+
+  const ed2 = JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model: m2, steps: [{ tool: 'remove', view: 'v', ids: ['pool'], from_model: true }] }), encoding: 'utf8' }));
+  assert.equal(ed2.error, undefined);
+  assert.deepEqual(ed2.steps[0].said, ['Deleted pool P and the 2 elements it holds']);
+  assert.equal(ed2.model.nodes.length, 0);
+
+  // 2) 3-lane cycle + tail lane + nested SubProcess + sibling-view-owned task
+  const mComplex = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l3'), L('l3', 'L3', 'l1'), L('l4', 'L4', 'l1')] }),
+      N('sub', 'SubProcess', 'Sub', { parent: 'l4' }),
+      N('t1', 'Task', 'T1', { parent: 'sub' }),
+    ],
+    edges: [],
+    views: [
+      { id: 'v', diagram: 'bpmn', nodeIds: ['pool', 'sub', 't1'] },
+      { id: 'v2', diagram: 'bpmn', nodeIds: ['pool', 'tOwn'], nodes: [N('tOwn', 'Task', 'Own', { parent: 'l2' })] },
+    ],
+  };
+  const rC = bzRemove(mComplex, mComplex.views[0], ['pool'], true);
+  assert.equal(rC.say, 'Deleted pool P and the 3 elements it holds');
+  const aC = apply(mComplex, rC.commands);
+  assert.equal(aC.nodes.length, 0);
+  assert.equal(aC.views[1].nodes.length, 0);
+
+  // 3) Disjoint lane cycles in the same pool
+  const mDisjoint = {
+    schemaVersion: 2,
+    nodes: [
+      N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1'), L('l3', 'L3', 'l4'), L('l4', 'L4', 'l3')] }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('t3', 'Task', 'T3', { parent: 'l3' }),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['pool', 't1', 't3'] }],
+  };
+  assert.equal(bzRemove(mDisjoint, mDisjoint.views[0], ['pool'], true).say, 'Deleted pool P and the 2 elements it holds');
+
+  // 4) View-owned pool holding cyclic lanes lifts model task and counts only view-owned tasks
+  const mViewOwn = {
+    schemaVersion: 2,
+    nodes: [N('tModel', 'Task', 'Model', { parent: 'l1' })],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'bpmn',
+      nodeIds: ['pool', 't1', 't2', 'tModel'],
+      nodes: [
+        N('pool', 'Participant', 'P', { members: [L('l1', 'L1', 'l2'), L('l2', 'L2', 'l1')] }),
+        N('t1', 'Task', 'T1', { parent: 'l1' }),
+        N('t2', 'Task', 'T2', { parent: 'l2' }),
+      ],
+    }],
+  };
+  const rVO = bzRemove(mViewOwn, mViewOwn.views[0], ['pool'], true);
+  assert.equal(rVO.say, 'Deleted pool P and the 2 elements it holds');
+  const aVO = apply(mViewOwn, rVO.commands);
+  assert.deepEqual(aVO.nodes.map(n => [n.id, n.parent]), [['tModel', undefined]]);
+  assert.equal(aVO.views[0].nodes.length, 0);
+});
+
+test('audit 94 [12]: bzMoveTo() and typedEditor.drop() reparent nodes out of and into expanded SubProcesses across lanes, nested SubProcesses, and view.subject', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const POOL = (id, lanes, more = {}) => N(id, 'Participant', id.toUpperCase(), {
+    members: lanes.map(l => (typeof l === 'string' ? { id: l, type: 'bpmn.Lane', label: l.toUpperCase() } : l)),
+    ...more,
+  });
+  const area = f => f.w * f.h;
+  const boxAt = (geo, x, y) => (geo.families || []).filter(f => x >= f.x && x <= f.x + f.w && y >= f.y && y <= f.y + f.h).sort((a, b) => area(a) - area(b))[0] || null;
+  const boxOf = (geo, id) => (geo.families || []).filter(f => (f.nodeIds || []).includes(id)).sort((a, b) => area(a) - area(b))[0] || null;
+  const simDrop = (m, vid, nodeId, dropPt) => {
+    let emitted = null;
+    const msgs = [], geo = layout(m, vid), n = geo.byId[nodeId];
+    const pt = typeof dropPt === 'function' ? dropPt(geo) : dropPt;
+    const from = boxOf(geo, n.id), into = boxAt(geo, pt[0], pt[1]);
+    const hint = { x: pt[0], y: pt[1], col: n.col, row: n.row };
+    const ed = typedEditor({
+      root: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false },
+      stage: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [] },
+      can: () => true, model: () => m, view: () => vid, geo: () => geo,
+      sel: () => ({ type: 'node', id: nodeId }), picked: () => [{ type: 'node', id: nodeId }],
+      cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+      emit: cs => { emitted = cs; return true; },
+      status: s => msgs.push(s), say: s => msgs.push(s),
+      nameOf: id => id, drawn: () => true, focus() {}, touch() {}, nearest: () => null, selectId() {}, editor() {}, rename() {}, svg: () => null,
+    });
+    const ok = ed.drop(n, hint, into ? into.id : null, from ? from.id : null);
+    return { ok, emitted, msgs };
+  };
+
+  // 1) Pool p (lanes a, b) with expanded S (in a), nested S_in (in S), expanded S2 (in b), loose t_out (in a), and DataObject
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      POOL('p', ['a', 'b']),
+      POOL('q', ['c']),
+      N('s', 'StartEvent', 'Go', { parent: 'a' }),
+      N('S', 'SubProcess', 'Pack', { parent: 'a' }),
+      N('t_in', 'Task', 'Inside', { parent: 'S' }),
+      N('S_in', 'SubProcess', 'Inner', { parent: 'S' }),
+      N('t_deep', 'Task', 'Deep', { parent: 'S_in' }),
+      N('S2', 'SubProcess', 'Ship', { parent: 'b' }),
+      N('t_in2', 'Task', 'Ship Inner', { parent: 'S2' }),
+      N('t_out', 'Task', 'Loose A', { parent: 'a' }),
+      N('e', 'EndEvent', 'Done', { parent: 'b' }),
+      N('d_bad', 'DataObject', 'BadData', { parent: 'S' }),
+      N('d_ok', 'DataObject', 'OkData', { parent: 'p' }),
+      N('qc', 'Task', 'OtherPool', { parent: 'c' }),
+    ],
+    edges: [F('f1', 's', 'S'), F('f2', 'S', 'S2'), F('f3', 'S2', 'e')],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p', 'q', 's', 'S', 't_in', 'S_in', 't_deep', 'S2', 't_in2', 't_out', 'e', 'd_bad', 'd_ok', 'qc'] }],
+  };
+  const g = layout(m, 'v');
+  const band = (id, geo = g) => geo.bands.find(b => b.id === id);
+  const fam = (id, geo = g) => geo.families.find(f => f.id === id);
+  const ptOutInLane = (id, geo = g) => { const b = band(id, geo); return [b.x + b.w - 4, b.y + b.h - 4]; };
+  const mid = r => [r.x + r.w / 2, r.y + r.h / 2];
+
+  // Drag t_in out of S onto lane b -> parent 'b' (and clears any pin)
+  const pinnedIn = apply(m, [{ op: 'set', view: 'v', path: ['layout', 't_in'], value: [2, 1] }]);
+  const outB = simDrop(pinnedIn, 'v', 't_in', geo => ptOutInLane('b', geo));
+  assert.equal(outB.ok, true);
+  assert.deepEqual(outB.emitted, [{ op: 'reparent', id: 't_in', parent: 'b' }, { op: 'set', view: 'v', path: ['layout', 't_in'], value: undefined }]);
+  assert.equal(apply(pinnedIn, outB.emitted).nodes.find(n => n.id === 't_in').parent, 'b');
+
+  // Drag t_in out of S onto enclosing lane a -> parent 'a' (not null and not blocked by laneIn)
+  const outA = simDrop(m, 'v', 't_in', ptOutInLane('a'));
+  assert.equal(outA.ok, true);
+  assert.deepEqual(outA.emitted, [{ op: 'reparent', id: 't_in', parent: 'a' }]);
+
+  // Drag t_out from lane a into expanded S2 in lane b -> parent 'S2' (not intercepted by lane band 'b')
+  const intoS2 = simDrop(m, 'v', 't_out', mid(fam('S2')));
+  assert.equal(intoS2.ok, true);
+  assert.deepEqual(intoS2.emitted, [{ op: 'reparent', id: 't_out', parent: 'S2' }]);
+
+  // Drag t_out from lane a into S in lane a -> parent 'S'
+  const intoS = simDrop(m, 'v', 't_out', [fam('S').x + 12, fam('S').y + fam('S').h - 8]);
+  assert.equal(intoS.ok, true);
+  assert.deepEqual(intoS.emitted, [{ op: 'reparent', id: 't_out', parent: 'S' }]);
+
+  // Drag t_deep out of inner S_in into outer S -> parent 'S'; and into lane b -> parent 'b'
+  const deepToOuter = simDrop(m, 'v', 't_deep', [fam('S').x + 12, fam('S').y + fam('S').h - 8]);
+  assert.deepEqual(deepToOuter.emitted, [{ op: 'reparent', id: 't_deep', parent: 'S' }]);
+  const deepToB = simDrop(m, 'v', 't_deep', ptOutInLane('b'));
+  assert.deepEqual(deepToB.emitted, [{ op: 'reparent', id: 't_deep', parent: 'b' }]);
+
+  // Drag t_in within S (outside inner S_in) -> bzMoveTo returns null, stays inside S
+  assert.equal(bzMoveTo(m, m.views[0], 't_in', { pt: [fam('S').x + 12, fam('S').y + fam('S').h - 8], geo: g }), null);
+  const tInNode = g.byId['t_in'];
+  const stayPin = simDrop(m, 'v', 't_in', [tInNode.x + tInNode.w / 2 + 10, tInNode.y + tInNode.h / 2 + 10]);
+  assert.equal(stayPin.emitted?.[0]?.op === 'reparent', false, 'drop inside same SubProcess never emits reparent');
+
+  // Drag t_in with internal sequence flow in S onto lane b -> same-pool sequence-scope error (not cross-pool)
+  const mFlow = structuredClone(m);
+  mFlow.nodes.push(N('si', 'StartEvent', 'In', { parent: 'S' }), N('so', 'EndEvent', 'Out', { parent: 'S' }));
+  mFlow.edges.push(F('sf1', 'si', 't_in'), F('sf2', 't_in', 'so'));
+  mFlow.views[0].nodeIds.push('si', 'so');
+  const gFlow = layout(mFlow, 'v');
+  const seqSamePool = simDrop(mFlow, 'v', 't_in', [gFlow.bands.find(b => b.id === 'b').x + gFlow.bands.find(b => b.id === 'b').w - 4, gFlow.bands.find(b => b.id === 'b').y + gFlow.bands.find(b => b.id === 'b').h - 4]);
+  assert.equal(seqSamePool.ok, false);
+  assert.match(seqSamePool.msgs[0], /^sequence-scope: .*different sub-processes/);
+  const seqCrossPool = simDrop(mFlow, 'v', 't_in', [gFlow.bands.find(b => b.id === 'c').x + 20, gFlow.bands.find(b => b.id === 'c').y + 20]);
+  assert.equal(seqCrossPool.ok, false);
+  assert.equal(seqCrossPool.msgs[0], 'Move its sequence flows first: a sequence flow stays in its pool');
+
+  // DataObject invalidly inside S dragged onto lane b repairs to pool 'p'; DataObject in 'p' dragged into S2 is refused (lane-owner)
+  assert.deepEqual(bzMoveTo(m, m.views[0], 'd_bad', { pt: ptOutInLane('b'), geo: g }), [{ op: 'reparent', id: 'd_bad', parent: 'p' }]);
+  assert.match(bzMoveTo(m, m.views[0], 'd_ok', { pt: mid(fam('S2')), geo: g }).error, /^lane-owner:/);
+
+  // 2) Pool-less view with view.subject = 'S_outer' and expanded inner S_in: drag into S_in and back out to view.subject
+  const mSub = {
+    schemaVersion: 2,
+    nodes: [
+      N('S_outer', 'SubProcess', 'Outer'),
+      N('t_top', 'Task', 'Top', { parent: 'S_outer' }),
+      N('S_in', 'SubProcess', 'Inner', { parent: 'S_outer' }),
+      N('t_in', 'Task', 'InnerTask', { parent: 'S_in' }),
+    ],
+    edges: [],
+    views: [{ id: 'vsub', diagram: 'bpmn', subject: 'S_outer', nodeIds: ['t_top', 'S_in', 't_in'] }],
+  };
+  const gSub = layout(mSub, 'vsub'), fSub = gSub.families.find(f => f.id === 'S_in');
+  assert.deepEqual(bzMoveTo(mSub, mSub.views[0], 't_top', { pt: mid(fSub), geo: gSub }), [{ op: 'reparent', id: 't_top', parent: 'S_in' }]);
+  assert.deepEqual(bzMoveTo(mSub, mSub.views[0], 't_in', { pt: [fSub.x + fSub.w + 80, fSub.y + fSub.h + 80], geo: gSub }), [{ op: 'reparent', id: 't_in', parent: 'S_outer' }]);
+
+  // 3) Fixture & built bundle check: bookshop-order-to-shipment with pick-pack expanded
+  const fix = JSON.parse(readFileSync(new URL('./fixtures/bookshop-order-to-shipment.json', import.meta.url), 'utf8'));
+  const xp = apply(fix, [
+    ...bzKey(fix, fix.views[0], ['pick-pack'], 'X'),
+    { op: 'add', element: { id: 'loose-pp', type: 'bpmn.Task', label: 'Count', parent: 'pick-pack' }, view: 'order-to-shipment' },
+    { op: 'add', element: { id: 'loose-sales', type: 'bpmn.Task', label: 'Audit', parent: 'bp-sales' }, view: 'order-to-shipment' },
+  ]);
+  const fv = xp.views[0], gFix = lib.layout(xp, fv.id), Tfix = diagramOf(fv);
+  const bSales = gFix.bands.find(b => b.id === 'bp-sales'), fPack = gFix.families.find(f => f.id === 'pick-pack');
+  assert.deepEqual(
+    Tfix.edits.moveTo(xp, fv, 'loose-pp', { pt: [bSales.x + bSales.w - 6, bSales.y + bSales.h - 6], geo: gFix }),
+    [{ op: 'reparent', id: 'loose-pp', parent: 'bp-sales' }]
+  );
+  assert.deepEqual(
+    Tfix.edits.moveTo(xp, fv, 'loose-sales', { pt: [fPack.x + fPack.w / 2, fPack.y + fPack.h / 2], geo: gFix }),
+    [{ op: 'reparent', id: 'loose-sales', parent: 'pick-pack' }]
+  );
+});
+
+test('audit 95 [12]: validate(diff(m0, m1).model) ignores removed (isGone / ovGone) BPMN edges, nodes, and lanes while preserving live checks', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const checkDiff = (label, m0, m1OrOps) => {
+    const m1 = Array.isArray(m1OrOps) ? apply(m0, m1OrOps) : m1OrOps;
+    assert.deepEqual(validate(m0), [], `${label} m0`);
+    assert.deepEqual(validate(m1), [], `${label} m1`);
+    const d = diff(m0, m1);
+    assert.deepEqual(validate(d.model), [], `${label} src validate`);
+    assert.deepEqual(lib.validate(d.model), [], `${label} lib validate`);
+    assert.deepEqual(bzProblems(d.model, d.model.views[0]), [], `${label} bzProblems(v0)`);
+    return d;
+  };
+
+  // 1. Cross-pool task move after deleting obsolete SequenceFlow/MessageFlow (sequence-scope, message-scope)
+  checkDiff('sequence-scope + message-scope', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('p2', 'Participant', 'P2'),
+      N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'p2' }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's2', 't2'), F('f4', 't2', 'e2'), F('mf', 't1', 't2', 'MessageFlow')]
+  ), [
+    { op: 'delete', id: 'f3' }, { op: 'delete', id: 'f4' }, { op: 'delete', id: 'mf' },
+    { op: 'reparent', id: 't2', parent: 'p1' },
+    { op: 'add', element: F('f5', 's2', 'e2'), view: 'v' },
+    { op: 'delete', id: 'f2' },
+    { op: 'add', element: F('f2a', 't1', 't2'), view: 'v' },
+    { op: 'add', element: F('f2b', 't2', 'e1'), view: 'v' },
+  ]);
+
+  // 2. Deleted BoundaryEvent (model & view-owned) when host moves lane/pool or retypes (boundary-host, boundary-out)
+  checkDiff('boundary-host warning on lane move', one(
+    [
+      N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2' }] }),
+      N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'l1', props: { definition: 'timer', attachedTo: 't1' } }),
+      N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('fbe', 'be', 'e1'), F('f3', 's1', 't2'), F('f4', 't2', 'e1')]
+  ), [{ op: 'delete', id: 'be' }, { op: 'reparent', id: 't1', parent: 'l2' }]);
+
+  checkDiff('boundary-host error on host retype to ExclusiveGateway', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'p1', props: { definition: 'timer', attachedTo: 't1' } }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p1', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1', 'SequenceFlow', { label: 'a' }), F('f3', 't1', 'e2', 'SequenceFlow', { label: 'b' }), F('fbe', 'be', 'e1')]
+  ), [{ op: 'delete', id: 'be' }, { op: 'set', id: 't1', path: 'type', value: 'bpmn.ExclusiveGateway' }]);
+
+  checkDiff('view-owned BoundaryEvent deleted + host moved lane', {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2' }] }),
+      N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's1', 't2'), F('f4', 't2', 'e1')],
+    views: [{
+      id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'be', 'e1', 't2'],
+      nodes: [N('be', 'BoundaryEvent', 'BE', { parent: 'l1', props: { definition: 'timer', attachedTo: 't1' } })],
+      edges: ['f1', 'f2', 'f3', 'f4', F('fbe', 'be', 'e1')],
+    }],
+  }, [{ op: 'delete', id: 'be' }, { op: 'delete', id: 'fbe' }, { op: 'reparent', id: 't1', parent: 'l2' }]);
+
+  // 3. sequence-ends, data-ends, message-ends, and gateway-flows on deleted flows
+  checkDiff('sequence-ends, data-ends, message-ends', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('t2', 'Task', 'T2', { parent: 'p1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('d1', 'DataObject', 'D1', { parent: 'p1' }),
+      N('n1', 'TextAnnotation', 'N1'),
+      N('p2', 'Participant', 'P2'),
+      N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'message' } }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1'), F('f1b', 's1', 'e1'), F('da1', 'd1', 't1', 'DataAssociation'), F('as1', 'n1', 't1', 'Association'), F('mf1', 't1', 's2', 'MessageFlow'), F('f4', 's2', 'e2')]
+  ), [
+    { op: 'delete', id: 'f2' }, { op: 'delete', id: 'f3' }, { op: 'set', id: 't2', path: 'type', value: 'bpmn.DataObject' },
+    { op: 'delete', id: 'da1' }, { op: 'reparent', id: 'd1', parent: 'p2' },
+    { op: 'delete', id: 'as1' }, { op: 'set', id: 'n1', path: 'type', value: 'bpmn.DataObject' },
+    { op: 'delete', id: 'mf1' }, { op: 'set', id: 's2', path: 'props.definition', value: 'none' },
+  ]);
+
+  checkDiff('gateway-flows on deleted unlabelled flow', one(
+    [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('g', 'Task', 'G', { parent: 'p1' }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+    [F('f1', 's1', 'g'), F('f2', 'g', 't1', 'SequenceFlow', { label: 'yes' }), F('f3', 'g', 't2'), F('f4', 't1', 'e1'), F('f5', 't2', 'e1')]
+  ), [{ op: 'delete', id: 'f3' }, { op: 'set', id: 'g', path: 'type', value: 'bpmn.ExclusiveGateway' }, { op: 'add', element: F('f3b', 'g', 't2', 'SequenceFlow', { label: 'no' }), view: 'v' }]);
+
+  // 4. default-flow: deleted gateway + deleted default flow restored on changed gateway
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('g', 'ExclusiveGateway', 'G', { parent: 'p1', props: { default: 'f2' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p1' }), N('t3', 'Task', 'T3', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      [F('f1', 's1', 'g'), F('f2', 'g', 't1', 'SequenceFlow', { label: 'd' }), F('f3', 'g', 't2', 'SequenceFlow', { label: 'a' }), F('f4', 'g', 't3', 'SequenceFlow', { label: 'b' }), F('f5', 't1', 'e1'), F('f6', 't2', 'e1'), F('f7', 't3', 'e1')]
+    );
+    const dDefault = checkDiff('default-flow restored on changed gateway', m0, [{ op: 'delete', id: 'f2' }, { op: 'delete', id: 't1' }]);
+    assert.equal(dDefault.model.nodes.find(n => n.id === 'g').props.default, 'f2');
+    const mDelGw = structuredClone(m0);
+    mDelGw.nodes = mDelGw.nodes.filter(n => n.id !== 'g');
+    mDelGw.edges = mDelGw.edges.filter(e => e.id !== 'f1' && e.id !== 'f3' && e.id !== 'f4');
+    mDelGw.edges.find(e => e.id === 'f2').from = 's1';
+    mDelGw.edges.push(F('f8', 's1', 't2'), F('f9', 's1', 't3'));
+    mDelGw.views[0].nodeIds = mDelGw.views[0].nodeIds.filter(id => id !== 'g');
+    checkDiff('default-flow on deleted gateway with re-pointed flow', m0, mDelGw);
+  }
+
+  // 5. group-ref: deleted Group restored in categoryValueRef, plus deleted Task with retyped Group
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('g1', 'Group', 'G1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1', props: { categoryValueRef: ['g1'] } }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1')]
+    );
+    const dGrp = checkDiff('group-ref restored on changed Task', m0, [{ op: 'delete', id: 'g1' }]);
+    assert.deepEqual(dGrp.model.nodes.find(n => n.id === 't1').props.categoryValueRef, ['g1']);
+    checkDiff('group-ref on deleted Task when Group retyped', m0, [{ op: 'delete', id: 't1' }, { op: 'set', id: 'g1', path: 'type', value: 'bpmn.DataObject' }, { op: 'add', element: F('f3', 's1', 'e1'), view: 'v' }]);
+  }
+
+  // 6. in-lane & lane-owner: sole lane deleted (restored in members) and nested lane moved with deleted parent lane
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }] }), N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'l1' }), N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1')]
+    );
+    const dLane = checkDiff('sole lane deleted (in-lane)', m0, [{ op: 'reparent', id: 's1', parent: 'p1' }, { op: 'reparent', id: 't1', parent: 'p1' }, { op: 'reparent', id: 'e1', parent: 'p1' }, { op: 'delete', id: 'l1' }]);
+    assert.ok(dLane.model.nodes[0].members.some(m => m.id === 'l1' && m.change === 'removed'));
+
+    const m0Nest = one(
+      [N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2', parent: 'l1' }] }), N('p2', 'Participant', 'P2')],
+      []
+    );
+    m0Nest.views[0].nodeIds = ['p1'];
+    checkDiff('moved nested lane with deleted parent lane', m0Nest, [{ op: 'delete', id: 'l2' }, { op: 'delete', id: 'l1' }, { op: 'add', element: { id: 'l2', type: 'bpmn.Lane', label: 'L2' }, owner: 'p2' }]);
+  }
+
+  // 7. opens-view, flow-start, and nodeOverrides hidden node across views
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        N('p1', 'Participant', 'P1'),
+        N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+        N('sp', 'SubProcess', 'SP', { parent: 'p1', opensView: 'vsub' }),
+        N('si', 'StartEvent', 'SI', { parent: 'sp', props: { definition: 'none' } }),
+        N('ei', 'EndEvent', 'EI', { parent: 'sp', props: { definition: 'none' } }),
+        N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      ],
+      edges: [F('f1', 's1', 'sp'), F('f2', 'sp', 'e1'), F('fi', 'si', 'ei')],
+      views: [
+        { id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 'sp', 'e1'] },
+        { id: 'vsub', diagram: 'bpmn', subject: 'sp', nodeIds: ['si', 'ei'] },
+      ],
+    };
+    const m1 = apply(m0, [{ op: 'delete', id: 'si' }, { op: 'delete', id: 'ei' }, { op: 'set', id: 'sp', path: 'opensView', value: undefined }]);
+    m1.views = m1.views.filter(v => v.id !== 'vsub');
+    checkDiff('emptied SubProcess + deleted vsub (opens-view)', m0, m1);
+
+    const m0Hide = {
+      schemaVersion: 2,
+      nodes: [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      edges: [F('f1', 's1', 't1'), F('f2', 't1', 'e1')],
+      views: [
+        { id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'e1'] },
+        { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'e1'] },
+      ],
+    };
+    checkDiff('nodeOverrides removed hides task in v while live in v2', m0Hide, [
+      { op: 'hide', id: 't1', view: 'v' },
+      { op: 'delete', id: 'f1' }, { op: 'delete', id: 'f2' },
+      { op: 'add', element: F('f3', 's1', 'e1'), view: 'v', in: 'view' },
+      { op: 'add', element: F('f1v', 's1', 't1'), view: 'v2', in: 'view' },
+      { op: 'add', element: F('f2v', 't1', 'e1'), view: 'v2', in: 'view' },
+    ]);
+  }
+
+  // 8. Re-pointed ~old edge in view.edges + emptied pool (flow-start)
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+        N('p2', 'Participant', 'P2'), N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'none' } }), N('t2', 'Task', 'T2', { parent: 'p2' }), N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's2', 't2'), F('f4', 't2', 'e2')],
+      { edges: ['f1', 'f2', 'f3', 'f4'] }
+    );
+    const m1 = structuredClone(m0);
+    m1.edges.find(e => e.id === 'f3').to = 'e2';
+    m1.edges = m1.edges.filter(e => e.id !== 'f4' && e.id !== 'f2');
+    m1.nodes.find(n => n.id === 't2').parent = 'p1';
+    m1.edges.push(F('f2b', 't1', 't2'), F('f2c', 't2', 'e1'));
+    m1.views[0].edges = ['f1', 'f2b', 'f2c'];
+    const dRep = checkDiff('re-pointed f3~old in view.edges', m0, m1);
+    assert.ok(dRep.model.views[0].edges.some(e => e.id === 'f3~old' && e.change === 'removed'));
+
+    const m1EmptyPool = apply(m0, [
+      { op: 'delete', id: 'f3' }, { op: 'delete', id: 'f4' },
+      { op: 'delete', id: 's2' }, { op: 'delete', id: 't2' },
+      { op: 'reparent', id: 'e2', parent: 'p1' },
+      { op: 'add', element: F('f5', 't1', 'e2'), view: 'v' },
+    ]);
+    checkDiff('emptied pool (s2/t2 removed, e2 moved)', m0, m1EmptyPool);
+  }
+
+  // 9. Negative checks: live elements/edges pointing to removed targets still fail; removed documentation skipped
+  {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [
+        N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1', change: 'removed' }] }),
+        N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+        N('t1', 'Task', 'T1', { parent: 'l1', props: { categoryValueRef: ['g1'], documentation: { bad: 1 } } }),
+        N('t2', 'Task', 'T2', { parent: 'p1', change: 'removed', props: { documentation: { bad: 2 } } }),
+        N('be', 'BoundaryEvent', 'BE', { parent: 'p1', props: { definition: 'timer', attachedTo: 't2' } }),
+        N('g1', 'Group', 'G1', { change: 'removed' }),
+        N('gw', 'ExclusiveGateway', 'GW', { parent: 'p1', props: { default: 'f_gone' } }),
+        N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      ],
+      edges: [
+        F('f1', 's1', 't2'),
+        F('f2', 'gw', 'e1', 'SequenceFlow', { label: 'a' }),
+        F('f3', 'be', 'e1'),
+        F('f4', 's1', 'gw'),
+        F('f5', 'gw', 't1', 'SequenceFlow', { label: 'b' }),
+        F('f6', 't1', 'e1'),
+        { id: 'f_gone', type: 'bpmn.SequenceFlow', from: 'gw', to: 'e1', change: 'removed' },
+      ],
+      views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'be', 'g1', 'gw', 'e1'] }],
+    };
+    const probs = validate(bad);
+    const rules = new Set(probs.map(p => p.rule).filter(Boolean));
+    for (const r of ['sequence-ends', 'boundary-host', 'lane-owner', 'default-flow', 'group-ref']) {
+      assert.ok(rules.has(r), `expected ${r} in ${[...rules]}`);
+    }
+    const docPaths = bzProblems(bad, bad.views[0]).filter(p => p.path.endsWith('.props.documentation')).map(p => p.path);
+    assert.deepEqual(docPaths, ['nodes[2].props.documentation']);
+  }
 });

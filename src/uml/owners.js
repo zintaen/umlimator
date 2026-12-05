@@ -1,8 +1,8 @@
-import { jsonText, labelOr } from '../core/model.js';
+import { isGone, jsonText, labelOr } from '../core/model.js';
 import { TYPED, aKind, diagramOf } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
-import { brLines, goneIn, liveOf } from '../typed/draw.js'; // SHAPE.classifier, whose ports the closed package takes
+import { brLines, goneIn } from '../typed/draw.js'; // SHAPE.classifier, whose ports the closed package takes
 
 /* ---------- owners on the picture (work package 2.2, notes/stage-2.md §4 to §7) ----------
    What the class, package and object views share: which shown package is a box and what it holds (§4.1), the names drawn
@@ -66,7 +66,37 @@ function ownIndex(model, members = []) {
       for (let x = id; ; ) { if (memo.has(x)) { ans = memo.get(x); break; } const p = up.get(x); path.push(x);
         if (p == null || !at.has(p) || f(p)) { ans = p != null && at.has(p) ? p : undefined; break; } if (cyc.has(p)) break; x = p; }
       path.forEach(x => memo.set(x, ans)); return ans; }; };
-  return { at, chain, walk, firstUp, up, mems };
+  // hasAnc(x, p): p is a strict ancestor of x in walk(), found in O(1) via lazy cycle-safe Euler tour
+  let tin = null, tout = null, hitCyc = null;
+  const tour = () => {
+    if (tin) return;
+    tin = new Map(); tout = new Map(); hitCyc = new Map();
+    const kids = new Map(), roots = [];
+    for (const id of at.keys()) {
+      if (cyc.has(id)) continue;
+      const p = up.get(id);
+      if (p != null && at.has(p) && !cyc.has(p)) { let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id); }
+      else roots.push(id);
+    }
+    let t = 0; const stN = [], stI = [];
+    for (const r of roots) {
+      const p = up.get(r), cycRoot = p != null && at.has(p) && cyc.has(p) ? p : null;
+      stN.push(r); stI.push(-1);
+      while (stN.length) {
+        const k = stN.length - 1, u = stN[k], i = stI[k];
+        if (i < 0) { tin.set(u, ++t); if (cycRoot != null) hitCyc.set(u, cycRoot); stI[k] = 0; continue; }
+        const ks = kids.get(u);
+        if (ks && i < ks.length) { stI[k] = i + 1; stN.push(ks[i]); stI.push(-1); }
+        else { tout.set(u, t); stN.pop(); stI.pop(); }
+      }
+    }
+  };
+  const hasAnc = (x, p) => {
+    if (x == null || p == null || x === p || !at.has(x) || !at.has(p) || cyc.has(x)) return false;
+    tour();
+    return !cyc.has(p) ? tin.get(p) < tin.get(x) && tout.get(x) <= tout.get(p) : hitCyc.get(x) === p;
+  };
+  return { at, chain, walk, firstUp, hasAnc, cyc, up, mems };
 }
 
 /* A view's picture of its owners: { ids, owner(id), holds(o), boxes, name(id), full(id) }. ids: the nodes it shows; owner(id): an
@@ -81,14 +111,27 @@ function ownIndex(model, members = []) {
    its node is and it holds something shown, and is a box when its node has two or more in the model (with one, what it
    holds sits in the node's box); shape(x) and word(x), a box's shape and the word its accessible name starts with ('package', 'Package');
    kind(x), the type boxTypes and qualifyBy test x as, its own by default (the component view's element of no type: a component, audit 31) */
-function ownersOn(model, view, look = {}) {
+function ownersOn(model, view, look = {}, _idx = null) {
   const { boxTypes = OWN_BOXES, qualify = true, qualifyBy = null, members = [], shape = () => 'package', word = x => (x.type === 'uml.Profile' ? 'Profile' : 'Package'), kind = x => x.type } = look;
-  const { at, chain, walk, firstUp, up, mems } = ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
+  const { at, chain, walk, firstUp, hasAnc, cyc, up, mems } = _idx || ownIndex(model, members), ids = [...new Set(OWN_ARR(OWN_OBJ(view) ? view.nodeIds : null))].filter(id => at.has(id) && !mems.has(id)), seen = new Set(ids);
   // an owner's members read once: how many are of the member types, and each one's place (audit 81: a filter and an indexOf for
   // every member cost a state of n regions n * n)
   const memo = new Map(), memOf = o => { let r = memo.get(o); if (r) return r; const ms = OWN_ARR(at.get(o).members), pos = new Map();
     ms.forEach((x, i) => { if (!pos.has(x)) pos.set(x, i); }); r = { n: ms.filter(x => OWN_OBJ(x) && members.includes(x.type)).length, at: pos }; memo.set(o, r); return r; };
-  const live = new Set(!mems.size ? [] : ids.flatMap(id => chain(id).filter(p => mems.has(p) && seen.has(up.get(p))))), place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
+  // visit each ancestor at most once across ids while preserving chain()-order insertion into live
+  const live = new Set();
+  if (mems.size) {
+    const visited = new Set();
+    for (const id of ids) {
+      if (cyc.has(id)) continue;
+      for (let p = up.get(id); p != null && at.has(p) && !visited.has(p); p = up.get(p)) {
+        visited.add(p);
+        if (mems.has(p) && seen.has(up.get(p))) live.add(p);
+        if (cyc.has(p)) break;
+      }
+    }
+  }
+  const place = m => { const p = memOf(up.get(m)).at.get(at.get(m)); return p ?? -1; }; // members holding something shown
   const many = m => memOf(up.get(m)).n > 1; // §6.1, 2: two or more in the model
   const kept = [...live].filter(many).sort((a, b) => place(a) - place(b)), all = [...ids, ...kept], shown = new Set(all);
   const boxy = p => shown.has(p) && (mems.has(p) || boxTypes.includes(kind(at.get(p)))), gh = typeof look.ghost === 'function' ? id => look.ghost(id, at.get(id)) : null, boxUp = firstUp(boxy);
@@ -96,11 +139,11 @@ function ownersOn(model, view, look = {}) {
   // look.ghost(id, x): a card diff() draws back removed (C4's), which opens no box: in the nearest one something live opens, else
   // at the top, so its owner is drawn as the model after draws it (audit 54: a deployment node holding only a removed instance
   // was drawn a box, and the implied line the model after draws from it could not be)
-  if (gh) { const opened = new Set(ow.values()); all.forEach(id => { if (gh(id)) ow.set(id, walk(id, p => boxy(p) && opened.has(p)) ?? null); }); }
+  if (gh) { const opened = new Set(ow.values()), ghostUp = firstUp(p => boxy(p) && opened.has(p)); all.forEach(id => { if (gh(id)) ow.set(id, ghostUp(id) ?? null); }); }
   const over = (id, stop, by) => { const out = []; walk(id, p => { if (p === stop || (by && !by.includes(kind(at.get(p) || {})))) return true; out.push(p); return false; });
     return out; }; // the owners a name is qualified by, nearest first: to its stop, or to the first owner not of a `by` type
   const upTo = (id, stop, by) => [...over(id, stop, by).reverse(), id].map(x => ownName(ownAt(at, x))).join('::');
-  const full = id => upTo(id, null), subject = OWN_OBJ(view) ? view.subject : null, stopOf = id => { const o = owner(id); return o != null ? o : subject != null && walk(id, p => p === subject) !== undefined ? subject : null; };
+  const full = id => upTo(id, null), subject = OWN_OBJ(view) ? view.subject : null, stopOf = id => { const o = owner(id); return o != null ? o : subject != null && hasAnc(id, subject) ? subject : null; };
   const name = id => (!qualify ? ownName(ownAt(at, id)) : upTo(id, stopOf(id), qualifyBy));
   // the owners the drawn name is written through, which the view does not draw (audit 48: a shape's reads, so the diff page
   // marks a class whose package was renamed)
@@ -113,20 +156,32 @@ function ownersOn(model, view, look = {}) {
   // holding only such cards says no count, as the model after's card says none (audit 55, as the overview's since audit 53)
   // a removed box counts what it still holds live, which the model after holds in its owner (audit 56)
   // a member box (a state's region) is gone with the element it is a member of, which diff() alone marks (audit 57)
-  const gone0 = goneIn(view, id => at.get(id)), gone = id => { for (let p = id, k = 0; p != null && k < 64; p = mems.has(p) ? up.get(p) : null, k++) if ((gh ? gh(p) : false) || gone0(p)) return true; return false; }, liveHeld = id => liveOf(holds(id), gone, holds); // the live ones a box holds
+  const gone0 = goneIn(view, id => at.get(id)), goneMemo = new Map();
+  const gone = id => { if (goneMemo.has(id)) return goneMemo.get(id); let res = false;
+    for (let p = id, k = 0; p != null && k < 64; p = mems.has(p) ? up.get(p) : null, k++) if ((gh ? gh(p) : false) || gone0(p)) { res = true; break; }
+    goneMemo.set(id, res); return res; };
+  const liveCache = new Map();
+  const liveHeld = id => { if (liveCache.has(id)) return liveCache.get(id);
+    const out = [], hs0 = holds(id), st = [], seenLive = new Set();
+    for (let i = hs0.length - 1; i >= 0; i--) st.push(hs0[i]);
+    while (st.length) { const c = st.pop(); if (seenLive.has(c)) continue; seenLive.add(c);
+      if (gone(c)) { const hs = holds(c); for (let i = hs.length - 1; i >= 0; i--) st.push(hs[i]); } else out.push(c); }
+    liveCache.set(id, out); return out; }; // the live ones a box holds
   const counted = id => (gone(id) ? holds(id) : liveHeld(id)); // what its name counts: a removed box's, what it held, the model before's
-  const boxes = all.filter(id => open.has(id)).map(id => { const p = at.get(id), st = stereoOf(p), held = holds(id), o = owner(id), nm = name(id), rd = via(id), n = counted(id).length;
+  const boxes = all.filter(id => open.has(id)).map(id => { const p = at.get(id), st = stereoOf(p), held = holds(id), o = owner(id);
+    const rd = qualify ? over(id, stopOf(id), qualifyBy) : [], nm = qualify ? [...[...rd].reverse(), id].map(x => ownName(ownAt(at, x))).join('::') : ownName(p), n = counted(id).length;
     return boxHead({ id, label: ownName(p), title: [...(p.type === 'uml.Profile' ? ['«profile»'] : []), ...st.map(t => `«${t}»`), nm].join(' '), nodeIds: held.filter(x => !open.has(x)), ...(o != null ? { parent: o } : {}), shape: shape(p), ...(rd.length ? { reads: rd } : {}),
       aria: `${word(p)} ${nm}${st.length ? ` (${st.join(', ')})` : ''}${n ? `, holding ${n} element${n === 1 ? '' : 's'}` : ''}` }); });
-  // under(x, p): p owns x, at any depth, found by walking up from x only as far as p (audit 72)
-  const under = (x, p) => walk(x, q => q === p) !== undefined;
+  // under(x, p): p owns x, at any depth, in O(1) via Euler tour (audit 72, audit 91)
+  const under = hasAnc;
   return { ids, owner, holds, boxes, name, full, via, open, chain, under, at, gone, counted };
 }
 
 // the reading order of a view's elements (§5): each box, then what it holds, depth first; the rest in the view's order
 function readingOrder(pic) {
-  const out = [], st = [...pic.holds(null)].reverse(); // a stack, not recursion: boxes nested to any depth
-  while (st.length) { const id = st.pop(); out.push(id); if (pic.open.has(id)) st.push(...[...pic.holds(id)].reverse()); }
+  const out = [], top = pic.holds(null), st = []; // a stack, not recursion: boxes nested to any depth
+  for (let i = top.length - 1; i >= 0; i--) st.push(top[i]);
+  while (st.length) { const id = st.pop(); out.push(id); if (pic.open.has(id)) { const ch = pic.holds(id); for (let i = ch.length - 1; i >= 0; i--) st.push(ch[i]); } }
   return out;
 }
 
@@ -135,8 +190,10 @@ const holdsLine = (pic, a, b) => (a === b && pic.open.has(a)) || [[a, b], [b, a]
 
 // the Owner field (registry.js owners): every package and profile of the model by its name from the top, for an element a
 // package may own; a stereotype's and a metaclass's: every profile (notes/stage-6.md §4.2)
+const PROFILE_OWNED = ['uml.Stereotype', 'uml.MetaclassReference'];
+const isProfileOwned = x => OWN_OBJ(x) && PROFILE_OWNED.includes(x.type);
 function ownerChoices(model, x) {
-  const def = OWN_OBJ(x) && (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference');
+  const def = isProfileOwned(x);
   if (!OWN_OBJ(x) || !(OWNED.includes(x.type) || x.type === 'uml.Comment' || def) || x.from != null) return null;
   const { at, chain } = ownIndex(model), full = id => [...chain(id).reverse(), id].map(k => ownName(at.get(k))).join('::');
   return [...at.values()].filter(n => (def ? n.type === 'uml.Profile' : OWN_BOXES.includes(n.type))).map(n => ({ id: n.id, label: full(n.id) }));
@@ -146,7 +203,7 @@ function ownerChoices(model, x) {
 // field offers (profile-owns), else refused; anything else, null, the default (audit 44)
 function defOwner(model, view, id, parent) {
   const { at } = ownIndex(model), x = at.get(id), p = parent != null ? at.get(parent) : null;
-  if (!x || !(x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') || (p && p.type === 'uml.Profile')) return null;
+  if (!isProfileOwned(x) || (p && p.type === 'uml.Profile')) return null;
   return { error: `A ${x.type === 'uml.Stereotype' ? 'stereotype' : 'metaclass'} is owned by a profile` };
 }
 // the rule for every typed view, not only the class, package and profile views that wire defOwner: a stereotype or a metaclass
@@ -165,19 +222,70 @@ const lineInside = (view, vi, e, from, to, q) => ({ level: 'warning', rule: 'lin
   message: `line-inside: ${e.id}, ${from === to ? `from ${q(from)} to itself, a box,` : `between ${q(from)} and ${q(to)}, which one holds,`} is not drawn in view ${jsonText(view.id)}` });
 // model: the owner-kinds rule; view (the type's view): line-inside and own-boxes for it, lines as `drawn(model, view)` gives
 // them ({ e, from, to }, the ends as nodes, before a line between a package and what it holds is left out)
-function ownerProblems(model, view, lines) {
-  const out = [], say = (rule, path, ids, msg) => out.push({ level: 'warning', rule, path, ids, message: `${rule}: ${msg}` });
+const lineRemoved = (view, e) => isGone(e) || (OWN_OBJ(e) && typeof e.id === 'string' && OWN_OBJ(view) && OWN_OBJ(view.diffMarks) && OWN_OBJ(view.diffMarks.marks) && Object.hasOwn(view.diffMarks.marks, e.id) && view.diffMarks.marks[e.id] === 'removed');
+const ownRead = (o, id) => (OWN_OBJ(o) && typeof id === 'string' && Object.hasOwn(o, id) ? o[id] : null);
+const ovGone = (view, id) => {
+  if (!OWN_OBJ(view)) return false;
+  const ov = ownRead(view.nodeOverrides, id);
+  if (ov && isGone(ov)) return true;
+  return OWN_OBJ(view.diffMarks) && ownRead(view.diffMarks.marks, id) === 'removed';
+};
+function umlPassMemo(build) {
+  const memo = new WeakMap();
+  return (model, view, slot = 0) => {
+    if (!OWN_OBJ(model)) return build(model);
+    const ns = OWN_ARR(model.nodes), es = OWN_ARR(model.edges), vs = OWN_ARR(model.views), vk = OWN_OBJ(view) ? view : null;
+    const same = e => e && e.ns === ns && e.es === es && e.vs === vs && e.nLen === ns.length && e.eLen === es.length && e.vLen === vs.length;
+    let entry = memo.get(model);
+    if (!same(entry) || (entry.slots.get(slot) && entry.slots.get(slot).has(vk))) {
+      entry = { ns, es, vs, nLen: ns.length, eLen: es.length, vLen: vs.length, ctx: build(model), slots: new Map() };
+      memo.set(model, entry);
+    }
+    let seen = entry.slots.get(slot);
+    if (!seen) { seen = new Set(); entry.slots.set(slot, seen); }
+    seen.add(vk);
+    return entry.ctx;
+  };
+}
+const ownProbCtx = umlPassMemo(model => {
   const all = new Map(), put = (x0, kind0) => { for (const s = [[x0, kind0]]; s.length;) { const [x, kind] = s.pop(); // a stack: thousands deep (audit 35)
     if (OWN_OBJ(x) && typeof x.id === 'string' && !all.has(x.id)) { all.set(x.id, { x, kind }); const ms = OWN_ARR(x.members); for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], 'member']); } } };
-  OWN_ARR(model.nodes).forEach(n => put(n, 'node')); const q = id => JSON.stringify(ownName((all.get(id) || { x: { id } }).x));
-  // and a node with no type the view shows, which it draws as a class or an instance (audit 29)
-  const inView = new Set(OWN_OBJ(view) ? OWN_ARR(view.nodeIds) : []);
-  OWN_ARR(model.nodes).forEach((n, i) => { if (!OWN_OBJ(n) || !(OWNED.includes(n.type) || !n.type && inView.has(n.id)) || n.parent == null || !all.has(n.parent)) return;
+  const rawNodes = OWN_ARR(OWN_OBJ(model) ? model.nodes : null);
+  rawNodes.forEach(n => put(n, 'node'));
+  const q = id => JSON.stringify(ownName((all.get(id) || { x: { id } }).x));
+  const typed = [], untypedById = new Map();
+  rawNodes.forEach((n, i) => {
+    if (!OWN_OBJ(n) || isGone(n) || n.parent == null || !all.has(n.parent)) return;
     // the owner's kind as the view draws it, "a class", "an interface" (audit 31: "a undefined", "a Interface")
-    const p = all.get(n.parent).x; if (!OWN_BOXES.includes(p.type)) say('owner-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(diagramOf(view), p)}, not a package`); });
+    const p = all.get(n.parent).x;
+    if (isGone(p) || OWN_BOXES.includes(p.type)) return;
+    if (OWNED.includes(n.type)) typed.push([i, n, p]);
+    else if (!n.type) { let arr = untypedById.get(n.id); if (!arr) untypedById.set(n.id, arr = []); arr.push([i, n, p]); }
+  });
+  const viewIdx = new Map(); OWN_ARR(OWN_OBJ(model) ? model.views : null).forEach((v, i) => { if (OWN_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  return { all, q, typed, untypedById, viewIdx, ownIdx: ownIndex(model) };
+});
+function ownerProblems(model, view, lines) {
+  const out = [], say = (rule, path, ids, msg) => out.push({ level: 'warning', rule, path, ids, message: `${rule}: ${msg}` });
+  const ctx = ownProbCtx(model, view, 0);
+  // and a node with no type the view shows, which it draws as a class or an instance (audit 29)
+  let items = ctx.typed;
+  if (ctx.untypedById.size && OWN_OBJ(view)) {
+    const extra = [], seenIdx = new Set();
+    for (const id of OWN_ARR(view.nodeIds)) {
+      if (ovGone(view, id)) continue;
+      const list = ctx.untypedById.get(id);
+      if (list) for (const it of list) if (!seenIdx.has(it[0])) { seenIdx.add(it[0]); extra.push(it); }
+    }
+    if (extra.length) items = [...ctx.typed, ...extra].sort((a, b) => a[0] - b[0]);
+  }
+  if (items.length) {
+    const d = diagramOf(view);
+    for (const [i, n, p] of items) say('owner-kinds', `nodes[${i}].parent`, [n.id, p.id], `${ctx.q(n.id)} is owned by ${ctx.q(p.id)}, ${aKind(d, p)}, not a package`);
+  }
   if (!view) return out;
-  const vi = OWN_ARR(model.views).indexOf(view), pic = ownersOn(model, view);
-  lines.forEach(({ e, from, to }) => { if (holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, q)); });
+  const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1, pic = ownersOn(model, view, {}, ctx.ownIdx);
+  lines.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, ctx.q)); });
   if (OWN_ARR(view.containers).length) say('own-boxes', `views[${vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its packages as boxes; its own containers are ignored`);
   return out;
 }
@@ -193,8 +301,8 @@ SHAPE.package = {
   out: SHAPE.classifier.out, face: n => [n.y, n.y + n.h], inset: () => 0, ports: SHAPE.classifier.ports,
   draw(n, c, f) {
     const { x, y, w, h } = n, tw = pkTabW(n), tabX = n.tabX ?? x, cx = r2(x + w / 2), st = OWN_ARR(n.stereotypes); let ty = y + PK.gap;
-    const tx = st.map(t => { const s = `<text x="${cx}" y="${r2(ty + 11)}" text-anchor="middle" class="c-st" fill="var(--um-muted)" style="font:400 ${PK.st}px var(--um-sans)">${esc(fit(`«${t}»`, PK.st, w - 2 * PK.pad))}</text>`; ty += PK.sth; return s; });
-    brLines(n.label).forEach((l, i) => tx.push(`<text x="${cx}" y="${r2(ty + 14 + i * PK.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${PK.name}px var(--um-sans)" data-o="${esc(n.id)}">${esc(fit(l, PK.name, w - 2 * PK.pad))}</text>`));
+    const tx = st.map(t => { const s = `<text x="${cx}" y="${r2(ty + 11)}" text-anchor="middle" class="c-st" fill="var(--um-muted)" style="font:400 ${PK.st}px var(--um-sans, sans-serif)">${esc(fit(`«${t}»`, PK.st, w - 2 * PK.pad))}</text>`; ty += PK.sth; return s; });
+    brLines(n.label).forEach((l, i) => tx.push(`<text x="${cx}" y="${r2(ty + 14 + i * PK.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${PK.name}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}">${esc(fit(l, PK.name, w - 2 * PK.pad))}</text>`));
     return `<g class="node package" data-id="${esc(n.id)}" data-shape="package" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Package ' + (n.label ?? ''))}">`
       + `<path d="M${tabX} ${y}V${y - PK.tab}H${r2(tabX + tw)}V${y}" class="n-det" fill="${f}" stroke="${c}"/><rect x="${x}" y="${y}" width="${w}" height="${h}" class="n-mask"/>`
       + `<rect x="${x}" y="${y}" width="${w}" height="${h}" class="n-body" fill="${f}" stroke="${c}"/><g class="c-head" data-band="${r2(y)} ${r2(y + h)}">${tx.join('')}</g></g>`;
@@ -205,7 +313,7 @@ SHAPE.package = {
   frame(f) {
     const ls = brLines(f.title ?? f.label ?? f.id), hd = Math.min(f.w - 16, widest(ls, l => textW(l, 11)) + 16), tr = r2(f.x + 8 + hd), more = (ls.length - 1) * PK.tl;
     return `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" stroke="var(--um-muted)"/><path d="M${f.x} ${r2(f.y + 24 + more)}H${tr}V${f.y}" class="pk-tab" fill="none" stroke="var(--um-muted)" stroke-width="1.2"/>`
-      + ls.map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 16 + i * PK.tl)}" fill="var(--um-text)" style="font:600 11px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 11, hd - 4))}</text>`).join('');
+      + ls.map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 16 + i * PK.tl)}" fill="var(--um-text)" style="font:600 11px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 11, hd - 4))}</text>`).join('');
   },
   titleLh: PK.tl,
 };
@@ -243,4 +351,4 @@ function placeTabs(g) {
   return g;
 }
 
-export { viewLines, modelLines, boxHead, OWN_BOXES, OWNER_RULES, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };
+export { viewLines, modelLines, boxHead, OWN_BOXES, OWNED, OWNER_RULES, PROFILE_OWNED, lineRemoved, ovGone, umlPassMemo, ownIndex, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };

@@ -647,3 +647,918 @@ test('audit 85 [10]: diff() after deleting a referenced uml.ExtensionPoint passe
   const dMulti = all.diff(multi, all.apply(multi, [{ op: 'delete', id: 'ep1' }, { op: 'delete', id: 'e1' }]));
   assert.deepEqual(all.validate(dMulti.model), []);
 });
+
+test('listedEdges types with omitted view.edges ignore unlisted model edges in layout and diff', () => {
+  const cases = [
+    ['uml.sequence', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Seq', diagram: 'uml.sequence', nodeIds: ['a', 'b'] }],
+    }],
+    ['uml.communication', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A' }, { id: 'b', type: 'uml.Lifeline', label: 'B' }],
+      edges: [{ id: 'c1', type: 'uml.Connector', from: 'a', to: 'b' }, { id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'hi', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Comm', diagram: 'uml.communication', nodeIds: ['a', 'b'] }],
+    }],
+    ['uml.timing', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Lifeline', label: 'A', props: { states: ['Idle', 'Run'] } }, { id: 'b', type: 'uml.Lifeline', label: 'B', props: { states: ['Off', 'On'] } }],
+      edges: [{ id: 'm1', type: 'uml.Message', from: 'a', to: 'b', label: 'go', props: { sort: 'call' } }],
+      views: [{ id: 'v', title: 'Time', diagram: 'uml.timing', nodeIds: ['a', 'b'] }],
+    }],
+    ['mindmap', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'mindmap.Topic', label: 'Root' }, { id: 'b', type: 'mindmap.Topic', label: 'Leaf', parent: 'a' }],
+      edges: [{ id: 'x1', from: 'a', to: 'b', label: 'extra' }],
+      views: [{ id: 'v', title: 'Map', diagram: 'mindmap', nodeIds: ['a', 'b'] }],
+    }],
+  ];
+  for (const [kind, m1] of cases) {
+    const m2 = structuredClone(m1); m2.edges = [];
+    const g1 = all.layout(m1, 'v'), g2 = all.layout(m2, 'v');
+    assert.deepEqual(g1.nodes.map(n => [n.id, n.x, n.y]), g2.nodes.map(n => [n.id, n.x, n.y]), `${kind} layout unaffected`);
+    assert.deepEqual(all.diff(m1, m2).views, [], `${kind} diff.views empty when view.edges omitted`);
+  }
+});
+
+test('audit 94 [3]: validate(diff(m0, m1).model) ignores removed (isGone / diffMarks) edges across UML structural and SysML diagrams', () => {
+  const baseAssocs = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.Package', label: 'P1' },
+      { id: 'c1', type: 'uml.Class', label: 'C1' },
+      { id: 'c2', type: 'uml.Class', label: 'C2' },
+    ],
+    edges: [{ id: 'd1', type: 'uml.Dependency', from: 'p1', to: 'c1' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'c1'] }],
+  };
+
+  const cases = [
+    ['class: reverse Generalization (generalization-cycle)', {
+      schemaVersion: 2,
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'C1' }, { id: 'c2', type: 'uml.Class', label: 'C2' }],
+      edges: [{ id: 'g1', type: 'uml.Generalization', from: 'c1', to: 'c2' }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'c2'] }],
+    }, [{ op: 'delete', id: 'g1' }, { op: 'add', element: { id: 'g2', type: 'uml.Generalization', from: 'c2', to: 'c1' }, view: 'v' }]],
+    ['class: delete InterfaceRealization + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'C1' }, { id: 'i1', type: 'uml.Interface', label: 'I1' }],
+      edges: [{ id: 'ir1', type: 'uml.InterfaceRealization', from: 'c1', to: 'i1' }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'i1'] }],
+    }, [{ op: 'delete', id: 'ir1' }, { op: 'set', id: 'i1', path: 'type', value: 'uml.Class' }]],
+    ['class: delete CommentLink + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'C1' }, { id: 'cmt', type: 'uml.Comment', label: 'note' }],
+      edges: [{ id: 'l1', type: 'uml.CommentLink', from: 'cmt', to: 'c1' }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'cmt'] }],
+    }, [{ op: 'delete', id: 'l1' }, { op: 'set', id: 'cmt', path: 'type', value: 'uml.Class' }]],
+    ['owners: delete Dependency + reparent', baseAssocs, [{ op: 'delete', id: 'd1' }, { op: 'reparent', id: 'c1', parent: 'p1' }]],
+    ['owners: hide Dependency in view.edges + reparent', {
+      ...baseAssocs,
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['p1', 'c1'], edges: ['d1'] }],
+    }, [{ op: 'hide', id: 'd1', view: 'v' }, { op: 'reparent', id: 'c1', parent: 'p1' }]],
+    ['owners: hide card + reparent (diffMarks.marks removed)', baseAssocs, [{ op: 'reparent', id: 'c1', parent: 'p1' }, { op: 'hide', id: 'c1', view: 'v' }]],
+    ['object: delete Link + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'o1', type: 'uml.InstanceSpecification', label: 'o1' }, { id: 'o2', type: 'uml.InstanceSpecification', label: 'o2' }],
+      edges: [{ id: 'lk1', type: 'uml.Link', from: 'o1', to: 'o2' }],
+      views: [{ id: 'v', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+    }, [{ op: 'delete', id: 'lk1' }, { op: 'set', id: 'o2', path: 'type', value: 'uml.Class' }]],
+    ['object: delete Association/Generalization breaking instance-of', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'c1', type: 'uml.Class', label: 'C1' },
+        { id: 'c2', type: 'uml.Class', label: 'C2', members: [{ id: 'c2.x', type: 'uml.Property', label: 'x' }] },
+        { id: 'o1', type: 'uml.InstanceSpecification', label: 'o1', props: { classifier: 'C1' }, members: [{ id: 's1', type: 'uml.Slot', label: 'x', props: { value: '1' } }] },
+      ],
+      edges: [{ id: 'g1', type: 'uml.Generalization', from: 'c1', to: 'c2' }],
+      views: [{ id: 'v', diagram: 'uml.object', nodeIds: ['o1', 'c1', 'c2'] }],
+    }, [{ op: 'delete', id: 'g1' }, { op: 'delete', id: 's1' }]],
+    ['package: delete PackageImport + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'p1', type: 'uml.Package', label: 'P1' }, { id: 'p2', type: 'uml.Package', label: 'P2' }],
+      edges: [{ id: 'i1', type: 'uml.PackageImport', from: 'p1', to: 'p2' }],
+      views: [{ id: 'v', diagram: 'uml.package', nodeIds: ['p1', 'p2'] }],
+    }, [{ op: 'delete', id: 'i1' }, { op: 'set', id: 'p2', path: 'type', value: 'uml.Class' }]],
+    ['component: delete port + reparent', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'c1', type: 'uml.Component', label: 'C1', members: [{ id: 'p1', type: 'uml.Port', label: 'p1' }] },
+        { id: 'c2', type: 'uml.Component', label: 'C2' },
+      ],
+      edges: [{ id: 'k1', type: 'uml.Connector', from: 'p1', to: 'c2', props: { kind: 'assembly' } }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2'] }],
+    }, [{ op: 'delete', id: 'p1' }, { op: 'reparent', id: 'c2', parent: 'c1' }]],
+    ['component: delete Dependency + reparent (line-inside)', {
+      schemaVersion: 2,
+      nodes: [{ id: 'c1', type: 'uml.Component', label: 'C1' }, { id: 'c2', type: 'uml.Component', label: 'C2' }],
+      edges: [{ id: 'd1', type: 'uml.Dependency', from: 'c1', to: 'c2' }],
+      views: [{ id: 'v', diagram: 'uml.component', nodeIds: ['c1', 'c2'] }],
+    }, [{ op: 'delete', id: 'd1' }, { op: 'reparent', id: 'c2', parent: 'c1' }]],
+    ['deployment: delete CommunicationPath + reparent', {
+      schemaVersion: 2,
+      nodes: [{ id: 'n1', type: 'uml.Node', label: 'N1' }, { id: 'n2', type: 'uml.Node', label: 'N2' }],
+      edges: [{ id: 'cp1', type: 'uml.CommunicationPath', from: 'n1', to: 'n2' }],
+      views: [{ id: 'v', diagram: 'uml.deployment', nodeIds: ['n1', 'n2'] }],
+    }, [{ op: 'delete', id: 'cp1' }, { op: 'reparent', id: 'n2', parent: 'n1' }]],
+    ['deployment: delete Deployment + reparent (deployed-twice)', {
+      schemaVersion: 2,
+      nodes: [{ id: 'n1', type: 'uml.Node', label: 'N1' }, { id: 'n2', type: 'uml.Node', label: 'N2' }, { id: 'a1', type: 'uml.Artifact', label: 'A1' }],
+      edges: [{ id: 'd1', type: 'uml.Deployment', from: 'a1', to: 'n1' }],
+      views: [{ id: 'v', diagram: 'uml.deployment', nodeIds: ['n1', 'n2', 'a1'] }],
+    }, [{ op: 'delete', id: 'd1' }, { op: 'reparent', id: 'a1', parent: 'n2' }]],
+    ['deployment: delete Deployment + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'n1', type: 'uml.Node', label: 'N1' }, { id: 'a1', type: 'uml.Artifact', label: 'A1' }],
+      edges: [{ id: 'd1', type: 'uml.Deployment', from: 'a1', to: 'n1' }],
+      views: [{ id: 'v', diagram: 'uml.deployment', nodeIds: ['n1', 'a1'] }],
+    }, [{ op: 'delete', id: 'd1' }, { op: 'set', id: 'n1', path: 'type', value: 'uml.Artifact' }]],
+    ['structure: delete Manifestation + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'a1', type: 'uml.Artifact', label: 'A1' }, { id: 'c1', type: 'uml.Component', label: 'C1' }],
+      edges: [{ id: 'mf1', type: 'uml.Manifestation', from: 'a1', to: 'c1' }],
+      views: [{ id: 'v', diagram: 'uml.deployment', nodeIds: ['a1', 'c1'] }],
+    }, [{ op: 'delete', id: 'mf1' }, { op: 'set', id: 'a1', path: 'type', value: 'uml.Node' }]],
+    ['composite: delete Connector + valueType, RoleBinding + unparent', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 's', type: 'uml.Class', label: 'S', members: [
+          { id: 'p1', type: 'uml.Property', label: 'p1', props: { valueType: 'T1' } },
+          { id: 'p2', type: 'uml.Property', label: 'p2', props: { valueType: 'T1' } },
+        ] },
+        { id: 't1', type: 'uml.Class', label: 'T1', members: [{ id: 'a', type: 'uml.Port', label: 'a' }, { id: 'b', type: 'uml.Port', label: 'b' }] },
+        { id: 't2', type: 'uml.Class', label: 'T2' },
+        { id: 'col', type: 'uml.Collaboration', label: 'C', members: [{ id: 'r', type: 'uml.Property', label: 'r' }] },
+        { id: 'cu', type: 'uml.CollaborationUse', label: 'u', parent: 's', props: { collaboration: 'C' } },
+      ],
+      edges: [
+        { id: 'k1', type: 'uml.Connector', from: 'a', to: 'b', props: { ends: { from: { part: 'p1' }, to: { part: 'p2' } } } },
+        { id: 'rb1', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'r' },
+      ],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'cu'] }],
+    }, [{ op: 'delete', id: 'k1' }, { op: 'set', id: 'p1', path: 'props.valueType', value: 'T2' }, { op: 'delete', id: 'rb1' }, { op: 'reparent', id: 'cu', parent: null }]],
+    ['profile: delete Extension, ProfileApplication, reverse stereotype Generalization', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p', type: 'uml.Profile', label: 'P' },
+        { id: 's1', type: 'uml.Stereotype', label: 'S1', parent: 'p' },
+        { id: 's2', type: 'uml.Stereotype', label: 'S2', parent: 'p' },
+        { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'p' },
+        { id: 'pkg', type: 'uml.Package', label: 'AppPkg' },
+      ],
+      edges: [
+        { id: 'ex1', type: 'uml.Extension', from: 's1', to: 'mc' },
+        { id: 'g1', type: 'uml.Generalization', from: 's2', to: 's1' },
+        { id: 'ap1', type: 'uml.ProfileApplication', from: 'pkg', to: 'p' },
+      ],
+      views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['p', 's1', 's2', 'mc', 'pkg'] }],
+    }, [
+      { op: 'delete', id: 'ex1' }, { op: 'set', id: 'mc', path: 'type', value: 'uml.Class' },
+      { op: 'delete', id: 'g1' }, { op: 'add', element: { id: 'g2', type: 'uml.Generalization', from: 's1', to: 's2' }, view: 'v' },
+      { op: 'delete', id: 'ap1' }, { op: 'set', id: 'pkg', path: 'type', value: 'uml.Class' },
+    ]],
+    ['sysml.block-definition: delete Generalization + retype', {
+      schemaVersion: 2,
+      nodes: [{ id: 'b1', type: 'sysml.Block', label: 'B1' }, { id: 'b2', type: 'sysml.Block', label: 'B2' }],
+      edges: [{ id: 'g1', type: 'uml.Generalization', from: 'b1', to: 'b2' }],
+      views: [{ id: 'v', diagram: 'sysml.block-definition', nodeIds: ['b1', 'b2'] }],
+    }, [{ op: 'delete', id: 'g1' }, { op: 'set', id: 'b2', path: 'type', value: 'sysml.ValueType' }]],
+    ['sysml.requirement: delete Copy + retype', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'r1', type: 'sysml.Requirement', label: 'R1', props: { reqId: 'R-1', text: 'a' } },
+        { id: 'r2', type: 'sysml.Requirement', label: 'R2', props: { reqId: 'R-2', text: 'a' } },
+      ],
+      edges: [{ id: 'c1', type: 'sysml.Copy', from: 'r1', to: 'r2' }],
+      views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'] }],
+    }, [{ op: 'delete', id: 'c1' }, { op: 'set', id: 'r1', path: 'type', value: 'sysml.Block' }]],
+    ['sysml.internal-block: delete Connector + change flow direction', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sys', type: 'sysml.Block', label: 'Sys', members: [
+          { id: 'sys.a', type: 'sysml.PartProperty', label: 'a', props: { valueType: 'A' } },
+          { id: 'sys.b', type: 'sysml.PartProperty', label: 'b', props: { valueType: 'B' } },
+        ] },
+        { id: 'if1', type: 'sysml.InterfaceBlock', label: 'If1', members: [{ id: 'if1.f', type: 'sysml.FlowProperty', label: 'f', props: { direction: 'in' } }] },
+        { id: 'ba', type: 'sysml.Block', label: 'A', members: [{ id: 'ba.p', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: 'If1' } }] },
+        { id: 'bb', type: 'sysml.Block', label: 'B', members: [{ id: 'bb.q', type: 'sysml.Port', label: 'q', props: { kind: 'proxy', valueType: '~If1' } }] },
+      ],
+      edges: [{ id: 'cn1', type: 'sysml.Connector', from: 'ba.p', to: 'bb.q', props: { ends: { from: { part: 'sys.a' }, to: { part: 'sys.b' } } } }],
+      views: [{ id: 'v', diagram: 'sysml.internal-block', subject: 'sys', nodeIds: ['sys'] }],
+    }, [{ op: 'delete', id: 'cn1' }, { op: 'set', id: 'bb.q', path: 'props.valueType', value: 'If1' }]],
+    ['sysml.parametric: delete BindingConnector + replace binding', {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'cb', type: 'sysml.ConstraintBlock', label: 'Eq', props: { constraint: 'y = x' }, members: [
+          { id: 'cb.x', type: 'sysml.ConstraintParameter', label: 'x', props: { valueType: 'Real' } },
+          { id: 'cb.y', type: 'sysml.ConstraintParameter', label: 'y', props: { valueType: 'Real' } },
+        ] },
+        { id: 'sys', type: 'sysml.Block', label: 'Sys', members: [
+          { id: 'sys.eq', type: 'sysml.ConstraintProperty', label: 'eq', props: { valueType: 'Eq' } },
+          { id: 'sys.vx', type: 'sysml.ValueProperty', label: 'vx', props: { valueType: 'Real' } },
+          { id: 'sys.vy', type: 'sysml.ValueProperty', label: 'vy', props: { valueType: 'Real' } },
+        ] },
+      ],
+      edges: [
+        { id: 'b1', type: 'sysml.BindingConnector', from: 'sys.vx', to: 'cb.x', props: { ends: { to: { part: 'sys.eq' } } } },
+        { id: 'b2', type: 'sysml.BindingConnector', from: 'sys.vy', to: 'cb.y', props: { ends: { to: { part: 'sys.eq' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'sysml.parametric', subject: 'sys', nodeIds: ['sys'] }],
+    }, [{ op: 'delete', id: 'b1' }, { op: 'add', element: { id: 'b3', type: 'sysml.BindingConnector', from: 'sys.vx', to: 'cb.x', props: { ends: { to: { part: 'sys.eq' } } } }, view: 'v' }]],
+  ];
+
+  for (const [label, m0, ops] of cases) {
+    const m1 = all.apply(m0, ops);
+    assert.deepEqual(all.validate(m0), [], `${label} m0`);
+    assert.deepEqual(all.validate(m1), [], `${label} m1`);
+    const d = all.diff(m0, m1);
+    assert.deepEqual(all.validate(d.model), [], `${label} diff`);
+  }
+
+  // Remaining live broken edges on a diff model are still reported
+  const m0 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Class', label: 'C1' }, { id: 'c2', type: 'uml.Class', label: 'C2' }],
+    edges: [{ id: 'g1', type: 'uml.Generalization', from: 'c1', to: 'c2' }],
+    views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c1', 'c2'] }],
+  };
+  const mBad = all.apply(m0, [{ op: 'delete', id: 'g1' }, { op: 'add', element: { id: 'bad', type: 'uml.InterfaceRealization', from: 'c1', to: 'c2' }, view: 'v' }]);
+  const dBad = all.diff(m0, mBad);
+  assert.deepEqual(all.validate(dBad.model).map(p => [p.rule, p.ids]), [['realization-target', ['bad', 'c1', 'c2']]]);
+});
+
+test('audit 95 [2]: validate(diff(m0, m1).model) ignores removed nodes, removed members, and nodeOverrides-hidden untyped nodes across UML structural types', () => {
+  const runDiffCase = (label, m0, m1) => {
+    assert.deepEqual(all.validate(m0), [], `${label} m0`);
+    assert.deepEqual(all.validate(m1), [], `${label} m1`);
+    const d = all.diff(m0, m1);
+    assert.deepEqual(all.validate(d.model), [], `${label} diff`);
+    return d;
+  };
+
+  // 1. uml.class: replaced classifier name, deleted literal when retyped Enumeration -> Class, and deleted member in Package
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'c0', type: 'uml.Class', label: 'Customer', members: [{ id: 'c0.a', type: 'uml.Property', label: 'id' }] },
+        { id: 'e0', type: 'uml.Enumeration', label: 'Status', members: [{ id: 'e0.l', type: 'uml.EnumerationLiteral', label: 'OK' }] },
+      ],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['c0', 'e0'] }],
+    };
+    const m1 = structuredClone(m0);
+    m1.nodes = [
+      { id: 'c1', type: 'uml.Class', label: 'Customer' },
+      { id: 'e0', type: 'uml.Class', label: 'Status', members: [] },
+    ];
+    m1.views[0].nodeIds = ['c1', 'e0'];
+    runDiffCase('uml.class classifier-names + member-kinds', m0, m1);
+  }
+
+  // 2. uml.package: replaced package ID with same name (package-names)
+  runDiffCase(
+    'uml.package package-names',
+    { schemaVersion: 2, nodes: [{ id: 'p0', type: 'uml.Package', label: 'Sales' }], edges: [], views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p0'] }] },
+    { schemaVersion: 2, nodes: [{ id: 'p1', type: 'uml.Package', label: 'Sales' }], edges: [], views: [{ id: 'vp', diagram: 'uml.package', nodeIds: ['p1'] }] },
+  );
+
+  // 3. uml.profile: replaced stereotype/profile ID (stereotype-names) & retyped Profile->Package while deleting Stereotype (profile-owns)
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'pr', type: 'uml.Profile', label: 'Conv' },
+        { id: 's0', type: 'uml.Stereotype', label: 'entity', parent: 'pr' },
+        { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'pr' },
+      ],
+      edges: [],
+      views: [{ id: 'vf', diagram: 'uml.profile', nodeIds: ['pr', 's0', 'mc'] }],
+    };
+    const m1Rep = structuredClone(m0);
+    m1Rep.nodes[1] = { id: 's1', type: 'uml.Stereotype', label: 'Entity', parent: 'pr' };
+    m1Rep.views[0].nodeIds = ['pr', 's1', 'mc'];
+    runDiffCase('uml.profile stereotype-names', m0, m1Rep);
+
+    const m1Retype = { schemaVersion: 2, nodes: [{ id: 'pr', type: 'uml.Package', label: 'Conv' }], edges: [], views: [{ id: 'vf', diagram: 'uml.profile', nodeIds: ['pr'] }] };
+    runDiffCase('uml.profile profile-owns', m0, m1Retype);
+  }
+
+  // 4. uml.component & structure.js: delete Port while retyping owner, and delete Component while retyping Package owner
+  runDiffCase(
+    'uml.component port-owner + component-owner',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'k', type: 'uml.Component', label: 'Svc', members: [{ id: 'k.p', type: 'uml.Port', label: 'api' }] },
+        { id: 'pkg', type: 'uml.Package', label: 'Core' },
+        { id: 'sub', type: 'uml.Component', label: 'Worker', parent: 'pkg' },
+      ],
+      edges: [],
+      views: [{ id: 'vk', diagram: 'uml.component', nodeIds: ['k', 'pkg', 'sub'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'k', type: 'uml.Package', label: 'Svc', members: [] },
+        { id: 'pkg', type: 'uml.Interface', label: 'Core' },
+      ],
+      edges: [],
+      views: [{ id: 'vk', diagram: 'uml.component', nodeIds: ['k', 'pkg'] }],
+    },
+  );
+
+  // 5. uml.deployment: delete ExecutionEnvironment while retyping Device -> DeploymentSpecification (nest-kinds)
+  runDiffCase(
+    'uml.deployment nest-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'd', type: 'uml.Device', label: 'Box' },
+        { id: 'ee', type: 'uml.ExecutionEnvironment', label: 'JVM', parent: 'd' },
+      ],
+      edges: [],
+      views: [{ id: 'vd', diagram: 'uml.deployment', nodeIds: ['d', 'ee'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'd', type: 'uml.DeploymentSpecification', label: 'Box' }],
+      edges: [],
+      views: [{ id: 'vd', diagram: 'uml.deployment', nodeIds: ['d'] }],
+    },
+  );
+
+  // 6. owners.js: delete child Class while retyping Package -> Class (owner-kinds)
+  runDiffCase(
+    'owners.js owner-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'pkg', type: 'uml.Package', label: 'P' }, { id: 'c', type: 'uml.Class', label: 'C', parent: 'pkg' }],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['pkg', 'c'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'pkg', type: 'uml.Class', label: 'P' }],
+      edges: [],
+      views: [{ id: 'vc', diagram: 'uml.class', nodeIds: ['pkg'] }],
+    },
+  );
+
+  // 7. uml.object: delete InstanceSpecification + change classifier attr (instance-of), and delete Slot when Class retyped (slot-kinds)
+  runDiffCase(
+    'uml.object instance-of + slot-kinds',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'cls.t', type: 'uml.Property', label: 'total' }] },
+        { id: 'o1', type: 'uml.InstanceSpecification', label: 'ord', props: { classifier: 'Order' }, members: [{ id: 'o1.t', type: 'uml.Slot', label: 'total' }] },
+        { id: 'o2', type: 'uml.InstanceSpecification', label: 'o2', members: [{ id: 'o2.s', type: 'uml.Slot', label: 'x' }] },
+      ],
+      edges: [],
+      views: [{ id: 'vo', diagram: 'uml.object', nodeIds: ['o1', 'o2'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'cls.t', type: 'uml.Operation', label: 'total' }] },
+        { id: 'o2', type: 'uml.Class', label: 'o2', members: [] },
+      ],
+      edges: [],
+      views: [{ id: 'vo', diagram: 'uml.object', nodeIds: ['o2'] }],
+    },
+  );
+
+  // 8. uml.composite-structure: delete part + CollaborationUse while retyping targets, plus deleted subject
+  runDiffCase(
+    'uml.composite-structure part-type + collaboration-named',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [{ id: 'r1', type: 'uml.Property', label: 'buyer' }] },
+        { id: 'ctx', type: 'uml.Class', label: 'Store', members: [{ id: 'p1', type: 'uml.Property', label: 'cust', props: { valueType: 'Worker' } }] },
+        { id: 'w', type: 'uml.Class', label: 'Worker' },
+        { id: 'cu', type: 'uml.CollaborationUse', label: 'sale', parent: 'ctx', props: { collaboration: 'Sale' } },
+      ],
+      edges: [{ id: 'b1', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'buyer' }],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'ctx', nodeIds: ['ctx', 'cu', 'col', 'w'] }],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'col', type: 'uml.Class', label: 'Sale' },
+        { id: 'ctx', type: 'uml.Class', label: 'Store', members: [] },
+        { id: 'w', type: 'uml.Package', label: 'Worker' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'ctx', nodeIds: ['ctx', 'col', 'w'] }],
+    },
+  );
+
+  // 9. Untyped nodes hidden via view.nodeOverrides (change: 'removed') do not trigger false class/owner/object rules
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'h', type: 'uml.Class', label: 'Host' },
+        { id: 'u', label: 'Item', parent: 'h', members: [{ id: 'u.a', type: 'uml.Property', label: 'x' }, { id: 'u.b', type: 'uml.Property', label: 'x' }] },
+        { id: 'c', type: 'uml.Class', label: 'Item' },
+      ],
+      edges: [],
+      views: [
+        { id: 'vc', diagram: 'uml.class', nodeIds: ['u', 'c'], nodeOverrides: { u: { change: 'removed' } } },
+        { id: 'vo', diagram: 'uml.object', nodeIds: ['u'], nodeOverrides: { u: { change: 'removed' } } },
+      ],
+    };
+    assert.deepEqual(all.validate(m0), []);
+  }
+
+  // 10. Negative checks: live edges/elements referencing removed targets still report errors
+  {
+    const dangling = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p1', type: 'uml.Package', label: 'P1' },
+        { id: 'p2', type: 'uml.Package', label: 'P2', change: 'removed' },
+        { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', change: 'removed', parent: 'prof' },
+        { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+        { id: 'st', type: 'uml.Stereotype', label: 's', parent: 'prof' },
+        { id: 'art', type: 'uml.Artifact', label: 'a.jar' },
+        { id: 'cp', type: 'uml.Component', label: 'Svc', change: 'removed' },
+      ],
+      edges: [
+        { id: 'imp', type: 'uml.PackageImport', from: 'p1', to: 'p2' },
+        { id: 'ext', type: 'uml.Extension', from: 'st', to: 'mc' },
+        { id: 'man', type: 'uml.Manifestation', from: 'art', to: 'cp' },
+      ],
+      views: [
+        { id: 'vp', diagram: 'uml.package', nodeIds: ['p1'] },
+        { id: 'vf', diagram: 'uml.profile', nodeIds: ['prof', 'st'] },
+        { id: 'vk', diagram: 'uml.component', nodeIds: ['art'] },
+      ],
+    };
+    const rulesSeen = all.validate(dangling).map(p => p.rule).sort();
+    assert.deepEqual(rulesSeen, ['extension-ends', 'import-ends', 'manifest-ends']);
+  }
+});
+
+test('audit 95 [9]: validate(diff(m0, m1).model) ignores removed edges, nodes, and subjects across er, flowchart, dfd, uml.information-flow, and c4', () => {
+  const runDiffCase = (label, m0, m1) => {
+    assert.deepEqual(all.validate(m0), [], `${label} m0`);
+    assert.deepEqual(all.validate(m1), [], `${label} m1`);
+    const d = all.diff(m0, m1);
+    assert.deepEqual(all.validate(d.model), [], `${label} diff`);
+    return d;
+  };
+
+  // 1. er: delete weak entity + identifying relationship & dangling FK column, plus whole view delete
+  runDiffCase(
+    'er identifying + FK + deleted view',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ord', type: 'er.Entity', label: 'Order', members: [{ id: 'ord.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] },
+        {
+          id: 'item',
+          type: 'er.Entity',
+          label: 'OrderItem',
+          members: [
+            { id: 'item.ord_id', type: 'er.Column', label: 'ord_id', props: { primaryKey: true, foreignKey: true, dataType: 'int', references: 'ord.id' } },
+            { id: 'item.no', type: 'er.Column', label: 'line_no', props: { primaryKey: true, dataType: 'int' } },
+          ],
+        },
+        { id: 'note', type: 'uml.Comment', label: 'FK note' },
+      ],
+      edges: [
+        { id: 'r_id', type: 'er.Relationship', from: 'ord', to: 'item', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+        { id: 'cl', type: 'uml.CommentLink', from: 'note', to: 'item' },
+      ],
+      views: [
+        { id: 've1', diagram: 'er', nodeIds: ['ord', 'item', 'note'] },
+        { id: 've2', diagram: 'er', nodeIds: ['ord', 'item'], edges: ['r_id'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'ord', type: 'er.Entity', label: 'Order', members: [{ id: 'ord.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] }],
+      edges: [],
+      views: [{ id: 've1', diagram: 'er', nodeIds: ['ord'] }],
+    },
+  );
+  // er negative check: removed identifying edge does not hide identifying-key on live entity/relationship
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p', type: 'er.Entity', label: 'Parent', members: [{ id: 'p.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] },
+        { id: 'c', type: 'er.Entity', label: 'Child', members: [{ id: 'c.p_id', type: 'er.Column', label: 'p_id', props: { primaryKey: true, foreignKey: true, dataType: 'int', references: 'p.id' } }] },
+        { id: 's', type: 'er.Entity', label: 'Sub', members: [{ id: 's.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }, { id: 's.c_id', type: 'er.Column', label: 'c_id', props: { foreignKey: true, dataType: 'int', references: 'c.p_id' } }] },
+      ],
+      edges: [
+        { id: 'id_e', type: 'er.Relationship', from: 'p', to: 'c', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+        { id: 'id_live', type: 'er.Relationship', from: 'c', to: 's', props: { identifying: false, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'er', nodeIds: ['p', 'c', 's'] }],
+    };
+    const m1 = structuredClone(m0);
+    m1.edges = [{ id: 'id_live', type: 'er.Relationship', from: 'c', to: 's', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } }];
+    m1.nodes[1].members[0].props.foreignKey = false;
+    delete m1.nodes[1].members[0].props.references;
+    m1.nodes.shift();
+    m1.views[0].nodeIds = ['c', 's'];
+    const d = all.diff(m0, m1);
+    assert.ok(all.validate(d.model).some(p => p.rule === 'identifying-key' && p.ids.includes('id_live')), 'live identifying-key error still fires alongside removed identifying edge');
+  }
+
+  // 2. flowchart: delete terminator + decision + flows (reachable, decision-exits, flow-ends, terminator-flows), plus deleted view & hidden node
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'd', type: 'flow.Decision', label: 'OK?' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+        { id: 'c', type: 'uml.Comment', label: 'Loop' },
+      ],
+      edges: [
+        { id: 'f1', type: 'flow.Flow', from: 'st', to: 'd' },
+        { id: 'f2', type: 'flow.Flow', from: 'd', to: 'p', label: 'yes' },
+        { id: 'f3', type: 'flow.Flow', from: 'd', to: 'en', label: 'no' },
+        { id: 'f4', type: 'flow.Flow', from: 'p', to: 'en' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'd' },
+      ],
+      views: [
+        { id: 'vf1', diagram: 'flowchart', nodeIds: ['st', 'd', 'p', 'en', 'c'] },
+        { id: 'vf2', diagram: 'flowchart', nodeIds: ['st', 'd', 'p', 'en'], edges: ['f1', 'f2', 'f3', 'f4'] },
+      ],
+    };
+    const m1 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+      ],
+      edges: [
+        { id: 'f1b', type: 'flow.Flow', from: 'st', to: 'p' },
+        { id: 'f4', type: 'flow.Flow', from: 'p', to: 'en' },
+      ],
+      views: [{ id: 'vf1', diagram: 'flowchart', nodeIds: ['st', 'p', 'en'] }],
+    };
+    runDiffCase('flowchart nodes + flows + deleted view', m0, m1);
+
+    const hidden = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+        { id: 'h', type: 'flow.Process', label: 'Hidden' },
+      ],
+      edges: [{ id: 'f', type: 'flow.Flow', from: 'st', to: 'p' }, { id: 'f2', type: 'flow.Flow', from: 'p', to: 'en' }],
+      views: [{ id: 'vf', diagram: 'flowchart', nodeIds: ['st', 'p', 'en', 'h'], nodeOverrides: { h: { change: 'removed' } } }],
+    };
+    assert.deepEqual(all.validate(hidden), [], 'flowchart nodeOverrides removed ignores reachable');
+  }
+
+  // 3. dfd: delete process, data store, flows, level-1 child view, and hidden nodes
+  runDiffCase(
+    'dfd processes + flows + level + balance',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'p1', type: 'dfd.Process', label: 'Intake', props: { number: '1' } },
+        { id: 'p2', type: 'dfd.Process', label: 'Audit', props: { number: '1.1' } },
+        { id: 'ds', type: 'dfd.DataStore', label: 'Orders', props: { number: 'D1' } },
+      ],
+      edges: [
+        { id: 'df1', type: 'dfd.DataFlow', from: 'ext', to: 'p1', label: 'order' },
+        { id: 'df2', type: 'dfd.DataFlow', from: 'p1', to: 'ds', label: 'record' },
+        { id: 'df1_1', type: 'dfd.DataFlow', from: 'ext', to: 'p2', label: 'order' },
+        { id: 'df2_1', type: 'dfd.DataFlow', from: 'p2', to: 'ds', label: 'record' },
+      ],
+      views: [
+        { id: 'vd0', diagram: 'dfd', props: { level: 0 }, nodeIds: ['ext', 'p1', 'ds'], edges: ['df1', 'df2'] },
+        { id: 'vd1', diagram: 'dfd', subject: 'p1', props: { level: 1 }, nodeIds: ['ext', 'p2', 'ds'], edges: ['df1_1', 'df2_1'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'p1', type: 'dfd.Process', label: 'Intake', props: { number: '1' } },
+      ],
+      edges: [
+        { id: 'df1', type: 'dfd.DataFlow', from: 'ext', to: 'p1', label: 'order' },
+        { id: 'df3', type: 'dfd.DataFlow', from: 'p1', to: 'ext', label: 'receipt' },
+      ],
+      views: [{ id: 'vd0', diagram: 'dfd', props: { level: 0 }, nodeIds: ['ext', 'p1'] }],
+    },
+  );
+
+  // 4. uml.information-flow: delete conveyed class, comment + CommentLink, whole view
+  runDiffCase(
+    'uml.information-flow flows + comments + deleted view',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Class', label: 'Sender' },
+        { id: 'b', type: 'uml.Class', label: 'Receiver' },
+        { id: 'msg', type: 'uml.InformationItem', label: 'Signal' },
+        { id: 'c', type: 'uml.Comment', label: 'Async' },
+      ],
+      edges: [
+        { id: 'if1', type: 'uml.InformationFlow', from: 'a', to: 'b', props: { conveyed: ['msg'] } },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'if1' },
+      ],
+      views: [
+        { id: 'vi1', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'msg', 'c'] },
+        { id: 'vi2', diagram: 'uml.information-flow', nodeIds: ['a', 'b'], edges: ['if1'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Class', label: 'Sender' },
+        { id: 'b', type: 'uml.Class', label: 'Receiver' },
+      ],
+      edges: [],
+      views: [{ id: 'vi1', diagram: 'uml.information-flow', nodeIds: ['a', 'b'] }],
+    },
+  );
+
+  // 5. c4.container, c4.dynamic, c4.deployment: deleted SoftwareSystem subject, containers, steps, comment links & whole view
+  runDiffCase(
+    'c4 container + dynamic + deployment deleted subject + steps + views',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Store' } },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { technology: 'Go', description: 'API' } },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys', props: { technology: 'PG', description: 'DB' } },
+        { id: 'ext', type: 'c4.SoftwareSystem', label: 'Pay', props: { description: 'Gateway', external: true } },
+        { id: 'u', type: 'c4.Person', label: 'Buyer', props: { description: 'User' } },
+        { id: 'dn', type: 'c4.DeploymentNode', label: 'Cloud', props: { technology: 'AWS' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'CacheNode', props: { technology: 'VM' } },
+        { id: 'ci', type: 'c4.ContainerInstance', label: 'API 1', parent: 'dn', props: { container: 'api' } },
+        { id: 'c', type: 'uml.Comment', label: 'Note' },
+      ],
+      edges: [
+        { id: 'r1', type: 'c4.Relationship', from: 'u', to: 'api', label: 'Calls' },
+        { id: 'r2', type: 'c4.Relationship', from: 'api', to: 'db', label: 'SQL' },
+        { id: 'r3', type: 'c4.Relationship', from: 'api', to: 'ext', label: 'Pays' },
+        { id: 'rd', type: 'c4.Relationship', from: 'dn2', to: 'ci', label: 'Routes' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'r2' },
+      ],
+      views: [
+        { id: 'vc', diagram: 'c4.container', title: 'Containers', subject: 'sys', nodeIds: ['u', 'api', 'db', 'ext', 'c'] },
+        { id: 'vd', diagram: 'c4.dynamic', title: 'Dynamic', subject: 'sys', nodeIds: ['u', 'api', 'db'], edges: ['r1', 'r2'] },
+        { id: 'vd_gone', diagram: 'c4.dynamic', title: 'Gone Dynamic', subject: 'sys', nodeIds: ['u', 'api'], edges: ['r1'] },
+        { id: 'vp', diagram: 'c4.deployment', title: 'Deployment', subject: 'sys', nodeIds: ['dn', 'dn2', 'ci'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'c4.SoftwareSystem', label: 'Pay', props: { description: 'Gateway', external: true } },
+        { id: 'u', type: 'c4.Person', label: 'Buyer', props: { description: 'User' } },
+        { id: 'dn', type: 'c4.DeploymentNode', label: 'Cloud', props: { technology: 'AWS' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'CacheNode', props: { technology: 'VM' } },
+      ],
+      edges: [{ id: 's1', type: 'c4.Relationship', from: 'u', to: 'ext', label: 'Visits' }],
+      views: [
+        { id: 'vc', diagram: 'c4.landscape', title: 'Landscape', nodeIds: ['u', 'ext'] },
+        { id: 'vd', diagram: 'c4.dynamic', title: 'Dynamic', nodeIds: ['u', 'ext'], edges: ['s1'] },
+        { id: 'vp', diagram: 'c4.deployment', title: 'Deployment', nodeIds: ['dn', 'dn2'] },
+      ],
+    },
+  );
+
+  // 6. Negative check across M2: live invalid/dangling edges still fail while removed siblings are ignored
+  {
+    const broken = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'en', type: 'flow.Terminator', label: 'End', change: 'removed' },
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'pr', type: 'dfd.Process', label: 'P', change: 'removed', props: { number: '1' } },
+        { id: 'a', type: 'uml.Class', label: 'A' },
+        { id: 'b', type: 'uml.Class', label: 'B', change: 'removed' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'S' },
+        { id: 'c1', type: 'c4.Container', label: 'C1', parent: 'sys', props: { technology: 'Go', description: 'C1' } },
+        { id: 'c2', type: 'c4.Container', label: 'C2', parent: 'sys', change: 'removed', props: { technology: 'PG', description: 'C2' } },
+      ],
+      edges: [
+        { id: 'fe', type: 'flow.Flow', from: 'st', to: 'en' },
+        { id: 'de', type: 'dfd.DataFlow', from: 'ext', to: 'pr', label: 'x' },
+        { id: 'ie', type: 'uml.InformationFlow', from: 'a', to: 'b' },
+        { id: 'ce', type: 'c4.Relationship', from: 'c1', to: 'sys', label: 'Calls' },
+        { id: 'ce_gone', type: 'c4.Relationship', from: 'c1', to: 'sys', change: 'removed', label: 'Old' },
+      ],
+      views: [
+        { id: 'vf', diagram: 'flowchart', nodeIds: ['st'] },
+        { id: 'vd', diagram: 'dfd', nodeIds: ['ext'] },
+        { id: 'vi', diagram: 'uml.information-flow', nodeIds: ['a'], edges: ['ie'] },
+        { id: 'vc', diagram: 'c4.container', title: 'Containers', subject: 'sys', nodeIds: ['c1'] },
+      ],
+    };
+    const probs = all.validate(broken);
+    const seen = new Set(probs.map(p => p.rule));
+    assert.ok(seen.has('flow-ends'), `expected flow-ends, got ${[...seen]}`);
+    assert.ok(seen.has('dfd-flow-process'), `expected dfd-flow-process, got ${[...seen]}`);
+    assert.ok(seen.has('conveyed-some'), `expected conveyed-some, got ${[...seen]}`);
+    const c4Rels = probs.filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
+    assert.deepEqual(c4Rels, ['ce'], `expected only live ce, got ${c4Rels}`);
+  }
+});
+
+test('audit 95 [13]: validate(diff(m0, m1).model) ignores removed nodes, members, and nodeOverrides in Mindmap and SysML (BDD, Requirement, IBD, Parametric)', () => {
+  // 1) Mindmap: deleting a parent + child, a second root, a non-topic, a broken side, and hiding a live parent in nodeOverrides
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'r1', type: 'mindmap.Topic', label: 'Root 1' },
+        { id: 'r2', type: 'mindmap.Topic', label: 'Root 2' },
+        { id: 'p', type: 'mindmap.Topic', label: 'Parent', parent: 'r1' },
+        { id: 'c', type: 'mindmap.Topic', label: 'Child', parent: 'p' },
+        { id: 'keep', type: 'mindmap.Topic', label: 'Kept', parent: 'h' },
+        { id: 'h', type: 'mindmap.Topic', label: 'HiddenLive', parent: 'r1' },
+        { id: 'nt', type: 'uml.Class', label: 'NonTopic' },
+      ],
+      edges: [],
+      views: [{ id: 'vm', diagram: 'mindmap', nodeIds: ['r1', 'r2', 'p', 'c', 'h', 'keep', 'nt'], present: { p: { side: 'right' }, keep: { side: 'left' } } }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => !['r2', 'p', 'c', 'nt'].includes(n.id));
+      m.views[0].nodeIds = ['r1', 'keep'];
+      m.views[0].present = { keep: { side: 'left' } };
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), all.validate(m1));
+    assert.deepEqual(all.validate(d), []);
+
+    // Negative checks: live child referencing removed parent STILL reports topic-parent; live non-topic in nodeIds STILL reports mindmap-kinds
+    const bad = structuredClone(d);
+    bad.nodes.push({ id: 'liveChild', type: 'mindmap.Topic', label: 'Orphan', parent: 'p' });
+    bad.nodes.push({ id: 'liveNt', type: 'uml.Class', label: 'LiveNonTopic' });
+    bad.views[0].nodeIds.push('liveChild', 'liveNt');
+    const badRules = all.validate(bad).filter(x => x.ids.some(id => id === 'liveChild' || id === 'liveNt')).map(x => x.rule).sort();
+    assert.deepEqual(badRules, ['mindmap-kinds', 'mindmap-root', 'topic-parent']);
+  }
+
+  // 2) SysML Block Definition: deleting InterfaceBlock + changing proxy port to full typed by that deleted name, deleting ConstraintBlock + Property + PartProperty
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ib', type: 'sysml.InterfaceBlock', label: 'Power', members: [{ id: 'fp', type: 'sysml.FlowProperty', label: 'v', props: { direction: 'in', valueType: 'Real' } }] },
+        { id: 'cb', type: 'sysml.ConstraintBlock', label: 'Law', members: [{ id: 'x', type: 'sysml.ConstraintParameter', label: 'x', props: { valueType: 'Real' } }] },
+        { id: 'b2', type: 'sysml.Block', label: 'Cell' },
+        {
+          id: 'b1', type: 'sysml.Block', label: 'Bike',
+          members: [
+            { id: 'p1', type: 'sysml.Port', label: 'pwr', props: { kind: 'proxy', valueType: 'Power' } },
+            { id: 'cp1', type: 'sysml.ConstraintProperty', label: 'law', props: { valueType: 'Law' } },
+            { id: 'part1', type: 'sysml.PartProperty', label: 'cell', props: { valueType: 'Cell' } },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'a1', type: 'uml.Association', from: 'b1', to: 'b2', props: { ends: { from: { aggregation: 'composite' }, to: { role: 'cell', multiplicity: '1' } } } },
+      ],
+      views: [{ id: 'vb', diagram: 'sysml.block-definition', nodeIds: ['ib', 'cb', 'b2', 'b1'] }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => n.id !== 'ib' && n.id !== 'cb' && n.id !== 'b2');
+      m.edges = [];
+      const bike = m.nodes.find(n => n.id === 'b1');
+      bike.members = [
+        { id: 'p1', type: 'sysml.Port', label: 'pwr', props: { kind: 'full', valueType: 'Power' } },
+        { id: 'vbad', type: 'sysml.ValueProperty', label: 'vbad', props: { valueType: 'Real' } },
+      ];
+      m.views[0].nodeIds = ['b1'];
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), []);
+
+    // Negative check: live proxy port typed by deleted InterfaceBlock STILL warns port-kind; live ConstraintProperty typed by deleted ConstraintBlock STILL warns constraint-type
+    const bad = edit(d, m => {
+      const bike = m.nodes.find(n => n.id === 'b1');
+      bike.members.find(x => x.id === 'p1').props.kind = 'proxy';
+      bike.members.push({ id: 'cpLive', type: 'sysml.ConstraintProperty', label: 'liveLaw', props: { valueType: 'Law' } });
+    });
+    const rules = all.validate(bad).map(p => p.rule).sort();
+    assert.deepEqual(rules, ['constraint-type', 'port-kind']);
+  }
+
+  // 3) SysML Requirement: deleting duplicate-id Requirement, Block sharing Requirement name, invalid requirement member, and dangling relations
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'pkg', type: 'uml.Package', label: 'Reqs' },
+        { id: 'r1', type: 'sysml.Requirement', label: 'Speed', parent: 'pkg', props: { reqId: 'R-1', text: 'Fast' } },
+        { id: 'r2', type: 'sysml.Requirement', label: 'Range', parent: 'pkg', props: { reqId: 'R-2', text: 'Far' } },
+        { id: 'b1', type: 'sysml.Block', label: 'Speed', parent: 'pkg', members: [{ id: 'vp', type: 'sysml.ValueProperty', label: 'target', props: { valueType: 'Speed' } }] },
+      ],
+      edges: [{ id: 'sat', type: 'sysml.Satisfy', from: 'b1', to: 'r2' }],
+      views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pkg', 'r1', 'r2', 'b1'] }],
+    };
+    const m1 = edit(m0, m => {
+      m.nodes = m.nodes.filter(n => n.id !== 'r2');
+      m.edges = [];
+      m.nodes.find(n => n.id === 'r1').props.reqId = 'R-2';
+      m.views[0].nodeIds = ['pkg', 'r1', 'b1'];
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(d), []);
+
+    // Adding another block with invalid member typed to deleted Requirement name checks live vs removed Block type lookup:
+    // If Block 'Speed' is deleted leaving Requirement 'Speed' + live ValueProperty ': Speed', diff matches m1 (emits requirement-typing).
+    const mBlockGone = edit(m0, m => {
+      m.nodes = [
+        m.nodes[0],
+        m.nodes[1],
+        { id: 'b2', type: 'sysml.Block', label: 'Wheel', parent: 'pkg', members: [{ id: 'vp2', type: 'sysml.ValueProperty', label: 'w', props: { valueType: 'Speed' } }] },
+      ];
+      m.edges = [];
+      m.views[0].nodeIds = ['pkg', 'r1', 'b2'];
+    });
+    const dBG = all.diff(m0, mBlockGone).model;
+    assert.deepEqual(all.validate(dBG).map(p => [p.level, p.rule]), all.validate(mBlockGone).map(p => [p.level, p.rule]));
+    assert.deepEqual(all.validate(dBG).map(p => p.rule), ['requirement-typing']);
+  }
+
+  // 4) SysML Internal Block & Parametric siblings: removing non-inout FlowProperty / ConstraintProperty / ConstraintParameter keeps diff clean
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: 'ib', type: 'sysml.InterfaceBlock', label: 'Bus',
+          members: [
+            { id: 'f_in', type: 'sysml.FlowProperty', label: 'sigIn', props: { direction: 'in', valueType: 'Real' } },
+            { id: 'f_io', type: 'sysml.FlowProperty', label: 'sigIO', props: { direction: 'inout', valueType: 'Real' } },
+          ],
+        },
+        {
+          id: 'cb', type: 'sysml.ConstraintBlock', label: 'Eq',
+          members: [
+            { id: 'pa', type: 'sysml.ConstraintParameter', label: 'a', props: { valueType: 'Real' } },
+            { id: 'pb', type: 'sysml.ConstraintParameter', label: 'b', props: { valueType: 'Real' } },
+          ],
+          props: { constraint: 'a = b' },
+        },
+        { id: 'pA', type: 'sysml.Block', label: 'PartA', members: [{ id: 'portA', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: 'Bus' } }] },
+        { id: 'pB', type: 'sysml.Block', label: 'PartB', members: [{ id: 'portB', type: 'sysml.Port', label: 'p', props: { kind: 'proxy', valueType: '~Bus' } }] },
+        {
+          id: 'sys', type: 'sysml.Block', label: 'Sys',
+          members: [
+            { id: 'ptA', type: 'sysml.PartProperty', label: 'a', props: { valueType: 'PartA' } },
+            { id: 'ptB', type: 'sysml.PartProperty', label: 'b', props: { valueType: 'PartB' } },
+            { id: 'vp1', type: 'sysml.ValueProperty', label: 'v1', props: { valueType: 'Real' } },
+            { id: 'cp1', type: 'sysml.ConstraintProperty', label: 'eq1', props: { valueType: 'Eq' } },
+          ],
+        },
+      ],
+      edges: [
+        { id: 'c1', type: 'sysml.Connector', from: 'portA', to: 'portB', props: { ends: { from: { part: 'ptA' }, to: { part: 'ptB' } } } },
+        { id: 'bn1', type: 'sysml.BindingConnector', from: 'vp1', to: 'pa', props: { ends: { from: {}, to: { part: 'cp1' } } } },
+        { id: 'bn2', type: 'sysml.BindingConnector', from: 'vp1', to: 'pb', props: { ends: { from: {}, to: { part: 'cp1' } } } },
+      ],
+      views: [
+        { id: 'vib', diagram: 'sysml.internal-block', subject: 'sys', nodeIds: ['sys'] },
+        { id: 'vpar', diagram: 'sysml.parametric', subject: 'sys', nodeIds: ['sys'] },
+      ],
+    };
+    const m1 = edit(m0, m => {
+      // Remove ConstraintBlock parameter 'pb' + binding 'bn2'; change portB to unconjugated while leaving only 'inout' flow property
+      m.nodes.find(n => n.id === 'ib').members = m.nodes.find(n => n.id === 'ib').members.filter(x => x.id !== 'f_in');
+      m.nodes.find(n => n.id === 'pB').members[0].props.valueType = 'Bus';
+      m.nodes.find(n => n.id === 'cb').members = m.nodes.find(n => n.id === 'cb').members.filter(x => x.id !== 'pb');
+      m.edges = m.edges.filter(e => e.id !== 'bn2');
+    });
+    const d = all.diff(m0, m1).model;
+    assert.deepEqual(all.validate(m1), []);
+    assert.deepEqual(all.validate(d), []);
+
+    // Also verify manually marked removed FlowProperty / InterfaceBlock is ignored by SYS_IB_PROBLEMS
+    const dWithGoneFp = edit(d, m => {
+      m.nodes.find(n => n.id === 'ib').members.push({ id: 'f_gone', type: 'sysml.FlowProperty', label: 'sigGone', change: 'removed', props: { direction: 'in', valueType: 'Real' } });
+    });
+    assert.deepEqual(all.validate(dWithGoneFp), []);
+
+    // Negative check: restoring removed ConstraintParameter pb / FlowProperty triggers parameter-bound & port-compatible
+    const bad = edit(dWithGoneFp, m => {
+      delete m.nodes.find(n => n.id === 'ib').members.find(x => x.id === 'f_gone').change;
+      delete m.nodes.find(n => n.id === 'cb').members.find(x => x.id === 'pb').change;
+    });
+    assert.deepEqual(all.validate(bad).map(p => p.rule).sort(), ['parameter-bound', 'port-compatible']);
+  }
+});

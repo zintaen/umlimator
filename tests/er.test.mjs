@@ -796,3 +796,309 @@ test('audit 90 [10]: cross-view ER inline relationships track per-edge readsIn a
   assert.deepEqual(dKeep.views, ['v3']);
   assert.equal(layout(dKeep.model, 'v1').byId.b.change, undefined);
 });
+
+test('audit 91 [11]: ER cross-view IDEF1X diff() and storyFromDiff() track sibling view diagram toggles', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const { storyFromDiff } = await import('../src/map/stories.js');
+  const { diff: diffAll, layout: layoutAll, storyFromDiff: storyAll, apply: applyAll } = await import('../lib/umlimator-all.js');
+
+  const mk = v1Diagram => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'er.Entity', label: 'Order', members: [C('a.id', 'id', { primaryKey: true })] },
+      { id: 'b', type: 'er.Entity', label: 'Line', members: [C('b.id', 'id', { primaryKey: true, foreignKey: true, references: 'a.id' })] },
+    ],
+    edges: [],
+    views: [
+      {
+        id: 'v1',
+        ...(v1Diagram !== undefined ? { diagram: v1Diagram } : {}),
+        title: 'View 1',
+        nodeIds: ['a', 'b'],
+        edges: [R('r1', 'a', 'b', '1', '0..*', { identifying: true })],
+      },
+      { id: 'v2', diagram: 'er', notation: 'idef1x', title: 'View 2', nodeIds: ['a', 'b'], edges: [] },
+    ],
+  });
+
+  const erM = mk('er'), mapM = mk('map'), undefM = mk(undefined);
+  const viaApply = applyAll(erM, [{ op: 'set', view: 'v1', path: 'diagram', value: 'map' }]);
+  for (const [label, before, after] of [
+    ['er -> map', erM, mapM],
+    ['map -> er', mapM, erM],
+    ['er -> undefined', erM, undefM],
+    ['undefined -> er', undefM, erM],
+    ['apply er -> map', erM, viaApply],
+  ]) {
+    for (const [tag, dFn, lFn, sFn] of [
+      ['src', diff, layout, storyFromDiff],
+      ['all', diffAll, layoutAll, storyAll],
+    ]) {
+      const d = dFn(before, after);
+      assert.deepEqual(d.views, ['v1', 'v2'], `${label} (${tag}) views`);
+      assert.equal(lFn(d.model, 'v2').byId.b.change, 'changed', `${label} (${tag}) b.change`);
+      assert.deepEqual(sFn(before, after, 'v2').steps.map(s => s.caption), ['1. Changed: Line.'], `${label} (${tag}) story`);
+      assert.deepEqual(sFn(before, after, 'v2', { on: 'after' }).steps.map(s => s.caption), ['1. Changed: Line.'], `${label} (${tag}) story after`);
+    }
+  }
+
+  // Also when v2 itself is edited (e.g. retitled)
+  const mapTitle = mk('map');
+  mapTitle.views[1].title = 'View 2 renamed';
+  assert.deepEqual(storyFromDiff(erM, mapTitle, 'v2').steps.map(s => s.caption), ['1. Changed: Line.']);
+
+  // Non-identifying inline relationship on toggled view keeps v2 unmarked
+  const nonIdEr = mk('er'), nonIdMap = mk('map');
+  nonIdEr.views[0].edges[0].props.identifying = false;
+  nonIdMap.views[0].edges[0].props.identifying = false;
+  const dNon = diff(nonIdEr, nonIdMap);
+  assert.deepEqual(dNon.views, ['v1']);
+  assert.equal(layout(dNon.model, 'v2').byId.b.change, undefined);
+});
+
+test('audit 91 [12]: erProblems() and validate() reject er.Column, other member, and container box endpoints under relationship-tables', async () => {
+  const { validate: validateAll } = await import('../lib/umlimator-all.js');
+  const base = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'e1', type: 'er.Entity', label: 'Users', members: [C('e1.id', 'id', { dataType: 'int', primaryKey: true })] },
+      {
+        id: 'e2',
+        type: 'er.Entity',
+        label: 'Orders',
+        members: [
+          C('e2.id', 'id', { dataType: 'int', primaryKey: true }),
+          C('e2.uid', 'user_id', { dataType: 'int', foreignKey: true, references: 'e1.id' }),
+        ],
+      },
+    ],
+    edges: [R('r1', 'e1', 'e2.uid', '1', '0..*', { identifying: true })],
+    views: [{ id: 'v', title: 'ER', diagram: 'er', notation: 'idef1x', nodeIds: ['e1', 'e2'] }],
+  };
+
+  for (const [tag, fn] of [['erProblems', erProblems], ['validate', validate], ['validateAll', validateAll]]) {
+    assert.deepEqual(fn(base).map(p => [p.level, p.rule, p.path, p.ids, p.message]), [
+      ['error', 'relationship-tables', 'edges[0]', ['r1', 'e2.uid'], 'relationship-tables: r1 joins "Orders.user_id", which is not a table'],
+    ], tag);
+  }
+
+  const bothCols = structuredClone(base);
+  bothCols.edges[0].from = 'e1.id';
+  assert.deepEqual(validate(bothCols).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'e1.id', 'e2.uid'], 'relationship-tables: r1 joins "Users.id" and "Orders.user_id", which are not tables'],
+  ]);
+
+  const inlineCol = structuredClone(base);
+  inlineCol.views[0].edges = [inlineCol.edges.pop()];
+  assert.deepEqual(validate(inlineCol).map(p => [p.rule, p.path, p.ids]), [
+    ['relationship-tables', 'views[0].edges[0]', ['r1', 'e2.uid']],
+  ]);
+
+  const multi = structuredClone(base);
+  multi.nodes.push({ id: 'c1', type: 'uml.Class', label: 'C1', members: [{ id: 'c1.p', type: 'uml.Property', label: 'p' }] });
+  multi.nodes.push({ id: 'm1', label: 'M1' });
+  multi.views.push({ id: 'vc', diagram: 'uml.class', nodeIds: ['c1'] });
+  multi.views.push({ id: 'vm', nodeIds: ['m1'], containers: [{ id: 'box1', label: 'Box', nodeIds: ['m1'] }] });
+  multi.edges[0].to = 'c1.p';
+  assert.deepEqual(validate(multi).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'c1.p'], 'relationship-tables: r1 joins "C1.p", which is not a table'],
+  ]);
+  multi.edges[0].to = 'box1';
+  assert.deepEqual(validate(multi).map(p => [p.rule, p.ids, p.message]), [
+    ['relationship-tables', ['r1', 'box1'], 'relationship-tables: r1 joins "Box", which is not a table'],
+  ]);
+
+  // Unknown missing ID stays core validate()'s to report without duplicating relationship-tables
+  const missing = structuredClone(base);
+  missing.edges[0].to = 'no-such-id';
+  assert.deepEqual(erProblems(missing), []);
+  assert.deepEqual(validate(missing).map(p => p.message), ['"no-such-id" is not an element or a box']);
+});
+
+test('audit 94 [11]: erProblems() diagnoses cross-scope view.nodes FKs under fk-target and aligns ER.owners()/member.print() with erMember roundtrips', async () => {
+  const { validate: validateAll, apply: applyAll, describe: describeAll } = await import('../lib/umlimator-all.js');
+  const { diagramOf: diagramAll } = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf };\n',
+  ).toString('base64'));
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'tm_r',
+        type: 'er.Entity',
+        label: 'orders',
+        members: [
+          C('tm_r.id', 'id', { dataType: 'int', primaryKey: true }),
+          C('tm_r.fk_v1', 'cust_id', { dataType: 'int', foreignKey: true, references: 'tv1_t.id' }),
+          C('tm_r.fk_v2', 'ship_id', { dataType: 'int', foreignKey: true, references: 'tv2_t.id' }),
+        ],
+      },
+      {
+        id: 'tm_ok',
+        type: 'er.Entity',
+        label: 'account',
+        members: [C('tm_ok.id', 'id', { dataType: 'int', primaryKey: true })],
+      },
+    ],
+    edges: [],
+    views: [
+      {
+        id: 'v1',
+        diagram: 'er',
+        title: 'V1',
+        nodeIds: ['tm_r', 'tm_ok', 'tv1_t', 'tv1_u'],
+        nodes: [
+          {
+            id: 'tv1_t',
+            type: 'er.Entity',
+            label: 'local_customer',
+            members: [
+              C('tv1_t.id', 'id', { dataType: 'int', primaryKey: true }),
+              C('tv1_t.fk_m', 'acct_id', { dataType: 'int', foreignKey: true, references: 'tm_ok.id' }),
+              C('tv1_t.fk_v1', 'other_id', { dataType: 'int', foreignKey: true, references: 'tv1_u.id' }),
+              C('tv1_t.fk_v2', 'cross_id', { dataType: 'int', foreignKey: true, references: 'tv2_t.id' }),
+            ],
+          },
+          {
+            id: 'tv1_u',
+            type: 'er.Entity',
+            label: 'local_other',
+            members: [C('tv1_u.id', 'id', { dataType: 'int', primaryKey: true })],
+          },
+        ],
+      },
+      {
+        id: 'v2',
+        diagram: 'er',
+        title: 'V2',
+        nodeIds: ['tv2_t'],
+        nodes: [
+          {
+            id: 'tv2_t',
+            type: 'er.Entity',
+            label: 'local_shipper',
+            members: [C('tv2_t.id', 'id', { dataType: 'int', primaryKey: true })],
+          },
+        ],
+      },
+      {
+        id: 'vc',
+        diagram: 'uml.class',
+        title: 'VC',
+        nodeIds: ['tvc_t'],
+        nodes: [
+          {
+            id: 'tvc_t',
+            type: 'er.Entity',
+            label: 'other_diagram_table',
+            members: [C('tvc_t.id', 'id', { dataType: 'int', primaryKey: true })],
+          },
+        ],
+      },
+    ],
+  };
+
+  // 1. validate(), erProblems(), and lib/umlimator-all.js validate() all warn under fk-target for model->view.nodes and v1->v2
+  for (const [tag, fn] of [['erProblems', erProblems], ['validate', validate], ['validateAll', validateAll]]) {
+    const got = fn(m).map(p => [p.level, p.rule, p.path, p.ids]);
+    assert.deepEqual(got, [
+      ['warning', 'fk-target', 'nodes[0].members[1].props.references', ['tm_r.fk_v1', 'tv1_t.id']],
+      ['warning', 'fk-target', 'nodes[0].members[2].props.references', ['tm_r.fk_v2', 'tv2_t.id']],
+      ['warning', 'fk-target', 'views[0].nodes[0].members[3].props.references', ['tv1_t.fk_v2', 'tv2_t.id']],
+    ], tag);
+  }
+  assert.match(validate(m)[0].message, /lives in view "v1" only/);
+  assert.match(validate(m)[1].message, /lives in view "v2" only/);
+  assert.match(validate(m)[2].message, /lives in view "v2" only/);
+
+  // Non-ER typed view's view.nodes target also flagged when referenced by a model column
+  const crossDiag = structuredClone(m);
+  crossDiag.nodes[1].members.push(C('tm_ok.fk_vc', 'vc_id', { dataType: 'int', foreignKey: true, references: 'tvc_t.id' }));
+  assert.deepEqual(
+    validate(crossDiag).filter(p => p.path === 'nodes[1].members[1].props.references').map(p => [p.level, p.rule, p.ids]),
+    [['warning', 'fk-target', ['tm_ok.fk_vc', 'tvc_t.id']]],
+  );
+
+  // 2. ER.owners() + ER.member.print() emits raw IDs (never view-local labels) for model columns and cross-view targets,
+  //    remains isolated even after validate(), and round-trips through ER.edits.member()
+  for (const [tag, ER, valFn, apFn, descFn] of [
+    ['src', T, validate, apply, describe],
+    ['all', diagramAll({ diagram: 'er' }), validateAll, applyAll, describeAll],
+  ]) {
+    ER.owners(m, m.nodes[0], m.views[0]);
+    valFn(m); // must not pollute ER_SEEN
+    const rowV1 = ER.member.print(m.nodes[0].members[1]);
+    const rowV2 = ER.member.print(m.nodes[0].members[2]);
+    assert.equal(rowV1, 'cust_id int FK tv1_t.id', `${tag} model->v1 prints raw id`);
+    assert.equal(rowV2, 'ship_id int FK tv2_t.id', `${tag} model->v2 prints raw id`);
+    assert.equal(descFn(m, 'v2').includes('local_customer.id'), false, `${tag} v2 describe uses raw id`);
+
+    // Round-trip unchanged and with type/name edit preserves references
+    const rt1 = ER.edits.member(m, m.views[0], 'tm_r', 'tm_r.fk_v1', rowV1);
+    assert.ok(Array.isArray(rt1), `${tag} roundtrip v1: ${JSON.stringify(rt1)}`);
+    assert.equal(apFn(m, rt1).nodes[0].members[1].props.references, 'tv1_t.id');
+    const edit1 = ER.edits.member(m, m.views[0], 'tm_r', 'tm_r.fk_v1', rowV1.replace('int', 'bigint'));
+    assert.ok(Array.isArray(edit1), `${tag} edit type keeping raw FK id`);
+    assert.equal(apFn(m, edit1).nodes[0].members[1].props.dataType, 'bigint');
+    assert.equal(apFn(m, edit1).nodes[0].members[1].props.references, 'tv1_t.id');
+
+    const rt2 = ER.edits.member(m, m.views[0], 'tm_r', 'tm_r.fk_v2', rowV2);
+    assert.ok(Array.isArray(rt2), `${tag} roundtrip v2: ${JSON.stringify(rt2)}`);
+    assert.equal(apFn(m, rt2).nodes[0].members[2].props.references, 'tv2_t.id');
+
+    // View-owned table in v1 prints model & same-view targets by label, cross-view by raw id, and round-trips all three
+    ER.owners(m, m.views[0].nodes[0], m.views[0]);
+    const ownM = ER.member.print(m.views[0].nodes[0].members[1]);
+    const ownSame = ER.member.print(m.views[0].nodes[0].members[2]);
+    const ownCross = ER.member.print(m.views[0].nodes[0].members[3]);
+    assert.equal(ownM, 'acct_id int FK account.id');
+    assert.equal(ownSame, 'other_id int FK local_other.id');
+    assert.equal(ownCross, 'cross_id int FK tv2_t.id');
+    for (const [cid, txt, want] of [['tv1_t.fk_m', ownM, 'tm_ok.id'], ['tv1_t.fk_v1', ownSame, 'tv1_u.id'], ['tv1_t.fk_v2', ownCross, 'tv2_t.id']]) {
+      const cmds = ER.edits.member(m, m.views[0], 'tv1_t', cid, txt);
+      assert.ok(Array.isArray(cmds), `${tag} ${cid}: ${JSON.stringify(cmds)}`);
+      assert.equal(apFn(m, cmds).views[0].nodes[0].members.find(c => c.id === cid).props.references, want);
+    }
+
+    // 1-arg and viewless ER.owners() also scope per table
+    ER.owners(m);
+    assert.equal(ER.member.print(m.nodes[0].members[1]), 'cust_id int FK tv1_t.id');
+    assert.equal(ER.member.print(m.views[0].nodes[0].members[2]), 'other_id int FK local_other.id');
+
+    // 3. Introducing new cross-scope FKs or typing view-only label form remains rejected
+    assert.match(ER.edits.member(m, m.views[0], 'tm_r', null, 'new_c int FK local_customer.id').error || '', /a table this view alone holds/);
+    assert.match(ER.edits.member(m, m.views[0], 'tm_r', null, 'new_c int FK tv1_t.id').error || '', /a table this view alone holds/);
+    assert.match(ER.edits.member(m, m.views[0], 'tm_r', 'tm_r.fk_v1', 'cust_id int FK local_customer.id').error || '', /a table this view alone holds/);
+    assert.match(ER.edits.member(m, m.views[0], 'tm_r', 'tm_r.id', 'id int PK FK tv1_t.id').error || '', /a table this view alone holds/);
+    assert.match(ER.edits.member(m, m.views[0], 'tv1_t', null, 'bad_c int FK tv2_t.id').error || '', /names no column/);
+
+    // Direct erMember() on raw model also resolves view-owned owner cleanly
+    assert.equal(erMember(m, m.views[0], 'tv1_t', null, 'acct2_id int FK account.id')[0].element.props.references, 'tm_ok.id');
+  }
+
+  // 4. Missing FK target stays rejected on round-trip; same-label view.nodes table does not shadow model label in ER.owners()
+  const badRef = structuredClone(m);
+  badRef.nodes[1].members.push(C('tm_ok.bad', 'bad', { dataType: 'int', foreignKey: true, references: 'no-such.col' }));
+  T.owners(badRef, badRef.nodes[1], badRef.views[0]);
+  assert.equal(T.member.print(badRef.nodes[1].members[1]), 'bad int FK no-such.col');
+  assert.match(T.edits.member(badRef, badRef.views[0], 'tm_ok', 'tm_ok.bad', 'bad int FK no-such.col').error || '', /names no column/);
+
+  const sameLab = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'mc', type: 'er.Entity', label: 'customer', members: [C('mc.id', 'id', { dataType: 'int', primaryKey: true })] },
+      { id: 'mo', type: 'er.Entity', label: 'orders', members: [C('mo.cid', 'cid', { dataType: 'int', foreignKey: true, references: 'mc.id' })] },
+    ],
+    edges: [],
+    views: [{
+      id: 'v1',
+      diagram: 'er',
+      nodeIds: ['mc', 'mo', 'vc'],
+      nodes: [{ id: 'vc', type: 'er.Entity', label: 'customer', members: [C('vc.id', 'id', { dataType: 'int', primaryKey: true })] }],
+    }],
+  };
+  T.owners(sameLab, sameLab.nodes[1], sameLab.views[0]);
+  const printedSameLab = T.member.print(sameLab.nodes[1].members[0]);
+  assert.equal(printedSameLab, 'cid int FK customer.id');
+  assert.equal(T.edits.member(sameLab, sameLab.views[0], 'mo', 'mo.cid', printedSameLab)[1].value.references, 'mc.id');
+});

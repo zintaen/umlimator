@@ -50,11 +50,55 @@ const tmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 
 /* The view read once: its lanes (nodeIds that are nodes), every node by id, the timeline's changes and constraints, its
    messages, the unit, and each lane's form; shown: the constraints drawn (one on a hidden lifeline's change is not, §7.2) */
-function tmIndex(model, V) {
-  const N = new Map(); [...TM_ARR(V.nodes), ...TM_ARR(model && model.nodes)].forEach(n => { if (TM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
+const tmOwn = (o, k) => { try { return TM_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
+function tmBuild(model) {
+  const ns = TM_ARR(model && model.nodes), es = TM_ARR(model && model.edges), vs = TM_ARR(model && model.views), item = x => TM_OBJ(x) && typeof x.id === 'string';
+  const N = new Map(), E = new Map(), mnIdxMap = new Map(), meIdxMap = new Map(), viewIdx = new Map();
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (!mnIdxMap.has(n)) mnIdxMap.set(n, i);
+    if (TM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n);
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (!meIdxMap.has(e)) meIdxMap.set(e, i);
+    if (item(e) && !E.has(e.id)) E.set(e.id, e);
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  return { N, E, mnIdx: x => mnIdxMap.get(x) ?? -1, meIdx: x => meIdxMap.get(x) ?? -1, viewIdx };
+}
+const TM_CTX_SEEN = new WeakMap(), TM_NULL_VIEW = Symbol('null-view');
+function tmCtx(model, view) {
+  if (!TM_OBJ(model)) return tmBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = TM_OBJ(view) ? view : TM_NULL_VIEW, c = TM_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = tmBuild(model);
+  TM_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function tmIndex(model, V, ctx = null) {
   const TL = TM_OBJ(V.timeline) ? V.timeline : {}, item = x => TM_OBJ(x) && typeof x.id === 'string';
+  let mN = ctx ? ctx.N : null;
+  if (!mN) { mN = new Map(); TM_ARR(model && model.nodes).forEach(n => { if (TM_OBJ(n) && typeof n.id === 'string' && !mN.has(n.id)) mN.set(n.id, n); }); }
+  const vns = TM_ARR(V.nodes);
+  let N = mN;
+  if (vns.length) {
+    const vN = new Map();
+    for (const n of vns) if (TM_OBJ(n) && typeof n.id === 'string' && !vN.has(n.id)) vN.set(n.id, n);
+    if (vN.size) N = { has: id => vN.has(id) || mN.has(id), get: id => vN.get(id) ?? mN.get(id) };
+  }
   // its messages: each the view holds, or a model message it lists by id, as a sequence view lists one (audit 29); once each
-  const E = new Map(); TM_ARR(model && model.edges).forEach(e => { if (item(e) && !E.has(e.id)) E.set(e.id, e); });
+  let E = ctx ? ctx.E : null;
+  if (!E) { E = new Map(); TM_ARR(model && model.edges).forEach(e => { if (item(e) && !E.has(e.id)) E.set(e.id, e); }); }
   const changes = TM_ARR(TL.changes).filter(item), cons = TM_ARR(TL.constraints).filter(item), msgs = [...new Set(TM_ARR(V.edges).map(e => (typeof e === 'string' ? E.get(e) : e)))].filter(e => item(e) && e.type === 'uml.Message');
   const heads = [...new Set(TM_ARR(V.nodeIds))].filter(id => N.has(id) && N.get(id).type === 'uml.Lifeline').map(id => N.get(id)), P = TM_OBJ(V.present) ? V.present : {};
   const unit = TM_HAS(TL.unit) ? String(TL.unit) : null, t = x => `${x}${unit ? ' ' + unit : ''}`;
@@ -68,7 +112,7 @@ function tmIndex(model, V) {
   // and the PDF's rows say only these, never 'at undefined ms' for one the picture leaves out
   const timed = tmNum, at = id => C.has(id) && tmNum(C.get(id).at);
   const drawn = msgs.filter(m => H.has(m.from) && H.has(m.to) && timed(tmProps(m).sentAt) && timed(tmProps(m).receivedAt));
-  return { N, H, heads, changes, byLane, C, cons, byCon, shown: cons.filter(c => !hid(c.from) && !hid(c.to)), msgs, byMsg, drawn, unit, t, name, values: id => TM_OBJ(P[id]) && P[id].as === 'values',
+  return { N, H, heads, changes, byLane, C, cons, byCon, shown: cons.filter(c => !hid(c.from) && !hid(c.to)), msgs, byMsg, drawn, unit, t, name, values: id => tmOwn(tmOwn(P, id), 'as') === 'values',
     // the same for the changes and constraints said: a change with no time, and a constraint on one, are not drawn; of two
     // changes at one instant only the one whose id sorts last is (layoutTimeRuler, change-instant), and a constraint of a kind
     // neither time nor duration is not (audit 40): describe(), the PDF's rows and the lane's name say these
@@ -163,13 +207,13 @@ function tmDraw(g) {
     return b.segs.map(s => { const c = Math.min(4, (s.x1 - s.x0) / 2), a = r2(s.x0 + c), z = r2(s.x1 - c); // the edges cross over 8 px at each change
       return `<path class="tm-band" d="M${s.x0} ${m}L${a} ${up}H${z}L${s.x1} ${m}L${z} ${dn}H${a}Z" fill="none" stroke="var(--um-text)" stroke-width="1.5" stroke-linejoin="round"/>`
         + (s.text != null ? brLines(s.text).map((t, i, ls) => // a value its author broke: a line each, centred on the band's middle (audit 27)
-          `<text x="${r2((s.x0 + s.x1) / 2)}" y="${r2(m + 4 + (i - (ls.length - 1) / 2) * TR.rl)}" text-anchor="middle" class="tm-value" fill="var(--um-text)" style="font:500 ${TM.text}px var(--um-sans)">${esc(fit(t, TM.text, Math.min(TR.cut, s.x1 - s.x0 - TR.room)))}</text>`).join('') : ''); }).join(''); }).join('');
+          `<text x="${r2((s.x0 + s.x1) / 2)}" y="${r2(m + 4 + (i - (ls.length - 1) / 2) * TR.rl)}" text-anchor="middle" class="tm-value" fill="var(--um-text)" style="font:500 ${TM.text}px var(--um-sans, sans-serif)">${esc(fit(t, TM.text, Math.min(TR.cut, s.x1 - s.x0 - TR.room)))}</text>`).join('') : ''); }).join(''); }).join('');
   return { under: `<g class="tm-under">${rules}${steps}${bands}</g>`, over: '' };
 }
 
 /* the shapes, each a node the canvas selects, names and focuses (§6.7) */
 const tmNode = (n, shape, inner) => `<g class="node ${shape}" data-id="${esc(n.id)}" data-shape="${shape}" tabindex="-1" role="img" aria-label="${esc(n.aria || n.label || n.id)}">${inner}</g>`;
-const tmText = (x, y, t, px, w = 500, a = 'start', cls = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}"${cls ? ` class="${cls}"` : ''} fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const tmText = (x, y, t, px, w = 500, a = 'start', cls = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="${a}"${cls ? ` class="${cls}"` : ''} fill="var(--um-text)" style="font:${w} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 SHAPE['tm-lane'] = { draw: n => tmNode(n, 'tm-lane', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" class="n-body" fill="transparent"/>${n.st ? tmText(n.nx, n.ny + 12, fit(n.st, TM.text, TR.cut), TM.text) : ''}${brLines(n.label).map((l, i) => tmText(n.nx, n.ny + 12 + (n.st ? TM.lbl : 0) + i * TM.lbl, fit(l, TM.name, TR.cut), TM.name, 600, 'start', 'c-name')).join('')}`) };
 SHAPE['tm-row'] = { draw: n => tmNode(n, 'tm-row', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" fill="transparent"/>${brLines(n.label).map((l, i) => tmText(n.x + n.w, n.y + 12 + i * TR.rl, l, TM.text, 500, 'end')).join('')}`) };
 SHAPE['tm-change'] = { draw: n => tmNode(n, 'tm-change', `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" class="n-body" fill="transparent"/>`) };
@@ -224,12 +268,12 @@ const tmFar = x => typeof x === 'number' && Number.isFinite(x);
 const tmWhy = x => (tmFar(x) ? `is past ±1e300: not drawn` : 'is not a number');
 function tmProblems(model, view) {
   const out = [], V = tmView(model, view); if (!TM_OBJ(model) || !V) return out;
-  const vi = TM_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = tmIndex(model, V), TL = TM_OBJ(V.timeline) ? V.timeline : {};
+  const ctx = tmCtx(model, V), vi = ctx.viewIdx.get(V) ?? -1, at = `views[${vi}]`, X = tmIndex(model, V, ctx), TL = TM_OBJ(V.timeline) ? V.timeline : {};
   const say = (rule, path, who, msg, level = 'error') => out.push({ level, rule, path, ids: who.filter(x => x != null), message: `${rule}: ${msg}` });
   const idxMap = xs => { let m; return x => { if (!m) { m = new Map(); for (let i = 0; i < xs.length; i++) if (!m.has(xs[i])) m.set(xs[i], i); } return m.get(x) ?? -1; }; };
   const cIdx = idxMap(TM_ARR(TL.changes)), kIdx = idxMap(TM_ARR(TL.constraints));
-  const veIdx = idxMap(TM_ARR(V.edges)), meIdx = idxMap(TM_ARR(model.edges));
-  const vnIdx = idxMap(TM_ARR(V.nodes)), mnIdx = idxMap(TM_ARR(model.nodes));
+  const veIdx = idxMap(TM_ARR(V.edges)), meIdx = ctx.meIdx;
+  const vnIdx = idxMap(TM_ARR(V.nodes)), mnIdx = ctx.mnIdx;
   const cPath = c => `${at}.timeline.changes[${cIdx(c)}]`, kPath = c => `${at}.timeline.constraints[${kIdx(c)}]`;
   const ePath = m => { const i = veIdx(m); return i >= 0 ? `${at}.edges[${i}]` : `edges[${meIdx(m)}]`; }; // a model message the view lists: at its own place
   const nPath = n => { const i = vnIdx(n); return i >= 0 ? `${at}.nodes[${i}]` : `nodes[${mnIdx(n)}]`; }, text = p => { if (p) out.push(p); };
@@ -476,24 +520,49 @@ function tmRemove(model, view, ids, fromModel) {
   const V = tmView(model, view); if (!V) return null;
   const X = tmIndex(model, V), hides = [], deletes = [], gone = { lane: [], hid: [], off: new Set() };
   const idSet = new Set(TM_ARR(ids)), vNodes = new Set(TM_ARR(V.nodes).filter(TM_OBJ).map(n => n.id)), vEdges = new Set(TM_ARR(V.edges)), msgSet = new Set(X.msgs);
-  const delSet = new Set(), hideMsgs = [];
+  const mNodes = new Set(TM_ARR(model && model.nodes).filter(TM_OBJ).map(n => n.id));
+  const mEdges = new Set(TM_ARR(model && model.edges).filter(TM_OBJ).map(e => e.id));
+  const own = new Set(), at = new Map(), ownerOf = new Map();
+  const putEl = (x0, isOwn, ownerId = null) => {
+    for (const s = [[x0, ownerId]], seen = new Set(); s.length;) {
+      const [x, up] = s.pop();
+      if (!TM_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      if (isOwn && !mNodes.has(x.id) && !mEdges.has(x.id)) own.add(x.id);
+      if (!at.has(x.id)) at.set(x.id, x);
+      if (up != null && !ownerOf.has(x.id)) ownerOf.set(x.id, up);
+      for (const y of TM_ARR(x.members)) s.push([y, x.id]);
+    }
+  };
+  TM_ARR(model && model.nodes).forEach(n => putEl(n, false));
+  TM_ARR(model && model.edges).forEach(e => putEl(e, false));
+  TM_ARR(V.nodes).forEach(n => putEl(n, true));
+  TM_ARR(V.edges).forEach(e => putEl(e, true));
+  const delSet = new Set(), hideMsgs = [], otherHide = [], otherDel = [];
+  let hasTiming = false;
   for (const id of idSet) {
     if (id === TM_RULER || String(id).includes('->')) return tmErr('a state\'s row and the ruler go with their lifeline or view: rename a state with F2, or edit the lifeline\'s states');
-    if (X.H.has(id)) { const del = fromModel || vNodes.has(id); gone.lane.push(id);
+    if (X.H.has(id)) { hasTiming = true; const del = fromModel || (!mNodes.has(id) && vNodes.has(id)); gone.lane.push(id);
       if (del) { deletes.push({ op: 'delete', id }); delSet.add(id); } else { gone.hid.push(id); hides.push({ op: 'hide', id, view: V.id }); }
       continue; }
     // a model message the view lists by id leaves this view only, as Delete takes any element of the model out of a view; it stays in
     // the model and every other view that lists it. Shift + Delete deletes it; one the view holds lives there, so goes (audit 31)
-    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hideMsgs.push(id); continue; }
-    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
-    return null;
+    if (!fromModel && X.byMsg.has(id) && vEdges.has(id)) { hasTiming = true; hideMsgs.push(id); continue; }
+    if (X.C.has(id) || X.byMsg.has(id) || X.byCon.has(id)) { hasTiming = true; deletes.push({ op: 'delete', id }); delSet.add(id); continue; }
+    if (fromModel || own.has(id)) { deletes.push({ op: 'delete', id }); delSet.add(id); otherDel.push(id); }
+    else otherHide.push(id);
   }
+  if (idSet.size && !hasTiming) return null;
+  const allEdges = [...TM_ARR(model && model.edges), ...TM_ARR(V.edges)].filter(TM_OBJ);
   const expandDel = () => {
     for (let more = true; more;) {
       more = false;
       for (const c of X.changes) if (!delSet.has(c.id) && delSet.has(c.lifeline)) { delSet.add(c.id); more = true; }
       for (const k of X.cons) if (!delSet.has(k.id) && (delSet.has(k.from) || delSet.has(k.to))) { delSet.add(k.id); more = true; }
       for (const m of X.msgs) if (!delSet.has(m.id) && (delSet.has(m.from) || delSet.has(m.to) || delSet.has(tmProps(m).replyTo))) { delSet.add(m.id); more = true; }
+      for (const e of allEdges) if (typeof e.id === 'string' && !delSet.has(e.id) && (delSet.has(e.from) || delSet.has(e.to))) { delSet.add(e.id); more = true; }
+      for (const [id, up] of ownerOf) if (!delSet.has(id) && delSet.has(up)) { delSet.add(id); more = true; }
+      for (const id of own) if (!delSet.has(id)) { const x = at.get(id); if (x && x.parent != null && delSet.has(x.parent)) { delSet.add(id); more = true; } }
     }
   };
   expandDel();
@@ -512,6 +581,27 @@ function tmRemove(model, view, ids, fromModel) {
         }
       }
     }
+  }
+  const holdsSubj = id => {
+    if (V.subject == null || own.has(id)) return false;
+    const x = at.get(id);
+    if (!TM_OBJ(x)) return id === V.subject;
+    for (const s = [x], seen = new Set(); s.length;) {
+      const y = s.pop();
+      if (!TM_OBJ(y) || seen.has(y)) continue;
+      seen.add(y);
+      if (y.id === V.subject) return true;
+      for (const m of TM_ARR(y.members)) s.push(m);
+    }
+    return false;
+  };
+  const hidOther = [], keptSubj = [];
+  let keptEdge = false;
+  for (const id of otherHide) {
+    if (delSet.has(id)) continue;
+    if (holdsSubj(id)) keptSubj.push(id);
+    else if (mEdges.has(id) && !Array.isArray(V.edges)) keptEdge = true;
+    else { hides.push({ op: 'hide', id, view: V.id }); hidOther.push(id); }
   }
   const r = tmGuard(model, V, [...hides.filter(c => !delSet.has(c.id)), ...deletes]); if (!Array.isArray(r) || !r.length) return r;
   // what goes, read off the model after: the core's cascade takes a call's reply and a change's constraints too
@@ -540,7 +630,14 @@ function tmRemove(model, view, ids, fromModel) {
   // a message on a hidden lifeline is said with it (its off clause above), not again; one a deleted lane took is said deleted (audit 32)
   const offN = [...gone.off].filter(id => !theirs.has(id) && kept.has(id)).length;
   const took = offN ? `took ${tmPlural(offN, 'message')} off the view (${offN === 1 ? 'it stays' : 'they stay'} in the model)` : '';
-  const say = said && took ? `${said}; ${took}` : said || took.charAt(0).toUpperCase() + took.slice(1);
+  const moreParts = [];
+  if (otherDel.length) moreParts.push(`deleted ${tmPlural(otherDel.length, 'other element')}`);
+  if (hidOther.length) moreParts.push(`hid ${tmPlural(hidOther.length, 'element')}`);
+  if (took) moreParts.push(took);
+  for (const id of keptSubj) moreParts.push(`kept ${X.name(id)}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+  if (keptEdge) moreParts.push('this view shows every line between its cards: Shift + Delete deletes a line');
+  const extraSay = moreParts.join('; ');
+  const say = said && extraSay ? `${said}; ${extraSay}` : said || extraSay.charAt(0).toUpperCase() + extraSay.slice(1);
   return { commands: r, say };
 }
 
@@ -576,6 +673,7 @@ const TM_TYPE = registerDiagramType('uml.timing', {
   title: 'timing diagram',
   // the kinds of line it draws: any other a view lists is not drawn, which validate() says (src/core/model.js, audit 28)
   drawsOnly: ['uml.Message'],
+  listedEdges: true, // draws only view.edges when given, none when omitted
   elements: [{ type: 'uml.Lifeline', label: 'Lifeline' }, { type: 'uml.StateInvariant', label: 'Change' }, { type: 'uml.TimeConstraint', label: 'Time constraint' }],
   lines: [...TM_SORTS.map(sort => ({ type: 'uml.Message', label: TM_WORDS[sort][0], props: { sort } })), { type: 'uml.DurationConstraint', label: 'Duration constraint' }],
   refs: { 'uml.Message': { 'props.replyTo': 'cascade' } },

@@ -1510,3 +1510,284 @@ test('audit 90 [20]: writeMermaidClass quotes non-text objects with jsonText acr
   assert.deepEqual(back.report, []);
   assert.ok(!JSON.stringify(back.model).includes('object Object'));
 });
+
+test('audit 92 [17]: readMermaidClass() parses single-line brace class and namespace declarations in linear O(N) time (timed)', () => {
+  const median = fn => {
+    const runs = [0, 1, 2].map(() => { const t0 = performance.now(); const res = fn(); return [performance.now() - t0, res]; });
+    runs.sort((a, b) => a[0] - b[0]);
+    return runs[1];
+  };
+  const shapes = [
+    ['single-line classes', 2500, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `class C${i} { +int x }`).join(' '), n => n],
+    ['single-line classes before quoted class', 2500, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `class C${i} { +int x }`).join(' ') + ' class Z["hi"]', n => n + 1],
+    ['single-line nested namespaces', 2000, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `namespace N${i} {`).join(' ') + ' class X ' + '}'.repeat(n), n => n + 1],
+    ['single-line namespace-class pairs', 2000, n => 'classDiagram\n  ' + Array.from({ length: n }, (_, i) => `namespace N${i} { class C${i} { +x } }`).join(' '), n => n * 2],
+  ];
+  for (const [label, qN, make, wantNodes] of shapes) {
+    const fN = qN * 4, qSrc = make(qN), fSrc = make(fN);
+    assert.ok(fSrc.length < (1 << 20), `${label}: under 1 MiB`);
+    read(make(400)); read(make(400)); // warmups
+    const [qMs, qRes] = median(() => read(qSrc));
+    const [fMs, fRes] = median(() => read(fSrc));
+    assert.equal(qRes.model.nodes.length, wantNodes(qN), label);
+    assert.equal(fRes.model.nodes.length, wantNodes(fN), label);
+    const ratio = fMs / Math.max(qMs, 1);
+    assert.ok(ratio < 9, `${label}: 4x size took ${fMs.toFixed(1)}ms vs ${qMs.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  }
+});
+
+test('audit 92 [18]: readMermaidClass() closes block at } and parses trailing statements on the same line', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const r1 = read('classDiagram\n  class A {\n    +x\n  } class B {\n    +y\n  }');
+  assert.deepEqual(r1.report, []);
+  assert.deepEqual(r1.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+  assert.deepEqual(err(r1.model), []);
+
+  const r2 = read('classDiagram\n  class A {\n    +x\n  } B : +y');
+  assert.deepEqual(r2.report, []);
+  assert.deepEqual(r2.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+  assert.deepEqual(err(r2.model), []);
+
+  const r3 = read('classDiagram\n  class A {\n    +x } class B {\n    +y\n  }');
+  assert.deepEqual(r3.report, []);
+  assert.deepEqual(r3.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+
+  const r4 = read('classDiagram\n  class A {\n    tags : Set = {}\n  } class B {\n    +y\n  }');
+  assert.deepEqual(r4.report, []);
+  assert.deepEqual(r4.model.nodes.map(n => [n.id, (n.members || []).map(m => [m.label, m.props?.default])]), [
+    ['A', [['tags', '{}']]],
+    ['B', [['y', undefined]]],
+  ]);
+
+  const r5 = read('classDiagram\n  class A {\n    tags : Set = {} } class B {\n    +y\n  }');
+  assert.deepEqual(r5.report, []);
+  assert.deepEqual(r5.model.nodes.map(n => [n.id, (n.members || []).map(m => [m.label, m.props?.default])]), [
+    ['A', [['tags', '{}']]],
+    ['B', [['y', undefined]]],
+  ]);
+
+  const r6 = read('classDiagram\n  class A {\n    +x\n  } %% done\n  class B {\n    +y\n  }');
+  assert.deepEqual(r6.report, []);
+  assert.deepEqual(r6.model.nodes.map(n => [n.id, (n.members || []).map(m => m.id)]), [['A', ['A.x']], ['B', ['B.y']]]);
+
+  const r7 = read('classDiagram\n  namespace P {\n    class A {\n      +x\n    } class B {\n      +y\n    }\n  }');
+  assert.deepEqual(r7.report, []);
+  assert.deepEqual(r7.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', ['A.x']], ['B', 'P', ['B.y']],
+  ]);
+
+  const r8 = read('classDiagram\n  namespace P {\n    class A {\n      +x\n    } } class B {\n    +y\n  }');
+  assert.deepEqual(r8.report, []);
+  assert.deepEqual(r8.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', ['A.x']], ['B', null, ['B.y']],
+  ]);
+
+  const r9 = read('classDiagram\n  namespace P {\n    class A\n  } class B {\n    +y\n  }\n  namespace Q {\n    class C\n  } namespace R {\n    class D\n  }');
+  assert.deepEqual(r9.report, []);
+  assert.deepEqual(r9.model.nodes.map(n => [n.id, n.parent ?? null, (n.members || []).map(m => m.id)]), [
+    ['P', null, []], ['A', 'P', []], ['B', null, ['B.y']], ['Q', null, []], ['C', 'Q', []], ['R', null, []], ['D', 'R', []],
+  ]);
+
+  const r10 = read('classDiagram\n  namespace P { class A } class B\n  namespace Q { direction LR } class C\n  namespace R { A --> C } class D\n  namespace S { A : +z } class E');
+  assert.deepEqual(r10.report, []);
+  assert.equal(r10.model.views[0].direction, undefined);
+  assert.deepEqual(r10.model.nodes.find(n => n.id === 'A').parent, 'P');
+  assert.deepEqual(r10.model.nodes.find(n => n.id === 'A').members.map(m => m.id), ['A.z']);
+  assert.deepEqual(['B', 'C', 'D', 'E'].map(id => r10.model.nodes.find(n => n.id === id).parent ?? null), [null, null, null, null]);
+  assert.deepEqual(r10.model.edges.map(e => [e.from, e.to]), [['A', 'C']]);
+
+  const r11 = read('classDiagram\n  class A {\n    +x\n  } class B["hello\n  world"] {\n    +y\n  }');
+  assert.deepEqual(r11.report, []);
+  assert.deepEqual(r11.model.nodes.map(n => [n.id, n.label, (n.members || []).map(m => m.id)]), [
+    ['A', 'A', ['A.x']], ['B', 'hello\n  world', ['B.y']],
+  ]);
+
+  const r12 = read('classDiagram\n  accDescr {\n    ignored\n  } class A\n  accDescr { also ignored } class B');
+  assert.deepEqual(r12.report.map(x => [x.line, x.status]), [[2, 'skipped'], [5, 'skipped']]);
+  assert.deepEqual(r12.model.nodes.map(n => n.id), ['A', 'B']);
+});
+
+test('audit 93 [17]: readMermaidClass() reports trailing non-comment tokens after note and <<...>> annotations', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const cases = [
+    ['classDiagram\nnote "hi" class B', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "class B" is not read' }]],
+    ['classDiagram\nclass A\nnote for A "line1\nline2" class B', ['A', 'note-1'], [{ line: 3, status: 'skipped', message: 'note for A: "class B" is not read' }]],
+    ['classDiagram\nnote "hi" trailing garbage', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "trailing garbage" is not read' }]],
+    ['classDiagram\nnote "hi"; class B', ['note-1'], [{ line: 2, status: 'skipped', message: 'note: "; class B" is not read' }]],
+    ['classDiagram\n<<interface>> A class B', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "class B" is not read' }]],
+    ['classDiagram\n<<interface>> A { +x() }', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "{ +x() }" is not read' }]],
+    ['classDiagram\n<<interface>> A <<abstract>>', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "<<abstract>>" is not read' }]],
+    ['classDiagram\n<<interface>> A trailing garbage', ['A'], [{ line: 2, status: 'skipped', message: '<<interface>> A: "trailing garbage" is not read' }]],
+    ['classDiagram\n<<service>> `My Class` extra', ['My Class'], [{ line: 2, status: 'skipped', message: '<<service>> `My Class`: "extra" is not read' }]],
+  ];
+  for (const [src, wantIds, wantReport] of cases) {
+    const r = read(src);
+    assert.deepEqual(r.model.nodes.map(n => n.id), wantIds, src);
+    assert.deepEqual(r.report, wantReport, src);
+    assert.deepEqual(err(r.model), [], src);
+  }
+
+  const multi = read('classDiagram\nclass A\nnote for A "line1\nline2" class B');
+  assert.equal(multi.model.nodes.find(n => n.id === 'note-1').label, 'line1\nline2');
+  assert.deepEqual(multi.model.edges.map(e => [e.id, e.from, e.to]), [['note-1-link', 'note-1', 'A']]);
+
+  const ifaceBrace = read('classDiagram\n<<interface>> A { +x() }');
+  assert.equal(ifaceBrace.model.nodes[0].type, 'uml.Interface');
+  assert.equal(ifaceBrace.model.nodes[0].members, undefined);
+
+  const ifaceTwice = read('classDiagram\n<<interface>> A <<abstract>>');
+  assert.equal(ifaceTwice.model.nodes[0].type, 'uml.Interface');
+  assert.equal(ifaceTwice.model.nodes[0].props, undefined);
+
+  // inline %% comments remain accepted without leaking %% id: hints onto the next line
+  const cmt = read('classDiagram\nnote "hi" %% id: n1\n<<interface>> A %% inline\nclass B');
+  assert.deepEqual(cmt.report, []);
+  assert.deepEqual(cmt.model.nodes.map(n => [n.id, n.type]), [['note-1', 'uml.Comment'], ['A', 'uml.Interface'], ['B', 'uml.Class']]);
+
+  // inline %%{init}%% directives after note or <<...>> are reported skipped
+  const initDir = read('classDiagram\nnote "hi" %%{init: {"theme": "dark"}}%%\n<<abstract>> A %%{\n  init: {}\n}%%\nclass B');
+  assert.deepEqual(initDir.report, [
+    { line: 2, status: 'skipped', message: "a %%{init}%% directive: Mermaid's configuration is not read" },
+    { line: 3, status: 'skipped', message: "a %%{init}%% directive: Mermaid's configuration is not read" },
+  ]);
+  assert.deepEqual(initDir.model.nodes.map(n => [n.id, n.props?.isAbstract]), [['note-1', undefined], ['A', true], ['B', undefined]]);
+
+  // enclosing namespace closing brace still ends the block and parses trailing statements
+  const nsNote = read('classDiagram\nnamespace P {\n  note "hi" junk } class B');
+  assert.deepEqual(nsNote.model.nodes.map(n => [n.id, n.parent ?? null]), [['P', null], ['note-1', null], ['B', null]]);
+  assert.deepEqual(nsNote.report, [
+    { line: 3, status: 'approximated', message: 'a note in namespace P is read outside it' },
+    { line: 3, status: 'skipped', message: 'note: "junk" is not read' },
+  ]);
+  const nsAnn = read('classDiagram\nnamespace P {\n  <<interface>> A junk } class B');
+  assert.deepEqual(nsAnn.model.nodes.map(n => [n.id, n.type, n.parent ?? null]), [['P', 'uml.Package', null], ['A', 'uml.Interface', null], ['B', 'uml.Class', null]]);
+  assert.deepEqual(nsAnn.report, [{ line: 3, status: 'skipped', message: '<<interface>> A: "junk" is not read' }]);
+
+  // long trailing tokens are clipped to 60 characters
+  const clipped = read('classDiagram\nnote "hi" ' + 'x'.repeat(200));
+  assert.equal(clipped.report.length, 1);
+  assert.match(clipped.report[0].message, /^note: "x{57}\.\.\." is not read$/);
+});
+
+test('audit 95 [17]: writeMermaidClass skips class and member stereotypes holding { or } with %% not written: so readMermaidClass round-trips cleanly', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const nonComment = text => text.split('\n').filter(l => !/^\s*%%/.test(l)).join('\n');
+
+  // 1) Class stereotypes with } or { inside a namespace, with and without members / valid stereotypes
+  for (const st of ['foo}bar', '}', '{', 'foo{bar', 'foo{}bar', 'a{b}c', 'a}b{c', 'a"b}c"d']) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ns', type: 'uml.Package', label: 'ns' },
+        {
+          id: 'A',
+          type: 'uml.Class',
+          label: 'A',
+          parent: 'ns',
+          props: { stereotypes: [st, 'entity'] },
+          members: [{ id: 'm1', type: 'uml.Property', label: 'p1' }],
+        },
+        {
+          id: 'B',
+          type: 'uml.Class',
+          label: 'B',
+          parent: 'ns',
+          props: { stereotypes: [st] },
+        },
+        {
+          id: 'I',
+          type: 'uml.Interface',
+          label: 'I',
+          parent: 'ns',
+          props: { isAbstract: true, stereotypes: [st] },
+          members: [{ id: 'm2', type: 'uml.Operation', label: 'op' }],
+        },
+      ],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['ns', 'A', 'B', 'I'] }],
+    };
+    assert.deepEqual(err(m), []);
+    const text = write(m, 'v1');
+    assert.ok(text.includes(`%% not written: A: stereotype ${st}`), st);
+    assert.ok(text.includes(`%% not written: B: stereotype ${st}`), st);
+    assert.ok(text.includes(`%% not written: I: stereotype ${st}`), st);
+    assert.doesNotMatch(nonComment(text), /<<[^>]*[{}][^>]*>>/, st);
+    const back = read(text);
+    assert.deepEqual(back.report, [], `${st}\n${text}`);
+    assert.deepEqual(err(back.model), [], `${st}\n${text}`);
+    assert.deepEqual(back.model.nodes.map(n => [n.id, n.type, n.parent ?? null]), [
+      ['ns', 'uml.Package', null],
+      ['A', 'uml.Class', 'ns'],
+      ['B', 'uml.Class', 'ns'],
+      ['I', 'uml.Interface', 'ns'],
+    ], st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'A').props, { stereotypes: ['entity'] }, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'A').members.map(x => [x.id, x.label]), [['m1', 'p1']], st);
+    assert.equal(back.model.nodes.find(n => n.id === 'B').props, undefined, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'I').props, { isAbstract: true }, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'I').members.map(x => [x.id, x.label]), [['m2', 'op']], st);
+  }
+
+  // 2) Member stereotypes with } or { across Property, Operation, and EnumerationLiteral
+  for (const mtype of ['uml.Property', 'uml.Operation', 'uml.EnumerationLiteral']) {
+    const ntype = mtype === 'uml.EnumerationLiteral' ? 'uml.Enumeration' : 'uml.Class';
+    for (const st of ['a}b', '}', '{', 'a{b', 'a{}b', 'a{b}c', 'a}b{c', 'a"b}c"d']) {
+      const m = {
+        schemaVersion: 2,
+        nodes: [
+          {
+            id: 'A',
+            type: ntype,
+            label: 'A',
+            members: [
+              { id: 'm1', type: mtype, label: 'p1', props: { stereotypes: [st] } },
+              { id: 'm2', type: mtype, label: 'p2', props: { stereotypes: [st, 'keep'] } },
+              { id: 'm3', type: mtype, label: 'p3' },
+            ],
+          },
+        ],
+        edges: [],
+        views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['A'] }],
+      };
+      assert.deepEqual(err(m), []);
+      const text = write(m, 'v1');
+      assert.ok(text.includes(`%% not written: m1: stereotype ${st}`), `${mtype} ${st}\n${text}`);
+      assert.ok(text.includes(`%% not written: m2: stereotype ${st}`), `${mtype} ${st}\n${text}`);
+      assert.doesNotMatch(nonComment(text), /<<[^>]*[{}][^>]*>>/, `${mtype} ${st}`);
+      const back = read(text);
+      assert.deepEqual(back.report.filter(r => r.status === 'skipped'), [], `${mtype} ${st}\n${text}`);
+      assert.deepEqual(err(back.model), [], `${mtype} ${st}\n${text}`);
+      assert.deepEqual(back.model.nodes.map(n => n.id), ['A'], `${mtype} ${st}`);
+      assert.deepEqual(back.model.nodes[0].members.map(x => [x.id, x.type, x.label, x.props?.stereotypes ?? null]), [
+        ['m1', mtype, 'p1', null],
+        ['m2', mtype, 'p2', ['keep']],
+        ['m3', mtype, 'p3', null],
+      ], `${mtype} ${st}`);
+    }
+  }
+
+  // 3) Single-line colon input parsed by readMermaidClass() round-trips cleanly after writeMermaidClass()
+  const fromColon = read('classDiagram\n  A : <<foo}bar>>\n  A : <<a}b>> +p1\n  A : +p2');
+  const rewritten = write(fromColon.model);
+  assert.ok(rewritten.includes('%% not written: A: stereotype foo}bar'), rewritten);
+  assert.ok(rewritten.includes('%% not written: A.p1: stereotype a}b'), rewritten);
+  const reRead = read(rewritten);
+  assert.deepEqual(reRead.report, [], rewritten);
+  assert.deepEqual(reRead.model.nodes[0].members.map(x => [x.id, x.label]), [['A.p1', 'p1'], ['A.p2', 'p2']]);
+
+  // 4) Edge stereotypes holding } or { still round-trip cleanly via «...»
+  const edgeModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'ns', type: 'uml.Package', label: 'ns' },
+      { id: 'A', type: 'uml.Class', label: 'A', parent: 'ns' },
+      { id: 'B', type: 'uml.Class', label: 'B', parent: 'ns' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'A', to: 'B', props: { stereotypes: ['a}b', 'c{d'] } }],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['ns', 'A', 'B'] }],
+  };
+  const edgeOut = write(edgeModel, 'v1');
+  const edgeBack = read(edgeOut);
+  assert.deepEqual(edgeBack.report, [], edgeOut);
+  assert.deepEqual(edgeBack.model.edges[0].props, { stereotypes: ['a}b', 'c{d'] });
+});

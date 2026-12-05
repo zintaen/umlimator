@@ -4,7 +4,7 @@ import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
 import { commentConnect, commentLinkProblems, lineItem, lineRename, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
-import { defOwner, lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
+import { defOwner, lineInside, lineRemoved, modelLines, ownIndex, ownersOn, readingOrder, umlPassMemo, viewLines } from './owners.js';
 import { SN_SAY, STRUCT_RULES, snKindName, snKindWord, structProblems } from './structure.js'; // SHAPE.artifact and SHAPE.component too
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
@@ -37,7 +37,7 @@ const dpParts = n => { const st = [...(DP_KW[n.type] ? [DP_KW[n.type]] : []), ..
     h: Math.max(DP.minH, DP.d + 16 + st.length * DP.sth + name.length * DP.nlh) }; };
 const dpOut = (n, g = 0) => { const p = DP.d, x = n.x - g, y = n.y - g, w = n.w + 2 * g, h = n.h + 2 * g;
   return `M${r2(x)} ${r2(y + p)}L${r2(x + p)} ${r2(y)}H${r2(x + w)}V${r2(y + h - p)}L${r2(x + w - p)} ${r2(y + h)}H${r2(x)}Z`; };
-const dpText = (x, y, t, px, wt, fill, cls, more = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const dpText = (x, y, t, px, wt, fill, cls, more = '') => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}"${more} fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 SHAPE.cube = {
   size: n => { const p = dpParts(n); return { w: p.w, h: p.h }; },
   out: dpOut, face: n => [n.y + DP.d, n.y + n.h],
@@ -56,7 +56,7 @@ SHAPE.cube = {
   // right faces inside the frame; the box's title at the top left of its header room: the keyword and stereotypes (f.kw) on
   // a line above the name, as UML 2.5.1 draws them, in 24 px and the box's head more (dpPic); with neither, the name alone. A name
   // the author broke: a line each, 16 px apart, in the head dpPic grew for them (audit 23)
-  frame: f => { const p = DP.d, { x, y, w, h } = f, line = (t, dy) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(x + 12)}" y="${r2(y + p + dy + i * DP.nlh)}" fill="var(--um-text)" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w - p - 24))}</text>`).join('');
+  frame: f => { const p = DP.d, { x, y, w, h } = f, line = (t, dy) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(x + 12)}" y="${r2(y + p + dy + i * DP.nlh)}" fill="var(--um-text)" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, w - p - 24))}</text>`).join('');
     return `<rect class="family-box" x="${x}" y="${r2(y + p)}" width="${r2(w - p)}" height="${r2(h - p)}" stroke="var(--um-muted)"/>`
       + `<path d="M${r2(x)} ${r2(y + p)}L${r2(x + p)} ${r2(y)}H${r2(x + w)}V${r2(y + h - p)}L${r2(x + w - p)} ${r2(y + h)}M${r2(x + w - p)} ${r2(y + p)}L${r2(x + w)} ${r2(y)}" class="dp-face" fill="none" stroke="var(--um-muted)"/>`
       + (f.kw ? line(f.kw, 17) + line(f.name, 17 + DP.head) : line(f.title ?? f.label ?? f.id, 17)); },
@@ -87,8 +87,8 @@ function dpIndex(model, view) {
   return { at, E, into, outOf, deployed, holds };
 }
 // the view's boxes, each titled with its keyword and stereotypes and named as §10.3 says
-function dpPic(model, view) {
-  const pic = ownersOn(model, view, DP_LOOK), I = dpIndex(model, view);
+function dpPic(model, view, _ctx = null) {
+  const ctx = _ctx || dpCtx(model, view, 1), pic = ownersOn(model, view, DP_LOOK, ctx.ownIdx), I = ctx.idxForView(view);
   // a box with a keyword or stereotypes: they go on a line above its name (the frame's f.kw, f.name), in DP.head more header room
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id), kw = [...(DP_KW[x.type] ? [DP_KW[x.type]] : []), ...dpStereo(x)].map(t => `«${t}»`).join(' ');
     const hd = (kw ? DP.head : 0) + (brLines(dpName(x)).length - 1) * DP.nlh;
@@ -98,7 +98,22 @@ function dpPic(model, view) {
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two elements it shows; a
 // line from a box to what it holds is left out (the router refuses it)
 function dpListed(view, pic) {
-  const E = new Map(pic.I.E.map(e => [e.id, e])), shown = new Set(pic.ids), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : pic.I.E.filter(e => DP_LINES.includes(e.type));
+  const shown = new Set(pic.ids);
+  let list;
+  if (Array.isArray(view.edges)) {
+    const E = pic.I.byId || new Map(pic.I.E.map(e => [e.id, e]));
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))];
+  } else if (pic.I.dpLinesByFrom) {
+    const picked = [];
+    for (const f of shown) {
+      const es = pic.I.dpLinesByFrom.get(f);
+      if (es) for (const rec of es) if (shown.has(rec.e.to)) picked.push(rec);
+    }
+    if (picked.length > 1) picked.sort((a, b) => a.ord - b.ord);
+    return picked.map(r => r.e);
+  } else {
+    list = pic.I.E.filter(e => DP_LINES.includes(e.type));
+  }
   return list.filter(e => DP_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to));
 }
 const dpLines = (model, view, pic) => dpListed(view, pic).filter(e => !dpInside(pic, e));
@@ -110,12 +125,13 @@ const DP_LINE_LOOK = { 'uml.Deployment': { from: 'none', to: 'open', dashed: tru
 const DP_LINE_WORD = { 'uml.Deployment': 'Deployment', 'uml.Manifestation': 'Manifestation', 'uml.CommunicationPath': 'Communication path', 'uml.Dependency': 'Dependency', 'uml.CommentLink': 'Comment link' };
 // accessible names (§10.3): "Device Application server, holding 1 execution environment"; "Execution environment Java 21 runtime,
 // in Application server, 3 artifacts deployed"; "Artifact shop-api.jar, on Java 21 runtime, manifests Shop API"
+const dpManifests = (I, id, all) => I.outOf('uml.Manifestation', id).filter(e => I.at.has(e.to) && (all || (!isGone(e) && !isGone(I.at.get(e.to)))));
 function dpNodeName(n, pic, I) {
   if (n.type === 'uml.Comment') return 'Comment: ' + dpName(n);
-  const nm = id => dpName(I.at.get(id)), st = dpStereo(n), up = n.parent != null && I.at.get(n.parent);
+  const nm = id => dpName(I.at.get(id)), st = dpStereo(n), up = n.parent != null && I.at.get(n.parent), all = pic.gone(n.id), live = y => all || !isGone(y);
   if (DP_ARTIFACTS.includes(n.type)) return SN_SAY.artifact(dpName(n), { spec: n.type === 'uml.DeploymentSpecification', stereotypes: st,
-    on: [...new Set([...(up && DP_TARGETS.includes(up.type) ? [up.id] : []), ...I.outOf('uml.Deployment', n.id).map(e => e.to).filter(x => I.at.has(x))])].map(nm).join(', ') || null,
-    manifests: I.outOf('uml.Manifestation', n.id).map(e => e.to).filter(x => I.at.has(x)).map(nm) });
+    on: [...new Set([...(up && DP_TARGETS.includes(up.type) && live(up) ? [up.id] : []), ...I.outOf('uml.Deployment', n.id).filter(e => live(e) && I.at.has(e.to) && live(I.at.get(e.to))).map(e => e.to)])].map(nm).join(', ') || null,
+    manifests: dpManifests(I, n.id, all).map(e => nm(e.to)) });
   if (n.type === 'uml.Component') return SN_SAY.component(dpName(n), { stereotypes: st });
   const out = [`${dpWord(n)} ${dpName(n)}${st.length ? ` (${st.join(', ')})` : ''}`];
   if (!DP_TARGETS.includes(n.type)) return out[0];
@@ -123,7 +139,7 @@ function dpNodeName(n, pic, I) {
   const box = pic.owner(n.id); if (box != null && I.at.has(box)) out.push(`in ${dpName(I.at.get(box))}`);
   const k = new Map(); pic.counted(n.id).map(id => I.at.get(id)).filter(x => !DP_ARTIFACTS.includes(x.type)).forEach(x => { const w = dpWord(x).toLowerCase(); k.set(w, (k.get(w) || 0) + 1); });
   if (k.size) out.push('holding ' + [...k].map(([w, c]) => dpPlural(c, w)).join(', '));
-  const d = I.deployed(n.id, true).length; if (d) out.push(`${dpPlural(d, 'artifact')} deployed`);
+  const d = I.deployed(n.id, !all).length; if (d) out.push(`${dpPlural(d, 'artifact')} deployed`);
   return out.join(', ');
 }
 // "Communication path HTTPS from Shopper's device to Edge proxy"; "Deployment from routes.conf to Edge proxy"
@@ -195,28 +211,135 @@ const DP_RULES = {
   'comment-link': 'a comment link the view draws has a comment at one end',
 };
 const DP_USUAL = { 'uml.ExecutionEnvironment': DP_TARGETS, 'uml.Device': ['uml.Node', 'uml.Device'], 'uml.Node': ['uml.Node'] };
-function dpProblems(model, view) {
-  const out = [], I = dpIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const ty = id => (I.at.get(id) || {}).type, q = id => JSON.stringify(I.at.has(id) ? dpName(I.at.get(id)) : String(id)), kind = id => (I.at.has(id) ? dpWord(I.at.get(id)).toLowerCase() : 'nothing');
-  const a = id => aWord(kind(id)); // "a use case" (audit 32)
-  DP_ARR(model && model.nodes).forEach((n, i) => { if (!DP_OBJ(n) || !DP_TARGETS.includes(n.type) || n.parent == null || !I.at.has(n.parent)) return;
-    const p = I.at.get(n.parent);
-    if (!DP_TARGETS.includes(p.type)) say('error', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is owned by ${q(p.id)}, ${a(p.id)}: its owner is a node, a device or an execution environment`);
-    else if (!DP_USUAL[n.type].includes(p.type)) say('warning', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is in ${q(p.id)}, ${a(p.id)}: an unusual pair`); });
-  viewLines(model, view).forEach(([e, path]) => { if (!DP_OBJ(e)) return; const ends = [e.id, e.from, e.to];
+const dpCtx = umlPassMemo(model => {
+  const safeM = DP_OBJ(model) ? model : {}, nodes = DP_ARR(safeM.nodes), edges = DP_ARR(safeM.edges), views = DP_ARR(safeM.views);
+  const at = new Map(), liveAt = new Map(), taken = new Set(), viewIdx = new Map(), viewById = new Map();
+  nodes.forEach(n => {
+    if (!DP_OBJ(n)) return;
+    if (n.id != null) taken.add(n.id);
+    if (typeof n.id === 'string' && !at.has(n.id)) {
+      at.set(n.id, n);
+      if (!isGone(n)) liveAt.set(n.id, n);
+    }
+  });
+  views.forEach((v, i) => {
+    if (!DP_OBJ(v)) return;
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+    if (v.id != null && !viewById.has(v.id)) viewById.set(v.id, v);
+  });
+  const ownIdx = ownIndex(safeM), holds = treeHolds(at), liveHolds = treeHolds(liveAt);
+  const modelE = [], modelById = new Map(), modelEdgePath = new Map(), modelEdgeOrd = new Map();
+  const baseByTo = new Map(), baseByFrom = new Map(), baseDpFrom = new Map();
+  const putIdx = (m, t, id, e) => { let g = m.get(t); if (!g) m.set(t, g = new Map()); let a = g.get(id); if (!a) g.set(id, a = []); a.push(e); };
+  edges.forEach((e, i) => {
+    if (!DP_OBJ(e)) return;
+    if (e.id != null) taken.add(e.id);
+    if (!modelEdgePath.has(e)) { modelEdgePath.set(e, `edges[${i}]`); modelEdgeOrd.set(e, i); }
+    if (typeof e.id === 'string') {
+      modelE.push(e);
+      if (!modelById.has(e.id)) modelById.set(e.id, e);
+      putIdx(baseByTo, e.type, e.to, e);
+      putIdx(baseByFrom, e.type, e.from, e);
+      if (DP_LINES.includes(e.type)) { let a = baseDpFrom.get(e.from); if (!a) baseDpFrom.set(e.from, a = []); a.push({ e, ord: i }); }
+    }
+  });
+  let owned = null;
+  const ownedBy = id => { if (!owned) { owned = new Map(); at.forEach(n => { if (DP_ARTIFACTS.includes(n.type)) { if (!owned.has(n.parent)) owned.set(n.parent, []); owned.get(n.parent).push(n); } }); } return owned.get(id) || []; };
+  const idxForView = view => {
+    const V = DP_OBJ(view) ? (viewIdx.has(view) ? view : viewById.get(view.id)) : null;
+    const inline = [];
+    if (V) {
+      const seenV = new Set();
+      DP_ARR(V.edges).forEach((e, j) => {
+        if (DP_OBJ(e) && typeof e.id === 'string' && !taken.has(e.id) && !seenV.has(e.id) && String(e.type || '').startsWith('uml.')) { seenV.add(e.id); inline.push([e, j]); }
+      });
+    }
+    let inByTo = null, inByFrom = null, inById = null, inDpFrom = null;
+    const prepInline = () => {
+      if (inByTo) return;
+      inByTo = new Map(); inByFrom = new Map(); inById = new Map(modelById);
+      if (inline.length) {
+        inDpFrom = new Map();
+        inline.forEach(([e, j]) => {
+          putIdx(inByTo, e.type, e.to, e); putIdx(inByFrom, e.type, e.from, e); inById.set(e.id, e);
+          if (DP_LINES.includes(e.type)) { let a = inDpFrom.get(e.from); if (!a) inDpFrom.set(e.from, a = []); a.push({ e, ord: edges.length + j }); }
+        });
+      }
+    };
+    const into = (t, id) => { const base = baseByTo.get(t)?.get(id); if (!inline.length) return base || []; prepInline(); const ex = inByTo.get(t)?.get(id); return ex ? (base ? [...base, ...ex] : ex) : (base || []); };
+    const outOf = (t, id) => { const base = baseByFrom.get(t)?.get(id); if (!inline.length) return base || []; prepInline(); const ex = inByFrom.get(t)?.get(id); return ex ? (base ? [...base, ...ex] : ex) : (base || []); };
+    const deployed = (id, live) => [...new Set([...ownedBy(id).filter(n => !(live && isGone(n))).map(n => n.id),
+      ...into('uml.Deployment', id).filter(e => !(live && isGone(e))).map(e => e.from).filter(x => at.has(x) && DP_ARTIFACTS.includes(at.get(x).type) && !(live && isGone(at.get(x))))])];
+    const dpLinesByFrom = !inline.length ? baseDpFrom : {
+      get: id => { prepInline(); const a = baseDpFrom.get(id), b = inDpFrom && inDpFrom.get(id); return b ? (a ? [...a, ...b] : b) : a; },
+    };
+    let allE = null;
+    return {
+      at, get E() { return allE || (allE = inline.length ? [...modelE, ...inline.map(([e]) => e)] : modelE); },
+      get byId() { if (!inline.length) return modelById; prepInline(); return inById; },
+      dpLinesByFrom, into, outOf, deployed, holds,
+    };
+  };
+
+  const q = id => JSON.stringify(at.has(id) ? dpName(at.get(id)) : String(id));
+  const ty = id => (liveAt.get(id) || {}).type, kind = id => (liveAt.has(id) ? dpWord(liveAt.get(id)).toLowerCase() : 'nothing');
+  const a = id => aWord(kind(id));
+  const nestProbs = [], modelEdgeProbs = [];
+  const sayTo = (list, level, rule, path, ids, msg) => list.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  nodes.forEach((n, i) => {
+    if (!DP_OBJ(n) || isGone(n) || !DP_TARGETS.includes(n.type) || n.parent == null || !liveAt.has(n.parent)) return;
+    const p = liveAt.get(n.parent);
+    if (!DP_TARGETS.includes(p.type)) sayTo(nestProbs, 'error', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is owned by ${q(p.id)}, ${a(p.id)}: its owner is a node, a device or an execution environment`);
+    else if (!DP_USUAL[n.type].includes(p.type)) sayTo(nestProbs, 'warning', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is in ${q(p.id)}, ${a(p.id)}: an unusual pair`);
+  });
+  const checkEdge = (e, path, list) => {
+    if (!DP_OBJ(e) || isGone(e)) return;
+    const ends = [e.id, e.from, e.to];
     if (e.type === 'uml.Deployment') {
-      if (!DP_ARTIFACTS.includes(ty(e.from)) || !DP_TARGETS.includes(ty(e.to))) say('error', 'deploy-ends', path, ends, `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): from an artifact or deployment specification to a node, device or execution environment`);
-      else { const a = I.at.get(e.from); if (a.parent != null && DP_TARGETS.includes(ty(a.parent)) && a.parent !== e.to)
-        say('warning', 'deployed-twice', path, [e.id, e.from, a.parent, e.to], `${q(e.from)} is nested in ${q(a.parent)} and deployed by ${e.id} to ${q(e.to)} as well`); } }
-    if (e.type === 'uml.CommunicationPath') { const kinds = DP_TARGETS.includes(ty(e.from)) && DP_TARGETS.includes(ty(e.to)) && e.from !== e.to;
+      if (!DP_ARTIFACTS.includes(ty(e.from)) || !DP_TARGETS.includes(ty(e.to))) sayTo(list, 'error', 'deploy-ends', path, ends, `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): from an artifact or deployment specification to a node, device or execution environment`);
+      else { const x = liveAt.get(e.from); if (x.parent != null && DP_TARGETS.includes(ty(x.parent)) && x.parent !== e.to)
+        sayTo(list, 'warning', 'deployed-twice', path, [e.id, e.from, x.parent, e.to], `${q(e.from)} is nested in ${q(x.parent)} and deployed by ${e.id} to ${q(e.to)} as well`); }
+    }
+    if (e.type === 'uml.CommunicationPath') {
+      const kinds = DP_TARGETS.includes(ty(e.from)) && DP_TARGETS.includes(ty(e.to)) && e.from !== e.to;
       // two targets, one holding the other: the message says which, not only the kinds, which are allowed (audit 33)
-      const [a, b] = !kinds ? [] : I.holds(e.from, e.to) ? [e.from, e.to] : I.holds(e.to, e.from) ? [e.to, e.from] : [];
-      if (!kinds) say('error', 'path-ends', path, ends, `${e.id} joins ${q(e.from)} (${kind(e.from)}) and ${q(e.to)} (${kind(e.to)}): a communication path joins two nodes, devices or execution environments`);
-      else if (a != null) say('error', 'path-ends', path, ends, `${e.id} joins ${q(a)} and ${q(b)}, which it holds: a communication path joins two nodes, devices or execution environments, neither holding the other`); } });
-  if (view) { const vi = DP_ARR(model.views).indexOf(view), pic = dpPic(model, view); // a deployment and a communication path: their own rules
-    dpListed(view, pic).forEach(e => { if (!['uml.Deployment', 'uml.CommunicationPath'].includes(e.type) && dpInside(pic, e)) out.push(lineInside(view, vi, e, e.from, e.to, q)); });
+      const [u, b] = !kinds ? [] : liveHolds(e.from, e.to) ? [e.from, e.to] : liveHolds(e.to, e.from) ? [e.to, e.from] : [];
+      if (!kinds) sayTo(list, 'error', 'path-ends', path, ends, `${e.id} joins ${q(e.from)} (${kind(e.from)}) and ${q(e.to)} (${kind(e.to)}): a communication path joins two nodes, devices or execution environments`);
+      else if (u != null) sayTo(list, 'error', 'path-ends', path, ends, `${e.id} joins ${q(u)} and ${q(b)}, which it holds: a communication path joins two nodes, devices or execution environments, neither holding the other`);
+    }
+  };
+  edges.forEach((e, i) => checkEdge(e, `edges[${i}]`, modelEdgeProbs));
+  return { ownIdx, taken, viewIdx, edges, modelEdgePath, modelEdgeOrd, idxForView, q, ty, nestProbs, modelEdgeProbs, checkEdge };
+});
+function dpProblems(model, view) {
+  const ctx = dpCtx(model, view, 0), out = [...ctx.nestProbs, ...ctx.modelEdgeProbs];
+  const vi = DP_OBJ(view) && ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+  const viewOwnPath = new Map();
+  if (vi >= 0) {
+    const seenV = new Set();
+    DP_ARR(view.edges).forEach((e, j) => {
+      if (DP_OBJ(e) && typeof e.id === 'string' && !ctx.taken.has(e.id) && !seenV.has(e.id) && String(e.type || '').startsWith('uml.')) {
+        seenV.add(e.id);
+        const path = `views[${vi}].edges[${j}]`;
+        if (!viewOwnPath.has(e)) viewOwnPath.set(e, [path, ctx.edges.length + j]);
+        ctx.checkEdge(e, path, out);
+      }
+    });
+  }
+  if (view) { const pic = dpPic(model, view, ctx); // a deployment and a communication path: their own rules
+    const listed = dpListed(view, pic);
+    listed.forEach(e => { if (!lineRemoved(view, e) && !['uml.Deployment', 'uml.CommunicationPath'].includes(e.type) && dpInside(pic, e)) out.push(lineInside(view, vi, e, e.from, e.to, ctx.q)); });
     // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-    const drawn = new Set(dpLines(model, view, pic)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => drawn.has(e)), ty, q)); }
+    const drawnCL = [], seenCL = new Set();
+    for (const e of listed) {
+      if (dpInside(pic, e) || seenCL.has(e) || lineRemoved(view, e)) continue;
+      seenCL.add(e);
+      const mp = ctx.modelEdgePath.get(e);
+      if (mp !== undefined) drawnCL.push([e, mp, ctx.modelEdgeOrd.get(e)]);
+      else { const own = viewOwnPath.get(e); if (own) drawnCL.push([e, own[0], own[1]]); }
+    }
+    if (drawnCL.length > 1) drawnCL.sort((a, b) => a[2] - b[2]);
+    if (drawnCL.length) out.push(...commentLinkProblems(drawnCL, ctx.ty, ctx.q)); }
   return [...out, ...structProblems(model, view).filter(p => p.rule === 'manifest-ends' || p.rule === 'own-boxes')];
 }
 
@@ -325,8 +448,8 @@ const DP_TYPE = registerDiagramType('uml.deployment', {
   // the PDF's tables (§11): an element's kind; a target's rows, what is deployed on it, by nesting or by a line; an artifact's, what it manifests
   word: (model, id) => { const x = dpWordIdx(model).at.get(id); return x && Object.hasOwn(DP_WORD, x.type) ? DP_WORD[x.type] : x && !x.type ? snKindName(x.type) : null; }, // no type (or ""): "Element", as named (audits 28, 29)
   rows: (model, view, id) => { const I = dpRowIdx(model, view), x = I.at.get(id), nm = k => dpName(I.at.get(k));
-    if (x && DP_TARGETS.includes(x.type)) return I.deployed(id).map(a => (I.at.get(a).parent === id ? nm(a) : `${nm(a)}, by «deploy»`));
-    if (x && DP_ARTIFACTS.includes(x.type)) return I.outOf('uml.Manifestation', id).filter(e => I.at.has(e.to)).map(e => `manifests ${nm(e.to)}`);
+    if (x && DP_TARGETS.includes(x.type)) return I.deployed(id, !isGone(x)).map(a => (I.at.get(a).parent === id ? nm(a) : `${nm(a)}, by «deploy»`));
+    if (x && DP_ARTIFACTS.includes(x.type)) return dpManifests(I, id, isGone(x)).map(e => `manifests ${nm(e.to)}`);
     return x ? [] : null; }, // any other kind is drawn with no compartments: no members in the PDF (audit 29)
   edits: { connect: dpConnect, remove: dpRemove, rename: lineRename(dpLineLabel), owner: dpOwner },
 });

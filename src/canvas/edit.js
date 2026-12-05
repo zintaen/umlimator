@@ -87,7 +87,8 @@ function typedEditor(api) {
     if (fromModel) return emit(ids.map(id => ({ op: 'delete', id })));
     // what this view holds as its own, and their members at any depth (a port of its own component: audit 24)
     const v = view(), at = elementsOf(model()), own = new Set(), hides = [], dels = [], put = x0 => { for (const s = [x0], seen = new Set(); s.length;) { const x = s.pop(); if (!isRec(x) || typeof x.id !== 'string' || seen.has(x)) continue; seen.add(x); own.add(x.id); for (const y of arrOf(x.members)) s.push(y); } };
-    [...arrOf(v.nodes), ...arrOf(v.edges), ...arrOf(TYPED.edit && v.fragments)].forEach(put);
+    const tl = TYPED.edit && isRec(v.timeline) ? v.timeline : null;
+    [...arrOf(v.nodes), ...arrOf(v.edges), ...arrOf(TYPED.edit && v.fragments), ...arrOf(tl && tl.changes), ...arrOf(tl && tl.constraints)].forEach(put);
     const gone = new Set(ids.filter(id => own.has(id)));
     const dig = (x, p) => p.split('.').reduce((o, k) => (isRec(o) ? o[k] : undefined), x);
     for (let more = true; more;) {

@@ -68,7 +68,7 @@ test('drawn: a node of the shape it names, its accessible name, a hit area 24 px
     if (n.shape === 'port') assert.match(s, /width="24" height="(24|32)" class="fl-hit"/, `${n.id}: 24 px to hit, or its length`);
     if (n.shape === 'ball') assert.match(s, /r="12" class="fl-hit"/);
     // each text's estimated box inside the node, less its padding; under the icon's band (24 px) on a component or an artifact
-    for (const [, x, y, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="middle" class="[^"]*" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans\)">([^<]*)<\/text>/g)) {
+    for (const [, x, y, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="middle" class="[^"]*" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans, sans-serif\)">([^<]*)<\/text>/g)) {
       const w = textW(t.replace(/&#39;/g, "'").replace(/&amp;/g, '&'), +px), x0 = +x - w / 2, x1 = +x + w / 2, y0 = +y - +px, y1 = +y + 3, pad = n.shape === 'ball' ? 1.9 : 9.9;
       assert.ok(x0 >= n.x + pad && x1 <= n.x + n.w - pad && y0 >= n.y + (n.shape === 'ball' ? 16 : 24) && y1 <= n.y + n.h, `${n.id}: "${t}" inside`); }
     for (const [, d] of s.matchAll(/<path d="([^"]*)" class="n-det sn-icon"/g)) { const segs = outline(d.replace(/ M/g, 'M')), xs = segs.flatMap(q => [q[0], q[2]]), ys = segs.flatMap(q => [q[1], q[3]]);
@@ -82,7 +82,7 @@ test('drawn: a node of the shape it names, its accessible name, a hit area 24 px
   assert.match(SHAPE.ball.draw(NODES[7]), /aria-label="Interface Orders, as a ball"/);
   assert.doesNotMatch(SHAPE.ball.draw(NODES[6]), /<text/, 'a ball with no name draws none');
   const port = SHAPE.port.draw({ ...NODES[0], label: 'orders', nameBox: { text: 'orders : OrderApi', x: 60, y: 50, w: 96, h: 14 } });
-  assert.match(port, /class="port-name" data-box="60 50 96 14" fill="var\(--um-muted\)" style="font:500 10px var\(--um-sans\)">orders : OrderApi<\/text>/);
+  assert.match(port, /class="port-name" data-box="60 50 96 14" fill="var\(--um-muted\)" style="font:500 10px var\(--um-sans, sans-serif\)">orders : OrderApi<\/text>/);
   assert.match(port, /aria-label="Port orders"/);
 });
 

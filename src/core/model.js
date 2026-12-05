@@ -10,6 +10,7 @@ const canonFast = x => { const path = [], of = new WeakMap(); // path: the objec
   return JSON.stringify(x, function (k, v) { const h = of.get(this) || this, i = path.lastIndexOf(h); if (i < 0) path.push(h); else path.length = i + 1;
     if (typeof v === 'bigint') return '\u0000' + v + 'n'; if (typeof v === 'number' && !Number.isFinite(v)) return '\u0000' + v; if (typeof v === 'string' && v[0] === '\u0000') return '\u0000' + v;
     if (!v || typeof v !== 'object') return v; if (path.includes(v)) return '[cycle]'; // a BigInt, which JSON cannot write, as 10n (audit 28)
+    if (Array.isArray(v) && tooBigList(v)) return '\u0000[array too large]';
     const y = Array.isArray(v) ? v : Object.fromEntries(Object.keys(v).sort().map(f => [f, v[f]])); of.set(y, v); return y; }); };
 /* canon() with no recursion: JSON.stringify's own steps (a toJSON run with its key, then canon's replacer, then the value
    written; undefined, a function or a Symbol left out of an object and null in a list) on a stack of open objects and lists,
@@ -19,8 +20,10 @@ const canonDeep = x => {
   const one = (v, k) => { if (v !== null && (typeof v === 'object' || typeof v === 'bigint')) { const f = v.toJSON; if (typeof f === 'function') v = f.call(v, k); }
     if (typeof v === 'bigint') v = '\u0000' + v + 'n'; else if (typeof v === 'number' && !Number.isFinite(v)) v = '\u0000' + v; else if (typeof v === 'string' && v[0] === '\u0000') v = '\u0000' + v;
     else if (v && typeof v === 'object') { if (above.has(v)) v = '[cycle]';
-      else { const list = Array.isArray(v), y = list ? v : Object.fromEntries(Object.keys(v).sort().map(f => [f, v[f]])), keys = list ? null : Object.keys(y);
-        return { v, list, y, keys, n: list ? y.length : keys.length, i: 0, parts: [], k }; } }
+      else { const list = Array.isArray(v);
+        if (list && tooBigList(v)) v = '\u0000[array too large]';
+        else { const y = list ? v : Object.fromEntries(Object.keys(v).sort().map(f => [f, v[f]])), keys = list ? null : Object.keys(y);
+          return { v, list, y, keys, n: list ? y.length : keys.length, i: 0, parts: [], k }; } } }
     return v === null ? 'null' : v === true ? 'true' : v === false ? 'false' : typeof v === 'string' ? q(v) : typeof v === 'number' ? String(v) : undefined; };
   const put = (F, k, r) => { if (F.list) F.parts.push(r === undefined ? 'null' : r); else if (r !== undefined) F.parts.push(q(k) + ':' + r); };
   const top = one(x, ''); if (typeof top !== 'object') return top;
@@ -37,9 +40,13 @@ const canonDeep = x => {
 // written bare too, as the host wrote it (audit 31: "time null is not a number"). A value that throws even so (a host's toJSON
 // that throws, which JSON.stringify runs again) is "[unreadable]", never an error out of a message (audit 31). The replacer runs only
 // when JSON wrote a null, so a whole model (render.js's same-model test) is written at JSON.stringify's own speed
-const FINITE = (k, v) => { if (typeof v === 'number' && !Number.isFinite(v)) throw v; return v; };
-const jsonText = x => { try { const s = JSON.stringify(x); return s === undefined || !s.includes('null') ? s : JSON.stringify(x, FINITE); } catch { try { return canon(x).replace(/"(?:[^"\\]|\\.)*"(:?)/g, (t, key) =>
-  key || !t.startsWith('"\\u0000') ? t : /^"\\u0000(?:-?\d+n|NaN|-?Infinity)"$/.test(t) ? t.slice(7, -1) : '"' + t.slice(7)); } catch { return '[unreadable]'; } } };
+const FINITE = (k, v) => { if (typeof v === 'number' && !Number.isFinite(v)) throw v; if (Array.isArray(v) && tooBigList(v)) throw v; return v; };
+const jsonText = x => { try { if (Array.isArray(x) && tooBigList(x, false)) return '[unreadable]'; const s = JSON.stringify(x);
+  if (s !== undefined && s.length > 131072 && hasBadList(x)) return '[unreadable]';
+  return s === undefined || !s.includes('null') ? s : JSON.stringify(x, FINITE); } catch { try { let bad = false;
+  const s = canon(x).replace(/"(?:[^"\\]|\\.)*"(:?)/g, (t, key) => { if (!key && t === '"\\u0000[array too large]"') { bad = true; return t; }
+    return key || !t.startsWith('"\\u0000') ? t : /^"\\u0000(?:-?\d+n|NaN|-?Infinity)"$/.test(t) ? t.slice(7, -1) : '"' + t.slice(7); });
+  return bad ? '[unreadable]' : s; } catch { return '[unreadable]'; } } };
 
 /* ---------- the model's version and the typed core (schema version 2: docs/diagrams/model.md) ----------
    A model with no schemaVersion is version 1, a map, and reads as it always has. Version 2 adds typed elements: each in
@@ -75,6 +82,10 @@ export function migrate(model) {
    A list's entry left out moves the entries after it up one in the copy: back(path) names a path in the copy as the model
    has it (audit 22: a problem with the next entry was said one entry too early, on the left-out one, and dropped). */
 const BY_ID = new Set(['layout', 'nodeOverrides', 'present', 'authors', 'icons', 'tags']);
+const ID_MAP_ROLES = new Set(['present', 'ports', 'tags', 'tagmap', 'idmap']);
+const HINT_KEYS = new Set(['id', 'name', 'author', 'icon', 'subject', 'from', 'to', 'parent', 'view', 'container', 'stereotype', 'lifeline', 'represents', 'opensView', 'refersTo', 'categoryValueRef', 'processRef', 'calledElement', 'dataStoreRef', 'attachedTo', 'label']);
+const HINT_LISTS = new Set(['nodeIds', 'edges', 'stereotypes', 'stepIds', 'tour', 'browserOrder', 'intake', 'listed', 'covers', 'operands']);
+const HINT_PROBES = ['nodes', 'edges', 'views', 'members', 'containers', 'fragments', 'lanes', 'timeline', 'changes', 'constraints', 'props', 'id', 'author', 'icon', 'subject', 'from', 'to', 'parent', 'nodeIds', 'stereotypes'];
 // a value unreadable() leaves out: an object it cannot read the keys of, or a value that throws when read (a host's Proxy,
 // a getter), stands in its copy as one more object whose toString is no function (audit 24); never in what copyOf() gives
 // anyone else, where such a value is left out (audit 25: a shared frozen stand-in in apply()'s model took no set)
@@ -91,16 +102,131 @@ const GONE = Object.freeze({ toString: undefined });
 const SEALED = [WeakMap, WeakSet, globalThis.WeakRef, Promise].filter(Boolean);
 const CORE_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype, WeakMap.prototype, WeakSet.prototype, Promise.prototype, globalThis.WeakRef && globalThis.WeakRef.prototype].filter(Boolean));
 const IS_PROXY = (() => { try { const p = globalThis['process'], u = p && typeof p.getBuiltinModule === 'function' ? p.getBuiltinModule('node:util') : null; return u && u.types && typeof u.types.isProxy === 'function' ? u.types.isProxy : null; } catch { return null; } })();
+const MAX_ARR = 1e6;
+const INDEX = /^(?:0|[1-9]\d*)$/; // a list's entry, not a key a host put on the list (which is left out as an object's is)
+const tooBigList = (x, proxy = !!(IS_PROXY && IS_PROXY(x)), keys = null, len = null) => {
+  try {
+    const n = len ?? x.length;
+    if (!Number.isInteger(n) || n < 0 || n > MAX_ARR) return true;
+    if (n <= 65536) return false;
+    const ks = keys ?? Object.keys(x), minIdx = n - 65536;
+    if (ks.length < minIdx) return true;
+    if (!proxy && INDEX.test(ks[minIdx - 1]) && +ks[minIdx - 1] < n) return false;
+    let idx = 0;
+    for (let i = 0; i < ks.length; i++) { const k = ks[i]; if (INDEX.test(k) && +k < n) idx++; }
+    return idx < minIdx;
+  } catch { return true; }
+};
+function hasBadList(root) {
+  const seen = new Set(), todo = [root];
+  while (todo.length) {
+    const o = todo.pop();
+    if (!o || typeof o !== 'object' || seen.has(o)) continue;
+    seen.add(o);
+    if (ArrayBuffer.isView(o)) continue;
+    try {
+      if (Array.isArray(o)) {
+        const n = o.length, proxy = !!(IS_PROXY && IS_PROXY(o));
+        if (!Number.isInteger(n) || n < 0 || n > MAX_ARR) return true;
+        const keys = Object.keys(o);
+        if (tooBigList(o, proxy, keys, n)) return true;
+        if ((proxy && (n > keys.length || (n > 0 && !keys.includes('0')))) || (!IS_PROXY && n <= 65536 && n > keys.length)) {
+          const keySet = keys.length > 12 ? new Set(keys) : null;
+          const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
+          for (let i = n - 1; i >= 0; i--) { if (hasKey(String(i))) continue; const v = o[i]; if (v && typeof v === 'object') todo.push(v); }
+        }
+        for (let i = keys.length - 1; i >= 0; i--) { const v = o[keys[i]]; if (v && typeof v === 'object') todo.push(v); }
+      } else if (o instanceof Map) {
+        for (const [k, v] of o) { if (k && typeof k === 'object') todo.push(k); if (v && typeof v === 'object') todo.push(v); }
+      } else if (o instanceof Set) {
+        for (const v of o) { if (v && typeof v === 'object') todo.push(v); }
+      } else {
+        const keys = Object.keys(o), proxy = !!(IS_PROXY && IS_PROXY(o));
+        for (let i = keys.length - 1; i >= 0; i--) { const v = o[keys[i]]; if (v && typeof v === 'object') todo.push(v); }
+        if (proxy) {
+          const probes = o === root ? CORE_ROOT_KEYS : CORE_ITEM_KEYS, ks = keys.length > 6 ? new Set(keys) : null;
+          for (let i = 0; i < probes.length; i++) { const k = probes[i]; if (ks ? ks.has(k) : keys.includes(k)) continue;
+            const v = o[k]; if (v && typeof v === 'object') todo.push(v); }
+        }
+        if (o instanceof Error && o.cause && typeof o.cause === 'object') todo.push(o.cause);
+      }
+    } catch { return true; }
+  }
+  return false;
+}
 const CORE_ROOT_KEYS = ['schemaVersion', 'nodes', 'edges', 'views', 'root', 'title', 'rules', 'lenses', 'stories', 'motion', 'meta', 'shapes', 'ext', 'authors', 'icons', 'caption', 'description', 'note', 'legend', 'sourcesBase'];
 const CORE_ITEM_KEYS = ['id', 'type', 'label', 'parent', 'props', 'members', 'from', 'to', 'diagram', 'nodeIds', 'edges', 'nodes', 'fragments', 'containers', 'timeline', 'title', 'change', 'ext', 'opensView', 'subject', 'direction', 'kind', 'shape', 'owner', 'stereotypes', 'ends', 'attachedTo', 'reqId', 'text', 'guard', 'render', 'layout', 'nodeOverrides', 'present', 'lanes', 'intake', 'stepIds', 'tour', 'browserOrder', 'arrange', 'mainSteps', 'caption', 'legend', 'gap', 'rgap', 'node', 'notation', 'diffMarks', 'sublabel', 'sub', 'author', 'icon', 'badge', 'badges', 'emphasis', 'when', 'what', 'how', 'origin', 'note', 'notes', 'description', 'doc', 'body', 'source', 'verbs', 'w', 'h', 'view', 'opensCount', 'examples', 'thumb', 'full', 'avatar', 'src', 'logo', 'side', 'collapsed', 'valueType', 'tags', 'parameters', 'name', 'lifeline', 'at', 'style', 'edited', 'latency', 'cost', 'weight', 'step', 'flow', 'loop', 'part', 'sentAt', 'duration', 'replyTo', 'trigger', 'effect', 'extensionPoints', 'default', 'value', 'sort', 'covers', 'refersTo', 'operator', 'changes', 'constraints', 'operands', 'steps', 'chapters', 'highlight', 'select', 'camera', 'url', 'href', 'link', 'noCycles', 'marks', 'gone', 'listed', 'pointNames', 'reads', 'readsIn', 'implied', 'returnType', 'visibility', 'multiplicity', 'role', 'aggregation', 'navigable', 'isAbstract', 'isStatic', 'isDerived', 'represents', 'entry', 'exit', 'do', 'container', 'not', 'keepPairs', 'zone', 'zones', 'tone', 'audience', 'speed', 'color', 'pick', 'line',
   // the typed families' props a validator or describe() reads (audit 89 [11]: a stealth Proxy's were never probed)
   'technology', 'external', 'number', 'conveyed', 'itemFlow', 'dataType', 'primaryKey', 'foreignKey', 'references', 'nullable', 'unique', 'identifying', 'constraint', 'risk', 'verifyMethod', 'unit', 'quantityKind', 'isRequired', 'classifier', 'association', 'associationClass', 'condition', 'states', 'collaboration', 'documentation', 'categoryValueRef', 'definition', 'processRef', 'taskType', 'calledElement', 'cancelActivity', 'dataStoreRef', 'groupType', 'zoneType', 'receivedAt', 'forEach',
-  // nested props/ext and item keys read by validators, describers, and readers (audit 90 [17, 18])
-  'item', 'mermaid', 'bpmn', 'classes', 'markdown', 'comment', 'docref', 'as', 'state', 'rows', 'ports', 'views', 'root', 'fromSide', 'toSide', 'card', 'x', 'y', 'zoom', 'ids', 'index', 'level', 'distance', 'drift', 'noSub', 'subAndChips', 'kindsFromLabels', 'repair', 'g', 'dark', 'skipped', 'timer', 'task'];
+  // nested props/ext and item keys read by validators, describers, and readers (audit 90 [17, 18]; audit 92 [10])
+  'item', 'mermaid', 'bpmn', 'classes', 'markdown', 'comment', 'docref', 'as', 'state', 'rows', 'ports', 'views', 'root', 'fromSide', 'toSide', 'card', 'x', 'y', 'zoom', 'ids', 'index', 'level', 'distance', 'drift', 'noSub', 'subAndChips', 'kindsFromLabels', 'repair', 'g', 'dark', 'skipped', 'timer', 'task', 'of', 'dir'];
+const CORE_ROOT_SET = new Set(CORE_ROOT_KEYS);
+const CORE_ITEM_SET = new Set(CORE_ITEM_KEYS);
+function collectIdHints(root) {
+  const out = new Set(['dir', 'root']), todo = [root], seen = new Set();
+  while (todo.length) {
+    const o = todo.pop();
+    if (o === null || typeof o !== 'object' || seen.has(o)) continue;
+    seen.add(o);
+    if (Array.isArray(o)) {
+      let len = 0, keys, proxy = false;
+      try { len = o.length; proxy = !!(IS_PROXY && IS_PROXY(o)); if (!Number.isInteger(len) || len < 0 || len > MAX_ARR) continue; keys = Object.keys(o); } catch { continue; }
+      if (tooBigList(o, proxy, keys, len)) continue;
+      if (proxy || (!IS_PROXY && len <= 65536 && len > keys.length)) {
+        const lim = proxy ? len : Math.min(len, 65536);
+        for (let i = 0; i < lim; i++) {
+          let v; try { v = o[i]; } catch { continue; }
+          if (v !== null && typeof v === 'object') todo.push(v);
+        }
+      } else {
+        for (const k of keys) {
+          let v; try { v = o[k]; } catch { continue; }
+          if (v !== null && typeof v === 'object') todo.push(v);
+        }
+      }
+      continue;
+    }
+    let keys, proto, proxy = false;
+    try { keys = Object.keys(o); proto = Object.getPrototypeOf(o); proxy = !!(IS_PROXY && IS_PROXY(o)); } catch { continue; }
+    try { if (typeof o.from === 'string' && typeof o.to === 'string') out.add(`${o.from}->${o.to}`); } catch {}
+    const probe = (k, v) => {
+      if (typeof v === 'string' && v) {
+        if (HINT_KEYS.has(k) && (k !== 'label' || v.length <= 200)) {
+          out.add(v);
+          if (k === 'icon' && !v.includes('/')) { out.add(`aws/${v}`); out.add(`gcp/${v}`); out.add(`azure/${v}`); }
+        }
+      } else if (Array.isArray(v)) {
+        todo.push(v);
+        if (HINT_LISTS.has(k)) {
+          let len = 0, ks = null, vp = false;
+          try { len = v.length; vp = !!(IS_PROXY && IS_PROXY(v)); if (!Number.isInteger(len) || len < 0 || len > MAX_ARR) return; ks = Object.keys(v); } catch { return; }
+          if (tooBigList(v, vp, ks, len)) return;
+          const useIdx = vp || (!IS_PROXY && len <= 65536 && len > ks.length);
+          const n = useIdx ? (vp ? len : Math.min(len, 65536)) : ks.length;
+          for (let i = 0; i < n; i++) {
+            let item; try { item = v[useIdx ? i : ks[i]]; } catch { continue; }
+            if (typeof item === 'string' && item) out.add(item);
+            else if (item !== null && typeof item === 'object') todo.push(item);
+          }
+        }
+      } else if (v !== null && typeof v === 'object') todo.push(v);
+    };
+    for (const k of keys) { let v; try { v = o[k]; } catch { continue; } probe(k, v); }
+    if (!IS_PROXY || proxy || (proto !== null && !CORE_PROTOS.has(proto))) {
+      const ks = keys.length > 6 ? new Set(keys) : null;
+      for (const k of HINT_PROBES) {
+        if (ks ? ks.has(k) : keys.includes(k)) continue;
+        let v; try { v = o[k]; } catch { continue; }
+        probe(k, v);
+      }
+    }
+  }
+  return [...out];
+}
 const ownKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
 function copyOf(model, mark) {
-  try { return structuredClone(model); } catch { /* not cloneable: copied by hand below */ }
-  const obj = x => x !== null && typeof x === 'object', made = new Map(), todo = [], NONE = mark || {}, index = /^(?:0|[1-9]\d*)$/;
+  if (!hasBadList(model)) try { const c = structuredClone(model); if (!hasBadList(c)) return c; } catch { /* not cloneable or has huge/sparse list: copied by hand below */ }
+  const obj = x => x !== null && typeof x === 'object', made = new Map(), todo = [], NONE = mark || {};
   const realSealed = x => {
     for (const C of SEALED) {
       if (!(x instanceof C)) continue;
@@ -114,20 +240,46 @@ function copyOf(model, mark) {
     }
     return false;
   };
-  const take = x => { if (!obj(x)) return x; if (made.has(x)) return made.get(x); let keys, list, plain, n;
-    try { list = Array.isArray(x); const p = Object.getPrototypeOf(x); plain = p === null || (list ? Array.isArray(p) : Object.getPrototypeOf(p) === null);
-      keys = Object.keys(x); n = list ? x.length : 0; } catch { return NONE; } // a list's prototype is a list: Array.prototype, in any realm
-    if (list && (!Number.isInteger(n) || n < 0 || n > 0xffffffff)) return NONE;
-    if (!plain) { try { const y = structuredClone(x); made.set(x, y); return y; } catch { /* copied by hand below (audit 26) */ }
+  const take = x => { if (!obj(x)) return x; if (made.has(x)) return made.get(x); let keys, list, plain, n = 0, scan = false, proxy = false;
+    try { list = Array.isArray(x);
+      if (list) { n = x.length; proxy = !!(IS_PROXY && IS_PROXY(x)); if (!Number.isInteger(n) || n < 0 || n > MAX_ARR) { made.set(x, NONE); return NONE; } }
+      const p = Object.getPrototypeOf(x); plain = p === null || (list ? Array.isArray(p) : Object.getPrototypeOf(p) === null);
+      keys = Object.keys(x);
+      if (list && tooBigList(x, proxy, keys, n)) { made.set(x, NONE); return NONE; }
+      if (list && n > 0) {
+        const namesLen = proxy ? keys.length + 1 : Object.getOwnPropertyNames(x).length;
+        scan = proxy || namesLen > keys.length + 1 || (p !== null && !CORE_PROTOS.has(p)) || (!IS_PROXY && n <= 65536 && (n > keys.length || !keys.includes('0')));
+      }
+    } catch { made.set(x, NONE); return NONE; } // a list's prototype is a list: Array.prototype, in any realm
+    if (!plain) { if (!hasBadList(x)) try { const y = structuredClone(x); if (!hasBadList(y)) { made.set(x, y); return y; } } catch { /* copied by hand below (audit 26) */ }
       if (realSealed(x)) { made.set(x, x); return x; } // a WeakMap's entries cannot be read: kept as it is
-      let es = null; try { es = x instanceof Map ? [...x] : x instanceof Set ? [...x].map(v => [v, v]) : null; } catch { return NONE; }
-      if (es) { const y = x instanceof Map ? new Map() : new Set(); made.set(x, y); todo.push([x, y, es, 'entries']); return y; }
+      let es = null; try { es = x instanceof Map ? [...x] : x instanceof Set ? [...x].map(v => [v, v]) : null; } catch { made.set(x, NONE); return NONE; }
+      if (es) { const y = x instanceof Map ? new Map() : new Set(); made.set(x, y); todo.push([x, y, es, 'entries', -1]); return y; }
     } // anything else as a plain object or list is (structuredClone too makes a class's instance a plain object)
-    const y = list ? new Array(n) : {}; made.set(x, y); todo.push([x, y, keys, list]); return y; };
+    const y = list ? new Array(n) : {}; made.set(x, y); todo.push([x, y, keys, list, scan ? n : -1]); return y; };
   const out = take(model);
-  while (todo.length) { const [x, y, keys, list] = todo.pop(); let off = 0;
+  while (todo.length) { const [x, y, keys, list, sn] = todo.pop(); let off = 0;
     if (list === 'entries') { for (const [k, v] of keys) { const a = take(k), b = take(v); if (a === NONE || b === NONE) continue; if (y instanceof Map) y.set(a, b); else y.add(a); } continue; }
-    for (const k of keys) { let v; try { v = take(x[k]); } catch { v = NONE; } const at = list && index.test(k);
+    if (sn >= 0) {
+      for (let i = 0; i < sn; i++) {
+        const k = String(i); let v, has = false;
+        try { v = take(x[i]); } catch { v = NONE; }
+        if (v === undefined) { try { has = k in x; } catch { v = NONE; } }
+        if (v === undefined && !has) continue;
+        if (v === NONE && !mark) { off++; continue; }
+        ownKey(y, off ? String(i - off) : k, v);
+      }
+      for (const k of keys) {
+        if (INDEX.test(k) && +k < sn) continue;
+        let v; try { v = take(x[k]); } catch { v = NONE; }
+        if (v === NONE && !mark) continue;
+        ownKey(y, k, v);
+      }
+      if (off) y.length -= off;
+      continue;
+    }
+    const len = list ? y.length : 0;
+    for (const k of keys) { let v; try { v = take(x[k]); } catch { v = NONE; } const at = list && INDEX.test(k) && +k < len;
       if (v === NONE && !mark) { if (at) off++; continue; }
       ownKey(y, at && off ? String(+k - off) : k, v); }
     if (off) y.length -= off; }
@@ -140,7 +292,7 @@ function copyOf(model, mark) {
 function usedIds(model, into = new Set()) {
   const todo = [model], seen = new Set();
   while (todo.length) { const o = todo.pop(); if (o === null || typeof o !== 'object' || seen.has(o)) continue; seen.add(o);
-    let keys; try { keys = Object.keys(o); } catch { continue; }
+    let keys; try { if (Array.isArray(o) && tooBigList(o)) continue; keys = Object.keys(o); } catch { continue; }
     for (const k of keys) { let v; try { v = o[k]; } catch { continue; }
       if (k === 'id' && typeof v === 'string') into.add(v); else if (v !== null && typeof v === 'object') todo.push(v); } }
   return into;
@@ -156,12 +308,14 @@ const noTextIn = x => { if (typeof x === 'symbol') return true; if (x === null |
     void x[Symbol.toStringTag];
     if (typeof j === 'function' && !STOCK.has(j)) j.call(x, '');
     const customStr = typeof t === 'function' && (!STOCK.has(t) || (t === Array.prototype.toString && x.join !== Array.prototype.join));
-    if (typeof p === 'function' || customStr) String(x); // no function: the copy is a plain object (bare)
-    // + and == read a value by its valueOf first (the default hint), String() by its toString: a host's own valueOf that
-    // throws, its toString fine, threw out of the class writer's parameters and validate()'s parent (audit 32)
-    if (typeof p === 'function' || (typeof v === 'function' && !STOCK.has(v)) || customStr) void ('' + x);
+    const skipBig = Array.isArray(x) && (typeof p === 'function' || customStr || (typeof v === 'function' && !STOCK.has(v))) && tooBigList(x);
+    if (!skipBig) {
+      if (typeof p === 'function' || customStr) String(x); // no function: the copy is a plain object (bare)
+      // + and == read a value by its valueOf first (the default hint), String() by its toString: a host's own valueOf that
+      // throws, its toString fine, threw out of the class writer's parameters and validate()'s parent (audit 32)
+      if (typeof p === 'function' || (typeof v === 'function' && !STOCK.has(v)) || customStr) void ('' + x);
+    }
     return false; } catch { return true; } };
-const INDEX = /^(?:0|[1-9]\d*)$/; // a list's entry, not a key a host put on the list (which is left out as an object's is)
 function unreadable(model) {
   const bad = x => { try { return x !== null && typeof x === 'object' && Object.hasOwn(x, 'toString') && typeof x.toString !== 'function'; } catch { return true; } };
   // role: what the object walked is. 'tags' (its values are maps by tag name), 'present' (by element id), 'part' (one
@@ -172,32 +326,43 @@ function unreadable(model) {
   const thrown = new Set(), mute = new Set(); // paths of values that threw when read; of values no text is read from (noTextIn)
   // an object String() finds no toString in (one with no prototype: a host's table by name, a parsed query string) is read, not left
   // out: the copy is a plain object, whose toString is Object's (audit 30: validate() and the ER, requirement and state writers threw)
-  let bare = false; const noText = o => { try { return typeof o.toString !== 'function' && typeof o[Symbol.toPrimitive] !== 'function'; } catch { return false; } };
+  let bare = false, needCopy = false, hintIds = null; const noText = o => { try { return typeof o.toString !== 'function' && typeof o[Symbol.toPrimitive] !== 'function'; } catch { return false; } };
   const walk = (root, fix) => { const at = [], todo = [[root, '', null]], seen = new Set();
-    const nextRole = (list, role, k) => (list ? null : role === 'present' ? 'part' : role ? null : k === 'tags' || k === 'present' ? k : null);
+    const nextRole = (list, role, k) => (list ? null
+      : role === 'present' ? 'part'
+      : role === 'part' && k === 'ports' ? 'ports'
+      : role === 'tags' ? 'tagmap'
+      : role === 'diffMarks' && k === 'marks' ? 'idmap'
+      : role ? null
+      : k === 'tags' || k === 'present' || k === 'diffMarks' ? k
+      : BY_ID.has(k) ? 'idmap' : null);
     while (todo.length) { const [o, p, role] = todo.pop(); if (seen.has(o)) continue; seen.add(o); if (!fix && !bare && noText(o)) bare = true;
       // keys that cannot be read: said at the object's own path (the copy holds it as one more left-out value: copyOf)
-      let list, keys, names, proto, len = 0;
-      try { list = Array.isArray(o); keys = Object.keys(o);
-        if (!fix) { names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); if (list) { len = o.length; void o[Symbol.iterator]; } }
+      let list, keys, names, proto, len = 0, isProxy = false;
+      try { list = Array.isArray(o);
+        if (!fix) { isProxy = !!(IS_PROXY && IS_PROXY(o));
+          if (list) { len = o.length; void o[Symbol.iterator]; if (!Number.isInteger(len) || len < 0 || len > MAX_ARR) { at.push(p); thrown.add(p); continue; } } }
+        keys = Object.keys(o);
+        if (!fix) { if (list && tooBigList(o, isProxy, keys, len)) { at.push(p); thrown.add(p); continue; }
+          names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); }
       } catch { at.push(p); if (!fix) thrown.add(p); continue; }
       const rootBad = !fix && p === '' && noTextIn(o);
       if (rootBad) { at.push(p); mute.add(p); }
       const drop = []; // a list's left-out indices, falling: the list is rebuilt once after its keys (a splice each was quadratic, audit cf1)
       for (let i = keys.length - 1; i >= 0; i--) { const k = keys[i], q = list ? `${p}[${k}]` : p ? `${p}.${k}` : k; let x, gone = false;
         try { x = o[k]; } catch { gone = true; }
-        const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports'));
+        const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports') || (role === 'diffMarks' && k === 'marks'));
         // in the copy, what the model's walk found (a class's instance whose toString throws is a plain object there)
         const odd = fix ? mute.has(q) : !gone && x !== GONE && (typeof x === 'symbol' || !map && !bad(x) && noTextIn(x));
-        if (gone || x === GONE || bad(x) && !map || odd) { at.push(q); if (gone && !fix) thrown.add(q); if (odd && !fix) mute.add(q); if (fix && list && INDEX.test(k)) drop.push(+k); else if (fix) delete o[k]; }
+        if (gone || x === GONE || bad(x) && !map || odd) { at.push(q); if (gone && !fix) thrown.add(q); if (odd && !fix) mute.add(q); if (fix && list && INDEX.test(k) && +k < o.length) drop.push(+k); else if (fix) delete o[k]; }
         else if (x !== null && typeof x === 'object') todo.push([x, q, nextRole(list, role, k)]); }
       if (!fix) {
         const keySet = keys.length > 12 ? new Set(keys) : null;
         const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
         let checked = null;
         const probeVal = (k, v, q) => {
-          if (v == null || (typeof v !== 'object' && typeof v !== 'symbol')) return;
-          const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports'));
+          if (v == null || (typeof v !== 'object' && typeof v !== 'symbol') || CORE_PROTOS.has(v)) return;
+          const map = !list && (BY_ID.has(k) || role === 'tags' || (role === 'part' && k === 'ports') || (role === 'diffMarks' && k === 'marks'));
           const odd = v !== GONE && (typeof v === 'symbol' || !map && !bad(v) && noTextIn(v));
           if (v === GONE || (bad(v) && !map) || odd) { at.push(q); if (odd) mute.add(q); }
           else if (v !== null && typeof v === 'object' && !seen.has(v)) todo.push([v, q, nextRole(list, role, k)]);
@@ -241,7 +406,7 @@ function unreadable(model) {
             try { cur = Object.getPrototypeOf(cur); } catch { at.push(p); thrown.add(p); break; }
           }
         }
-        if (!list && !(p === '' && rootBad) && (!IS_PROXY || IS_PROXY(o) || (proto !== null && !CORE_PROTOS.has(proto)))) {
+        if (!list && !(p === '' && rootBad) && (!IS_PROXY || isProxy || (proto !== null && !CORE_PROTOS.has(proto)))) {
           const probes = p === '' ? CORE_ROOT_KEYS : CORE_ITEM_KEYS;
           const nameSet = names.length > 6 ? new Set(names) : null;
           for (let i = 0; i < probes.length; i++) {
@@ -252,26 +417,48 @@ function unreadable(model) {
               probeVal(k, v, p ? `${p}.${k}` : k);
             }
           }
+          if (role && ID_MAP_ROLES.has(role)) {
+            if (isProxy) needCopy = true;
+            const probesSet = p === '' ? CORE_ROOT_SET : CORE_ITEM_SET;
+            const hints = hintIds || (hintIds = collectIdHints(model));
+            for (let i = 0; i < hints.length; i++) {
+              const k = hints[i];
+              if (probesSet.has(k) || (nameSet ? nameSet.has(k) : names.includes(k)) || (checked && checked.has(k))) continue;
+              const q = p ? `${p}.${k}` : k;
+              let d; try { d = Object.getOwnPropertyDescriptor(o, k); } catch { at.push(q); thrown.add(q); continue; }
+              if (!isProxy && !IS_PROXY && k in Object.prototype && !d) continue;
+              let v; try { v = o[k]; } catch { at.push(q); thrown.add(q); continue; }
+              if (k === '__proto__' && v === Object.prototype) continue;
+              if (typeof v === 'function' && k in Object.prototype && v === Object.prototype[k]) continue;
+              if (v !== undefined) needCopy = true;
+              probeVal(k, v, q);
+            }
+          }
         }
-        if (list && len > 0 && (len > keys.length || !hasKey('0'))) {
-          const lim = Math.min(len, 8);
+        if (list && len > 0 && (isProxy || (!IS_PROXY && (len > keys.length || !hasKey('0'))))) {
+          const lim = isProxy ? len : Math.min(len, 65536);
           for (let i = 0; i < lim; i++) {
             const k = String(i);
             if (hasKey(k)) continue;
             const q = `${p}[${k}]`;
             let v; try { v = o[i]; } catch { at.push(q); thrown.add(q); continue; }
+            if (v !== undefined) needCopy = true;
+            else { try { if (k in o) needCopy = true; } catch { at.push(q); thrown.add(q); continue; } }
             probeVal(k, v, q);
           }
         }
       }
-      if (drop.length) { drop.reverse(); let w = 0, d = 0; // a hole stays a hole, as splice kept it
-        for (let r = 0; r < o.length; r++) if (d < drop.length && drop[d] === r) d++; else { if (r in o) o[w] = o[r]; else delete o[w]; w++; }
-        o.length = w; cut.set(p, drop); } }
+      if (drop.length) { drop.reverse(); let d = 0; const oldLen = o.length; // a hole stays a hole, as splice kept it
+        for (const k of keys) { if (!INDEX.test(k) || +k >= oldLen) continue; const r = +k;
+          while (d < drop.length && drop[d] < r) d++;
+          if (d < drop.length && drop[d] === r) { delete o[r]; d++; continue; }
+          if (d) { o[r - d] = o[r]; delete o[r]; } }
+        o.length = oldLen - drop.length; cut.set(p, drop); } }
     return at; };
   const same = path => path;
   if (!model || typeof model !== 'object') return { paths: [], model, back: same, thrown, mute };
   const paths = walk(model, false);
-  if (!paths.length && !bare) return { paths, model, back: same, thrown, mute };
+  if (!paths.length && !bare && !needCopy) return { paths, model, back: same, thrown, mute };
   const copy = copyOf(model, GONE); walk(copy, true);
   // each [n] in turn, under the path before it as the model has it: the n-th entry of that list the copy kept
   // left to right, the prefix as the model has it carried along: once each (back() of each prefix again was 2^depth, audit cf1)
@@ -316,7 +503,7 @@ const isGone = x => x !== null && typeof x === 'object' && typeof x.change === '
 // as: what happens to its text, "drawn as" by default; a panel field the picture never draws says so (audit 44)
 function labelProblem(x, at, key = 'label', as = 'drawn as') {
   const l = x && typeof x === 'object' ? x[key] : undefined; if (l == null || typeof l === 'string' || typeof l === 'number') return null;
-  let shown; try { shown = String(l); } catch { shown = ''; }
+  let shown; try { shown = Array.isArray(l) && tooBigList(l, false) ? Object.prototype.toString.call(l) : String(l); } catch { shown = ''; }
   return { level: 'warning', path: `${at}.${key}`, message: `${key} ${jsonText(l)} is not text: ${as} ${jsonText(shown)}` };
 }
 // the props a typed view draws as text (a requirement's text, a part's multiplicity, a task's documentation), each said as a
@@ -452,4 +639,4 @@ const listOf = (m, i) => (Array.isArray(m.views[i] && m.views[i].edges) ? i : -1
 const lineNames = m => { const out = new Map([[-1, namesOf(m && m.edges)]]);
   (Array.isArray(m && m.views) ? m.views : []).forEach((v, i) => { if (v && Array.isArray(v.edges)) out.set(i, namesOf(v.edges)); }); return out; };
 
-export { canon, canonDeep, jsonText, labelOr, elName, oneNamed, isGone, labelProblem, markedCopy, propTextProblems, versionProblem, typedProblems, lineNames, namesOf, listOf, unreadable, copyOf, textOf, nameTable, usedIds };
+export { canon, canonDeep, jsonText, labelOr, elName, oneNamed, isGone, labelProblem, markedCopy, propTextProblems, versionProblem, typedProblems, lineNames, namesOf, listOf, unreadable, copyOf, tooBigList, hasBadList, textOf, nameTable, usedIds };

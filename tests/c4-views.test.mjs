@@ -998,3 +998,352 @@ test('audit 87 [13]: c4.dynamic excludes implied edges while collapsed c4.deploy
   assert.equal(depGeoRes.byId.dn3.col, 2);
   assert.deepEqual(depGeoRes.edges.map(e => e.id).sort(), ['dn1->dn2', 'dn2->dn3']);
 });
+
+test('audit 92 [11]: dynConnect rejects invalid C4 relationship endpoints with and without view.edges while allowing valid steps and CommentLink', () => {
+  const baseNodes = [
+    { id: 'u', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+    { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+    { id: 'c1', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+    { id: 'c2', type: 'c4.Container', label: 'DB', parent: 'sys', props: { description: 'DB', technology: 'PG' } },
+    { id: 'dn', type: 'c4.DeploymentNode', label: 'VM' },
+    { id: 'ci', type: 'c4.ContainerInstance', label: 'API 1', parent: 'dn', props: { container: 'c1' } },
+    { id: 'note', type: 'uml.Comment', label: 'Note' },
+    { id: 'raw', label: 'Raw' },
+    { id: 't1', type: 'er.Table', label: 'T', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+  ];
+  for (const withEdges of [true, false]) {
+    const m = {
+      schemaVersion: 2,
+      nodes: structuredClone(baseNodes),
+      edges: [
+        Rel('r_valid', 'c1', 'c2', 'queries'),
+        Rel('r_bad_existing', 'sys', 'c1', 'invalid'),
+      ],
+      views: [{
+        id: 'vdyn', diagram: 'c4.dynamic', title: 'Dyn', subject: 'sys',
+        nodeIds: ['u', 'c1', 'c2', 'note'],
+        nodes: [{ id: 'note_own', type: 'uml.Comment', label: 'Own' }, { id: 'c_own', type: 'c4.Container', label: 'Worker', parent: 'sys' }],
+        ...(withEdges ? { edges: [] } : {}),
+      }],
+    };
+    const v = m.views[0];
+    for (const [from, to, why] of [
+      ['note', 'c1', 'comment from'],
+      ['c1', 'note', 'comment to'],
+      ['note_own', 'c1', 'view.nodes comment'],
+      ['sys', 'c1', 'existing invalid owner-part pair'],
+      ['c1', 'dn', 'static to deploy'],
+      ['u', 'ci', 'static to instance'],
+      ['raw', 'c1', 'untyped'],
+      ['col_pk', 'c1', 'nested member'],
+      ['c1', 'missing_id', 'missing target'],
+    ]) {
+      const err = DYN.edits.connect(m, v, from, to, null, { type: 'c4.Relationship' });
+      assert.ok(err && typeof err.error === 'string' && err.error.length > 0, `withEdges=${withEdges} (${why})`);
+    }
+    const ok = DYN.edits.connect(m, v, 'c1', 'c2', null, { type: 'c4.Relationship' });
+    assert.deepEqual(ok, [{ op: 'set', view: 'vdyn', path: 'edges', value: ['r_valid'] }], `withEdges=${withEdges} reuses valid model rel`);
+    assert.equal(DYN.edits.connect(m, v, 'c_own', 'c2', null, { type: 'c4.Relationship' })?.error, undefined);
+    const cl = DYN.edits.connect(m, v, 'c1', 'note', null, { type: 'uml.CommentLink' });
+    assert.deepEqual(cl, withEdges
+      ? [{ op: 'add', element: { id: 'commentlink1', type: 'uml.CommentLink', from: 'note', to: 'c1' }, view: 'vdyn' }]
+      : [{ op: 'add', element: { id: 'link1', type: 'uml.CommentLink', from: 'note', to: 'c1' } }, { op: 'set', view: 'vdyn', path: 'edges', value: ['link1'] }]);
+  }
+});
+
+test('audit 92 [13]: c4.dynamic and c4.deployment validate() report c4-relationship on nested member and box endpoints', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+      { id: 'dn1', type: 'c4.DeploymentNode', label: 'VM', props: { technology: 'Linux' } },
+      { id: 'ci1', type: 'c4.ContainerInstance', parent: 'dn1', props: { container: 'c1' } },
+      { id: 't1', type: 'er.Table', label: 'Orders', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+    ],
+    edges: [
+      Rel('r_dyn_mem', 'c1', 'col_pk', 'writes'),
+      Rel('r_dep_mem', 'ci1', 'col_pk', 'writes'),
+    ],
+    views: [
+      { id: 'vdyn', diagram: 'c4.dynamic', title: 'Dyn', subject: 'sys', nodeIds: ['c1'], edges: ['r_dyn_mem'], containers: [{ id: 'dbox', label: 'Box', nodeIds: ['c1'] }] },
+      { id: 'vdep', diagram: 'c4.deployment', title: 'Dep', nodeIds: ['dn1', 'ci1'], edges: ['r_dep_mem', Rel('r_dep_box', 'ci1', 'pbox', 'pings')], containers: [{ id: 'pbox', label: 'Zone', nodeIds: ['dn1'] }] },
+    ],
+  };
+  const errs = validate(m).filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
+  for (const id of ['r_dyn_mem', 'r_dep_mem', 'r_dep_box']) assert.ok(errs.includes(id), `expected ${id} in ${JSON.stringify(errs)}`);
+});
+
+test('c4.dynamic with omitted view.edges ignores model edges in layout, diff, and storyFromDiff; listed view.edges still diffs', async () => {
+  const { diff } = await import('../src/map/diff.js');
+  const { storyFromDiff } = await import('../src/map/stories.js');
+  const dyn1 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'a', type: 'c4.Container', label: 'API', parent: 's1', props: { description: 'API', technology: 'Node' } },
+      { id: 'w', type: 'c4.Container', label: 'Worker', parent: 's1', props: { description: 'Worker', technology: 'Go' } },
+    ],
+    edges: [Rel('r1', 'a', 'w', 'Enqueues')],
+    views: [{ id: 'dyn', title: 'Dyn', diagram: 'c4.dynamic', subject: 's1', nodeIds: ['s1', 'a', 'w'] }],
+  };
+  const dyn2 = structuredClone(dyn1);
+  dyn2.edges = [];
+  const g1 = layout(dyn1, 'dyn'), g2 = layout(dyn2, 'dyn');
+  assert.equal(g1.edges.length, 0);
+  assert.equal(g2.edges.length, 0);
+  assert.deepEqual(g1.nodes.map(n => [n.id, n.x, n.y]), g2.nodes.map(n => [n.id, n.x, n.y]));
+  const dOmit = diff(dyn1, dyn2);
+  assert.deepEqual(dOmit.views, []);
+  assert.equal(dOmit.diffMarks, undefined);
+  assert.throws(() => storyFromDiff(dyn1, dyn2, 'dyn'), /shows no change/);
+
+  // Listing r1 in view.edges still detects the removal
+  const listed1 = structuredClone(dyn1); listed1.views[0].edges = ['r1'];
+  assert.deepEqual(diff(listed1, dyn2).views, ['dyn']);
+});
+
+test('c4.deployment implied relationship label falls back past unlabelled relationships (c4ImpliedProps)', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+      { id: 'c1', type: 'c4.Container', label: 'Web', parent: 's', props: { description: 'UI', technology: 'TS' } },
+      { id: 'c2', type: 'c4.Container', label: 'API', parent: 's', props: { description: 'API', technology: 'Node' } },
+      { id: 'n1', type: 'c4.DeploymentNode', label: 'Client', props: { description: 'Browser', technology: 'Chrome' } },
+      { id: 'n2', type: 'c4.DeploymentNode', label: 'Server', props: { description: 'Host', technology: 'Linux' } },
+      { id: 'i1a', type: 'c4.ContainerInstance', label: 'Web A', parent: 'n1', props: { container: 'c1' } },
+      { id: 'i1b', type: 'c4.ContainerInstance', label: 'Web B', parent: 'n1', props: { container: 'c1' } },
+      { id: 'i2a', type: 'c4.ContainerInstance', label: 'API A', parent: 'n2', props: { container: 'c2' } },
+      { id: 'i2b', type: 'c4.ContainerInstance', label: 'API B', parent: 'n2', props: { container: 'c2' } },
+    ],
+    edges: [
+      Rel('r1', 'i1a', 'i2a'),
+      Rel('r2', 'i1b', 'i2b', 'Uses'),
+    ],
+    views: [{ id: 'dep', title: 'Dep', diagram: 'c4.deployment', nodeIds: ['n1', 'n2'] }],
+  };
+  const g = layout(m, 'dep');
+  assert.equal(g.edges[0].label, 'Uses [+1]');
+});
+
+test('audit 94 [7]: dynProblems() honors DYN_DEF.listedEdges when view.edges is omitted or non-array', async () => {
+  const { dynProblems } = await import('../src/c4/views.js');
+  const baseNodes = [
+    { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+    { id: 'a', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+    { id: 'b', type: 'c4.Container', label: 'DB', parent: 'sys', props: { description: 'DB', technology: 'PG' } },
+    { id: 'note', type: 'uml.Comment', label: 'Note' },
+  ];
+  const baseEdges = [
+    { id: 'r_nolab', type: 'c4.Relationship', from: 'a', to: 'b' },
+    { id: 'r_lab', type: 'c4.Relationship', from: 'a', to: 'b', label: 'Calls' },
+    { id: 'cl_box', type: 'uml.CommentLink', from: 'note', to: 'sys' },
+    { id: 'cl_ok', type: 'uml.CommentLink', from: 'note', to: 'a' },
+  ];
+
+  for (const edgeField of [undefined, null, 'r_nolab', 42, { bad: 1 }]) {
+    const view = {
+      id: 'dyn',
+      title: 'Flow',
+      diagram: 'c4.dynamic',
+      subject: 'sys',
+      nodeIds: ['sys', 'a', 'b', 'note'],
+      ...(edgeField === undefined ? {} : { edges: edgeField }),
+    };
+    const m = { schemaVersion: 2, nodes: baseNodes, edges: baseEdges, views: [view] };
+    const vp = validate(m).filter(p => p.rule === 'c4-label' || p.rule === 'c4-note-box');
+    const dp = dynProblems(m, view).filter(p => p.rule === 'c4-label' || p.rule === 'c4-note-box');
+    assert.deepEqual(vp, [], `validate unexpected warnings for edges=${String(edgeField)}`);
+    assert.deepEqual(dp, [], `dynProblems unexpected warnings for edges=${String(edgeField)}`);
+  }
+
+  // Contrast: explicitly listed view.edges DO get validated (while unlisted model edges stay ignored)
+  const listedView = {
+    id: 'dyn',
+    title: 'Flow',
+    diagram: 'c4.dynamic',
+    subject: 'sys',
+    nodeIds: ['sys', 'a', 'b', 'note'],
+    edges: ['r_nolab'],
+  };
+  const mListed = { schemaVersion: 2, nodes: baseNodes, edges: baseEdges, views: [listedView] };
+  assert.deepEqual(dynProblems(mListed, listedView).map(p => p.rule), ['c4-label']);
+  assert.equal(validate(mListed).filter(p => p.rule === 'c4-note-box').length, 0);
+
+  const mNoteBox = { schemaVersion: 2, nodes: baseNodes, edges: baseEdges, views: [{ ...listedView, edges: ['r_lab', 'cl_box'] }] };
+  assert.deepEqual(dynProblems(mNoteBox, mNoteBox.views[0]).map(p => p.rule), ['c4-note-box']);
+});
+
+test('audit 94 [10]: dynAdd() refuses unowned Container and Component when dynamic view subject is invalid', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const baseNodes = [
+    { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Shop' } },
+    { id: 'c1', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Node' } },
+    { id: 'k1', type: 'c4.Component', label: 'Auth', parent: 'c1', props: { description: 'Auth', technology: 'TS' } },
+    { id: 'p1', type: 'c4.Person', label: 'User', props: { description: 'User' } },
+    { id: 'dn1', type: 'c4.DeploymentNode', label: 'Host' },
+  ];
+
+  for (const subj of [undefined, 'missing', 'p1', 'dn1', 'k1', '', 123, { bad: 1 }]) {
+    const view = {
+      id: 'dyn',
+      title: 'Dyn',
+      diagram: 'c4.dynamic',
+      ...(subj === undefined ? {} : { subject: subj }),
+      nodeIds: ['sys', 'p1'],
+    };
+    const m = { schemaVersion: 2, nodes: baseNodes, edges: [], views: [view] };
+    for (const type of ['c4.Container', 'c4.Component']) {
+      const r = DYN.edits.add(m, view, { type }, 'Extra');
+      assert.ok(r && typeof r.error === 'string', `DYN.edits.add must refuse ${type} when subject=${JSON.stringify(subj)}`);
+      const cli = JSON.parse(execFileSync(process.execPath, ['umlimator_edit.mjs'], {
+        input: JSON.stringify({ model: m, steps: [{ tool: 'add_card', view: 'dyn', type, label: 'Extra' }] }),
+        encoding: 'utf8',
+      }));
+      assert.equal(typeof cli.error, 'string', `umlimator_edit.mjs must refuse ${type} when subject=${JSON.stringify(subj)}`);
+    }
+    // Non-owned static element still falls through cleanly
+    assert.equal(DYN.edits.add(m, view, { type: 'c4.Person' }, 'Admin'), null);
+  }
+
+  // Contrast: valid subjects still add owned children cleanly
+  const vSys = { id: 'dv_s', title: 'Dyn', diagram: 'c4.dynamic', subject: 'sys', nodeIds: ['sys', 'c1'] };
+  const addC = DYN.edits.add({ schemaVersion: 2, nodes: baseNodes, edges: [], views: [vSys] }, vSys, { type: 'c4.Container' }, 'Worker');
+  assert.equal(addC[0].element.parent, 'sys');
+  const vCon = { id: 'dv_c', title: 'Dyn', diagram: 'c4.dynamic', subject: 'c1', nodeIds: ['c1', 'k1'] };
+  const addK = DYN.edits.add({ schemaVersion: 2, nodes: baseNodes, edges: [], views: [vCon] }, vCon, { type: 'c4.Component' }, 'Router');
+  assert.equal(addK[0].element.parent, 'c1');
+});
+
+test('audit 94 [9]: multi-view C4 validation (c4Problems, dynProblems, depProblems, validate) caches per-model indexes linearly across views (timed)', async () => {
+  const { c4Problems } = await import('../src/c4/c4.js');
+  const { dynProblems, depProblems } = await import('../src/c4/views.js');
+
+  const buildSingle = (diagram, count) => {
+    const nodes = [], edges = [], views = [];
+    if (diagram === 'c4.deployment') {
+      nodes.push({ id: 'sys', type: 'c4.SoftwareSystem', label: 'Sys', props: { description: 'Sys' } });
+      for (let i = 0; i < count; i++) {
+        nodes.push(
+          { id: `dn_${i}`, type: 'c4.DeploymentNode', label: `Host ${i}` },
+          { id: `c_${i}`, type: 'c4.Container', label: `C ${i}`, parent: 'sys', props: { description: 'C', technology: 'JS' } },
+          { id: `ci_${i}`, type: 'c4.ContainerInstance', parent: `dn_${i}`, props: { container: `c_${i}` } },
+          { id: `com_${i}`, type: 'uml.Comment', label: `Note ${i}` }
+        );
+        edges.push(
+          { id: `r_${i}`, type: 'c4.Relationship', from: `ci_${i}`, to: `ci_${(i + 1) % count}`, label: 'calls' },
+          { id: `cl_${i}`, type: 'uml.CommentLink', from: `com_${i}`, to: `ci_${i}` }
+        );
+        views.push({ id: `v_${i}`, title: `Dep ${i}`, diagram, nodeIds: [`dn_${i}`, `ci_${i}`, `dn_${(i + 1) % count}`, `ci_${(i + 1) % count}`, `com_${i}`] });
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        nodes.push(
+          { id: `sys_${i}`, type: 'c4.SoftwareSystem', label: `Sys ${i}`, props: { description: 'S' } },
+          { id: `c_${i}`, type: 'c4.Container', label: `C ${i}`, parent: `sys_${i}`, props: { description: 'C', technology: 'JS' } },
+          { id: `k_${i}`, type: 'c4.Component', label: `K ${i}`, parent: `c_${i}`, props: { description: 'K', technology: 'TS' } },
+          { id: `com_${i}`, type: 'uml.Comment', label: `Note ${i}` }
+        );
+        edges.push(
+          { id: `r_${i}`, type: 'c4.Relationship', from: `k_${i}`, to: `k_${(i + 1) % count}`, label: 'calls' },
+          { id: `cl_${i}`, type: 'uml.CommentLink', from: `com_${i}`, to: `c_${i}` }
+        );
+        if (diagram === 'c4.dynamic') views.push({ id: `v_${i}`, title: `Dyn ${i}`, diagram, subject: `sys_${i}`, nodeIds: [`sys_${i}`, `c_${i}`, `com_${i}`], edges: [`r_${i}`, `cl_${i}`] });
+        else if (diagram === 'c4.component') views.push({ id: `v_${i}`, title: `Com ${i}`, diagram, subject: `c_${i}`, nodeIds: [`c_${i}`, `k_${i}`, `sys_${(i + 1) % count}`] });
+        else if (diagram === 'c4.container') views.push({ id: `v_${i}`, title: `Con ${i}`, diagram, subject: `sys_${i}`, nodeIds: [`sys_${i}`, `c_${i}`, `sys_${(i + 1) % count}`] });
+        else views.push({ id: `v_${i}`, title: `Stat ${i}`, diagram, ...(diagram === 'c4.context' ? { subject: `sys_${i}` } : {}), nodeIds: [`sys_${i}`, `sys_${(i + 1) % count}`, `com_${i}`] });
+      }
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+
+  const buildMixedOwn = count => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < count; i++) {
+      nodes.push(
+        { id: `p_${i}`, type: 'c4.Person', label: `User ${i}`, props: { description: 'U' } },
+        { id: `sys_${i}`, type: 'c4.SoftwareSystem', label: `Sys ${i}`, opensView: `vc_${i}`, props: { description: 'S' } },
+        { id: `c_${i}`, type: 'c4.Container', label: `App ${i}`, parent: `sys_${i}`, opensView: `vk_${i}`, props: { description: 'A', technology: 'Node' } },
+        { id: `c2_${i}`, type: 'c4.Container', label: `DB ${i}`, parent: `sys_${i}`, props: { description: 'D', technology: 'PG' } },
+        { id: `k_${i}`, type: 'c4.Component', label: `Comp ${i}`, parent: `c_${i}`, props: { description: 'K', technology: 'TS' } },
+        { id: `dn_${i}`, type: 'c4.DeploymentNode', label: `Host ${i}` },
+        { id: `ci_${i}`, type: 'c4.ContainerInstance', parent: `dn_${i}`, props: { container: `c_${i}` } }
+      );
+      edges.push(
+        { id: `r1_${i}`, type: 'c4.Relationship', from: `p_${i}`, to: `c_${i}`, label: 'uses' },
+        { id: `r2_${i}`, type: 'c4.Relationship', from: `k_${i}`, to: `c2_${i}`, label: 'queries' }
+      );
+      views.push(
+        { id: `vs_${i}`, title: `Ctx ${i}`, diagram: 'c4.context', subject: `sys_${i}`, nodeIds: [`p_${i}`, `sys_${i}`], nodes: [{ id: `vn1_${i}`, type: 'uml.Comment', label: `Note ${i}` }] },
+        { id: `vc_${i}`, title: `Con ${i}`, diagram: 'c4.container', subject: `sys_${i}`, nodeIds: [`sys_${i}`, `c_${i}`, `c2_${i}`, `p_${i}`] },
+        { id: `vk_${i}`, title: `Com ${i}`, diagram: 'c4.component', subject: `c_${i}`, nodeIds: [`c_${i}`, `k_${i}`, `c2_${i}`] },
+        { id: `vd_${i}`, title: `Dyn ${i}`, diagram: 'c4.dynamic', subject: `sys_${i}`, nodeIds: [`p_${i}`, `c_${i}`, `c2_${i}`], edges: [`r1_${i}`, `r2_${i}`] },
+        { id: `vp_${i}`, title: `Dep ${i}`, diagram: 'c4.deployment', nodeIds: [`dn_${i}`, `ci_${i}`], nodes: [{ id: `vn2_${i}`, type: 'uml.Comment', label: `Note2 ${i}` }] }
+      );
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+
+  const measure = fn => {
+    fn(); fn();
+    const t0 = performance.now();
+    fn();
+    return performance.now() - t0;
+  };
+
+  for (const dg of ['c4.landscape', 'c4.context', 'c4.container', 'c4.component', 'c4.dynamic', 'c4.deployment']) {
+    const q = buildSingle(dg, 250), f = buildSingle(dg, 1000);
+    const dq = measure(() => validate(q)), df = measure(() => validate(f));
+    const ratio = df / Math.max(dq, 1);
+    assert.ok(ratio < 9, `${dg} 4x validate() ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeds linear budget`);
+  }
+
+  const mq = buildMixedOwn(80), mf = buildMixedOwn(320);
+  const mdq = measure(() => validate(mq)), mdf = measure(() => validate(mf));
+  const mRatio = mdf / Math.max(mdq, 1);
+  assert.ok(mRatio < 9.5, `mixed+view.nodes 4x validate() ratio ${mRatio.toFixed(2)} (${mdq.toFixed(2)}ms -> ${mdf.toFixed(2)}ms) exceeds linear budget`);
+
+  // Cache invalidates cleanly on in-place mutations and matches direct per-view helpers
+  const mut = buildMixedOwn(2);
+  mut.edges.push({ id: 'r_bad', type: 'c4.Relationship', from: 'k_0', to: 'ci_0', label: 'bad' });
+  assert.equal(validate(mut).filter(p => p.rule === 'c4-relationship' && p.ids.includes('r_bad')).length, 1);
+  mut.nodes.push({ id: 'c_orphan', type: 'c4.Container', label: 'Orphan', props: { description: 'O', technology: 'X' } });
+  assert.ok(validate(mut).some(p => p.rule === 'c4-owner' && p.ids.includes('c_orphan')));
+  mut.views[4].nodes.push({ id: 'c_local_orphan', type: 'c4.Component', label: 'LocalOrphan' });
+  assert.ok(validate(mut).some(p => p.rule === 'c4-owner' && p.ids.includes('c_local_orphan')));
+  assert.ok(c4Problems(mut, mut.views[1]).some(p => p.rule === 'c4-owner' && p.ids.includes('c_orphan')));
+  assert.ok(dynProblems(mut, mut.views[3]).some(p => p.rule === 'c4-relationship' && p.ids.includes('r_bad')));
+  assert.ok(depProblems(mut, mut.views[4]).some(p => p.rule === 'c4-relationship' && p.ids.includes('r_bad')));
+});
+
+test('audit 95 [7]: c4.deployment keeps self-loop c4.Relationship and uml.CommentLink when view.edges is omitted and degF > degT', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop' },
+      { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'API', technology: 'Go' } },
+      { id: 'd1', type: 'c4.DeploymentNode', label: 'Primary', props: { technology: 'VM' } },
+      { id: 'd2', type: 'c4.DeploymentNode', label: 'Replica', props: { technology: 'VM' } },
+      { id: 'i1', type: 'c4.ContainerInstance', label: 'API 1', parent: 'd1', props: { container: 'API' } },
+      { id: 'c', type: 'uml.Comment', label: 'Ping loop' },
+    ],
+    edges: [
+      { id: 'ed1', type: 'c4.Relationship', from: 'd2', to: 'i1', label: 'Replicates', props: { technology: 'TLS' } },
+      { id: 'ed_loop', type: 'c4.Relationship', from: 'd2', to: 'd2', label: 'Health probe', props: { technology: 'Local' } },
+      { id: 'ed_unlabelled', type: 'c4.Relationship', from: 'i1', to: 'i1' },
+      { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'd2' },
+      { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+    ],
+    views: [{ id: 'dep', diagram: 'c4.deployment', subject: 'sys', nodeIds: ['d1', 'd2', 'i1', 'c'] }],
+  };
+  const g = layout(m, 'dep');
+  const ids = new Set(g.edges.map(e => e.id));
+  assert.ok(ids.has('ed_loop'), 'degF > degT self-loop laid out');
+  assert.ok(ids.has('ed_unlabelled'), 'lone instance self-loop laid out');
+  assert.ok(ids.has('cl_loop'), 'degF > degT comment self-loop laid out');
+  assert.match(svgOf(g), /Health probe/);
+  assert.match(describe(m, 'dep'), /Health probe/);
+  const errs = validate(m).filter(p => p.rule === 'c4-label').flatMap(p => p.ids);
+  assert.ok(errs.includes('ed_unlabelled'), 'validate() flags unlabelled deployment self-loop');
+});

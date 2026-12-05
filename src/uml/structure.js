@@ -1,9 +1,9 @@
-import { jsonText } from '../core/model.js';
+import { isGone, jsonText } from '../core/model.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { brLines, endLabels, tdBoxGrid } from '../typed/draw.js';
 import { countOf, diagramOf, drawnKind, idTable, kindWord } from '../core/registry.js';
-import { OWNER_RULES, viewLines } from './owners.js';
+import { OWNER_RULES, ovGone, umlPassMemo } from './owners.js';
 
 /* ---------- structure notation: what the component, deployment and composite structure types share (work package 5.3,
    notes/stage-5.md §4, §9.1) ----------
@@ -25,7 +25,7 @@ const SN_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), SN
 const SN = { line: 'var(--um-muted)', ink: 'var(--um-text)', bg: 'var(--um-stage-bg)', port: 12, ball: 16, pad: 10, name: 12, nlh: 16, st: 11, sth: 14, minW: 96, maxW: 320, minH: 48, bmax: 160, bpx: 11 };
 const snPlural = countOf; // a held kind's word varies (audit 32)
 const snNode = (n, shape, said, inner) => `<g class="node ${shape}" data-id="${esc(n.id)}" data-shape="${shape}" tabindex="-1" role="img" aria-label="${esc(n.aria || said)}">${inner}</g>`;
-const snText = (x, y, t, px, wt, fill, cls) => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(t)}</text>`;
+const snText = (x, y, t, px, wt, fill, cls) => `<text x="${r2(x)}" y="${r2(y)}" text-anchor="middle" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(t)}</text>`;
 const snBody = d => `<path d="${d}" class="n-mask"/><path d="${d}" class="n-body" fill="${SN.bg}" stroke="${SN.line}"/>`;
 const snHit = (x, y, w, h) => `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" class="fl-hit" fill="transparent"/>`;
 const snRect = boxOut(0);
@@ -54,7 +54,7 @@ SHAPE.port = {
   size: () => ({ w: SN.port, h: SN.port }), out: snRect, inset: () => 0,
   draw(n) { const w = Math.max(24, n.w), h = Math.max(24, n.h), b = n.nameBox;
     return snNode(n, 'port', SN_SAY.port(n.label), snHit(n.x + n.w / 2 - w / 2, n.y + n.h / 2 - h / 2, w, h) + snBody(snRect(n))
-      + (b ? brLines(b.text).map((l, i) => `<text x="${r2(b.x + b.w / 2)}" y="${r2(b.y + 10.5 + i * 12)}" text-anchor="middle" class="port-name" data-box="${r2(b.x)} ${r2(b.y)} ${r2(b.w)} ${r2(b.h)}" fill="${SN.line}" style="font:500 10px var(--um-sans)">${esc(l)}</text>`).join('') : '')); }, // a name the author broke: a line each (endLabels, audit 23)
+      + (b ? brLines(b.text).map((l, i) => `<text x="${r2(b.x + b.w / 2)}" y="${r2(b.y + 10.5 + i * 12)}" text-anchor="middle" class="port-name" data-box="${r2(b.x)} ${r2(b.y)} ${r2(b.w)} ${r2(b.h)}" fill="${SN.line}" style="font:500 10px var(--um-sans, sans-serif)">${esc(l)}</text>`).join('') : '')); }, // a name the author broke: a line each (endLabels, audit 23)
 };
 
 /* ---- the component and the artifact: an icon's band at the top, then the keywords and stereotypes, then the name ---- */
@@ -84,7 +84,7 @@ SHAPE.artifact = snClassifier('artifact', n => SN_SAY.artifact(n.label, { spec: 
 // a component that holds something shown is a box: its border, its name at the top left of the 24 px header room, its icon at the top right;
 // a title the author broke a line each, 16 px apart, in the header room its head grew (titleLh: src/uml/owners.js, audit 23)
 SHAPE.component.frame = f => `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" stroke="${SN.line}"/>`
-  + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 17 + i * SN.nlh)}" fill="${SN.ink}" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 44))}</text>`).join('')
+  + brLines(f.title ?? f.label ?? f.id).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + 17 + i * SN.nlh)}" fill="${SN.ink}" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 44))}</text>`).join('')
   + snCompIcon(f.x + f.w - 26, f.y + 6);
 SHAPE.component.titleLh = SN.nlh;
 
@@ -271,24 +271,96 @@ const SN_ARTIFACTS = ['uml.Artifact', 'uml.DeploymentSpecification'];
 const snKindName = t => kindWord(t) || 'Element';
 // a line's kind at the start of its accessible name: no type, or "", "Line", as the key says (audit 30)
 const snLineName = t => (t == null || t === '' ? 'Line' : snKindName(t));
+const snCtx = umlPassMemo(model => {
+  const safeM = SN_OBJ(model) ? model : {}, nodes = SN_ARR(safeM.nodes), edges = SN_ARR(safeM.edges);
+  const liveAt = new Map(), seenIds = new Set(), taken = new Set(), viewIdx = new Map();
+  nodes.forEach(n => {
+    if (!SN_OBJ(n)) return;
+    if (n.id != null) taken.add(n.id);
+    if (typeof n.id === 'string' && !seenIds.has(n.id)) {
+      seenIds.add(n.id);
+      if (!isGone(n)) {
+        liveAt.set(n.id, n);
+        SN_ARR(n.members).forEach(m => { if (SN_OBJ(m) && !isGone(m) && typeof m.id === 'string' && !liveAt.has(m.id)) liveAt.set(m.id, m); }); // a line may end on a port: named, not "nothing" (audit 17)
+      }
+    }
+  });
+  edges.forEach(e => { if (SN_OBJ(e) && e.id != null) taken.add(e.id); });
+  SN_ARR(safeM.views).forEach((v, i) => { if (SN_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  const portEntries = [], portById = new Map();
+  nodes.forEach((n, i) => {
+    if (!SN_OBJ(n) || isGone(n)) return;
+    const ports = [];
+    SN_ARR(n.members).forEach((m, j) => { if (SN_OBJ(m) && !isGone(m) && m.type === 'uml.Port') ports.push([m, j]); });
+    if (n.type === 'uml.Port' || ports.length) {
+      const rec = { i, n, ports };
+      portEntries.push(rec);
+      let arr = portById.get(n.id); if (!arr) portById.set(n.id, arr = []);
+      arr.push(rec);
+    }
+  });
+  const manifests = [], manifestByEnd = new Map();
+  edges.forEach((e, i) => {
+    if (!SN_OBJ(e) || isGone(e) || e.type !== 'uml.Manifestation') return;
+    const rec = { e, path: `edges[${i}]`, i };
+    manifests.push(rec);
+    let a = manifestByEnd.get(e.from); if (!a) manifestByEnd.set(e.from, a = []); a.push(rec);
+    if (e.to !== e.from) { let b = manifestByEnd.get(e.to); if (!b) manifestByEnd.set(e.to, b = []); b.push(rec); }
+  });
+  return { liveAt, taken, viewIdx, portEntries, portById, manifests, manifestByEnd };
+});
 function structProblems(model, view) {
-  const out = [], at = new Map(), shown = new Set(SN_ARR(view && view.nodeIds)), seen = id => !view || shown.has(id);
-  SN_ARR(model && model.nodes).forEach(n => { if (SN_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
-  [...at.values()].forEach(n => SN_ARR(n.members).forEach(m => { if (SN_OBJ(m) && typeof m.id === 'string' && !at.has(m.id)) at.set(m.id, m); })); // a line may end on a port: named, not "nothing" (audit 17)
+  const ctx = snCtx(model, view, 0), out = [], liveAt = ctx.liveAt;
+  const shown = view ? new Set(SN_ARR(view.nodeIds).filter(id => !ovGone(view, id))) : null;
   const T = view ? diagramOf(view) : null, asKind = x => drawnKind(T, x); // the kind each element is drawn as in this view (registry.js, audit 30)
   const nm = x => (x ? `${snKindName(x.type).toLowerCase()} ${x.id}${x.label != null && x.label !== '' ? ` ("${x.label}")` : ''}` : 'nothing');
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  SN_ARR(model && model.nodes).forEach((n, i) => { if (!SN_OBJ(n) || !seen(n.id)) return;
+  let pList = ctx.portEntries;
+  if (shown) {
+    const matched = [], seenIdx = new Set();
+    for (const id of shown) {
+      const arr = ctx.portById.get(id);
+      if (arr) for (const rec of arr) if (!seenIdx.has(rec.i)) { seenIdx.add(rec.i); matched.push(rec); }
+    }
+    if (matched.length > 1) matched.sort((a, b) => a.i - b.i);
+    pList = matched;
+  }
+  for (const { i, n, ports } of pList) {
     if (n.type === 'uml.Port') say('error', 'port-owner', `nodes[${i}]`, [n.id], `${nm(n)} is a node; a port is a member of a component or a class`);
     // the component view draws an element of no type as a component, holding its ports (component.js cpGeo, audits 28, 30)
-    const holds = ['uml.Component', 'uml.Class'].includes(asKind(n));
-    SN_ARR(n.members).forEach((m, j) => { if (SN_OBJ(m) && m.type === 'uml.Port' && !holds)
-      say('error', 'port-owner', `nodes[${i}].members[${j}]`, [m.id, n.id], `${nm(m)} is a member of ${nm(n)}; a port is a member of a component or a class`); }); });
-  viewLines(model, view).forEach(([e, path]) => { if (!SN_OBJ(e) || e.type !== 'uml.Manifestation' || !(seen(e.from) || seen(e.to))) return;
-    const f = at.get(e.from), t = at.get(e.to);
+    if (ports.length && !['uml.Component', 'uml.Class'].includes(asKind(n))) {
+      for (const [m, j] of ports) say('error', 'port-owner', `nodes[${i}].members[${j}]`, [m.id, n.id], `${nm(m)} is a member of ${nm(n)}; a port is a member of a component or a class`);
+    }
+  }
+  const checkManifest = (e, path) => {
+    const f = liveAt.get(e.from) || null, t = liveAt.get(e.to) || null;
     if (!f || !SN_ARTIFACTS.includes(f.type)) say('error', 'manifest-ends', path, [e.id, e.from], `${e.id} runs from ${nm(f)}: a manifestation runs from an artifact`);
-    if (!t || asKind(t) !== 'uml.Component') say('warning', 'manifest-ends', path, [e.id, e.to], `${e.id} runs to ${nm(t)}: «manifest» is drawn to a component only`); });
-  if (view && SN_ARR(view.containers).length) say('warning', 'own-boxes', `views[${SN_ARR(model.views).indexOf(view)}].containers`, [view.id], `view ${jsonText(view.id)} draws its own boxes; its hand-written containers are ignored`);
+    if (!t || asKind(t) !== 'uml.Component') say('warning', 'manifest-ends', path, [e.id, e.to], `${e.id} runs to ${nm(t)}: «manifest» is drawn to a component only`);
+  };
+  if (!shown) {
+    for (const { e, path } of ctx.manifests) checkManifest(e, path);
+  } else {
+    const matchedM = [], seenM = new Set();
+    for (const id of shown) {
+      const arr = ctx.manifestByEnd.get(id);
+      if (arr) for (const rec of arr) if (!seenM.has(rec.i)) { seenM.add(rec.i); matchedM.push(rec); }
+    }
+    if (matchedM.length > 1) matchedM.sort((a, b) => a.i - b.i);
+    for (const { e, path } of matchedM) checkManifest(e, path);
+    const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+    if (vi >= 0) {
+      const seenV = new Set();
+      SN_ARR(view.edges).forEach((e, j) => {
+        if (!SN_OBJ(e) || typeof e.id !== 'string' || ctx.taken.has(e.id) || seenV.has(e.id) || !String(e.type || '').startsWith('uml.')) return;
+        seenV.add(e.id);
+        if (!isGone(e) && e.type === 'uml.Manifestation' && (shown.has(e.from) || shown.has(e.to))) checkManifest(e, `views[${vi}].edges[${j}]`);
+      });
+    }
+  }
+  if (view && SN_ARR(view.containers).length) {
+    const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+    say('warning', 'own-boxes', `views[${vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its own boxes; its hand-written containers are ignored`);
+  }
   return out;
 }
 

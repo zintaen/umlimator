@@ -7,8 +7,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
+import { diff } from '../src/map/diff.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import '../src/map/typed.js';
@@ -1295,4 +1297,443 @@ test('Finding [1]: CS_TYPE.owners, cross-view RoleBinding guards, full csOwner c
   assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 'col', box: 'cmt' }]).error || '', /cannot be owned by/);
   assert.match(edit([{ tool: 'move_to_box', view: 'v1', id: 's', box: 'other' }]).error || '', /cannot be owned by/);
   assert.match(edit([{ tool: 'add_card', view: 'v1', type: 'Part', label: 'p2 : Pay', box: 'col' }]).error || '', /Parts belong in Checkout/);
+});
+
+test('audit 91 [5]: csOwner and csOwners allow repairing a bound CollaborationUse from a non-subject parent into view.subject', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+
+  const mk = (parent, extra = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 's', type: 'uml.Class', label: 'S', members: [P('p1', 'pay', { props: { valueType: 'Pay' } }), { id: 'pt1', type: 'uml.Port', label: 'api' }] },
+      { id: 'pay', type: 'uml.Class', label: 'Pay' },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'col', type: 'uml.Collaboration', label: 'Sale', members: [P('r1', 'buyer')] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'ev', ...(parent !== undefined ? { parent } : {}), props: { collaboration: 'Sale' } },
+      ...(extra.nodes || []),
+    ],
+    edges: extra.edges ?? [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1', to: 'cu', label: 'buyer' }],
+    views: extra.views ?? [{ id: 'v', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'other', 'pkg', 'col', 'cu'] }],
+  });
+
+  const makeEl = tag => ({
+    tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false,
+    setAttribute() {}, removeAttribute() {}, addEventListener() {}, removeEventListener() {},
+    appendChild(c) { this.children.push(c); return c; }, remove() {},
+    querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+    querySelectorAll: () => [], contains: () => false,
+    set innerHTML(h) { this._html = h; if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) { const sec = makeEl('section'); sec.className = cls; this.children.push(sec); } },
+    get innerHTML() { return this._html; },
+  });
+
+  for (const parent of ['other', 'pkg', 'missing']) {
+    const m = mk(parent), v = m.views[0], cu = m.nodes.find(n => n.id === 'cu');
+    assert.ok(validate(m).some(p => p.rule === 'binding-ends'));
+    assert.deepEqual(csOwners(m, cu, v), [{ id: 's', label: 'S' }]);
+    assert.deepEqual(T.owners(m, cu, v), [{ id: 's', label: 'S' }]);
+    assert.equal(csOwner(m, v, 'cu', 's'), null);
+    assert.equal(T.edits.owner(m, v, 'cu', 's'), null);
+    assert.equal(csOwner(m, v, 'cu', null), null);
+    assert.match(csOwner(m, v, 'cu', parent === 'pkg' ? 'other' : 'pkg')?.error || '', /binding-ends/);
+
+    const repaired = JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+      input: JSON.stringify({ model: m, steps: [{ tool: 'move_to_box', view: 'v', id: 'cu', box: 's' }] }),
+      encoding: 'utf8',
+    }));
+    assert.equal(repaired.error, undefined);
+    assert.deepEqual(validate(repaired.model), []);
+
+    if (parent !== 'missing') {
+      const prevDoc = globalThis.document;
+      globalThis.document = { createElement: makeEl };
+      try {
+        const host = makeEl('div'), st = makeEl('div'); host.appendChild(st);
+        typedEditor({
+          root: host, stage: st, can: () => true, model: () => m, view: () => 'v',
+          sel: () => ({ type: 'node', id: 'cu', view: 'v' }), picked: () => [{ type: 'node', id: 'cu', view: 'v' }],
+          geo: () => layout(m, 'v'), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+          emit() {}, status() {}, say() {}, drawn: () => true, touch() {},
+        }).mount();
+        const html = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML || '';
+        assert.match(html, /<select data-f="owner" data-owner>.*<option value="s">S<\/option>/);
+      } finally {
+        globalThis.document = prevDoc;
+      }
+    }
+  }
+
+  // Two-subject model & cross-view binding: cu bound to s1 must NOT move to s2 or null
+  const mTwo = mk('s1', {
+    nodes: [{ id: 's1', type: 'uml.Class', label: 'S1', members: [P('p1b', 'pay1', { props: { valueType: 'Pay' } })] },
+      { id: 's2', type: 'uml.Class', label: 'S2', members: [P('p2b', 'pay2', { props: { valueType: 'Pay' } })] }],
+    edges: [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1b', to: 'cu', label: 'buyer' }],
+    views: [
+      { id: 'v1', diagram: 'uml.composite-structure', subject: 's1', nodeIds: ['s1', 'col', 'cu'] },
+      { id: 'v2', diagram: 'uml.composite-structure', subject: 's2', nodeIds: ['s2', 'col', 'cu'] },
+    ],
+  });
+  assert.deepEqual(csOwners(mTwo, mTwo.nodes.find(n => n.id === 'cu'), mTwo.views[1]), []);
+  assert.match(csOwner(mTwo, mTwo.views[1], 'cu', 's2')?.error || '', /binding-ends/);
+  assert.match(csOwner(mTwo, mTwo.views[1], 'cu', null)?.error || '', /binding-ends/);
+
+  const mCrossOwn = structuredClone(mTwo);
+  mCrossOwn.edges = [];
+  mCrossOwn.views[0].edges = [{ id: 'rb1', type: 'uml.RoleBinding', from: 'p1b', to: 'cu', label: 'buyer' }];
+  assert.match(csOwner(mCrossOwn, mCrossOwn.views[1], 'cu', 's2')?.error || '', /binding-ends/);
+
+  // Non-part binding (from a port) or binding from another class does not falsely lock cu inside s
+  const mPortBind = mk('s', { edges: [{ id: 'rb_pt', type: 'uml.RoleBinding', from: 'pt1', to: 'cu', label: 'buyer' }] });
+  assert.equal(csOwner(mPortBind, mPortBind.views[0], 'cu', null), null);
+});
+
+test('audit 92 [5]: composite-structure diff aria, describe, and rows drop deleted/hidden RoleBindings while keeping removed CollaborationUse bindings', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pay', type: 'uml.Class', label: 'Payment', members: [{ id: 'pay.p', type: 'uml.Port', label: 'api' }] },
+      { id: 'ord', type: 'uml.Class', label: 'Order', members: [
+        { id: 'ord.api', type: 'uml.Port', label: 'api' },
+        { id: 'ord.pay', type: 'uml.Property', label: 'checkout', props: { valueType: 'Payment' } },
+      ] },
+      { id: 'col', type: 'uml.Collaboration', label: 'PayFlow', members: [
+        { id: 'col.r1', type: 'uml.Property', label: 'publisher' },
+        { id: 'col.r2', type: 'uml.Property', label: 'broker' },
+      ] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'flow', parent: 'ord', props: { collaboration: 'PayFlow' } },
+    ],
+    edges: [
+      { id: 'rb1', type: 'uml.RoleBinding', from: 'ord.pay', to: 'cu', label: 'publisher' },
+      { id: 'rb2', type: 'uml.RoleBinding', from: 'col', to: 'cu', label: 'broker' },
+    ],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'ord', nodeIds: ['ord', 'cu', 'col'] }],
+  });
+  const aria = (m, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(svgOf(layout(m, 'vcs')))?.[1];
+
+  const afterDel = apply(mk(), [{ op: 'delete', id: 'rb1' }]);
+  const dDel = diff(mk(), afterDel).model;
+  assert.equal(aria(dDel, 'cu'), aria(afterDel, 'cu'));
+  assert.deepEqual(T.rows(dDel, dDel.views[0], 'cu'), T.rows(afterDel, afterDel.views[0], 'cu'));
+  assert.ok(!aria(dDel, 'cu').includes('publisher to checkout'));
+  assert.ok(!describe(dDel, 'vcs').includes('publisher to checkout'));
+
+  // Hidden endpoint in view marks RoleBinding removed in diffMarks.marks
+  const afterHide = apply(mk(), [{ op: 'hide', id: 'col', view: 'vcs' }]);
+  const dHide = diff(mk(), afterHide).model;
+  assert.equal(aria(dHide, 'cu'), aria(afterHide, 'cu'));
+  assert.deepEqual(T.rows(dHide, dHide.views[0], 'cu'), T.rows(afterHide, afterHide.views[0], 'cu'));
+
+  // Deleted CollaborationUse keeps its before bindings
+  const afterUse = apply(mk(), [{ op: 'delete', id: 'cu' }]);
+  const dUse = diff(mk(), afterUse).model;
+  assert.ok(aria(dUse, 'cu').includes('publisher to checkout'));
+  assert.deepEqual(T.rows(dUse, dUse.views[0], 'cu'), ['PayFlow', 'publisher ← checkout', 'broker ← PayFlow']);
+});
+
+test('audit 92 [6]: csAdd adds uml.Port when a subject port, part port, or standalone class port is selected', () => {
+  const mk = (subjType = 'uml.Class') => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pay', type: 'uml.Class', label: 'Payment', members: [{ id: 'pay.in', type: 'uml.Port', label: 'in' }] },
+      { id: 'other', type: 'uml.Component', label: 'Audit', members: [{ id: 'other.log', type: 'uml.Port', label: 'log' }] },
+      { id: 'ord', type: subjType, label: 'OrderService', members: [
+        { id: 'ord.api', type: 'uml.Port', label: 'api', props: { valueType: 'OrderApi' } },
+        { id: 'ord.pay', type: 'uml.Property', label: 'pay', props: { valueType: 'Payment' } },
+      ] },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'ord', nodeIds: ['ord', 'other'] }],
+  });
+
+  for (const subjType of ['uml.Class', 'uml.Component']) {
+    const m = mk(subjType), v = m.views[0];
+    const rSubjPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'admin : AdminApi', { sel: ['ord.api'] });
+    assert.equal(rSubjPort.error, undefined, `${subjType} subject port selected`);
+    assert.equal(rSubjPort[0].op, 'add');
+    assert.equal(rSubjPort[0].owner, 'ord');
+    const next = apply(m, rSubjPort);
+    assert.deepEqual(validate(next), []);
+    assert.ok(next.nodes.find(n => n.id === 'ord').members.some(p => p.type === 'uml.Port' && p.label === 'admin'));
+
+    // Duplicate port name on a Class subject still refused by csClashing
+    if (subjType === 'uml.Class') {
+      const clash = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'api : Other', { sel: ['ord.api'] });
+      assert.match(clash.error, /^member-names:/);
+    }
+  }
+
+  const m = mk(), v = m.views[0];
+  // Selecting a part's port adds to the part's type; selecting a standalone component's port adds to that component
+  const rPartPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'out : OutApi', { sel: ['ord.pay->pay.in'] });
+  assert.equal(rPartPort.commands[0].owner, 'pay');
+  const rOtherPort = T.edits.add(m, v, { type: 'uml.Port', label: 'Port' }, 'metrics : Metrics', { sel: ['other.log'] });
+  assert.equal(rOtherPort[0].owner, 'other');
+});
+
+test('audit 93 [2]: csRemove, csRename, csDescribe, csConnect, and csOwnerOf only split valid part-port arrow IDs', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  await import('../src/typed/edit.js');
+  const { typedEditor } = await import('../src/canvas/edit.js');
+
+  const validM = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'sys', type: 'uml.Class', label: 'System',
+        members: [
+          { id: 'p1', type: 'uml.Property', label: 'a', props: { valueType: 'Sub' } },
+          { id: 'p2', type: 'uml.Property', label: 'b', props: { valueType: 'Other' } },
+        ],
+      },
+      {
+        id: 'sub', type: 'uml.Class', label: 'Sub',
+        members: [
+          { id: 'pp1', type: 'uml.Port', label: 'in' },
+          { id: 'op1', type: 'uml.Operation', label: 'run' },
+        ],
+      },
+      { id: 'other', type: 'uml.Class', label: 'Other', members: [{ id: 'pp2', type: 'uml.Port', label: 'out' }] },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys'] }],
+  };
+  const vValid = validM.views[0];
+  assert.deepEqual(validate(validM), []);
+
+  // 1) Stale, wrong-part, or non-port arrow IDs on a valid model neither crash nor delete/rename pp1 or op1
+  for (const bad of ['v1->pp1', 'p2->pp1', 'p1->op1']) {
+    assert.equal(T.edits.remove(validM, vValid, [bad], false), null, `remove(false) ${bad}`);
+    assert.equal(T.edits.remove(validM, vValid, [bad], true), null, `remove(true) ${bad}`);
+    assert.equal(T.edits.rename(validM, vValid, bad, 'New'), null, `rename ${bad}`);
+  }
+  const mixedValid = T.edits.remove(validM, vValid, ['p1', 'v1->pp1'], true);
+  assert.deepEqual(mixedValid.commands, [{ op: 'delete', id: 'p1' }]);
+
+  // Valid part-port arrow ID still works across remove, rename, and describe
+  assert.deepEqual(T.edits.remove(validM, vValid, ['p1->pp1'], true).commands, [{ op: 'delete', id: 'pp1' }]);
+  assert.deepEqual(T.edits.rename(validM, vValid, 'p1->pp1', 'next').commands, [{ op: 'set', id: 'pp1', path: 'label', value: 'next' }]);
+
+  // 2) Hand-edited elements/edges holding '->' ending in a real member ID fall back cleanly to their own element
+  const ghostM = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'uml.Class', label: 'System', members: [{ id: 'p1', type: 'uml.Property', label: 'a', props: { valueType: 'Sub' } }] },
+      { id: 'sub', type: 'uml.Class', label: 'Sub', members: [{ id: 'pp1', type: 'uml.Port', label: 'in' }] },
+      { id: 'ghost->pp1', type: 'uml.Comment', label: 'hello' },
+    ],
+    edges: [],
+    views: [{ id: 'vcs', diagram: 'uml.composite-structure', subject: 'sys', nodeIds: ['sys', 'ghost->pp1'] }],
+  };
+  const vGhost = ghostM.views[0];
+  assert.equal(T.edits.remove(ghostM, vGhost, ['ghost->pp1'], false), null);
+  assert.equal(T.edits.remove(ghostM, vGhost, ['ghost->pp1'], true), null);
+  assert.equal(T.edits.rename(ghostM, vGhost, 'ghost->pp1', 'NewNote'), null);
+  assert.match(describe(ghostM, 'vcs'), /Comment: hello\./);
+
+  // Mixed selection combining a real part and ghost->pp1 removes/hides ghost->pp1 rather than pp1
+  assert.deepEqual(T.edits.remove(ghostM, vGhost, ['p1', 'ghost->pp1'], false).commands, [
+    { op: 'hide', id: 'ghost->pp1', view: 'vcs' },
+    { op: 'delete', id: 'p1' },
+  ]);
+  assert.deepEqual(T.edits.remove(ghostM, vGhost, ['p1', 'ghost->pp1'], true).commands, [
+    { op: 'delete', id: 'p1' },
+    { op: 'delete', id: 'ghost->pp1' },
+  ]);
+
+  // CommentLink connect from/to ghost->pp1 delegates or reverses via commentConnect instead of treating it as a port on ghost
+  assert.equal(T.edits.connect(ghostM, vGhost, 'ghost->pp1', 'sys', {}, { type: 'uml.CommentLink' }), null);
+  const linkCmds = T.edits.connect(ghostM, vGhost, 'sys', 'ghost->pp1', {}, { type: 'uml.CommentLink' });
+  assert.equal(linkCmds[0].op, 'add');
+  assert.equal(linkCmds[0].element.type, 'uml.CommentLink');
+  assert.equal(linkCmds[0].element.from, 'ghost->pp1');
+  assert.equal(linkCmds[0].element.to, 'sys');
+
+  // Selecting ghost->pp1 does not resolve owner 'ghost' in csAdd
+  const addErr = T.edits.add(ghostM, vGhost, { type: 'uml.Port' }, 'extra', { sel: ['ghost->pp1'] });
+  assert.match(addErr.error || '', /^Select the subject/);
+
+  // umlimator_edit.mjs blocks direct remove of '->' IDs instead of silently deleting pp1, and renames ghost->pp1 itself
+  const edit = steps => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], { input: JSON.stringify({ model: ghostM, steps }), encoding: 'utf8' }));
+  for (const from_model of [false, true]) {
+    assert.match(edit([{ tool: 'remove', view: 'vcs', ids: ['ghost->pp1'], from_model }]).error || '', /cannot be removed directly/);
+  }
+  const ren = edit([{ tool: 'rename', view: 'vcs', id: 'ghost->pp1', label: 'NewNote' }]);
+  assert.equal(ren.error, undefined);
+  assert.deepEqual(ren.commands, [{ op: 'set', id: 'ghost->pp1', path: 'label', value: 'NewNote' }]);
+  assert.equal(ren.model.nodes.find(n => n.id === 'sub').members[0].label, 'in');
+
+  // typedEditor rename/remove operate on ghost->pp1, never pp1
+  const geo = layout(ghostM, 'vcs'), emitted = [];
+  const ed = typedEditor({
+    root: { activeElement: null, addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false, appendChild: x => x },
+    stage: { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }), contains: () => false },
+    can: () => true, say() {}, status() {}, touch() {}, nearest: () => null, nameOf: x => x, editor() {},
+    picked: () => [{ type: 'node', id: 'ghost->pp1', view: 'vcs' }],
+    emit: cs => { emitted.push(...cs); return true; },
+    view: () => 'vcs', model: () => ghostM, geo: () => geo, svg: () => null,
+    cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+    sel: () => ({ type: 'node', id: 'ghost->pp1', view: 'vcs' }),
+    selectId() {}, drawn: x => Object.hasOwn(geo.byId, x), rename() {}, focus() {},
+  });
+  ed.remove(false);
+  assert.deepEqual(emitted, [{ op: 'hide', id: 'ghost->pp1', view: 'vcs' }]);
+  emitted.length = 0;
+  ed.remove(true);
+  assert.deepEqual(emitted, [{ op: 'delete', id: 'ghost->pp1' }]);
+  emitted.length = 0;
+  ed.label({ type: 'node', id: 'ghost->pp1', view: 'vcs' }, 'Updated');
+  assert.deepEqual(emitted, [{ op: 'set', id: 'ghost->pp1', path: 'label', value: 'Updated' }]);
+});
+
+test('audit 94 [2]: csAdd, csOwner, and csOwners accept uml.CollaborationUse inside a uml.Collaboration subject', () => {
+  const mk = (parentCu = 'col') => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'actor', type: 'uml.Class', label: 'Actor' },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+      { id: 'pay', type: 'uml.Collaboration', label: 'Payment', members: [{ id: 'pay.payer', type: 'uml.Property', label: 'payer' }] },
+      { id: 'col', type: 'uml.Collaboration', label: 'Purchase', members: [{ id: 'col.buyer', type: 'uml.Property', label: 'buyer', props: { valueType: 'Actor' } }] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'pay', ...(parentCu != null ? { parent: parentCu } : {}), props: { collaboration: 'Payment' } },
+    ],
+    edges: [{ id: 'rb1', type: 'uml.RoleBinding', from: 'col.buyer', to: 'cu', label: 'payer' }],
+    views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'col', nodeIds: ['col', 'cu'] }],
+  });
+
+  // 1) csAdd CollaborationUse works with box omitted or box === subject (col), rejects non-subject box and bad syntax
+  const m = mk('col'), v = m.views[0];
+  const added = T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping');
+  assert.deepEqual(added, [{
+    op: 'add',
+    element: { id: 'ship', type: 'uml.CollaborationUse', label: 'ship', parent: 'col', props: { collaboration: 'Shipping' } },
+    view: 'v',
+  }]);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping', { box: 'col' }), added);
+  assert.match(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping', { box: 'other' }).error || '', /goes in Purchase/);
+  assert.match(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'bad[1]').error || '', /name : Collaboration/);
+  const mAdded = apply(m, added);
+  assert.deepEqual(validate(mAdded).filter(p => p.level === 'error'), []);
+  assert.ok(layout(mAdded, 'v').families.find(f => f.id === 'col')?.nodeIds.includes('ship'));
+  assert.deepEqual(check(mAdded, 'v'), []);
+
+  // 2) csOwners and csOwner allow moving unowned or misparented CollaborationUse into the Collaboration subject
+  const mUnowned = mk(null);
+  assert.deepEqual(csOwners(mUnowned, mUnowned.nodes[4], mUnowned.views[0]), [{ id: 'col', label: 'Purchase' }]);
+  assert.equal(csOwner(mUnowned, mUnowned.views[0], 'cu', 'col'), null);
+  assert.match(csOwner(mUnowned, mUnowned.views[0], 'cu', 'other').error || '', /goes in the subject, "Purchase", or in nothing/);
+
+  const mMisparented = mk('other');
+  assert.deepEqual(csOwners(mMisparented, mMisparented.nodes[4], mMisparented.views[0]), [{ id: 'col', label: 'Purchase' }]);
+  assert.equal(csOwner(mMisparented, mMisparented.views[0], 'cu', 'col'), null);
+
+  // Moving a bound CollaborationUse OUT of its Collaboration subject stays blocked by binding-ends
+  assert.deepEqual(csOwners(m, m.nodes[4], v), [{ id: 'col', label: 'Purchase' }]);
+  assert.match(csOwner(m, v, 'cu', null).error || '', /binding-ends:/);
+
+  // Removing role binding lets csOwner clear to null while still offering col as choice
+  m.edges = [];
+  assert.equal(csOwner(m, v, 'cu', null), null);
+});
+
+test('audit 94 [4]: csProblems reports connector-part when non-port end goes through untyped or unresolved-type part', async () => {
+  const { SYS_CS_PROBLEMS } = await import('../src/sysml/sysml.js');
+  await import('../src/sysml/internal.js');
+
+  const mk = (partProps, endKey, endId, inViewEdges = false) => {
+    const edge = {
+      id: 'k1', type: 'uml.Connector',
+      from: endKey === 'from' ? endId : 's.pt',
+      to: endKey === 'to' ? endId : 's.pt',
+      props: { ends: { [endKey]: { part: 's.p1' } } },
+    };
+    return {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: 's', type: 'uml.Class', label: 'S',
+          members: [
+            { id: 's.p1', type: 'uml.Property', label: 'p1', ...(partProps ? { props: partProps } : {}) },
+            { id: 's.p2', type: 'uml.Property', label: 'p2' },
+            { id: 's.op', type: 'uml.Operation', label: 'op' },
+            { id: 's.pt', type: 'uml.Port', label: 'pt' },
+          ],
+        },
+        { id: 'ext', type: 'uml.Class', label: 'Ext', members: [{ id: 'ext.port', type: 'uml.Port', label: 'out' }] },
+      ],
+      edges: inViewEdges ? [] : [edge],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'ext'], ...(inViewEdges ? { edges: [edge] } : {}) }],
+    };
+  };
+
+  for (const [label, partProps, endKey, endId, inViewEdges, expectText] of [
+    ['missing type -> part itself (from)', { valueType: 'MissingType' }, 'from', 's.p1', false, /not a port of "MissingType"/],
+    ['untyped part -> sibling part (to)', null, 'to', 's.p2', false, /not a port of "p1", which has no type/],
+    ['untyped part -> subject node itself', null, 'from', 's', false, /not a port of "p1", which has no type/],
+    ['untyped part -> operation', null, 'from', 's.op', false, /not a port of "p1", which has no type/],
+    ['missing type -> missing member id in view.edges', { valueType: 'MissingType' }, 'to', 'missing', true, /not a port of "MissingType"/],
+  ]) {
+    const m = mk(partProps, endKey, endId, inViewEdges);
+    const cp = validate(m).filter(p => p.rule === 'connector-part');
+    assert.equal(cp.length, 1, label);
+    assert.equal(cp[0].level, 'error', label);
+    assert.equal(cp[0].path, `${inViewEdges ? 'views[0].' : ''}edges[0].${endKey}`, label);
+    assert.deepEqual(cp[0].ids, ['k1', endId, 's.p1'], label);
+    assert.match(cp[0].message, expectText, label);
+  }
+
+  // An actual uml.Port through an untyped part remains valid (drawn through the port's part)
+  const okUntypedPort = mk(null, 'from', 'ext.port', false);
+  assert.deepEqual(validate(okUntypedPort).filter(p => p.rule === 'connector-part'), []);
+  assert.ok(layout(okUntypedPort, 'v').edges.some(e => e.id === 'k1'));
+
+  // Sibling SysML IBD: untyped sysml.PartProperty connecting through a non-port triggers connector-part
+  const ibd = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'sysml.Block', label: 'Sys', members: [
+        { id: 'sys.loose', type: 'sysml.PartProperty', label: 'loose' },
+        { id: 'sys.plug', type: 'sysml.Port', label: 'plug' },
+      ] },
+    ],
+    edges: [{ id: 'c1', type: 'sysml.Connector', from: 'sys.loose', to: 'sys.plug', props: { ends: { from: { part: 'sys.loose' } } } }],
+    views: [{ id: 'v', diagram: 'sysml.internal-block', subject: 'sys', nodeIds: ['sys'] }],
+  };
+  const sysProbs = SYS_CS_PROBLEMS(ibd, ibd.views[0]).filter(p => p.rule === 'connector-part');
+  assert.equal(sysProbs.length, 1);
+  assert.equal(sysProbs[0].level, 'error');
+});
+
+test('audit 95 [3]: uml.composite-structure validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({
+      id: `cs${i}`, type: 'uml.Class', label: `Cls${i}`,
+      members: [{ id: `cs${i}.p`, type: 'uml.Port', label: 'p' }],
+    })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.composite-structure', subject: `cs${i}`, nodeIds: [`cs${i}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# composite multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear composite validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[0].members.push({ id: 'cs0.part', type: 'uml.Property', label: 'part', props: { valueType: 'Missing' } });
+  assert.ok(validate(mut).some(p => p.rule === 'part-type'));
 });

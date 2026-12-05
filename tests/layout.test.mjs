@@ -619,6 +619,40 @@ test('examples/layout.mjs refuses a --max that is no number of at least 1, so a 
   assert.equal(run('--max', '3', c4).status, 0);
 });
 
+test('audit 94 [22]: examples/layout.mjs lays out typed v2 views via lib/umlimator-all.js without warnings and skips self-edges', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'layout-mjs-v2-')), p = join(dir, 'typed-v2.json');
+  try {
+    const model = {
+      schemaVersion: 2,
+      title: 'Typed v2',
+      nodes: [
+        { id: 'user', type: 'c4.Person', label: 'User' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'System' },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys' },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys' },
+        { id: 'll1', type: 'uml.Lifeline', label: 'Client' },
+        { id: 'll2', type: 'uml.Lifeline', label: 'Worker' },
+      ],
+      edges: [
+        { id: 'r1', type: 'c4.Relationship', from: 'user', to: 'api', label: 'calls' },
+        { id: 'r2', type: 'c4.Relationship', from: 'api', to: 'db', label: 'reads' },
+        { id: 'm1', type: 'uml.Message', from: 'll1', to: 'll2', label: 'send', props: { sort: 'synchCall' } },
+        { id: 'm2', type: 'uml.Message', from: 'll2', to: 'll2', label: 'retry', props: { sort: 'synchCall' } },
+      ],
+      views: [
+        { id: 'containers', diagram: 'c4.container', subject: 'sys', nodeIds: ['user', 'api', 'db'] },
+        { id: 'seq', diagram: 'uml.sequence', nodeIds: ['ll1', 'll2'], edges: ['m1', 'm2'] },
+      ],
+    };
+    writeFileSync(p, JSON.stringify(model));
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../examples/layout.mjs', import.meta.url)), p], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '', 'must emit no fallback plain-card warnings on typed views');
+    assert.match(r.stdout, /^Typed v2\s+containers\s+3 cards\s+2 lines\s+longest 1\.00x its direct route$/m);
+    assert.match(r.stdout, /^Typed v2\s+seq\s+2 cards\s+2 lines\s+longest 1\.00x its direct route$/m);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // audit 25: a text's widest line was Math.max(...lines): every line one argument, and a box title, a card's name or a typed
 // line's label broken on some 120,000 lines (a file under 1 MiB) threw a RangeError from layout() and check(). Now a loop
 test('audit 25: a name or line label broken on 200,000 lines lays out and is checked, in every family', async () => {
@@ -1062,4 +1096,331 @@ test('audit 88 [3]: fit() truncates overflowing 2-3 char labels below 3 characte
   assert.equal(fit('abcdef', 10, 15), 'a…');
   assert.equal(fit('ab', 10, 5), 'a…');
   assert.equal(fit('W', 10, 5), 'W');
+});
+
+test('audit 92 [0]: layoutGraph fan-in pass skips foot move when target is a container box', async () => {
+  const { describe, storyFromFlow } = await import('../lib/umlimator.js');
+  const { layout: layoutAll, check: checkAll } = await import('../lib/umlimator-all.js');
+
+  // 1. Unpinned map with >= 6 edges targeting container c1
+  const m1 = {
+    nodes: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n9', 'n11'].map(id => ({ id, label: id.toUpperCase() })),
+    edges: [
+      { id: 'f0', from: 'n0', to: 'c1' },
+      { id: 'f2', from: 'n2', to: 'c1' },
+      { id: 'f3', from: 'n3', to: 'c1' },
+      { id: 'f4', from: 'n4', to: 'c1' },
+      { id: 'f5', from: 'n5', to: 'c1' },
+      { id: 'f6', from: 'n6', to: 'c1' },
+      { id: 'e0', from: 'n1', to: 'n2' },
+      { id: 'e1', from: 'n4', to: 'n7' },
+      { id: 'e4', from: 'n0', to: 'n9' },
+    ],
+    views: [{
+      id: 'v1',
+      nodeIds: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n9', 'n11'],
+      containers: [{ id: 'c1', label: 'Box 1', nodeIds: ['n11'] }],
+    }],
+  };
+  assert.deepEqual(validate(m1), []);
+
+  // 2. Same with arrange: 'flow' and pinned layout
+  const mFlow = { ...m1, views: [{ ...m1.views[0], arrange: 'flow' }] };
+  const mPinned = {
+    ...m1,
+    views: [{
+      ...m1.views[0],
+      layout: {
+        n0: [0, 0], n1: [0, 1], n2: [1, 1], n3: [0, 2], n4: [0, 3],
+        n5: [0, 4], n6: [0, 5], n7: [2, 0], n9: [2, 1], n11: [1, 0],
+      },
+    }],
+  };
+
+  // 3. Unfolding a card that has >= 6 incoming edges into a container box
+  const mUnfold = {
+    nodes: [
+      ...['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n9', 'inner1'].map(id => ({ id, label: id.toUpperCase() })),
+      { id: 'c1', label: 'C1', opensView: 'vc' },
+    ],
+    edges: m1.edges,
+    views: [
+      { id: 'v1', nodeIds: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n9', 'c1'] },
+      { id: 'vc', parent: 'v1', nodeIds: ['inner1'] },
+    ],
+  };
+
+  // 4. Fan-in target is a card 'hub', while a crossing pair includes an edge into container 'c1'
+  const mMixed = {
+    nodes: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'hub', 'b1'].map(id => ({ id, label: id.toUpperCase() })),
+    edges: [
+      { id: 'f0', from: 'n0', to: 'hub' },
+      { id: 'f1', from: 'n1', to: 'hub' },
+      { id: 'f2', from: 'n2', to: 'hub' },
+      { id: 'f3', from: 'n3', to: 'hub' },
+      { id: 'f4', from: 'n4', to: 'hub' },
+      { id: 'f5', from: 'n5', to: 'hub' },
+      { id: 'ec', from: 'n6', to: 'c1' },
+    ],
+    views: [{
+      id: 'v1',
+      nodeIds: ['n0', 'n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'hub', 'b1'],
+      containers: [{ id: 'c1', label: 'Box 1', nodeIds: ['b1'] }],
+      layout: {
+        n0: [0, 0], n1: [0, 1], n2: [0, 2], n3: [0, 3], n4: [0, 4], n5: [0, 5],
+        n6: [1, 6], b1: [2, 0], hub: [2, 3],
+      },
+    }],
+  };
+
+  // 5. Container ID matching Object.prototype property name
+  const mProtoBox = {
+    ...m1,
+    edges: m1.edges.map(e => (e.to === 'c1' ? { ...e, to: 'toString' } : e)),
+    views: [{ ...m1.views[0], containers: [{ id: 'toString', label: 'Box 1', nodeIds: ['n11'] }] }],
+  };
+
+  for (const [label, m, opts, wantNodes, wantEdges] of [
+    ['unpinned container fan-in', m1, undefined, 10, 9],
+    ['arrange: flow container fan-in', mFlow, undefined, 10, 9],
+    ['pinned container fan-in', mPinned, undefined, 10, 9],
+    ['unfolded container fan-in', mUnfold, { expand: ['c1'] }, 10, 9],
+    ['mixed card fan-in + container edge crossing', mMixed, undefined, 9, 7],
+    ['prototype-keyed container fan-in', mProtoBox, undefined, 10, 9],
+  ]) {
+    assert.deepEqual(validate(m), [], `${label} validate`);
+    const g = layout(m, 'v1', opts);
+    assert.equal(g.nodes.length, wantNodes, `${label} nodes`);
+    assert.equal(g.edges.length, wantEdges, `${label} edges`);
+    assert.equal(layoutAll(m, 'v1', opts).nodes.length, wantNodes, `${label} all`);
+    assert.ok(Array.isArray(check(m, 'v1', opts)), `${label} check`);
+    assert.ok(Array.isArray(checkAll(m, 'v1', opts)), `${label} checkAll`);
+    if (!opts) {
+      assert.equal(typeof describe(m, 'v1'), 'string', `${label} describe`);
+      assert.ok(storyFromFlow(m, 'v1').steps.length > 0, `${label} storyFromFlow`);
+    }
+  }
+});
+
+test('audit 92 [1]: edgeless and self-loop-only maps align columns via colW and emit finite drag hints', async () => {
+  const { render } = await import('../lib/umlimator.js');
+
+  // Part A: layout alignment when edges have no non-self-loop card lines
+  const baseNodes = [
+    { id: 'a', label: 'A Very Wide Card Title That Exceeds Default Width' },
+    { id: 'b', label: 'Col1Row0' },
+    { id: 'c', label: 'Col0Row1' },
+    { id: 'd', label: 'Col1Row1' },
+  ];
+  for (const [label, edges] of [
+    ['edgeless', []],
+    ['self-loop only', [{ id: 's', from: 'a', to: 'a', label: 'self' }]],
+  ]) {
+    const m = {
+      nodes: baseNodes,
+      edges,
+      views: [{ id: 'v1', nodeIds: ['a', 'b', 'c', 'd'], layout: { a: [0, 0], b: [1, 0], c: [0, 1], d: [1, 1] } }],
+    };
+    const g = layout(m, 'v1');
+    assert.ok(g.nodes.every(n => !n.aside), `${label}: no card marked aside`);
+    assert.equal(g.byId.b.x, g.byId.d.x, `${label}: same-column cards share x`);
+    assert.ok(g.byId.b.x > g.byId.a.x + g.byId.a.w, `${label}: col 1 clears wide col 0 card`);
+  }
+
+  // Unpinned edgeless map with more cards than one row still aligns columns via colW
+  const mUnpinned = {
+    nodes: [
+      { id: 'a', label: 'A Very Wide Card Title That Exceeds Default Width' },
+      ...['b', 'c', 'd', 'e', 'f'].map(id => ({ id, label: id.toUpperCase() })),
+    ],
+    edges: [],
+    views: [{ id: 'v1', nodeIds: ['a', 'b', 'c', 'd', 'e', 'f'] }],
+  };
+  const gUnpinned = layout(mUnpinned, 'v1');
+  assert.ok(gUnpinned.nodes.every(n => !n.aside), 'unpinned edgeless: no card marked aside');
+
+  // Control: a map with a non-self-loop edge still marks trailing unlined cards aside (#46)
+  const mControl = {
+    nodes: [...baseNodes, { id: 'u', label: 'Unlined Below' }],
+    edges: [{ id: 'e1', from: 'a', to: 'c' }],
+    views: [{ id: 'v1', nodeIds: ['a', 'b', 'c', 'd', 'u'], layout: { a: [0, 0], b: [1, 0], c: [0, 1], d: [1, 1], u: [0, 2] } }],
+  };
+  const gControl = layout(mControl, 'v1');
+  assert.equal(gControl.byId.u.aside, true, 'control: unlined card below lined rows still aside');
+  assert.equal(gControl.byId.b.aside, false, 'control: card in row <= low not aside');
+  assert.equal(gControl.byId.b.x, gControl.byId.d.x, 'control: col 1 aligned');
+
+  // Part B: drag placement on an edgeless map produces finite hint.col and retains position across update()
+  const saved = Object.fromEntries(['CSS', 'CSSStyleSheet', 'requestAnimationFrame', 'cancelAnimationFrame', 'document', 'window', 'HTMLElement', 'getComputedStyle', 'location', 'history', 'localStorage', 'matchMedia', 'innerWidth', 'addEventListener', 'removeEventListener', 'dispatchEvent']
+    .map(k => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const listeners = m => ({
+    addEventListener(t, cb, o) { const c = typeof o === 'boolean' ? o : !!(o && o.capture); (m[t] ||= []).push({ cb, c }); },
+    removeEventListener(t, cb, o) { const c = typeof o === 'boolean' ? o : !!(o && o.capture); m[t] = (m[t] || []).filter(x => x.cb !== cb || x.c !== c); },
+    dispatchEvent(e) {
+      e.target ||= this; e.currentTarget = this;
+      e.preventDefault ||= () => { e.defaultPrevented = true; };
+      e.stopPropagation ||= () => { e.propagationStopped = true; };
+      e.composedPath ||= () => [this];
+      for (const x of [...(m[e.type] || [])]) x.cb.call(this, e);
+      return !e.defaultPrevented;
+    },
+  });
+  let doc;
+  const VOID = new Set(['path', 'rect', 'line', 'circle', 'polygon', 'polyline', 'input', 'hr', 'img', 'br', 'use']);
+  const unesc = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const parseHTML = h => {
+    const root = new Elem('div'), st = [root];
+    for (const m of String(h).matchAll(/<\/?([A-Za-z][A-Za-z0-9:-]*)([^>]*?)(\/?)>/g)) {
+      if (m[0].startsWith('</')) { if (st.length > 1) st.pop(); continue; }
+      const el = new Elem(m[1]);
+      for (const a of m[2].matchAll(/([A-Za-z0-9:-]+)\s*=\s*"([^"]*)"/g)) el.setAttribute(a[1], unesc(a[2]));
+      st[st.length - 1].appendChild(el);
+      if (!m[3] && !VOID.has(m[1].toLowerCase())) st.push(el);
+    }
+    return root.children;
+  };
+  class ClassList {
+    constructor() { this.s = new Set(); }
+    add(...xs) { xs.forEach(x => this.s.add(x)); }
+    remove(...xs) { xs.forEach(x => this.s.delete(x)); }
+    toggle(x, f) { const on = f !== undefined ? !!f : !this.s.has(x); on ? this.s.add(x) : this.s.delete(x); return on; }
+    contains(x) { return this.s.has(x); }
+  }
+  class Elem {
+    constructor(t, ns = null) {
+      this.tagName = String(t).toUpperCase(); this.namespaceURI = ns; this.ownerDocument = doc; this.attrs = new Map();
+      this.children = []; this.parentNode = null; this.classList = new ClassList(); this.dataset = {}; this.shadowRoot = null;
+      this._text = ''; this.clientWidth = 800; this.clientHeight = 600; this.style = { cssText: '', setProperty() {}, removeProperty() {}, getPropertyValue: () => '' };
+      this.viewBox = { baseVal: { x: 0, y: 0, width: 400, height: 300 } };
+      Object.assign(this, listeners({}));
+    }
+    getContext(t) { return t === '2d' ? { font: '', measureText: s => ({ width: String(s).length * 7 }) } : null; }
+    attachShadow() { const s = new Elem('#shadow'); s.host = this; s.activeElement = null; return (this.shadowRoot = s); }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'id') this.id = String(v);
+      if (k === 'class') this.classList.s = new Set(String(v).split(/\s+/).filter(Boolean));
+      if (k.startsWith('data-')) this.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v);
+      if (k === 'viewBox') { const p = String(v).trim().split(/\s+/).map(Number); if (p.length === 4) this.viewBox = { baseVal: { x: p[0], y: p[1], width: p[2], height: p[3] } }; }
+    }
+    getAttribute(k) { return this.attrs.get(k) ?? null; }
+    removeAttribute(k) { this.attrs.delete(k); }
+    get attributes() { return [...this.attrs.entries()].map(([name, value]) => ({ name, value })); }
+    set className(v) { this.setAttribute('class', v); }
+    get className() { return this.getAttribute('class') || ''; }
+    set textContent(v) { this._text = String(v ?? ''); this.children = []; }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(''); }
+    set innerHTML(h) { this.children = []; parseHTML(h).forEach(c => this.appendChild(c)); }
+    get firstChild() { return this.children[0] || null; }
+    get childNodes() { return this.children; }
+    appendChild(c) { if (c && typeof c !== 'string') { if (c.parentNode) c.remove(); c.parentNode = this; this.children.push(c); } return c; }
+    insertBefore(c, ref) { if (!ref) return this.appendChild(c); const i = this.children.indexOf(ref); c.parentNode = this; this.children.splice(i < 0 ? 0 : i, 0, c); return c; }
+    insertAdjacentHTML(pos, h) { const kids = parseHTML(h); if (pos === 'afterbegin') { kids.forEach(c => { c.parentNode = this; }); this.children.unshift(...kids); } else if (pos === 'beforeend') kids.forEach(c => this.appendChild(c)); }
+    remove() { if (!this.parentNode) return; this.parentNode.children = this.parentNode.children.filter(c => c !== this); this.parentNode = null; }
+    closest(sel) { for (let p = this; p; p = p.parentNode) if (p.matches && p.matches(sel)) return p; return null; }
+    contains(el) { return el === this || this.children.some(c => c.contains?.(el)); }
+    getRootNode() { let p = this; while (p.parentNode) p = p.parentNode; return p; }
+    cloneNode(deep) { const c = new Elem(this.tagName, this.namespaceURI); for (const [k, v] of this.attrs) c.setAttribute(k, v); if (deep) this.children.forEach(k => c.appendChild(k.cloneNode(true))); return c; }
+    focus() {}
+    getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 }; }
+    matches(sel) {
+      return sel.split(',').some(p => {
+        p = p.trim(); if (!p) return false;
+        const cls = [...p.matchAll(/\.([A-Za-z0-9_-]+)/g)].map(m => m[1]);
+        const attrs = [...p.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+        const tag = p.match(/^[A-Za-z][A-Za-z0-9-]*/)?.[0];
+        return (!tag || this.tagName === tag.toUpperCase()) && cls.every(c => this.classList.contains(c)) && attrs.every(([, k, v]) => v !== undefined ? this.getAttribute(k) === v : this.attrs.has(k));
+      });
+    }
+    querySelectorAll(sel) { const out = []; const walk = n => { for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); } }; walk(this); return out; }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+  try {
+    doc = { body: null, documentElement: null, title: '', activeElement: null, defaultView: globalThis, createElement: t => new Elem(t), createElementNS: (ns, t) => new Elem(t, ns), getElementById: () => null, ...listeners({}) };
+    doc.body = new Elem('body'); doc.documentElement = new Elem('html');
+    Object.assign(globalThis, {
+      CSS: undefined, CSSStyleSheet: class { replaceSync() {} }, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {},
+      document: doc, window: globalThis, ...listeners({}), HTMLElement: Elem, getComputedStyle: () => ({ backgroundColor: '#fff', fontFamily: 'sans-serif', getPropertyValue: () => '' }),
+      location: { href: 'http://localhost/', search: '', hash: '', pathname: '/' }, history: { replaceState() {}, pushState() {} },
+      localStorage: { getItem: () => null, setItem() {} }, matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }), innerWidth: 1440,
+    });
+
+    const mDrag = { nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b', 'c'] }] };
+    const host = new Elem('div');
+    doc.body.appendChild(host);
+    const changes = [];
+    const h = render(host, mDrag, { view: 'v', editable: true, on: { change: e => changes.push(e) } });
+    const sr = host.querySelector('.umlimator').shadowRoot;
+    const stage = sr.querySelector('.stage');
+    const nodePos = id => {
+      const g = [...sr.querySelectorAll('.node')].find(x => x.dataset.id === id);
+      const r = g?.querySelector('rect');
+      return g ? { transform: g.getAttribute('transform'), x: r?.getAttribute('x'), y: r?.getAttribute('y') } : null;
+    };
+    const before = nodePos('a');
+    const nodeA = [...sr.querySelectorAll('.node')].find(x => x.dataset.id === 'a');
+    stage.dispatchEvent({ type: 'pointerdown', button: 0, pointerType: 'mouse', pointerId: 1, clientX: 50, clientY: 50, target: nodeA });
+    stage.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 450, clientY: 250, target: stage });
+    stage.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 450, clientY: 250, target: stage });
+    assert.equal(changes.length, 1, 'drag emits a change event');
+    assert.ok(Number.isFinite(changes[0].hint?.col) && Number.isFinite(changes[0].hint?.row), `finite hint: ${JSON.stringify(changes[0].hint)}`);
+    h.update({ ...mDrag, nodes: mDrag.nodes.map(n => ({ ...n })) });
+    const after = nodePos('a');
+    assert.notDeepEqual(after, before, 'card stays at dropped place instead of snapping back');
+    h.destroy();
+  } finally {
+    for (const [k, d] of Object.entries(saved)) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k]; }
+  }
+});
+
+test('audit 92 [2]: negative fractional pinned columns interpolate between Math.floor(col) and Math.ceil(col)', async () => {
+  const { layout: layoutAll, validate: validateAll } = await import('../lib/umlimator-all.js');
+
+  for (const [name, lay, order] of [
+    ['[-2, -1.5, -1]', { a: [-2, 0], b: [-1.5, 0], c: [-1, 0] }, ['a', 'b', 'c']],
+    ['[-1, -0.5, 0]', { a: [-1, 0], b: [-0.5, 0], c: [0, 0] }, ['a', 'b', 'c']],
+    ['[-2.5, -2, -1.5, -1]', { a: [-2.5, 0], b: [-1.5, 0], c: [-2, 0], d: [-1, 0] }, ['a', 'c', 'b', 'd']],
+    ['[-2, -1.75, -1]', { a: [-2, 0], b: [-1.75, 0], c: [-1, 0] }, ['a', 'b', 'c']],
+  ]) {
+    const ids = Object.keys(lay);
+    const m = {
+      nodes: ids.map(id => ({ id, label: 'A', kind: 'backend' })),
+      edges: [{ id: 'e0', from: order[0], to: order.at(-1) }],
+      views: [{ id: 'v1', nodeIds: ids, layout: lay }],
+    };
+    assert.deepEqual(validate(m), [], `${name} validate`);
+    const g = layout(m, 'v1');
+    for (let i = 1; i < order.length; i++) {
+      assert.ok(g.byId[order[i - 1]].x < g.byId[order[i]].x, `${name}: ${order[i - 1]}.x < ${order[i]}.x (${g.byId[order[i - 1]].x} vs ${g.byId[order[i]].x})`);
+    }
+    if (order.length === 3) {
+      const f = lay.b[0] - Math.floor(lay.b[0]);
+      assert.equal(g.byId.b.x, g.byId.a.x + f * (g.byId.c.x - g.byId.a.x), `${name}: fractional interpolation`);
+    }
+  }
+
+  for (const [diagram, type, direction, axis] of [
+    ['uml.class', 'uml.Class', undefined, 'x'],
+    ['flowchart', 'flow.Process', undefined, 'y'],
+    ['flowchart', 'flow.Process', 'right', 'x'],
+  ]) {
+    const view = { id: 'v1', diagram, nodeIds: ['a', 'b', 'c'], layout: { a: [-2, 0], b: [-1.5, 1], c: [-1, 0] } };
+    if (direction) view.direction = direction;
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type, label: 'A' },
+        { id: 'b', type, label: 'B' },
+        { id: 'c', type, label: 'C' },
+      ],
+      edges: [],
+      views: [view],
+    };
+    const tag = `${diagram} (${direction || 'default'})`;
+    assert.deepEqual(validateAll(m).filter(p => p.level === 'error'), [], `${tag} validate errors`);
+    if (diagram === 'uml.class') assert.deepEqual(validateAll(m), [], `${tag} validate`);
+    const g = layoutAll(m, 'v1');
+    assert.ok(g.byId.a[axis] < g.byId.b[axis] && g.byId.b[axis] < g.byId.c[axis], `${tag}: monotonic negative fractional column on ${axis}`);
+    assert.equal(g.byId.b[axis], (g.byId.a[axis] + g.byId.c[axis]) / 2, `${tag}: exact midpoint on ${axis}`);
+  }
 });

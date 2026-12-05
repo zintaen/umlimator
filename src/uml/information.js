@@ -1,8 +1,8 @@
-import { registerDiagramType } from '../core/registry.js';
+import { everyOwn, ownNodes, registerDiagramType } from '../core/registry.js';
 import { apply } from '../core/apply.js';
 import { brLines, esc, fit } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
-import { layoutTyped, typedLines } from '../typed/layout.js';
+import { extraEnds, layoutTyped, typedLines } from '../typed/layout.js';
 import { LINE_SAYS, commentConnect, commentLinkProblems, legendItem, umlModelMemo } from './class.js'; // SHAPE.classifier and SHAPE.note too
 import { snKindName, snLineName } from './structure.js'; // SHAPE.component too
 import './usecase.js'; // SHAPE.actor
@@ -138,22 +138,57 @@ const IF_RULES = {
   'flow-ends': 'an information flow joins two classes, interfaces, components or actors, never an information item or a comment',
   'comment-link': 'a comment link has a comment at one end',
 };
+const ifRead = (o, k) => (IF_OBJ(o) && typeof k === 'string' && Object.hasOwn(o, k) ? o[k] : null);
+const ifOvGone = (view, id) => {
+  if (!IF_OBJ(view)) return false;
+  const ov = ifRead(view.nodeOverrides, id);
+  if (ov && isGone(ov)) return true;
+  return IF_OBJ(view.diffMarks) && ifRead(view.diffMarks.marks, id) === 'removed';
+};
+const ifLineRemoved = (view, e) => isGone(e) || (IF_OBJ(e) && typeof e.id === 'string' && IF_OBJ(view) && IF_OBJ(view.diffMarks) && ifRead(view.diffMarks.marks, e.id) === 'removed');
 function ifProblems(model) {
   const out = [], I = ifIndex(model), say = (rule, path, ids, msg) => out.push({ level: 'error', rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const q = id => JSON.stringify(I.nm(id)), kind = id => { if (!I.at.has(id)) return 'nothing'; const t = I.at.get(id).type; // "an actor", "a data type", "a use case" (audit 24); no type "an element", as named (audit 29)
-    return (typeof t === 'string' && t !== '' && !t.includes('.') && !Object.hasOwn(IF_WORD, t) ? t : ifKindName(t)).toLowerCase(); };
+  const wordOf = t => (typeof t === 'string' && t !== '' && !t.includes('.') && !Object.hasOwn(IF_WORD, t) ? t : ifKindName(t)).toLowerCase();
+  const q = id => JSON.stringify(I.nm(id)), kind = id => { const x = I.at.get(id); if (!x || isGone(x)) return 'nothing'; return wordOf(x.type); }; // "an actor", "a data type", "a use case" (audit 24); no type "an element", as named (audit 29)
   const a = w => (/^(?!us|uni)[aeiou]/i.test(w) ? 'an ' : 'a ') + w;
-  typedLines(model, v => v.diagram === 'uml.information-flow').forEach(([e, path]) => { if (!IF_OBJ(e) || e.type !== 'uml.InformationFlow') return; const c = I.conveyed(e), seen = new Set();
+  let extra = null;
+  const known = () => (extra ||= extraEnds(model, I.at));
+  typedLines(model, v => v.diagram === 'uml.information-flow').forEach(([e, path]) => { if (!IF_OBJ(e) || isGone(e) || e.type !== 'uml.InformationFlow') return; const c = I.conveyed(e), seen = new Set();
     if (!c.length) say('conveyed-some', path, [e.id], `${e.id} conveys nothing: a flow conveys one element at least`);
     c.forEach((id, j) => { if (seen.has(id)) say('conveyed-once', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], `${e.id} conveys ${q(id)} twice: a flow conveys each element once`);
-      else { seen.add(id); if (!I.at.has(id) || !IF_CONVEY.includes(I.at.get(id).type))
-      say('conveyed-kind', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], I.at.has(id) ? `${e.id} conveys ${q(id)}, ${a(kind(id))}: it conveys information items, classes, interfaces, components and signals` : `${e.id} conveys ${jsonText(id)}, which the model does not hold`); } });
-    if (!IF_ENDS.includes((I.at.get(e.from) || {}).type) || !IF_ENDS.includes((I.at.get(e.to) || {}).type))
-      say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): a flow joins two classes, interfaces, components or actors`); });
+      else { seen.add(id); const cn = I.at.get(id); if (!cn || isGone(cn) || !IF_CONVEY.includes(cn.type))
+      say('conveyed-kind', `${path}.props.conveyed[${j}]`, [e.id, typeof id === 'string' ? id : null], cn && !isGone(cn) ? `${e.id} conveys ${q(id)}, ${a(kind(id))}: it conveys information items, classes, interfaces, components and signals` : `${e.id} conveys ${jsonText(id)}, which the model does not hold`); } });
+    const fa = I.at.get(e.from), fb = I.at.get(e.to);
+    if (fa && fb) {
+      if (isGone(fa) || isGone(fb) || !IF_ENDS.includes(fa.type) || !IF_ENDS.includes(fb.type))
+        say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): a flow joins two classes, interfaces, components or actors`);
+      return;
+    }
+    const K = known(), vm = /^views\[(\d+)\]\./.exec(path), boxes = vm ? (K.viewBoxes.get(+vm[1]) || new Map()) : K.allBoxes;
+    const ea = fa || K.at.get(e.from) || boxes.get(e.from), eb = fb || K.at.get(e.to) || boxes.get(e.to);
+    if (!ea || !eb) return;
+    const nonNode = id => K.mem.has(id) || K.edge.has(id) || K.frag.has(id) || (boxes.has(id) && !K.at.has(id));
+    if ((!I.at.has(e.from) && nonNode(e.from)) || isGone(ea) || !IF_ENDS.includes(ea.type) || (!I.at.has(e.to) && nonNode(e.to)) || isGone(eb) || !IF_ENDS.includes(eb.type)) {
+      const qEnd = (id, x) => JSON.stringify(I.at.has(id) ? I.nm(id) : ifName({ ...x, label: x.label ?? x.title ?? x.name }));
+      const kEnd = (id, x) => I.at.has(id) ? kind(id)
+        : K.mem.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'member')
+          : K.edge.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'line')
+            : K.frag.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'fragment')
+              : boxes.has(id) && !K.at.has(id) ? (typeof x.type === 'string' && x.type !== '' ? wordOf(x.type) : 'box')
+                : wordOf(x.type);
+      say('flow-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${qEnd(e.from, ea)} (${kEnd(e.from, ea)}) to ${qEnd(e.to, eb)} (${kEnd(e.to, eb)}): a flow joins two classes, interfaces, components or actors`);
+    } });
   // a comment link with no comment at either end, a warning, of the lines an information flow view draws (connect refuses one,
   // audit 45): as the use case and state machine views warn (audit 50)
-  const drawn = new Set(IF_ARR(model && model.views).filter(v => IF_OBJ(v) && v.diagram === 'uml.information-flow').flatMap(v => ifLines(I, v, new Set(ifShown(I, v)))));
-  out.push(...commentLinkProblems(typedLines(model, v => v.diagram === 'uml.information-flow').filter(([e]) => drawn.has(e)), id => (I.at.get(id) || {}).type, q));
+  const drawn = new Set();
+  for (const v of IF_ARR(model && model.views)) {
+    if (!IF_OBJ(v) || v.diagram !== 'uml.information-flow') continue;
+    const liveShown = new Set(ifShown(I, v).filter(id => !isGone(I.at.get(id)) && !ifOvGone(v, id)));
+    for (const e of ifLines(I, v, liveShown)) {
+      if (!ifLineRemoved(v, e)) drawn.add(e);
+    }
+  }
+  out.push(...commentLinkProblems(typedLines(model, v => v.diagram === 'uml.information-flow').filter(([e]) => !isGone(e) && drawn.has(e)), id => { const x = I.at.get(id); return x && !isGone(x) ? x.type : undefined; }, q));
   return out;
 }
 
@@ -190,45 +225,233 @@ function ifConnect(model, view, from, to, at, line) {
 // text is read with no name first, then named at each `:` in turn; the reading that keeps the flow as it is wins, else the first
 // that names elements throughout. Sets conveyed (each once) and the name, each when it changed
 function ifRename(model, view, id, text) {
-  const I = ifIndex(model), e = I.E.find(x => x.id === id); if (!e || e.type !== 'uml.InformationFlow') return null;
+  const V = IF_OBJ(view) ? view : IF_ARR(model && model.views).find(v => IF_OBJ(v) && v.id === view);
+  const M = V ? ownNodes(model, V).model : model;
+  const I = ifIndex(M), e = I.E.find(x => x.id === id); if (!e || e.type !== 'uml.InformationFlow') return null;
   // a model flow conveys a model element, unless an end is this view's own: then it is no model flow, as connect offers (audit 27)
-  const mine = I.M.includes(e) ? ifOwn(model, I, view) : new Set(), own = mine.has(e.from) || mine.has(e.to) ? new Set() : mine;
+  const mine = I.M.includes(e) ? ifOwn(M, I, V) : new Set(), own = mine.has(e.from) || mine.has(e.to) ? new Set() : mine;
   const t = String(text ?? '').replace(/^\s*«flow»\s*/, ''), can = ifConveyable(I).filter(n => !own.has(n.id)), at = new Map();
   // names, then ids, looked up in one map, each to its elements in order (what the flow conveys now first, so an unchanged
-  // name keeps its element, then as before; a name two elements share, each in turn: audit 6); a run is never longer than the
-  // most commas a name holds
+  // name keeps its element, then as before; a name two elements share, each in turn: audit 6)
   const by = [...I.conveyed(e).map(x => I.at.get(x)).filter(Boolean), ...can];
   [...by.map(n => [ifName(n).trim(), n]), ...by.map(n => [n.id, n])].forEach(([k, n]) => { const c = at.get(k) || at.set(k, []).get(k); c.includes(n) || c.push(n); });
-  const find = s => at.get(s), most = Math.max(0, ...[...at.keys()].map(k => k.split(',').length));
-  // a list read entry by entry, each the longest run of comma-separated parts that names an element
-  const list = s => { const p = s.split(','), ids = []; let i = 0;
-    while (i < p.length) { if (!p[i].trim()) { i++; continue; }
-      let j = Math.min(p.length, i + most), x; while (j > i && !(x = find(p.slice(i, j).join(',').trim()))) j--;
-      if (!x) { const o = [...own].map(id => I.at.get(id)).find(n => IF_CONVEY.includes(n.type) && [ifName(n).trim(), n.id].includes(p[i].trim()));
-        return { error: o ? `${ifName(o)} ${IF_OWN_SAY}` : `No information item or classifier is named ${p[i].trim()}` }; } ids.push((x.find(n => !ids.includes(n.id)) || x[0]).id); i = j; }
-    return ids.length ? { ids: [...new Set(ids)] } : { error: 'A flow conveys one element at least' }; };
-  const reads = [-1, ...[...t].flatMap((ch, k) => (ch === ':' ? [k] : []))].map(k => ({ name: k < 0 ? '' : t.slice(0, k).trim(), rest: (k < 0 ? t : t.slice(k + 1)).trim(), ...list(k < 0 ? t : t.slice(k + 1)) }));
+  // index trimmed keys by their first trimmed comma-segment so multi-comma lookups only probe candidate segment counts in O(N)
+  const byFirst = new Map(), firstLens = new Set();
+  for (const k of at.keys()) {
+    if (!k || k !== k.trim()) continue;
+    const c = k.indexOf(','), segs = c < 0 ? 1 : k.split(',').length, first = (c < 0 ? k : k.slice(0, c)).trim();
+    if (!first) continue;
+    firstLens.add(first.length);
+    let rec = byFirst.get(first);
+    if (!rec) byFirst.set(first, rec = { byLen: new Map(), lens: [] });
+    let chars = rec.byLen.get(segs);
+    if (!chars) { rec.byLen.set(segs, chars = new Set()); rec.lens.push(segs); }
+    chars.add(k.length);
+  }
+  for (const rec of byFirst.values()) rec.lens.sort((a, b) => b - a);
+  const ws = ch => { const c = ch.charCodeAt(0); return c === 32 || (c >= 9 && c <= 13) || (c >= 160 && /\s/.test(ch)); };
+  const segStart = [0], segEnd = [], colons = [], colonSeg = [];
+  for (let i = 0; i < t.length; i++) {
+    const ch = t[i];
+    if (ch === ',') { segEnd.push(i); segStart.push(i + 1); }
+    else if (ch === ':') { colons.push(i); colonSeg.push(segStart.length - 1); }
+  }
+  segEnd.push(t.length);
+  const N = segStart.length, ls = new Int32Array(N), rs = new Int32Array(N);
+  for (let s = 0; s < N; s++) {
+    const sa = segStart[s], sb = segEnd[s];
+    let l = sa; while (l < sb && ws(t[l])) l++;
+    let r = sb; while (r > sa && ws(t[r - 1])) r--;
+    ls[s] = l - sa; rs[s] = sb - r;
+  }
+  const matchFrom = (startPos, segIdx) => {
+    const firstEnd = segEnd[segIdx] - rs[segIdx], firstLen = firstEnd - startPos;
+    if (firstLen <= 0 || !firstLens.has(firstLen)) return null;
+    const first = t.slice(startPos, firstEnd), rec = byFirst.get(first);
+    if (!rec) return null;
+    for (const len of rec.lens) {
+      const lastSeg = segIdx + len - 1;
+      if (lastSeg >= N) continue;
+      const endPos = segEnd[lastSeg] - rs[lastSeg], charLen = endPos - startPos;
+      if (!rec.byLen.get(len).has(charLen)) continue;
+      const key = len === 1 ? first : t.slice(startPos, endPos);
+      const x = at.get(key);
+      if (x) return [x, segIdx + len];
+    }
+    return null;
+  };
+  const nextIdx = new Int32Array(N).fill(-1), matchAt = new Array(N).fill(null);
+  const sufEnd = new Uint8Array(N + 1), sufHas = new Uint8Array(N + 1);
+  sufEnd[N] = 1;
+  for (let s = N - 1; s >= 0; s--) {
+    const startPos = segStart[s] + ls[s];
+    if (startPos >= segEnd[s]) { nextIdx[s] = s + 1; sufEnd[s] = sufEnd[s + 1]; sufHas[s] = sufHas[s + 1]; }
+    else {
+      const m = matchFrom(startPos, s);
+      if (m) { matchAt[s] = m[0]; nextIdx[s] = m[1]; sufEnd[s] = sufEnd[m[1]]; sufHas[s] = 1; }
+    }
+  }
+  // evaluate each colon split once without re-splitting the remainder suffix
+  const colonHead = new Array(colons.length).fill(null), colonOk = new Uint8Array(colons.length);
+  for (let c = colons.length - 1; c >= 0; ) {
+    const seg = colonSeg[c];
+    let nw = segEnd[seg], prevColon = c;
+    while (prevColon >= 0 && colonSeg[prevColon] === seg) prevColon--;
+    for (let pos = segEnd[seg] - 1, ci = c; pos >= segStart[seg] && ci > prevColon; pos--) {
+      if (pos === colons[ci]) {
+        if (nw >= segEnd[seg]) { if (seg + 1 <= N && sufEnd[seg + 1] && sufHas[seg + 1]) colonOk[ci] = 1; }
+        else { const m = matchFrom(nw, seg); if (m) { colonHead[ci] = m; if (sufEnd[m[1]]) colonOk[ci] = 1; } }
+        ci--;
+      }
+      if (!ws(t[pos])) nw = pos;
+    }
+    c = prevColon;
+  }
+  const materialize = ci => {
+    const out = [], seen = new Set(), cur = new Map();
+    const push = x => {
+      if (x.length === 1) { const id0 = x[0].id; if (!seen.has(id0)) { seen.add(id0); out.push(id0); } return; }
+      let c = cur.get(x) || 0;
+      while (c < x.length && seen.has(x[c].id)) c++;
+      cur.set(x, c);
+      const picked = c < x.length ? x[c].id : x[0].id;
+      if (!seen.has(picked)) { seen.add(picked); out.push(picked); }
+    };
+    let s = 0;
+    if (ci >= 0) { const hm = colonHead[ci]; if (hm) { push(hm[0]); s = hm[1]; } else s = colonSeg[ci] + 1; }
+    while (s < N) { if (matchAt[s]) push(matchAt[s]); s = nextIdx[s]; }
+    return out;
+  };
+  const errorAt = ci => {
+    let bad = null, s = 0;
+    if (ci >= 0) {
+      const seg = colonSeg[ci]; let p = colons[ci] + 1;
+      while (p < segEnd[seg] && ws(t[p])) p++;
+      if (p < segEnd[seg]) { if (colonHead[ci]) s = colonHead[ci][1]; else bad = t.slice(p, segEnd[seg] - rs[seg]); }
+      else s = seg + 1;
+    }
+    if (bad == null) {
+      while (s < N && nextIdx[s] >= 0) s = nextIdx[s];
+      if (s < N) bad = t.slice(segStart[s] + ls[s], segEnd[s] - rs[s]);
+    }
+    if (bad == null) return { error: 'A flow conveys one element at least' };
+    const o = [...own].map(oid => I.at.get(oid)).find(n => IF_CONVEY.includes(n.type) && [ifName(n).trim(), n.id].includes(bad));
+    return { error: o ? `${ifName(o)} ${IF_OWN_SAY}` : `No information item or classifier is named ${bad}` };
+  };
   // the flow as it is: its name, and its elements as read or as drawn (names joined by ', ', which a name holding ', ' reads otherwise: audit 12)
   // the drawn text is its elements whatever the name typed before it (audit 13), and that reading wins
-  const now = I.conveyed(e), drawn = now.map(I.nm).join(', ');
-  const same = r => r.name === (e.label ?? '') && (r.rest === drawn || r.ids && JSON.stringify(r.ids) === JSON.stringify(now));
-  if (reads.some(same)) return [];
-  const d = reads.find(x => x.rest === drawn), r = d ? { ...d, ids: now } : reads.find(x => x.ids); if (!r) return { error: reads[reads.length > 1 ? 1 : 0].error };
-  return [...(JSON.stringify(r.ids) !== JSON.stringify(I.conveyed(e)) ? [{ op: 'set', id, path: 'props.conveyed', value: r.ids }] : []),
-    ...(r.name !== (e.label ?? '') ? [{ op: 'set', id, path: 'label', value: r.name || undefined }] : [])];
+  let a = 0; while (a < t.length && ws(t[a])) a++;
+  let b = t.length; while (b > a && ws(t[b - 1])) b--;
+  const curLabel = e.label ?? '', now = I.conveyed(e), nowJson = JSON.stringify(now), drawn = now.map(I.nm).join(', ');
+  const findColonAt = pos => {
+    let lo = 0, hi = colons.length - 1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (colons[mid] === pos) return mid; if (colons[mid] < pos) lo = mid + 1; else hi = mid - 1; }
+    return -1;
+  };
+  let drawnCi = -2;
+  if (drawn === '') {
+    if (a >= b) drawnCi = -1;
+    else if (b > 0 && t[b - 1] === ':') drawnCi = colons.length - 1;
+  } else {
+    const startPos = b - drawn.length;
+    if (startPos >= 0 && t.startsWith(drawn, startPos)) {
+      if (a === startPos) drawnCi = -1;
+      else {
+        let p = startPos - 1; while (p >= 0 && ws(t[p])) p--;
+        if (p >= 0 && t[p] === ':') drawnCi = findColonAt(p);
+      }
+    }
+  }
+  const ok0 = !!(sufEnd[0] && sufHas[0]);
+  const sameMatch = ci => ci === drawnCi || (ci < 0 ? ok0 : !!colonOk[ci]) && JSON.stringify(materialize(ci)) === nowJson;
+  if (curLabel === '' && sameMatch(-1)) return [];
+  if (curLabel === curLabel.trim()) {
+    let nameCi = -1;
+    if (curLabel === '') { if (a < b && t[a] === ':' && colons.length && colons[0] === a) nameCi = 0; }
+    else if (t.startsWith(curLabel, a)) {
+      let p = a + curLabel.length; while (p < t.length && ws(t[p])) p++;
+      if (p < t.length && t[p] === ':') nameCi = findColonAt(p);
+    }
+    if (nameCi >= 0 && sameMatch(nameCi)) return [];
+  }
+  let rName, rIds;
+  if (drawnCi >= -1) { rName = drawnCi < 0 ? '' : t.slice(0, colons[drawnCi]).trim(); rIds = now; }
+  else {
+    let win = ok0 ? -1 : -2;
+    if (!ok0) for (let i = 0; i < colonOk.length; i++) if (colonOk[i]) { win = i; break; }
+    if (win === -2) return errorAt(colons.length ? 0 : -1);
+    rName = win < 0 ? '' : t.slice(0, colons[win]).trim();
+    rIds = materialize(win);
+  }
+  return [...(JSON.stringify(rIds) !== nowJson ? [{ op: 'set', id, path: 'props.conveyed', value: rIds }] : []),
+    ...(rName !== curLabel ? [{ op: 'set', id, path: 'label', value: rName || undefined }] : [])];
 }
 
 // remove: Shift + Delete on what flows convey takes every flow left conveying nothing (conveyed-some), in the same
 // transaction, said on the hint line; a flow conveying something else keeps it (apply() drops the id: refs). What the delete
 // takes is apply()'s own: an owner takes what it owns, and the flows conveying only that go too (refs: empties, audit 19). Else the default
 function ifRemove(model, view, ids, fromModel) {
-  const I = ifIndex(model), gone = new Set(IF_ARR(ids));
-  let after = null; if (fromModel) try { after = ifIndex(apply(model, [...gone].map(id => ({ op: 'delete', id })))); } catch { after = null; }
+  const views = IF_ARR(model && model.views), V = IF_OBJ(view) ? view : views.find(v => IF_OBJ(v) && v.id === view);
+  const rawNodes = new Set(IF_ARR(model && model.nodes).filter(IF_OBJ).map(n => n.id));
+  const rawEdges = new Set(IF_ARR(model && model.edges).filter(IF_OBJ).map(e => e.id));
+  const own = new Set(), mem = new Set();
+  const walkMem = x0 => {
+    for (const s = [...IF_ARR(x0 && x0.members)], seen = new Set(); s.length;) {
+      const m = s.pop();
+      if (IF_OBJ(m) && typeof m.id === 'string' && !seen.has(m)) { seen.add(m); mem.add(m.id); IF_ARR(m.members).forEach(y => s.push(y)); }
+    }
+  };
+  IF_ARR(model && model.nodes).forEach(walkMem);
+  IF_ARR(model && model.edges).forEach(walkMem);
+  if (V) [...IF_ARR(V.nodes), ...IF_ARR(V.edges)].forEach(x0 => {
+    if (IF_OBJ(x0) && (rawNodes.has(x0.id) || rawEdges.has(x0.id))) return;
+    for (const s = [x0], seen = new Set(); s.length;) {
+      const x = s.pop();
+      if (!IF_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+      seen.add(x);
+      own.add(x.id);
+      if (x !== x0) mem.add(x.id);
+      for (const m of IF_ARR(x.members)) s.push(m);
+    }
+  });
+  const I = ifIndex(everyOwn(model, V).model), gone = new Set(IF_ARR(ids));
+  const delIds = fromModel ? [...gone] : [...gone].filter(id => own.has(id)), delSet = new Set(delIds);
+  let afterModel = null; if (delIds.length) try { afterModel = apply(model, delIds.map(id => ({ op: 'delete', id }))); } catch { afterModel = null; }
+  const vAfter = afterModel && V ? IF_ARR(afterModel.views).find(w => IF_OBJ(w) && w.id === V.id) || (IF_ARR(afterModel.views).includes(V) ? V : null) : null;
+  const after = afterModel ? ifIndex(everyOwn(afterModel, vAfter).model) : null;
   const left = after ? new Set(after.E.map(e => e.id)) : null;
-  const flows = after ? I.E.filter(e => e.type === 'uml.InformationFlow' && !gone.has(e.id) && !left.has(e.id) && after.at.has(e.from) && after.at.has(e.to) && I.conveyed(e).length) : [];
+  const flows = after ? I.E.filter(e => e.type === 'uml.InformationFlow' && !delSet.has(e.id) && !left.has(e.id) && after.at.has(e.from) && after.at.has(e.to) && I.conveyed(e).length) : [];
   if (!flows.length) return null;
-  return { commands: [...gone, ...flows.map(e => e.id)].map(id => ({ op: 'delete', id })),
-    say: `Deleted ${[...gone].map(id => { const l = I.E.find(e => e.id === id); return l ? `the line ${I.nm(l.from)} → ${I.nm(l.to)}` : JSON.stringify(I.nm(id)); }).join(', ')} and the ${ifPlural(flows.length, 'flow')} that conveyed nothing else: ${flows.map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`).join(', ')}` };
+  const hides = [], hidIds = [], notices = [];
+  let edgeNotice = false;
+  if (!fromModel && IF_OBJ(V)) {
+    const flowSet = new Set(flows.map(e => e.id));
+    const afterNodes = new Set(IF_ARR(afterModel.nodes).filter(IF_OBJ).map(n => n.id));
+    const afterEdges = new Set(IF_ARR(afterModel.edges).filter(IF_OBJ).map(e => e.id));
+    const holdsSubj = id => {
+      if (V.subject == null) return false;
+      for (const s = [I.at.get(id)], seen = new Set(); s.length;) {
+        const x = s.pop();
+        if (!IF_OBJ(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (x.id === V.subject) return true;
+        IF_ARR(x.members).forEach(m => s.push(m));
+      }
+      return false;
+    };
+    for (const id of gone) {
+      if (own.has(id) || flowSet.has(id) || mem.has(id)) continue;
+      if (!afterNodes.has(id) && !afterEdges.has(id)) continue;
+      if (holdsSubj(id)) notices.push(`kept ${JSON.stringify(I.nm(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+      else if (afterEdges.has(id) && !Array.isArray(V.edges)) edgeNotice = true;
+      else { hides.push({ op: 'hide', id, view: V.id }); hidIds.push(id); }
+    }
+  }
+  const commands = [...hides, ...delIds.map(id => ({ op: 'delete', id })), ...flows.map(e => ({ op: 'delete', id: e.id }))];
+  const more = [...(hidIds.length ? [`hid ${hidIds.map(id => JSON.stringify(I.nm(id))).join(', ')}`] : []),
+    ...(edgeNotice ? ['this view shows every line between its cards: Shift + Delete deletes a line'] : []), ...notices];
+  return { commands,
+    say: `Deleted ${delIds.map(id => { const l = I.E.find(e => e.id === id); return l ? `the line ${I.nm(l.from)} → ${I.nm(l.to)}` : JSON.stringify(I.nm(id)); }).join(', ')} and the ${ifPlural(flows.length, 'flow')} that conveyed nothing else: ${flows.map(e => `${I.nm(e.from)} → ${I.nm(e.to)}`).join(', ')}${more.length ? `; ${more.join('; ')}` : ''}` };
 }
 
 const IF_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };

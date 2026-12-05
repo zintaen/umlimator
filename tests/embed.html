@@ -180,10 +180,19 @@ try {
   enter('db'); enter('db');
   check('Enter on a selected card with no inner view sends select again, as a click does', JSON.stringify(sels3) === '["db","db"]', sels3);
   offSel();
-  // focus back into the map: a dialog that gives focus back calls host.focus(); the handle can focus a card
+  // focus back into the map: a dialog that gives focus back calls host.focus() or handle.focus(); container.focus() stays outside
   const host3 = el3.querySelector('.umlimator'), stage3 = sr3.querySelector('.stage'), outside = document.body.appendChild(document.createElement('button'));
   const focused = () => sr3.activeElement && (sr3.activeElement.dataset.id || sr3.activeElement.className);
-  h3.select({ type: 'node', id: 'svc' }); outside.focus(); host3.focus();
+  h3.select({ type: 'node', id: 'svc' });
+  outside.focus(); el3.focus();
+  check('container.focus() on a plain div does not move focus into the map', document.activeElement === outside && sr3.activeElement === null, [document.activeElement.tagName, focused()]);
+  { const tabEl = document.body.appendChild(document.createElement('div'));
+    tabEl.tabIndex = 0; tabEl.style.cssText = 'width:400px;height:300px';
+    const hTab = render(tabEl, tagged), srTab = tabEl.querySelector('.umlimator').shadowRoot;
+    hTab.select({ type: 'node', id: 'svc' }); outside.focus(); tabEl.focus();
+    check('container.focus() even with tabindex=0 stays on the container instead of delegating into the map', document.activeElement === tabEl && srTab.activeElement === null, [document.activeElement === tabEl, srTab.activeElement]);
+    hTab.destroy(); tabEl.remove(); }
+  outside.focus(); host3.focus();
   check('host.focus() (a dialog giving focus back) lands on the selected card', document.activeElement === host3 && sr3.activeElement === card('svc'), [document.activeElement.className, focused()]);
   outside.focus(); h3.focus({ type: 'node', id: 'db' });
   check('handle.focus(ref) puts keyboard focus on that card', sr3.activeElement === card('db'), focused());
@@ -384,6 +393,73 @@ try {
     check(`a card's visible text is a run of whole words of its name (WCAG 2.5.3), at rest, selected, after update(), zoomed out: ${what}`, Object.values(found).every(f => !f.length), found);
     h6.destroy();
   }
+  { // audit 94 [21]: right-edge corner pills clipped by .stage overflow:hidden on a mobile width never break WCAG 2.5.3 at read or map depth
+    const mobileModel = {
+      title: 'Narrow atlas',
+      authors: { jdoe: { name: 'Jane Doe' } },
+      nodes: [
+        { id: 'left', label: 'Entry point', kind: 'frontend', sublabel: 'starts flow' },
+        { id: 'c-open', label: 'Storefront', kind: 'frontend', badges: ['public'], sublabel: 'the shop in the browser', opensView: 'inner' },
+        { id: 'c-new', label: 'Shop app', kind: 'mobile', sublabel: 'iOS and Android', change: 'new' },
+        { id: 'c-verbs', label: 'Shop API', kind: 'backend', sublabel: 'runs orders', verbs: ['checkout', 'refund'], opensView: 'inner' },
+        { id: 'c-auth', label: 'Skill', kind: 'skill-dep', author: 'jdoe', sublabel: 'helper skill' },
+        { id: 'c-both', label: 'Worker', kind: 'backend', sublabel: 'background job', change: 'changed', opensView: 'inner' },
+        { id: 'sub1', label: 'Sub', kind: 'backend' },
+      ],
+      edges: [
+        { from: 'left', to: 'c-open' }, { from: 'left', to: 'c-new' }, { from: 'left', to: 'c-verbs' },
+        { from: 'left', to: 'c-auth' }, { from: 'left', to: 'c-both' },
+      ],
+      views: [
+        { id: 'v', subAndChips: true, nodeIds: ['left', 'c-open', 'c-new', 'c-verbs', 'c-auth', 'c-both'], layout: { left: [0, 0], 'c-open': [1, 0], 'c-new': [1, 1], 'c-verbs': [1, 2], 'c-auth': [1, 3], 'c-both': [1, 4] } },
+        { id: 'inner', parent: 'v', nodeIds: ['sub1'] },
+      ],
+    };
+    const clipBox = document.createElement('div');
+    clipBox.style.cssText = 'width:414px;height:800px;position:relative';
+    document.body.appendChild(clipBox);
+    const hm = render(clipBox, mobileModel, { view: 'v', instant: true });
+    const srm = clipBox.querySelector('.umlimator').shadowRoot, stm = srm.querySelector('.stage');
+    const stR = stm.getBoundingClientRect();
+    const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const shownClip = (el, top) => {
+      if (!shown(el, top)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && overlaps(r, stR);
+    };
+    const visClip = (card, top) => {
+      let t = '';
+      const walk = n => n.childNodes.forEach(c => {
+        if (c.nodeType === 3) { if (shownClip(n, top)) t += c.data; }
+        else if (c.nodeType === 1 && c.localName !== 'title') walk(c);
+      });
+      walk(card);
+      return t;
+    };
+    const checkClip = () => [...srm.querySelectorAll('.node[role="button"]')].filter(c => {
+      const v = words(visClip(c, srm)), n = words(c.getAttribute('aria-label'));
+      return v.length && !n.some((_, i) => v.every((w, j) => n[i + j] === w));
+    }).map(c => [c.dataset.id, c.getAttribute('aria-label'), visClip(c, srm).replace(/\s+/g, ' ').trim()]);
+
+    // Pan slightly if needed so right-edge corner pills sit past stage.right while .n-label/.n-sub stay inside
+    const cOpen = srm.querySelector('.node[data-id="c-open"]'), hintR = cOpen.querySelector('.open-hint text').getBoundingClientRect();
+    if (overlaps(hintR, stR)) {
+      const subR = cOpen.querySelector('.n-sub').getBoundingClientRect();
+      const targetRight = (subR.left + hintR.left) / 2;
+      const dx = Math.round(stR.right - targetRight);
+      stm.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: 200, clientY: 200, bubbles: true }));
+      stm.dispatchEvent(new PointerEvent('pointermove', { pointerId: 1, clientX: 200 + dx, clientY: 200, bubbles: true }));
+      stm.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, clientX: 200 + dx, clientY: 200, bubbles: true }));
+    }
+    const clippedCount = [...srm.querySelectorAll('.node[data-id^="c-"] .open-hint text, .node[data-id^="c-"] .badge-tx, .node[data-id^="c-"] .ntag-tx')]
+      .filter(el => !overlaps(el.getBoundingClientRect(), stR)).length;
+    const readMismatch = checkClip();
+    for (let i = 0; i < 16 && stm.dataset.depth !== 'map'; i++) stm.dispatchEvent(new KeyboardEvent('keydown', { key: '-', bubbles: true }));
+    const mapMismatch = stm.dataset.depth === 'map' ? checkClip() : ['not zoomed out'];
+    check('audit 94 [21]: clipping right-edge corner pills at 414x800 keeps WCAG 2.5.3 contiguity at read and map depths',
+      clippedCount >= 3 && !readMismatch.length && !mapMismatch.length, { clippedCount, readMismatch, mapMismatch, depth: stm.dataset.depth });
+    hm.destroy(); clipBox.remove();
+  }
   { // #137: Escape and ↑ go back the way the reader came, then to the model's parent
     const el7 = document.getElementById('a'), h7 = render(el7, MODEL, { view: 'api' }), sr7 = el7.querySelector('.umlimator').shadowRoot, st7 = sr7.querySelector('.stage');
     const esc7 = async () => { st7.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await until(() => h7.navigating === null); return h7.view; };
@@ -550,6 +626,125 @@ try {
     check('audit 85 [18]: uml.package tour() rides between package geo.families boxes and container highlight dims unlit boxes',
       pkTour === true && pkRings === 2 && catLit, { pkTour, pkRings, catLit });
     hp.destroy(); d5.remove();
+  }
+  { // audit 91 [3]: colliding sanitized node IDs ("a.b", "a_b") emit distinct clipPath IDs and paint both avatar images in toPNG()
+    const redPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+    const bluePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12NgYPgPAAEDAQAIicDTAAAAAElFTkSuQmCC';
+    const dAv = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'width:700px;height:450px' }));
+    const mAv = {
+      title: 'Avatars',
+      authors: { u1: { name: 'Ada', avatar: redPng }, u2: { name: 'Bob', avatar: bluePng } },
+      nodes: [{ id: 'a.b', label: 'First', author: 'u1' }, { id: 'a_b', label: 'Second', author: 'u2' }],
+      edges: [],
+      views: [{ id: 'v1', nodeIds: ['a.b', 'a_b'] }],
+    };
+    const hAv = render(dAv, mAv, { ease: false });
+    const avSvg = hAv.toSVG();
+    const avDoc = new DOMParser().parseFromString(avSvg, 'image/svg+xml');
+    const avClips = [...avDoc.querySelectorAll('clipPath, clippath')].map(cp => {
+      const c = cp.querySelector('circle');
+      return [cp.getAttribute('id'), c ? +c.getAttribute('cx') : NaN, c ? +c.getAttribute('cy') : NaN];
+    });
+    const avUses = [...avDoc.querySelectorAll('image')].map(im => (im.getAttribute('clip-path') || '').replace(/^url\(#|\)$/g, ''));
+    const vbMatch = avSvg.match(/viewBox="([\d.-]+) ([\d.-]+) ([\d.]+) ([\d.]+)"/);
+    const blob = await real(() => hAv.toPNG());
+    const bmp = await real(() => createImageBitmap(blob));
+    const cv = Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height });
+    const ctx2 = cv.getContext('2d');
+    ctx2.drawImage(bmp, 0, 0);
+    const [vx, vy, vw] = vbMatch ? vbMatch.slice(1, 4).map(Number) : [0, 0, 1];
+    const pxAt = (cx, cy) => [...ctx2.getImageData(Math.round((cx - vx) * cv.width / vw), Math.round((cy - vy) * cv.width / vw), 1, 1).data];
+    const p1 = avClips[0] ? pxAt(avClips[0][1], avClips[0][2]) : [0, 0, 0, 0];
+    const p2 = avClips[1] ? pxAt(avClips[1][1], avClips[1][2]) : [0, 0, 0, 0];
+    const idsDistinct = avClips.length === 2 && new Set(avClips.map(m => m[0])).size === 2 && JSON.stringify(avClips.map(m => m[0])) === JSON.stringify(avUses);
+    const redOk = p1[0] > 200 && p1[1] < 30 && p1[2] < 30 && p1[3] > 200;
+    const blueOk = p2[2] > 200 && p2[0] < 30 && p2[1] < 30 && p2[3] > 200;
+    check('audit 91 [3]: colliding sanitized node IDs ("a.b", "a_b") emit distinct clipPath IDs and paint both avatars in PNG',
+      idsDistinct && redOk && blueOk, { clips: avClips, avUses, p1, p2 });
+    hAv.destroy(); dAv.remove();
+  }
+  { // audit 91 [2]: render().update() survives null/non-object entries in views and transitions cleanly to views=[null]
+    const dNull = document.body.appendChild(Object.assign(document.createElement('div'), { style: 'width:700px;height:450px' }));
+    const mBase = { title: 'T', nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], edges: [{ from: 'a', to: 'b' }], views: [{ id: 'v1', nodeIds: ['a', 'b'], layout: { a: [1, 1] } }] };
+    const hNull = render(dNull, mBase, { view: 'v1', ease: false });
+    const srNull = dNull.querySelector('.umlimator').shadowRoot;
+    let mixedOk = false, nullOnlyOk = false;
+    hNull.update({ ...mBase, views: [null, undefined, 'bad', [], { id: 'v1', nodeIds: ['a', 'b'], layout: 'bad' }] });
+    mixedOk = hNull.view === 'v1' && srNull.querySelectorAll('.node').length === 2;
+    hNull.update({ ...mBase, views: [null] });
+    nullOnlyOk = !!srNull.querySelector('.empty-view') && srNull.querySelectorAll('.node').length === 0;
+    check('audit 91 [2]: render().update() survives non-object views in withPlaces() and transitions cleanly to views=[null]',
+      mixedOk && nullOnlyOk, { mixedOk, nullOnlyOk, view: hNull.view });
+    hNull.destroy(); dNull.remove();
+  }
+  { // audit 95 [0]: font shorthands keep valid sizes, weights and fallbacks when --um-mono or both --um-sans/--um-mono are unset
+    const mapM = {
+      schemaVersion: 2,
+      title: 'Font Fallback Check',
+      nodes: [
+        { id: 'api', label: 'Orders API', kind: 'backend', sublabel: 'REST + gRPC service', verbs: ['GET', 'POST', 'EVENT'], badges: ['PUBLIC'], change: 'added', opensView: 'sub' },
+        { id: 'db', label: 'Orders DB', kind: 'database', sublabel: 'PostgreSQL', change: 'planned' },
+      ],
+      edges: [{ id: 'e1', from: 'api', to: 'db', label: 'queries', step: 1 }],
+      views: [
+        { id: 'top', title: 'Top', nodeIds: ['api', 'db'], containers: [{ id: 'c1', label: 'Platform Core Services', nodeIds: ['api', 'db'] }] },
+        { id: 'sub', title: 'Sub', parent: 'top', nodeIds: ['api'] },
+      ],
+    };
+    const clsM = {
+      schemaVersion: 2,
+      title: 'Class Font Check',
+      nodes: [{ id: 'c1', type: 'uml.Class', label: 'VeryImportantOrderProcessor', compartments: [{ name: 'attributes', members: [{ type: 'uml.Property', label: 'total: Money' }] }] }],
+      edges: [],
+      views: [{ id: 'v', title: 'Classes', diagram: 'uml.class', nodeIds: ['c1'] }],
+    };
+    const prevSheets = [...document.adoptedStyleSheets];
+    document.adoptedStyleSheets = [];
+    const fontHost = document.createElement('div');
+    fontHost.style.cssText = 'position:absolute;left:-9999px;top:0';
+    document.body.appendChild(fontHost);
+    let varsUnset = false;
+    const fr = {};
+    try {
+      const makeDiv = css => { const d = document.createElement('div'); d.style.cssText = css; fontHost.appendChild(d); return d; };
+      const sansEl = makeDiv('width:900px;height:400px;--um-sans:Helvetica,Arial,sans-serif');
+      const rawEl = makeDiv('width:900px;height:400px;font-family:Times');
+      const clsEl = makeDiv('width:900px;height:400px;font-family:Times');
+      varsUnset = getComputedStyle(sansEl).getPropertyValue('--um-mono').trim() === ''
+        && getComputedStyle(rawEl).getPropertyValue('--um-sans').trim() === ''
+        && getComputedStyle(rawEl).getPropertyValue('--um-mono').trim() === '';
+      const pick = sr => sel => { const e = sr.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return { fs: parseFloat(cs.fontSize), fw: +cs.fontWeight, ff: cs.fontFamily, w: e.getBBox ? +e.getBBox().width.toFixed(1) : null }; };
+      for (const [el, key] of [[sansEl, 'onlyUmSans'], [rawEl, 'neitherSet']]) {
+        const h = render(el, mapM, { view: 'top', instant: true });
+        const sr = el.querySelector('.umlimator').shadowRoot, p = pick(sr);
+        const tabBg = sr.querySelector('.pub-tab rect').getBBox(), badgeTx = sr.querySelector('.badge-tx'), badgeBg = badgeTx.previousElementSibling.getBBox(), verbBg = sr.querySelector('.verb-chip').getBBox();
+        fr[key] = { tab: p('.pub-tab .tab-tx'), tabBgW: +tabBg.width.toFixed(1), badge: p('.badge-tx'), badgeBgW: +badgeBg.width.toFixed(1), verb: p('.verb-tx'), verbBgW: +verbBg.width.toFixed(1), sub: p('.n-sub'), label: p('.n-label'), edge: p('.e-label'), ft: p('.family-title'), depth: p('.ctl .depth'), svg: h.toSVG() };
+        h.destroy();
+      }
+      const { render: rAll } = await real(() => import('../lib/umlimator-all.js'));
+      const hc = rAll(clsEl, clsM, { view: 'v', instant: true });
+      const csr = clsEl.querySelector('.umlimator').shadowRoot, cn = csr.querySelector('.c-name'), cnCs = getComputedStyle(cn);
+      fr.umlClass = { fs: parseFloat(cnCs.fontSize), fw: +cnCs.fontWeight, ff: cnCs.fontFamily, w: +cn.getBBox().width.toFixed(1), boxW: +csr.querySelector('.n-body').getAttribute('width'), svg: hc.toSVG() };
+      hc.destroy();
+    } finally {
+      fontHost.remove();
+      document.adoptedStyleSheets = prevSheets;
+    }
+    const isMono = s => /\bmonospace\b/i.test(s);
+    const isSans = (s, wantHost) => wantHost ? /Helvetica/i.test(s) : /\bsans-serif\b/i.test(s) && !/\bTimes\b/i.test(s);
+    const okCase = (c, wantHost) => c
+      && c.tab && c.tab.fs === 8 && c.tab.fw >= 700 && isMono(c.tab.ff) && c.tab.w <= c.tabBgW + 0.5
+      && c.badge && c.badge.fs === 8.5 && c.badge.fw >= 700 && isMono(c.badge.ff) && c.badge.w <= c.badgeBgW + 0.5
+      && c.verb && c.verb.fs === 9.5 && c.verb.fw === 600 && isSans(c.verb.ff, wantHost) && c.verb.w <= c.verbBgW + 0.5
+      && c.sub && c.sub.fs === 10 && isSans(c.sub.ff, wantHost)
+      && c.label && c.label.fs === 13 && c.label.fw >= 600 && isSans(c.label.ff, wantHost)
+      && c.edge && c.edge.fs === 10.5 && c.edge.fw === 600 && isSans(c.edge.ff, wantHost)
+      && c.ft && c.ft.fs === 11 && isMono(c.ft.ff)
+      && c.depth && c.depth.fs === 10 && isMono(c.depth.ff)
+      && !/font:[^;]*var\(--um-(?:sans|mono)/.test(c.svg);
+    const clsOk = fr.umlClass && fr.umlClass.fs <= 13.5 && fr.umlClass.fw === 600 && isSans(fr.umlClass.ff, false) && fr.umlClass.w <= fr.umlClass.boxW + 0.5 && !/font:[^;]*var\(--um-(?:sans|mono)/.test(fr.umlClass.svg);
+    check('audit 95 [0]: render() and uml.class keep font sizes, weights and fallbacks when --um-mono or both font vars are unset',
+      varsUnset && okCase(fr.onlyUmSans, true) && okCase(fr.neitherSet, false) && clsOk, { varsUnset, ...fr });
   }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);

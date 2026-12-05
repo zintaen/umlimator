@@ -1,12 +1,12 @@
-import { everyOwn, registerDiagramType } from '../core/registry.js';
+import { everyOwn, ownGuard, registerDiagramType } from '../core/registry.js';
 import { brLines, wrapLines } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW, pinCells, rowsFor, untangle } from '../layout/layered.js';
 import { goneLines, layoutTyped } from '../typed/layout.js';
 import { commentConnect, drawnLines, legendItem, lineRename } from '../uml/class.js'; // and SHAPE.note, a comment's look
-import { holdsLine, ownersOn, placeTabs } from '../uml/owners.js';
+import { PROFILE_OWNED, holdsLine, ownerChoices, ownersOn, placeTabs } from '../uml/owners.js';
 import { SYS_FRAME, SYS_FRAME_EMPTY, SYS_FRAME_RENAME, SYS_HEAD, SYS_TABLE } from './sysml.js';
-import { usedIds, jsonText, labelOr, elName, propTextProblems } from '../core/model.js';
+import { isGone, usedIds, jsonText, labelOr, elName, propTextProblems } from '../core/model.js';
 
 /* ---------- the requirement diagram, sysml.requirement (work package M3.2, notes/milestone-3.md §6, §13) ----------
    Requirements, test cases, blocks, packages and comments in a SysML frame (§5): a requirement is the classifier with
@@ -120,15 +120,65 @@ function rqBoxes(model, view) {
    and rows as it needs, are ranked by the links between them (a box by what it holds), then ordered and given rows as the
    layered layout's own (untangle, rowsFor); what no link reaches goes in rows under the rest. links: [first, then] ---- */
 function rqRank(frame, boxes, links) {
-  const kids = new Map(), cards = new Map([[frame.id, frame.nodeIds], ...boxes.map(b => [b.id, b.nodeIds])]), home = new Map(), up = new Map(boxes.map(b => [b.id, b.parent]));
+  const kids = new Map(), cards = new Map([[frame.id, frame.nodeIds], ...boxes.map(b => [b.id, b.nodeIds])]), home = new Map();
   boxes.forEach(b => { let a = kids.get(b.parent); if (!a) kids.set(b.parent, a = []); a.push(b.id); });
   cards.forEach((ids, g) => ids.forEach(id => home.set(id, g)));
-  const itemIn = (x, g) => { for (let y = x, k = 0; y != null && k < 64; k++) { const u = home.has(y) ? home.get(y) : up.get(y); if (u === g) return y; y = u; } return null; };
   // each box placed after the boxes it holds, and flattened, with no recursion: packages from an import can nest deep
-  const done = new Map(), order = [frame.id]; for (let i = 0; i < order.length; i++) (kids.get(order[i]) || []).forEach(b => order.push(b));
+  const done = new Map(), order = [frame.id], boxSeen = new Set([frame.id]);
+  for (let i = 0; i < order.length; i++) for (const b of kids.get(order[i]) || []) if (!boxSeen.has(b)) { boxSeen.add(b); order.push(b); }
+  // group each link [a, b] once by its lowest common ancestor box g in O(B + C + L log D)
+  const buckets = new Map();
+  if (links.length) {
+    const nodes = [], idx = new Map(), parList = [], depList = [];
+    const addNode = (id, pIdx, d) => { const k = nodes.length; nodes.push(id); idx.set(id, k); parList.push(pIdx); depList.push(d); };
+    addNode(frame.id, 0, 0);
+    for (const g of order) { const gi = idx.get(g), d = depList[gi] + 1; for (const b of kids.get(g) || []) if (!idx.has(b)) addNode(b, gi, d); }
+    for (const g of order) { const gi = idx.get(g), d = depList[gi] + 1; for (const id of cards.get(g) || []) if (home.get(id) === g && !idx.has(id)) addNode(id, gi, d); }
+    const M = nodes.length, par = new Int32Array(M), dep = new Int32Array(M);
+    let maxD = 0;
+    for (let i = 0; i < M; i++) { par[i] = parList[i]; if ((dep[i] = depList[i]) > maxD) maxD = dep[i]; }
+    const push = (g, u, v) => { let a = buckets.get(g); if (!a) buckets.set(g, a = []); a.push([nodes[u], nodes[v]]); };
+    if (maxD <= 32 || links.length <= 4) {
+      for (const [a, b] of links) {
+        if (a === b) continue;
+        let ui = idx.get(a), vi = idx.get(b);
+        if (ui === undefined || vi === undefined) continue;
+        let du = dep[ui], dv = dep[vi];
+        while (du > dv) { ui = par[ui]; du--; }
+        while (dv > du) { vi = par[vi]; dv--; }
+        if (ui === vi) continue;
+        while (par[ui] !== par[vi]) { ui = par[ui]; vi = par[vi]; }
+        push(nodes[par[ui]], ui, vi);
+      }
+    } else {
+      let LOG = 1;
+      while ((1 << LOG) <= maxD) LOG++;
+      const jump = [par];
+      for (let k = 1; k < LOG; k++) {
+        const prev = jump[k - 1], cur = new Int32Array(M);
+        for (let i = 0; i < M; i++) cur[i] = prev[prev[i]];
+        jump.push(cur);
+      }
+      const lift = (u, steps) => { for (let k = 0; steps > 0; k++, steps >>= 1) if (steps & 1) u = jump[k][u]; return u; };
+      for (const [a, b] of links) {
+        if (a === b) continue;
+        let ui = idx.get(a), vi = idx.get(b);
+        if (ui === undefined || vi === undefined) continue;
+        const du = dep[ui], dv = dep[vi];
+        if (du > dv) ui = lift(ui, du - dv);
+        else if (dv > du) vi = lift(vi, dv - du);
+        if (ui === vi) continue;
+        for (let k = LOG - 1; k >= 0; k--) {
+          const ju = jump[k][ui], jv = jump[k][vi];
+          if (ju !== jv) { ui = ju; vi = jv; }
+        }
+        push(nodes[par[ui]], ui, vi);
+      }
+    }
+  }
   const place = g => {
     const subs = new Map((kids.get(g) || []).map(b => [b, done.get(b)])), items = [...(cards.get(g) || []), ...subs.keys()], sz = id => subs.get(id) || { w: 1, h: 1, at: null };
-    const ls = links.map(([a, b]) => [itemIn(a, g), itemIn(b, g)]).filter(([a, b]) => a != null && b != null && a !== b);
+    const ls = buckets.get(g) || [];
     const outs = new Map(items.map(id => [id, []])), st = new Map(), back = new Set(), rank = new Map(items.map(id => [id, 0]));
     ls.forEach((l, k) => outs.get(l[0]).push(k));
     const dfs = s => { const path = [[s, 0]]; st.set(s, 1); // depth first with its own stack, so a long chain of links does not overflow
@@ -163,7 +213,8 @@ function rqGeo({ model, view, pos: pins, memo }) {
   // the lines: the view's relationships and comment links (rqLines), then each containment
   const lines = rqLines(model, view, pic, shown);
   const owned = ids.filter(id => I.is(id, RQ) && I.is(I.at.get(id).parent, RQ) && shown.has(I.at.get(id).parent));
-  const nodes = ids.map(id => { const x = I.at.get(id), pr = RQ_OBJ(present[id]) && Object.hasOwn(present, id) ? present[id] : {}, st = rqStereo(x);
+  const rqOwn = (o, k) => { try { return RQ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
+  const nodes = ids.map(id => { const x = I.at.get(id), pv = rqOwn(present, id), pr = RQ_OBJ(pv) ? pv : {}, st = rqStereo(x);
     const kw = { __proto__: null, [RQ]: 'requirement', [RQ_TC]: 'testCase', 'sysml.Block': 'block' }[x.type];
     const shape = x.type === 'uml.Comment' ? { shape: 'note', label: [...st.map(t => `«${t}»`), rqName(x)].join(' ') } : x.type === RQ_PKG ? { shape: 'package', stereotypes: st }
       : { shape: 'classifier', stereotypes: [...(kw ? [kw] : []), ...st], compartments: x.type === RQ ? [{ name: 'requirement', members: rqRows(x) }] : [], collapsed: RQ_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ariaOwn: rqAria(x) };
@@ -224,23 +275,26 @@ const rqEnds = (I, t, from, to) => (t === 'sysml.DeriveReqt' && !(I.is(from, RQ)
   : t === 'sysml.Satisfy' && !I.is(to, RQ) ? 'satisfy-ends' : t === 'sysml.Verify' && !I.is(to, RQ) ? 'verify-ends' : null);
 function rqProblems(model, view) {
   const I = rqIndex(model, view), out = [], say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: [...new Set(ids.filter(x => x != null))], message: `${rule}: ${msg}` });
+  const liveAt = id => { const x = I.at.get(id); return x && !isGone(x) ? x : undefined; };
+  const liveIs = (id, t) => { const x = liveAt(id); return !!x && x.type === t; };
   // a name that labels a block or a value type too types by that (bdd reads it so): only a requirement's name alone is one
-  const types = new Set([...I.at.values()].filter(x => ['sysml.Block', 'sysml.InterfaceBlock', 'sysml.ConstraintBlock', 'sysml.ValueType', 'uml.Class', 'uml.DataType'].includes(x.type)).map(rqName));
-  const reqs = [...I.at.values()].filter(x => x.type === RQ && x.from == null), byName = new Map(reqs.filter(r => !types.has(rqName(r))).map(r => [rqName(r), r.id])), ids = new Map();
-  RQ_ARR(model && model.nodes).forEach((x, i) => { if (!RQ_OBJ(x) || I.at.get(x.id) !== x) return; const path = `nodes[${i}]`, p = RQ_PROPS(x);
-    if (x.type === RQ && x.parent != null && I.at.has(x.parent) && !I.is(x.parent, RQ) && !I.is(x.parent, RQ_PKG)) say('warning', 'requirement-owner', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}, not a requirement or a package`);
-    if (x.type !== RQ && x.type !== 'uml.Comment' && I.is(x.parent, RQ)) say('error', 'requirement-nested', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}: what a requirement owns is a requirement`);
-    RQ_ARR(x.members).forEach((m, j) => { const t = RQ_PROPS(m).valueType, k = typeof t === 'string' ? t.replace(/^~/, '').trim() : null;
+  const types = new Set([...I.at.values()].filter(x => !isGone(x) && ['sysml.Block', 'sysml.InterfaceBlock', 'sysml.ConstraintBlock', 'sysml.ValueType', 'uml.Class', 'uml.DataType'].includes(x.type)).map(rqName));
+  const reqs = [...I.at.values()].filter(x => !isGone(x) && x.type === RQ && x.from == null), byName = new Map(reqs.filter(r => !types.has(rqName(r))).map(r => [rqName(r), r.id])), ids = new Map();
+  RQ_ARR(model && model.nodes).forEach((x, i) => { if (!RQ_OBJ(x) || isGone(x) || I.at.get(x.id) !== x) return; const path = `nodes[${i}]`, p = RQ_PROPS(x);
+    if (x.type === RQ && x.parent != null && liveAt(x.parent) && !liveIs(x.parent, RQ) && !liveIs(x.parent, RQ_PKG)) say('warning', 'requirement-owner', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}, not a requirement or a package`);
+    if (x.type !== RQ && x.type !== 'uml.Comment' && liveIs(x.parent, RQ)) say('error', 'requirement-nested', `${path}.parent`, [x.id, x.parent], `${I.q(x.id)} is owned by ${I.q(x.parent)}: what a requirement owns is a requirement`);
+    RQ_ARR(x.members).forEach((m, j) => { if (!RQ_OBJ(m) || isGone(m)) return; const t = RQ_PROPS(m).valueType, k = typeof t === 'string' ? t.replace(/^~/, '').trim() : null;
       if (k != null && byName.has(k)) say('error', 'requirement-typing', `${path}.members[${j}].props.valueType`, [m.id, byName.get(k)], `${jsonText(rqName(m))} of ${I.q(x.id)} is typed by ${I.q(byName.get(k))}: a requirement types nothing`); });
     if (x.type !== RQ) return;
-    if (RQ_ARR(x.members).length) say('error', 'requirement-members', `${path}.members`, [x.id], `${I.q(x.id)} has ${rqPlural(x.members.length, 'member')}: a requirement has none`);
+    const liveMem = RQ_ARR(x.members).filter(m => !RQ_OBJ(m) || !isGone(m));
+    if (liveMem.length) say('error', 'requirement-members', `${path}.members`, [x.id], `${I.q(x.id)} has ${rqPlural(liveMem.length, 'member')}: a requirement has none`);
     if (RQ_HAS(p.reqId)) { const k = String(p.reqId).trim(); if (ids.has(k)) say('warning', 'requirement-id', `${path}.props.reqId`, [ids.get(k), x.id], `${I.q(ids.get(k))} and ${I.q(x.id)} share the id ${k}`); else ids.set(k, x.id); }
     if (!RQ_HAS(p.text)) say('warning', 'requirement-text', path, [x.id], `${I.q(x.id)} has no text`);
     out.push(...propTextProblems(x, path, ['reqId', 'text'])); // drawn, named and printed as text (audit 40)
     if (RQ_HAS(p.risk) && !RQ_RISK.includes(p.risk)) say('warning', 'risk-value', `${path}.props.risk`, [x.id], `${I.q(x.id)}'s risk is ${jsonText(p.risk)}, not low, medium or high`);
     if (RQ_HAS(p.verifyMethod) && !RQ_METHOD.includes(p.verifyMethod)) say('warning', 'verify-method', `${path}.props.verifyMethod`, [x.id], `${I.q(x.id)}'s verify method is ${jsonText(p.verifyMethod)}, not analysis, inspection, test or demonstration`); });
   const derives = new Map();
-  I.lines.forEach(e => { if (!I.at.has(e.from) || !I.at.has(e.to)) return; const path = I.path.get(e.id), ends = [e.id, e.from, e.to], runs = `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}`;
+  I.lines.forEach(e => { if (isGone(e) || !liveAt(e.from) || !liveAt(e.to)) return; const path = I.path.get(e.id), ends = [e.id, e.from, e.to], runs = `${e.id} runs from ${I.q(e.from)} to ${I.q(e.to)}`;
     if ((e.type === 'uml.Generalization' || e.type === 'uml.Association') && (I.is(e.from, RQ) || I.is(e.to, RQ))) say('error', e.type === 'uml.Generalization' ? 'requirement-general' : 'requirement-association', path, ends, `${runs}: a requirement takes part in no ${e.type === 'uml.Generalization' ? 'generalization' : 'association'}`);
     if (!Object.hasOwn(RQ_REL, e.type)) return;
     const bad = rqEnds(I, e.type, e.from, e.to);
@@ -312,8 +366,56 @@ rqRename.empty = SYS_FRAME_EMPTY; // an emptied F2 on the frame removes the view
 // gesture refuses that too (audit 81)
 function rqOwner(model, view, id, parent) {
   const I = rqIndex(model, view), x = I.at.get(id);
-  if (x && x.from == null && x.type !== RQ && x.type !== 'uml.Comment' && parent != null && I.is(parent, RQ)) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
-  return x && x.type === RQ && parent != null && I.at.has(parent) && !I.is(parent, RQ) && !I.is(parent, RQ_PKG) ? { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` } : null;
+  if (!x || x.from != null || (x.parent ?? null) === (parent ?? null) || parent == null) return null;
+  const p = I.at.get(parent);
+  if (!p) return { error: `No owner ${jsonText(parent)}` };
+  if (p.from != null) return { error: `${I.q(id)} cannot be owned by ${jsonText(parent)}: it is a line` };
+  for (let q = parent, seen = new Set(); q != null && !seen.has(q); q = I.at.get(q)?.parent) {
+    if (q === id) return { error: `${I.q(id)} cannot be owned by ${parent === id ? 'itself' : I.q(parent)}` };
+    seen.add(q);
+  }
+  const g = ownGuard(model, [{ op: 'reparent', id, parent }]);
+  if (g && g.error) return g;
+  if (x.type !== RQ && x.type !== 'uml.Comment' && p.type === RQ) return { error: `requirement-nested: ${RQ_RULES['requirement-nested']}` };
+  if (x.type === RQ && p.type !== RQ && p.type !== RQ_PKG) return { error: `requirement-owner: ${RQ_RULES['requirement-owner']}` };
+  const allowReq = x.type === RQ || x.type === 'uml.Comment';
+  if (p.type !== RQ_PKG && !(allowReq && p.type === RQ)) return { error: `${I.q(id)} cannot be owned by ${I.q(parent)}: ${allowReq ? 'its owner is a requirement or a package' : 'its owner is a package'}` };
+  return null;
+}
+// owners: the Owner field's choices, matching rqOwner() and rqProblems() (uml.Package for all nodes; sysml.Requirement
+// additionally for sysml.Requirement and uml.Comment), excluding self and descendants
+function rqOwners(model, x) {
+  if (!RQ_OBJ(x) || x.from != null) return null;
+  if (PROFILE_OWNED.includes(x.type)) return ownerChoices(model, x);
+  const I = rqIndex(model), kids = new Map();
+  for (const [id, n] of I.at) {
+    if (n.from != null) continue;
+    const p = n.parent;
+    if (p != null && p !== id && I.at.has(p) && I.at.get(p).from == null) {
+      let a = kids.get(p); if (!a) kids.set(p, a = []); a.push(id);
+    }
+  }
+  const bad = new Set(), st = typeof x.id === 'string' ? [x.id] : [];
+  if (st.length) bad.add(x.id);
+  for (let i = 0; i < st.length; i++) for (const c of kids.get(st[i]) || []) if (!bad.has(c)) { bad.add(c); st.push(c); }
+  const fullMemo = new Map(), full = id => {
+    if (fullMemo.has(id)) return fullMemo.get(id);
+    const chain = [], seen = new Set();
+    let p = id, base = '';
+    while (p != null && I.at.has(p) && I.at.get(p).from == null && !seen.has(p)) {
+      if (fullMemo.has(p)) { base = fullMemo.get(p); break; }
+      seen.add(p); const e = I.at.get(p); chain.push([p, rqName(e)]); p = e.parent;
+    }
+    const hitCyc = p != null && I.at.has(p) && I.at.get(p).from == null && seen.has(p);
+    let cur = base;
+    for (let i = chain.length - 1; i >= 0; i--) { cur = cur ? `${cur}::${chain[i][1]}` : chain[i][1]; if (!hitCyc) fullMemo.set(chain[i][0], cur); }
+    return cur;
+  };
+  const allowReq = x.type === RQ || x.type === 'uml.Comment', out = [];
+  for (const n of I.at.values()) {
+    if (n.from == null && (n.type === RQ_PKG || (allowReq && n.type === RQ)) && !bad.has(n.id)) out.push({ id: n.id, label: full(n.id) });
+  }
+  return out;
 }
 // Delete or Shift + Delete on a containment line (§6.2): the child goes to its owner's nearest surviving owner, so one in a
 // package stays in it. Shift + Delete (or Delete on a view's own) on a requirement or a package (§6.4): what it holds goes to
@@ -367,8 +469,17 @@ function rqRemove(model, view, ids, fromModel) {
     }
   }
   const gone = new Set(dels), canHold = (cid, pid) => !ownerView.has(pid) || ownerView.get(cid) === ownerView.get(pid);
-  const left = (cid, p) => { const seen = new Set(); while (p != null && (gone.has(p) || !canHold(cid, p)) && !seen.has(p)) { seen.add(p); p = (I.at.get(p) || {}).parent; }
-    return p != null && I.at.has(p) && !gone.has(p) && canHold(cid, p) ? p : null; };
+  const cyc = new Set(), cState = new Map();
+  for (const id0 of I.at.keys()) {
+    if (cState.has(id0)) continue;
+    const path = []; let p = id0;
+    for (; p != null && I.at.has(p) && !cState.has(p); p = I.at.get(p).parent) { cState.set(p, 1); path.push(p); }
+    if (p != null && cState.get(p) === 1) for (let k = path.indexOf(p); k < path.length; k++) cyc.add(path[k]);
+    for (let k = 0; k < path.length; k++) cState.set(path[k], 2);
+  }
+  const left = (cid, p) => { if (cyc.has(cid)) return null;
+    const seen = new Set([cid]); while (p != null && (gone.has(p) || !canHold(cid, p)) && !seen.has(p)) { seen.add(p); p = (I.at.get(p) || {}).parent; }
+    return p != null && I.at.has(p) && !gone.has(p) && canHold(cid, p) && !seen.has(p) ? p : null; };
   const cutActive = cut.filter(([c]) => !gone.has(c)), cutChild = new Set(cutActive.map(([c]) => c));
   const kept = [...I.at.values()].filter(x => x.from == null && !gone.has(x.id) && !cutChild.has(x.id) && gone.has(x.parent) && (I.is(x.parent, RQ) || I.is(x.parent, RQ_PKG)));
   const commands = [
@@ -446,6 +557,8 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   [RQ_TC]: [RQ_STEREO], 'sysml.Block': [RQ_STEREO], [RQ_PKG]: [RQ_STEREO], 'uml.Comment': [RQ_STEREO], ...Object.fromEntries(Object.keys(RQ_REL).map(t => [t, [RQ_STEREO]])), [RQ_LINK]: [] },
   layout: Object.assign(rqGeo, { rank: false }), // rqGeo ranks the view itself, containment among its links: the host passes only the pins
   boxes: (model, view) => { const B = rqBoxes(model, view); return [B.frame, ...B.boxes]; },
+  owners: rqOwners,
+  ownerRequired: PROFILE_OWNED,
   validate: rqProblems,
   rules: RQ_RULES,
   describe: rqDescribe,
@@ -457,4 +570,4 @@ const RQ_TYPE = registerDiagramType('sysml.requirement', {
   text: (model, view, id) => { const e = rqViewIdx(model, view).at.get(id); return e && Object.hasOwn(RQ_REL, e.type) ? rqLabel(e) : null; },
 });
 
-export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqWrap, rqRank };
+export { RQ_TYPE, RQ_RULES, rqGeo, rqProblems, rqDescribe, rqAdd, rqConnect, rqRename, rqRemove, rqOwner, rqOwners, rqWrap, rqRank };

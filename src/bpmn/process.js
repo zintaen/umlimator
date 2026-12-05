@@ -27,7 +27,7 @@ import { bpmnGroupFrame, bpmnLabelSvg, bpmnLabels, bpmnName } from './notation.j
    is changed (stage 4 §2.4). Laid out with repair: false and reroute: false (S16). Ships in lib/umlimator-all.js only. */
 
 const BZ_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), BZ_ARR = x => (Array.isArray(x) ? x : []);
-const BZ_HAS = x => x != null && String(x).trim() !== '', BZ_OWN = (o, k) => (BZ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const BZ_HAS = x => x != null && String(x).trim() !== '', BZ_OWN = (o, k) => { try { return BZ_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const BZ_EMPTY = Object.freeze([]), BZ_EMPTY_SET = new Set();
 // memoize read-only PDF index/pic helpers per model or (model, view), handling both untouched models and withOwnNodes shallow clones
 function bzModelMemo(make) {
@@ -120,24 +120,7 @@ const bzA = (w, cap) => `${/^[aeiou]/i.test(w) ? (cap ? 'An' : 'an') : cap ? 'A'
 // the items an open box holds, the open boxes in it read through, in order: on a list of its own, not by recursion (audit
 // bh1: 3,000 nested sub-processes overflowed the call stack in layout and export)
 const bzLeaves = (open, holds) => x => { const out = [], st = [x]; while (st.length) { const y = st.pop(); if (open.has(y)) { const h = holds(y); for (let i = h.length - 1; i >= 0; i--) st.push(h[i]); } else out.push(y); } return out; };
-function bzIndex(model, view) {
-  const N = new Map(), L = new Map(), E = new Map(), path = new Map();
-  const putNode = (n, np) => {
-    if (!BZ_OBJ(n) || typeof n.id !== 'string' || N.has(n.id) || L.has(n.id)) return;
-    N.set(n.id, n); path.set(n.id, np);
-    if (n.type === BZ_POOL) BZ_ARR(n.members).forEach((m, j) => {
-      if (BZ_OBJ(m) && m.type === BZ_LANE && typeof m.id === 'string' && !L.has(m.id) && !N.has(m.id)) { L.set(m.id, { x: m, pool: n.id }); path.set(m.id, `${np}.members[${j}]`); }
-    });
-  };
-  BZ_ARR(model && model.nodes).forEach((n, i) => putNode(n, `nodes[${i}]`));
-  // with a view, its own nodes (view.nodes objects, as add ... in: 'view' makes them) after the model's: one a model id takes is that one (audit 22)
-  const vi = BZ_OBJ(view) ? BZ_ARR(model && model.views).indexOf(view) : -1, at = BZ_OBJ(view) ? (vi >= 0 ? `views[${vi}]` : `views[${BZ_ARR(model && model.views).findIndex(v => BZ_OBJ(v) && v.id === view.id)}]`) : '';
-  if (BZ_OBJ(view)) BZ_ARR(view.nodes).forEach((n, j) => putNode(n, `${at}.nodes[${j}]`));
-  BZ_ARR(model && model.edges).forEach((e, i) => { if (BZ_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${i}]`); } });
-  // with a view, its own lines too (view.edges objects), which bzPic draws as it draws the model's; one a model line's id
-  // takes is that one. Per view, so two views' own lines never meet (audit 21, as stProblems and ucProblems since audit 20)
-  if (BZ_OBJ(view)) {
-    BZ_ARR(view.edges).forEach((e, j) => { if (BZ_OBJ(e) && typeof e.id === 'string' && BZ_LINES.includes(e.type) && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `${at}.edges[${j}]`); } }); }
+function bzNav(N, L) {
   const el = id => N.get(id) || (L.get(id) || {}).x, ty = id => (el(id) || {}).type;
   // a lane's owner: its parent lane of the same pool, else its pool; a node's: its parent
   const up = id => { if (L.has(id)) { const { x, pool } = L.get(id); return L.has(x.parent) && L.get(x.parent).pool === pool && x.parent !== id ? x.parent : pool; } return (N.get(id) || {}).parent; };
@@ -174,7 +157,27 @@ function bzIndex(model, view) {
   // each pool's lanes in the model's order, gathered once (a scan of every lane per flow node was n times the lanes)
   let byPool = null; const lanesOf = p => { if (!byPool) { byPool = new Map(); L.forEach((v, id) => { if (!byPool.has(v.pool)) byPool.set(v.pool, []); byPool.get(v.pool).push(id); }); }
     return byPool.get(p) || BZ_EMPTY; };
-  return { N, L, E, path, el, ty, up, chain, poolOf, laneIn, level, looped, called, isDefault, lanesOf };
+  return { el, ty, up, chain, poolOf, laneIn, level, looped, called, isDefault, lanesOf };
+}
+function bzIndex(model, view) {
+  const N = new Map(), L = new Map(), E = new Map(), path = new Map();
+  const putNode = (n, np) => {
+    if (!BZ_OBJ(n) || typeof n.id !== 'string' || N.has(n.id) || L.has(n.id)) return;
+    N.set(n.id, n); path.set(n.id, np);
+    if (n.type === BZ_POOL) BZ_ARR(n.members).forEach((m, j) => {
+      if (BZ_OBJ(m) && m.type === BZ_LANE && typeof m.id === 'string' && !L.has(m.id) && !N.has(m.id)) { L.set(m.id, { x: m, pool: n.id }); path.set(m.id, `${np}.members[${j}]`); }
+    });
+  };
+  BZ_ARR(model && model.nodes).forEach((n, i) => putNode(n, `nodes[${i}]`));
+  // with a view, its own nodes (view.nodes objects, as add ... in: 'view' makes them) after the model's: one a model id takes is that one (audit 22)
+  const vi = BZ_OBJ(view) ? BZ_ARR(model && model.views).indexOf(view) : -1, at = BZ_OBJ(view) ? (vi >= 0 ? `views[${vi}]` : `views[${BZ_ARR(model && model.views).findIndex(v => BZ_OBJ(v) && v.id === view.id)}]`) : '';
+  if (BZ_OBJ(view)) BZ_ARR(view.nodes).forEach((n, j) => putNode(n, `${at}.nodes[${j}]`));
+  BZ_ARR(model && model.edges).forEach((e, i) => { if (BZ_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${i}]`); } });
+  // with a view, its own lines too (view.edges objects), which bzPic draws as it draws the model's; one a model line's id
+  // takes is that one. Per view, so two views' own lines never meet (audit 21, as stProblems and ucProblems since audit 20)
+  if (BZ_OBJ(view)) {
+    BZ_ARR(view.edges).forEach((e, j) => { if (BZ_OBJ(e) && typeof e.id === 'string' && BZ_LINES.includes(e.type) && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `${at}.edges[${j}]`); } }); }
+  return { N, L, E, path, ...bzNav(N, L) };
 }
 
 /* ---- the view read: its pools and lanes (the bands), boundary events and their activities, expanded sub-processes (boxes),
@@ -617,27 +620,42 @@ const BZ_RULES = {
   'opens-view': 'a collapsed sub-process or a call activity opens a BPMN view, the sub-process\'s own',
   'default-flow': 'an exclusive gateway\'s or an activity\'s default flow is one of its sequence flows out, with no condition',
 };
+function bzOvGone(view, id) {
+  if (!BZ_OBJ(view) || typeof id !== 'string') return false;
+  const ov = BZ_OWN(view.nodeOverrides, id);
+  if (BZ_OBJ(ov) && isGone(ov)) return true;
+  return BZ_OBJ(view.diffMarks) && BZ_OWN(view.diffMarks.marks, id) === 'removed';
+}
 function bzProblems(model, view) {
-  const I = bzIndex(model, view), out = [], shown = new Set(BZ_ARR(view && view.nodeIds));
-  const seen = id => !view || shown.has(id) || (I.L.has(id) && shown.has(I.L.get(id).pool));
+  const I = bzIndex(model, view), out = [], shown = new Set(BZ_ARR(view && view.nodeIds).filter(id => !bzOvGone(view, id)));
+  let liveN = I.N, liveL = I.L, live = I, hasGone = false;
+  for (const n of I.N.values()) if (isGone(n)) { hasGone = true; break; }
+  if (!hasGone) for (const r of I.L.values()) if (isGone(r.x)) { hasGone = true; break; }
+  if (hasGone) {
+    liveN = new Map(); liveL = new Map();
+    I.N.forEach((n, id) => { if (!isGone(n)) liveN.set(id, n); });
+    I.L.forEach((r, id) => { if (!isGone(r.x) && liveN.has(r.pool)) liveL.set(id, r); });
+    live = bzNav(liveN, liveL);
+  }
+  const seen = id => !view || shown.has(id) || (liveL.has(id) && shown.has(liveL.get(id).pool));
   const say = (level, rule, id, ids, msg, at = '') => out.push({ level, rule, path: (I.path.get(id) || '') + at, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const q = id => { const x = I.el(id); return x && BZ_HAS(x.label) ? `${id} ("${x.label}")` : String(id); }, ty = I.ty, flow = id => BZ_FLOW.includes(ty(id));
+  const q = id => { const x = I.el(id); return x && BZ_HAS(x.label) ? `${id} ("${x.label}")` : String(id); }, ty = live.ty, flow = id => BZ_FLOW.includes(ty(id));
   // a line to what another view alone holds (view.nodes: a connect in that view) is that view's to judge, not this one's,
   // which does not know its end (audit 24)
-  const H = heldBy(model), elsewhere = e => [e.from, e.to].some(x => !I.el(x) && H.has(x));
-  const seqs = [...I.E.values()].filter(e => e.type === BZ_SEQ && !elsewhere(e)), seqIn = new Map(), seqOut = new Map();
+  const H = heldBy(model), liveH = x => H.has(x) && !isGone(H.get(x)), elsewhere = e => [e.from, e.to].some(x => !live.el(x) && liveH(x));
+  const seqs = [...I.E.values()].filter(e => !isGone(e) && e.type === BZ_SEQ && !elsewhere(e)), seqIn = new Map(), seqOut = new Map();
   // each node's flows in and out, gathered once in the model's order: a lookup per node, never a scan of every flow (audit 34)
   seqs.forEach(e => { for (const [m, k] of [[seqOut, e.from], [seqIn, e.to]]) { const l = m.get(k); if (l) l.push(e); else m.set(k, [e]); } });
   const outs = id => seqOut.get(id) || BZ_EMPTY, ins = id => seqIn.get(id) || BZ_EMPTY;
-  const msgDef = id => bzDef(I.el(id)) === 'message';
+  const msgDef = id => bzDef(live.el(id)) === 'message';
   let viewById = null; const viewOf = vid => { if (!viewById) { viewById = new Map(); BZ_ARR(model.views).forEach(w => { if (BZ_OBJ(w) && !viewById.has(w.id)) viewById.set(w.id, w); }); } return viewById.get(vid); };
-  I.E.forEach((e, id) => { if (!BZ_LINES.includes(e.type) || !(seen(e.from) || seen(e.to)) || elsewhere(e)) return; const ids = [id, e.from, e.to];
+  I.E.forEach((e, id) => { if (isGone(e) || !BZ_LINES.includes(e.type) || !(seen(e.from) || seen(e.to)) || elsewhere(e)) return; const ids = [id, e.from, e.to];
     if (e.type === BZ_SEQ) {
       if (!flow(e.from) || !flow(e.to)) say('error', 'sequence-ends', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}: a sequence flow joins activities, events and gateways`);
-      else { if (I.level(e.from) !== I.level(e.to)) say('error', 'sequence-scope', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}, in ${I.poolOf(e.from) !== I.poolOf(e.to) ? 'different pools: use a message flow' : 'different sub-processes'}`);
-        if (ty(e.to) === 'bpmn.StartEvent' || ty(e.to) === BZ_BE) say('error', 'sequence-ends', id, ids, `${id} flows into ${q(e.to)}, a ${bzWord(I.el(e.to)).toLowerCase()}: nothing flows into one`);
+      else { if (live.level(e.from) !== live.level(e.to)) say('error', 'sequence-scope', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}, in ${live.poolOf(e.from) !== live.poolOf(e.to) ? 'different pools: use a message flow' : 'different sub-processes'}`);
+        if (ty(e.to) === 'bpmn.StartEvent' || ty(e.to) === BZ_BE) say('error', 'sequence-ends', id, ids, `${id} flows into ${q(e.to)}, a ${bzWord(live.el(e.to)).toLowerCase()}: nothing flows into one`);
         if (ty(e.from) === 'bpmn.EndEvent') say('error', 'sequence-ends', id, ids, `${id} flows out of ${q(e.from)}, an end event: nothing flows out of one`); } }
-    if (e.type === BZ_MSG) { const a = I.poolOf(e.from), b = I.poolOf(e.to);
+    if (e.type === BZ_MSG) { const a = live.poolOf(e.from), b = live.poolOf(e.to);
       if (a == null || b == null || a === b) say('error', 'message-scope', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}, ${a == null || b == null ? 'not both in a pool' : 'in one pool: use a sequence flow'}`);
       const src = [BZ_POOL, ...BZ_ACT].includes(ty(e.from)) || (['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'].includes(ty(e.from)) && msgDef(e.from));
       const dst = [BZ_POOL, ...BZ_ACT].includes(ty(e.to)) || (BZ_CATCH.includes(ty(e.to)) && msgDef(e.to));
@@ -647,18 +665,19 @@ function bzProblems(model, view) {
       if (d.length !== 1 || !(BZ_ACT.includes(ty(o)) || BZ_EVENTS.includes(ty(o)))) say('error', 'data-ends', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}: a data association joins a data object or store with an activity or an event`);
       else if (BZ_CATCH.includes(ty(o)) && o === e.to) say('error', 'data-ends', id, ids, `${id} runs from ${q(e.from)} to ${q(o)}, a catch event, which only gives data: draw it from the event to the data`);
       else if (['bpmn.EndEvent', 'bpmn.IntermediateThrowEvent'].includes(ty(o)) && o === e.from) say('error', 'data-ends', id, ids, `${id} runs from ${q(o)}, a throw event, which only takes data: draw it from the data to the event`);
-      else if (bzTwoPools(I.poolOf(d[0]), I.poolOf(o))) say('error', 'data-ends', id, ids, `${id} joins ${q(d[0])}, data of ${q(I.poolOf(d[0]))}, and ${q(o)} in ${q(I.poolOf(o))}: data stays in the pool (process) of what it is associated with`); }
+      else if (bzTwoPools(live.poolOf(d[0]), live.poolOf(o))) say('error', 'data-ends', id, ids, `${id} joins ${q(d[0])}, data of ${q(live.poolOf(d[0]))}, and ${q(o)} in ${q(live.poolOf(o))}: data stays in the pool (process) of what it is associated with`); }
     if (e.type === BZ_ASSOC && ty(e.from) !== BZ_NOTE && ty(e.to) !== BZ_NOTE) say('error', 'data-ends', id, ids, `${id} joins ${q(e.from)} and ${q(e.to)}: an association has a text annotation at one end`); });
-  I.L.forEach(({ x, pool }, id) => { if (seen(id) && x.parent != null && !(I.L.has(x.parent) && I.L.get(x.parent).pool === pool && x.parent !== id))
-    say('error', 'lane-owner', id, [id, x.parent], `lane ${q(id)}'s parent ${q(x.parent)} is not a lane of its pool`, '.parent'); });
+  I.L.forEach(({ x, pool }, id) => { if (isGone(x) || !liveN.has(pool)) return;
+    if (seen(id) && x.parent != null && !(liveL.has(x.parent) && liveL.get(x.parent).pool === pool && x.parent !== id))
+      say('error', 'lane-owner', id, [id, x.parent], `lane ${q(id)}'s parent ${q(x.parent)} is not a lane of its pool`, '.parent'); });
   // the processes: each pool's flow, each sub-process's, and what is in no pool
   // built from every flow node of the model, not only those the view shows: a view of one stretch of a pool judges the pool's
   // whole process, which has its start and end events though the view leaves them out (audit 31); judged where it shows one
   const procs = new Map(), judged = new Set();
   // the owners of what the view shows, and of every node, gathered once (a scan of both per sub-process was n squared, audit bh1)
-  let sh = null, ah = null; const shownHolds = () => sh ??= new Set(BZ_ARR(view && view.nodeIds).map(n => (I.N.get(n) || {}).parent)), allHolds = () => ah ??= new Set([...I.N.values()].map(n => n.parent));
-  I.N.forEach((x, id) => { if (!flow(id)) return; const k = I.level(id); if (!procs.has(k)) procs.set(k, []); procs.get(k).push(id); if (seen(id)) judged.add(k); });
-  I.N.forEach((x, id) => { if (!seen(id)) return; const t = x.type, p = bzProps(x);
+  let sh = null, ah = null; const shownHolds = () => sh ??= new Set(BZ_ARR(view && view.nodeIds).filter(nid => !bzOvGone(view, nid)).map(n => (liveN.get(n) || {}).parent)), allHolds = () => ah ??= new Set([...liveN.values()].map(n => n.parent));
+  liveN.forEach((x, id) => { if (!flow(id)) return; const k = live.level(id); if (!procs.has(k)) procs.set(k, []); procs.get(k).push(id); if (seen(id)) judged.add(k); });
+  liveN.forEach((x, id) => { if (!seen(id)) return; const t = x.type, p = bzProps(x);
     // a kind outside the subset (a typo, another notation's): drawn as a task, so said by its own name, as the typed core says a
     // malformed type (no rule: none of §4's is about it; audit 27)
     if (!BZ_KINDS.includes(t)) out.push({ level: 'warning', path: (I.path.get(id) || '') + '.type', ids: [id], message: t == null || t === '' ? `${q(id)} has no type, so it is no BPMN element umlimator draws: drawn as a task` : `${q(id)} is of type ${jsonText(t)}, which is no BPMN element umlimator draws: drawn as a task` }); // an untyped node has no type, never "undefined" (audit 27)
@@ -666,7 +685,7 @@ function bzProblems(model, view) {
     if (Object.hasOwn(p, 'cancelActivity') && t !== BZ_BE) say('error', 'event-definition', id, [id], `${q(id)} has cancelActivity: only a boundary event has it`, '.props.cancelActivity');
     if (t === BZ_BE) { const h = p.attachedTo;
       if (!BZ_ACT.includes(ty(h))) say('error', 'boundary-host', id, [id, h], `${q(id)} is attached to ${h == null ? 'nothing' : q(h)}: a boundary event is attached to a task, sub-process or call activity`, '.props.attachedTo');
-      else if ((x.parent ?? null) !== (I.N.get(h).parent ?? null)) say('warning', 'boundary-host', id, [id, h], `${q(id)} lies in ${x.parent == null ? 'no owner' : q(x.parent)}, its activity ${q(h)} in ${I.N.get(h).parent == null ? 'none' : q(I.N.get(h).parent)}: it is drawn on the activity`, '.parent');
+      else if ((x.parent ?? null) !== (liveN.get(h).parent ?? null)) say('warning', 'boundary-host', id, [id, h], `${q(id)} lies in ${x.parent == null ? 'no owner' : q(x.parent)}, its activity ${q(h)} in ${liveN.get(h).parent == null ? 'none' : q(liveN.get(h).parent)}: it is drawn on the activity`, '.parent');
       if (!outs(id).length) say('warning', 'boundary-out', id, [id], `${q(id)} has no sequence flow out: where does the process go when it fires?`); }
     if (BZ_GATE.includes(t)) { const i = ins(id).length, o = outs(id);
       if (i === 1 && o.length === 1) say('warning', 'gateway-flows', id, [id], `${q(id)} has one flow in and one out: a gateway with one exit does nothing`);
@@ -674,18 +693,20 @@ function bzProblems(model, view) {
     if (BZ_ACT.includes(t) && !ins(id).length) say('warning', 'flow-start', id, [id], `${q(id)} has no sequence flow in: it never starts`);
     // its default flow (props.default): an exclusive gateway's or an activity's, one of its own sequence flows out, with no condition
     if (Object.hasOwn(p, 'default') && p.default != null) { const d = p.default, e = typeof d === 'string' ? I.E.get(d) : undefined;
+      const eGone = e && isGone(e), eGoneOk = eGone && e.type === BZ_SEQ && e.from === id && String(x.change || '').toLowerCase() === 'changed';
       if (!BZ_DEFAULTS.includes(t)) say('error', 'default-flow', id, [id], `${q(id)} names a default flow, which only an exclusive gateway or an activity has${t === 'bpmn.ParallelGateway' ? ': a parallel gateway takes every way out' : ''}`, '.props.default');
       else if (typeof d !== 'string') say('error', 'default-flow', id, [id], `${q(id)}'s default flow is ${jsonText(d)}, not the id of a sequence flow out of it`, '.props.default');
-      else if (!e) { if (!H.has(d)) say('error', 'default-flow', id, [id], `${q(id)}'s default flow ${jsonText(d)} is no line of the model`, '.props.default'); }
+      else if (!e || (eGone && !eGoneOk)) { if (!liveH(d) || (eGone && !eGoneOk)) say('error', 'default-flow', id, [id], `${q(id)}'s default flow ${jsonText(d)} is no line of the model`, '.props.default'); }
       else if (e.type !== BZ_SEQ || e.from !== id) say('error', 'default-flow', id, [id, d], `${q(id)}'s default flow ${q(d)} is no sequence flow out of it`, '.props.default');
       else if (bzCond(e)) say('warning', 'default-flow', id, [id, d], `${q(id)}'s default flow ${q(d)} has a condition: the default flow is the one taken when no other condition holds, so it has none`, '.props.default'); }
     const pa = x.parent;
     if (pa != null && t === BZ_POOL)
-      say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${I.el(pa) ? bzA(bzWord(I.el(pa)).toLowerCase()) : 'no element'}: a pool sits at the top level and has no owner`, '.parent');
-    if (pa != null && (flow(id) || BZ_DATA.includes(t))) { const ok = BZ_DATA.includes(t) ? ty(pa) === BZ_POOL : I.L.has(pa) || ty(pa) === BZ_POOL || ty(pa) === BZ_SUB;
-      if (!ok) say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${I.el(pa) ? bzA(bzWord(I.el(pa)).toLowerCase()) : 'no element'}: ${BZ_DATA.includes(t) ? 'data sits in a pool or none' : 'a flow node sits in a lane, a pool or a sub-process'}`, '.parent'); }
-    if (flow(id) && t !== BZ_BE) { const p0 = I.poolOf(id); if (p0 != null && I.level(id) === p0 && I.lanesOf(p0).length && I.laneIn(id) == null) say('warning', 'in-lane', id, [id, p0], `${q(id)} is in pool ${q(p0)}, which has lanes, but in none of them`); }
-    bzRefs(x).forEach(r => { if (ty(r) !== BZ_GROUP) say('warning', 'group-ref', id, [id, r], `${q(id)} names ${q(r)} as its group, which is no group`, '.props.categoryValueRef'); });
+      say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${live.el(pa) ? bzA(bzWord(live.el(pa)).toLowerCase()) : 'no element'}: a pool sits at the top level and has no owner`, '.parent');
+    if (pa != null && (flow(id) || BZ_DATA.includes(t))) { const ok = BZ_DATA.includes(t) ? ty(pa) === BZ_POOL : liveL.has(pa) || ty(pa) === BZ_POOL || ty(pa) === BZ_SUB;
+      if (!ok) say('error', 'lane-owner', id, [id, pa], `${q(id)}'s parent ${q(pa)} is ${live.el(pa) ? bzA(bzWord(live.el(pa)).toLowerCase()) : 'no element'}: ${BZ_DATA.includes(t) ? 'data sits in a pool or none' : 'a flow node sits in a lane, a pool or a sub-process'}`, '.parent'); }
+    if (flow(id) && t !== BZ_BE) { const p0 = live.poolOf(id); if (p0 != null && live.level(id) === p0 && live.lanesOf(p0).length && live.laneIn(id) == null) say('warning', 'in-lane', id, [id, p0], `${q(id)} is in pool ${q(p0)}, which has lanes, but in none of them`); }
+    bzRefs(x).forEach(r => { const rn = liveN.get(r), raw = !rn && I.N.get(r), ok = rn ? rn.type === BZ_GROUP : raw && isGone(raw) && raw.type === BZ_GROUP && String(x.change || '').toLowerCase() === 'changed';
+      if (!ok) say('warning', 'group-ref', id, [id, r], `${q(id)} names ${q(r)} as its group, which is no group`, '.props.categoryValueRef'); });
     // a lone id, not a list, is read as nothing: said, never dropped without a word (audit 26)
     if (p.categoryValueRef != null && !Array.isArray(p.categoryValueRef)) say('warning', 'group-ref', id, [id], `${q(id)}'s categoryValueRef is ${jsonText(p.categoryValueRef)}, not a list of group ids: it is ignored`, '.props.categoryValueRef');
     if ((t === BZ_SUB || t === 'bpmn.CallActivity') && (x.opensView != null || (t === BZ_SUB && view && !shownHolds().has(id) && allHolds().has(id)))) {
@@ -695,7 +716,7 @@ function bzProblems(model, view) {
     if (!list.some(id => ty(id) === 'bpmn.StartEvent')) say('warning', 'flow-start', k ?? f, [k, f].filter(x => x != null), `${k == null ? 'the process in no pool' : q(k)} has no start event`);
     if (!list.some(id => ty(id) === 'bpmn.EndEvent')) say('warning', 'flow-start', k ?? f, [k, f].filter(x => x != null), `${k == null ? 'the process in no pool' : q(k)} has no end event`); });
   // an element's documentation, which describe() and the PDF's rows print, when it is not text (audit 40)
-  I.path.forEach((at, id) => { const x = I.N.get(id) || (I.L.get(id) || {}).x || I.E.get(id); if (BZ_OBJ(x) && typeof x.type === 'string' && x.type.startsWith('bpmn.')) out.push(...propTextProblems(x, at, ['documentation'])); });
+  I.path.forEach((at, id) => { const x = liveN.get(id) || (liveL.get(id) || {}).x || ((e => e && !isGone(e) ? e : null)(I.E.get(id))); if (BZ_OBJ(x) && typeof x.type === 'string' && x.type.startsWith('bpmn.')) out.push(...propTextProblems(x, at, ['documentation'])); });
   return out;
 }
 
@@ -801,12 +822,21 @@ function bzMoveTo(model, view, id, at) {
       .map(n => { const d = { L: Math.abs(px - n.x), R: Math.abs(px - n.x - n.w), T: Math.abs(py - n.y), B: Math.abs(py - n.y - n.h) }, s = Object.keys(d).reduce((a, b) => (d[b] < d[a] ? b : a)); return { n, s, d: d[s] }; })
       .filter(o => o.d <= 24).sort((a, b) => a.d - b.d)[0];
     if (!near) return { error: 'Drop a boundary event on an activity\'s border' };
-    return near.n.id === bzProps(x).attachedTo ? set(near.s) : bzGuard(model, view, [{ op: 'set', id, path: 'props.attachedTo', value: near.n.id }, ...bzOwnerTo(I, id, I.N.get(near.n.id).parent), ...set(near.s)]); }
-  const bands = BZ_ARR(geo.bands);
-  if (!Array.isArray(at && at.pt) || !bands.length || !BZ_ARR(view.nodeIds).includes(id) || I.ty(x.parent) === BZ_SUB) return null;
-  const [px, py] = at.pt, hit = bands.filter(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h).sort((a, b) => b.depth - a.depth)[0];
-  const to = hit ? hit.id : null, data = BZ_DATA.includes(x.type), dest = data ? (to == null ? null : I.poolOf(to)) : to;
-  if (dest === (x.parent ?? null) || (!data && to === I.laneIn(id))) return null;
+    if (near.n.id === bzProps(x).attachedTo) return set(near.s);
+    if (bzBeSeqTargets(model, view, I, id).has(near.n.id)) return { error: 'A flow from a boundary event back to its own activity is not drawn: lead it through another step' };
+    return bzGuard(model, view, [{ op: 'set', id, path: 'props.attachedTo', value: near.n.id }, ...bzOwnerTo(I, id, I.N.get(near.n.id).parent), ...set(near.s)]); }
+  if (!Array.isArray(at && at.pt) || !BZ_ARR(view.nodeIds).includes(id)) return null;
+  const [px, py] = at.pt, bands = BZ_ARR(geo.bands), fams = BZ_ARR(geo.families).filter(f => BZ_OBJ(f) && I.ty(f.id) === BZ_SUB);
+  const famIds = new Set(fams.map(f => f.id));
+  const curFam = fams.filter(f => BZ_ARR(f.nodeIds).includes(id)).sort((a, b) => a.w * a.h - b.w * b.h)[0]?.id
+    ?? I.chain(id).find(p => famIds.has(p)) ?? null;
+  const fam = fams.filter(f => f.id !== id && !I.chain(f.id).includes(id) && px >= f.x && px <= f.x + f.w && py >= f.y && py <= f.y + f.h)
+    .sort((a, b) => a.w * a.h - b.w * b.h)[0] || null;
+  if (!bands.length && !fam && curFam == null) return null;
+  const hit = fam ? null : bands.filter(b => px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h).sort((a, b) => b.depth - a.depth)[0];
+  const to = fam ? fam.id : hit ? hit.id : (bands.length ? null : view.subject ?? null);
+  const data = BZ_DATA.includes(x.type), dest = !fam && data ? (to == null ? null : I.poolOf(to)) : to;
+  if (dest === (x.parent ?? null) || (fam && fam.id === curFam) || (!fam && curFam == null && !data && to === I.laneIn(id))) return null;
   return bzReown(model, view, I, id, dest);
 }
 // sibling BPMN views' inline view.edges and view.nodes BoundaryEvents for a model node (audit 90 [14])
@@ -838,6 +868,15 @@ function bzSiblingScope(model, view, I, id) {
     if (vBes.length || vEdges.length) views.push({ v, vBes, vEdges });
   }
   return { bes, otherBes, modelBeIds, views, baseModel };
+}
+// activities targeted by an outgoing sequence flow from boundary event id (attaching there would make the flow undrawn)
+function bzBeSeqTargets(model, view, I, id) {
+  const out = new Set();
+  for (const e of I.E.values()) if (e.type === BZ_SEQ && e.from === id) out.add(e.to);
+  for (const { vEdges } of bzSiblingScope(model, view, I, id).views) {
+    for (const e of vEdges) if (e.type === BZ_SEQ && e.from === id) out.add(e.to);
+  }
+  return out;
 }
 // a flow node or data to a new owner (a lane, a pool, a sub-process, or none), by a drop in a band or the Owner field (audit 18):
 // its boundary events with it, its pin removed, another pool refused while it has sequence flows, all through bzGuard
@@ -903,58 +942,174 @@ function bzAdd(model, view, entry, label, at) {
 // its own owner (S12); Shift + Delete on a pool deletes what it owns with it, said with the count
 function bzRemove(model, view, ids, fromModel) {
   if (!BZ_OBJ(view)) return null;
-  const I = bzIndex(model, view), gone = new Set(ids.filter(id => I.L.has(id))), pools = ids.filter(id => I.ty(id) === BZ_POOL);
+  const I = bzIndex(model, view), idList = BZ_ARR(ids), idSet = new Set(idList);
+  const gone = new Set(idList.filter(id => I.L.has(id))), pools = idList.filter(id => I.ty(id) === BZ_POOL), poolSelSet = new Set(pools);
   // Delete hides with an activity its boundary events, and with a sub-process what the view shows in it and on that, as X's
   // collapse does (audit 18): BPMN has no boundary event without its activity, nor a sub-process's node outside it
-  const shown = BZ_ARR(view.nodeIds), hosts = fromModel ? [] : ids.filter(id => BZ_ACT.includes(I.ty(id))), under = (n, h) => n === h || I.chain(n).includes(h);
-  const bes = shown.filter(n => !ids.includes(n) && I.N.has(n) && hosts.some(h => (n !== h && under(n, h)) || (I.ty(n) === BZ_BE && under(bzProps(I.el(n)).attachedTo, h))));
-  const own = new Set([...BZ_ARR(view.nodes), ...BZ_ARR(view.edges)].filter(BZ_OBJ).map(x => x.id)), rest = [...ids.filter(id => !gone.has(id)), ...bes];
+  const shown = BZ_ARR(view.nodeIds), shownSet = new Set(shown);
+  const hosts = fromModel ? [] : idList.filter(id => BZ_ACT.includes(I.ty(id))), hostSet = new Set(hosts), hostHit = new Map();
+  const underHost = id => {
+    if (!hostSet.size || id == null || !I.el(id)) return false;
+    if (hostHit.has(id)) return hostHit.get(id);
+    const path = [], seen = new Set();
+    let p = id, hit = false;
+    for (; p != null && I.el(p) && !seen.has(p); p = I.up(p)) {
+      if (hostHit.has(p)) { hit = hostHit.get(p); break; }
+      if (hostSet.has(p)) { hit = true; break; }
+      seen.add(p); path.push(p);
+    }
+    for (let i = path.length - 1; i >= 0; i--) hostHit.set(path[i], hit);
+    return hit;
+  };
+  const at = n => bzProps(I.el(n)).attachedTo;
+  const bes = shown.filter(n => !idSet.has(n) && I.N.has(n) && (underHost(n) || (I.ty(n) === BZ_BE && underHost(at(n)))));
+  const own = new Set([...BZ_ARR(view.nodes), ...BZ_ARR(view.edges)].filter(BZ_OBJ).map(x => x.id));
+  const rest = [...idList.filter(id => !gone.has(id)), ...bes], restSet = new Set(rest);
   // a model boundary event on an activity this Delete deletes (one the view alone holds) goes with it by the type's cascade: no
   // hide after that, whether the event was shown or selected too (apply() would find it gone, audits 58 and 59)
-  const at = n => bzProps(I.el(n)).attachedTo, cut = new Set(fromModel ? [] : rest.filter(n => !own.has(n) && I.ty(n) === BZ_BE && own.has(at(n)) && rest.includes(at(n))));
+  const cut = new Set(fromModel ? [] : rest.filter(n => !own.has(n) && I.ty(n) === BZ_BE && own.has(at(n)) && restSet.has(at(n))));
   if (!gone.size && !(fromModel && pools.length) && !bes.length && !cut.size) return null;
   const cmds = [];
-  // a lane's new owner: the nearest lane above it not deleted, else its pool
-  const keep = id => { let p = I.up(id); for (let k = 0; p != null && gone.has(p) && k < 64; k++) p = I.up(p); return p; };
+  // a lane's new owner (keepVal) and outermost deleted ancestor (topVal) resolved once in O(|I.L|) (audit 91 [14], audit 92 [14]):
+  // keep(id) picks the nearest lane above id not deleted, else its pool (if a cycle keeps it from the pool, lift to the pool)
+  const laneState = new Map(), reachesPool = new Map(), keepVal = new Map(), topVal = new Map();
+  if (gone.size) {
+    for (const startId of I.L.keys()) {
+      if (laneState.has(startId)) continue;
+      const path = [];
+      let p = startId;
+      for (; p != null && I.L.has(p) && !laneState.has(p); p = I.up(p)) { laneState.set(p, 1); path.push(p); }
+      let k = path.length, reach = false, nextKeep = null, outTop = undefined;
+      if (p != null && laneState.get(p) === 1) {
+        k = path.indexOf(p);
+        const cyc = path.slice(k), m = cyc.length, pool = I.L.get(p).pool;
+        let lastGone = undefined, anyGone = false;
+        for (let j = 0; j < 2 * m; j++) {
+          const c = cyc[j % m];
+          if (j >= m) topVal.set(c, lastGone === c ? undefined : lastGone);
+          if (gone.has(c)) { lastGone = c; anyGone = true; }
+          reachesPool.set(c, false); keepVal.set(c, pool); laneState.set(c, 2);
+        }
+        nextKeep = pool;
+        outTop = anyGone ? (topVal.get(p) ?? p) : undefined;
+      } else if (p == null || !I.L.has(p)) {
+        reach = true; nextKeep = p;
+      } else {
+        reach = reachesPool.get(p);
+        nextKeep = reach ? (!gone.has(p) ? p : keepVal.get(p)) : I.L.get(p).pool;
+        outTop = topVal.get(p) ?? (gone.has(p) ? p : undefined);
+      }
+      for (let i = k - 1; i >= 0; i--) {
+        const u = path[i], pool = I.L.get(u).pool;
+        reachesPool.set(u, reach); keepVal.set(u, reach ? nextKeep : pool); topVal.set(u, outTop); laneState.set(u, 2);
+        if (reach && !gone.has(u)) nextKeep = u;
+        if (outTop === undefined && gone.has(u)) outTop = u;
+      }
+    }
+  }
+  const keep = id => (keepVal.has(id) ? keepVal.get(id) : (I.L.get(id) || {}).pool ?? null);
   // the lanes nested under a deleted one move up: apply() cannot reparent a member, so each is deleted and added again
-  const moved = [...I.L.keys()].filter(id => !gone.has(id) && I.chain(id).some(p => gone.has(p))), shift = new Set([...gone, ...moved]);
+  const moved = gone.size ? [...I.L.keys()].filter(id => !gone.has(id) && topVal.get(id) != null) : [], shift = new Set([...gone, ...moved]);
   // a node selected with its lane is kept for a hide too (audit 12): only Delete from the model lets the lane take it
   // and every other view's own node in one: apply()'s delete takes it in any view, so each is moved too (audit 52, as clRemove)
-  const M = everyOwn(model, view), other = BZ_ARR(M.model.nodes).slice(M.k).filter(n => !I.N.has(n.id) && !I.L.has(n.id));
-  const H = heldBy(model), ownerView = new Map();
-  BZ_ARR(model && model.views).forEach(w => { if (!BZ_OBJ(w)) return;
-    for (const s = [...BZ_ARR(w.nodes)], seen = new Set(); s.length;) { const x = s.pop();
-      if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x) && H.has(x.id) && !ownerView.has(x.id)) { seen.add(x); ownerView.set(x.id, w); BZ_ARR(x.members).forEach(y => s.push(y)); } } });
-  const canHold = (nId, pId) => !ownerView.has(pId) || ownerView.get(nId) === ownerView.get(pId);
-  const held = [...I.N.values(), ...other].filter(n => shift.has(n.parent) && !(fromModel && rest.includes(n.id)));
-  held.forEach(n => { const pool = I.L.get(n.parent).pool; cmds.push({ op: 'reparent', id: n.id, parent: canHold(n.id, pool) ? pool : null }); });
-  [...gone, ...moved].forEach(id => cmds.push({ op: 'delete', id }));
-  // each added again where the outermost deleted lane above it was among its pool's members, so the lanes keep their order
-  const top = id => I.chain(id).filter(p => gone.has(p)).at(-1), after = pool => BZ_ARR(I.el(pool).members).flatMap(m => (!BZ_OBJ(m) || !shift.has(m.id) ? [m] : moved.filter(id => top(id) === m.id)));
-  moved.map(id => [after(I.L.get(id).pool).indexOf(id), id]).sort((a, b) => a[0] - b[0]).forEach(([index, id]) => { const { x, pool } = I.L.get(id), p = keep(id), c = copyOf(x);
-    delete c.parent; if (p !== pool) c.parent = p; cmds.push({ op: 'add', element: c, owner: pool, index }); });
-  held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent; if (canHold(n.id, pool) && p !== pool) cmds.push({ op: 'reparent', id: n.id, parent: p }); });
+  const M = shift.size || (fromModel && pools.length) ? everyOwn(model, view) : null;
+  let held = [];
+  if (shift.size) {
+    const other = BZ_ARR(M.model.nodes).slice(M.k).filter(n => !I.N.has(n.id) && !I.L.has(n.id));
+    const H = heldBy(model), ownerView = new Map();
+    BZ_ARR(model && model.views).forEach(w => { if (!BZ_OBJ(w)) return;
+      for (const s = [...BZ_ARR(w.nodes)], seen = new Set(); s.length;) { const x = s.pop();
+        if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x) && H.has(x.id) && !ownerView.has(x.id)) { seen.add(x); ownerView.set(x.id, w); BZ_ARR(x.members).forEach(y => s.push(y)); } } });
+    const canHold = (nId, pId) => !ownerView.has(pId) || ownerView.get(nId) === ownerView.get(pId);
+    held = [...I.N.values(), ...other].filter(n => shift.has(n.parent) && !(fromModel && restSet.has(n.id)));
+    held.forEach(n => { const pool = I.L.get(n.parent).pool; cmds.push({ op: 'reparent', id: n.id, parent: canHold(n.id, pool) ? pool : null }); });
+    [...gone, ...moved].forEach(id => cmds.push({ op: 'delete', id }));
+    // each added again where the outermost deleted lane above it was among its pool's members, so the lanes keep their order
+    const byTop = new Map();
+    for (const id of moved) { const t = topVal.get(id); let a = byTop.get(t); if (!a) byTop.set(t, a = []); a.push(id); }
+    const posByPool = new Map();
+    const afterIndex = (pool, id) => {
+      let pos = posByPool.get(pool);
+      if (!pos) {
+        pos = new Map();
+        const seenTop = new Set();
+        let idx = 0;
+        for (const m of BZ_ARR(I.el(pool).members)) {
+          if (!BZ_OBJ(m) || !shift.has(m.id)) { if (typeof m === 'string' && !pos.has(m)) pos.set(m, idx); idx++; }
+          else { const list = byTop.get(m.id);
+            if (list && list.length) {
+              if (!seenTop.has(m.id)) { seenTop.add(m.id); for (let j = 0; j < list.length; j++) if (!pos.has(list[j])) pos.set(list[j], idx + j); }
+              idx += list.length;
+            } }
+        }
+        posByPool.set(pool, pos);
+      }
+      return pos.has(id) ? pos.get(id) : -1;
+    };
+    moved.map(id => [afterIndex(I.L.get(id).pool, id), id]).sort((a, b) => a[0] - b[0]).forEach(([index, id]) => { const { x, pool } = I.L.get(id), p = keep(id), c = copyOf(x);
+      delete c.parent; if (p !== pool) c.parent = p; cmds.push({ op: 'add', element: c, owner: pool, index }); });
+    held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent; if (canHold(n.id, pool) && p !== pool) cmds.push({ op: 'reparent', id: n.id, parent: p }); });
+    held = held.filter(n => canHold(n.id, I.L.get(n.parent).pool));
+  }
   // what a deleted pool takes as apply() deletes: every view's own node in it too, not a model node under a view's own one (lifted)
-  const J = bzIndex(M.model, null), mine = new Set();
-  for (const s = [...BZ_ARR(M.model.nodes).slice(M.k)], seen = new Set(); s.length;) { const x = s.pop();
-    if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x)) { seen.add(x); mine.add(x.id); BZ_ARR(x.members).forEach(y => s.push(y)); } }
-  const owned = p => [...J.N.keys()].filter(id => { for (let c = id, ps = J.chain(id), i = 0; i < ps.length; c = ps[i++]) { if (mine.has(ps[i]) && !mine.has(c)) return false; if (ps[i] === p) return true; } return false; }).length;
+  let ownedCount = null;
+  const owned = p => {
+    if (!ownedCount) {
+      ownedCount = new Map();
+      const J = bzIndex(M.model, null), mine = new Set();
+      for (const s = [...BZ_ARR(M.model.nodes).slice(M.k)], seen = new Set(); s.length;) { const x = s.pop();
+        if (BZ_OBJ(x) && typeof x.id === 'string' && !seen.has(x)) { seen.add(x); mine.add(x.id); BZ_ARR(x.members).forEach(y => s.push(y)); } }
+      const upU = new Map(), indeg = new Map(), cnt = new Map();
+      const nodesAll = [...J.N.keys(), ...J.L.keys()];
+      for (const u of nodesAll) cnt.set(u, J.N.has(u) ? 1 : 0);
+      for (const u of nodesAll) {
+        // Every lane in a pool's members is deleted with the pool in apply(), even when lane parents form a cycle
+        const upId = J.L.has(u) ? J.L.get(u).pool : J.up(u);
+        if (upId != null && upId !== u && J.el(upId) && !(mine.has(upId) && !mine.has(u))) {
+          upU.set(u, upId); indeg.set(upId, (indeg.get(upId) || 0) + 1);
+        }
+      }
+      const q = [];
+      for (const u of nodesAll) if (!indeg.get(u)) q.push(u);
+      for (let i = 0; i < q.length; i++) {
+        const u = q[i], upId = upU.get(u);
+        if (upId != null) {
+          cnt.set(upId, cnt.get(upId) + cnt.get(u));
+          const d = indeg.get(upId) - 1; indeg.set(upId, d); if (!d) q.push(upId);
+        }
+      }
+      const cycSeen = new Set();
+      for (const u of nodesAll) {
+        if (!indeg.get(u) || cycSeen.has(u)) continue;
+        const cyc = []; let total = 0;
+        for (let c = u; c != null && !cycSeen.has(c); c = upU.get(c)) { cycSeen.add(c); cyc.push(c); total += cnt.get(c); }
+        for (const c of cyc) cnt.set(c, total);
+      }
+      for (const u of pools) ownedCount.set(u, (cnt.get(u) || 0) - (J.N.has(u) ? 1 : 0));
+    }
+    return ownedCount.get(p) || 0;
+  };
   // the flow nodes a deleted lane held that land in a pool keeping other lanes: in none of them (in-lane), said (audit 48). Only
   // those this view still shows after the gesture, as in-lane judges them and the user can drag them: not one hidden from it
   // before, nor one this same Delete hides (audit 50)
-  const loose = new Map(); held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent;
-    if (!canHold(n.id, pool) || !shown.includes(n.id) || !fromModel && rest.includes(n.id)) return;
-    if (p === pool && !(fromModel && pools.includes(pool)) && BZ_FLOW.includes(I.ty(n.id)) && I.ty(n.id) !== BZ_BE && I.lanesOf(pool).some(l => !gone.has(l))) loose.set(pool, (loose.get(pool) || 0) + 1); });
+  const loose = new Map(), liveLane = new Map(), hasLiveLane = p => (liveLane.has(p) ? liveLane.get(p) : liveLane.set(p, I.lanesOf(p).some(l => !gone.has(l))).get(p));
+  held.forEach(n => { const pool = I.L.get(n.parent).pool, p = gone.has(n.parent) ? keep(n.parent) : n.parent;
+    if (!shownSet.has(n.id) || !fromModel && restSet.has(n.id)) return;
+    if (p === pool && !(fromModel && poolSelSet.has(pool)) && BZ_FLOW.includes(I.ty(n.id)) && I.ty(n.id) !== BZ_BE && hasLiveLane(pool)) loose.set(pool, (loose.get(pool) || 0) + 1); });
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, as the canvas's Delete does
   const kept = !fromModel && !Array.isArray(view.edges) && rest.some(id => !own.has(id) && I.E.has(id));
   // the view's subject is not hidden (apply() refuses it): skipped, said, as the canvas's Delete does (audit 18)
-  const subj = !fromModel && rest.includes(view.subject) && !own.has(view.subject);
+  const subj = !fromModel && restSet.has(view.subject) && !own.has(view.subject);
   // a view-own line goes first, deleted: a hide or delete of a node after it takes the lines to that node out of the view (audit 22)
   const ownLine = id => own.has(id) && I.E.has(id) && !I.N.has(id);
   cmds.unshift(...rest.filter(ownLine).map(id => ({ op: 'delete', id })));
-  const dead = rest.filter(n => cut.has(n) || bes.includes(n) && own.has(n)), hid = bes.filter(n => !dead.includes(n));
+  const besSet = new Set(bes), dead = rest.filter(n => cut.has(n) || besSet.has(n) && own.has(n)), deadSet = new Set(dead), hid = bes.filter(n => !deadSet.has(n));
   // the hint names what each Delete did: deleted what lived in this view only (and what went with it), hid the rest (audit 58)
-  const withH = list => `${list.length === 1 && I.ty(list[0]) === BZ_BE ? 'its boundary event ' + bzLabel(I.el(list[0])) : `the ${bzPlural(list.length, 'element')} shown in or on it`} with ${hosts.filter(h => list.some(n => under(n, h) || under(bzProps(I.el(n)).attachedTo, h))).map(h => bzLabel(I.el(h))).join(', ')}`;
+  const withH = list => {
+    const anc = new Set(), mark = start => { for (let p = start; p != null && !anc.has(p) && I.el(p); p = I.up(p)) anc.add(p); };
+    for (const n of list) { mark(n); const a = at(n); if (a != null) mark(a); }
+    return `${list.length === 1 && I.ty(list[0]) === BZ_BE ? 'its boundary event ' + bzLabel(I.el(list[0])) : `the ${bzPlural(list.length, 'element')} shown in or on it`} with ${hosts.filter(h => anc.has(h)).map(h => bzLabel(I.el(h))).join(', ')}`;
+  };
   rest.forEach(id => { if (ownLine(id) || cut.has(id)) return; if (fromModel || own.has(id) || I.L.has(id)) cmds.push({ op: 'delete', id }); else if (!(kept && I.E.has(id)) && !(subj && id === view.subject)) cmds.push({ op: 'hide', id, view: view.id }); });
   const said = [...(gone.size ? [`Deleted ${gone.size === 1 ? 'lane ' + bzLabel(I.el([...gone][0])) : bzPlural(gone.size, 'lane')} from the model${fromModel ? '' : ': a lane is not hidden from a view'}, keeping what ${gone.size === 1 ? 'it' : 'they'} held`] : []),
     ...[...loose].map(([p, k]) => `${bzPlural(k, 'flow node')} now in no lane of ${bzLabel(I.el(p))}: drag ${k === 1 ? 'it' : 'them'} into a lane`),
@@ -973,7 +1128,8 @@ function bzKey(model, view, ids, key) {
     // its pool's shown activities it can move to with its lines: the event goes to the activity's owner, and bzGuard keeps those that bring no problem
     // a model event is not offered an activity the view alone holds (registry.js ownGuard, audit 58)
     const own = new Set(BZ_ARR(view.nodes).filter(BZ_OBJ).map(n => n.id)), mineOnly = n => own.has(n.id) && !own.has(id);
-    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && shown.has(n.id) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
+    const badTargets = bzBeSeqTargets(model, view, I, id);
+    const acts = [...I.N.values()].filter(n => BZ_ACT.includes(n.type) && shown.has(n.id) && I.poolOf(n.id) === p && n.id !== bzProps(x).attachedTo && !badTargets.has(n.id) && !mineOnly(n) && Array.isArray(bzGuard(model, view, to(n))));
     return { pick: acts.map(n => bzLabel(n)), then: i => to(acts[i]) }; }
   if ((key === 'x' || key === 'X') && x.type === BZ_SUB) { const now = BZ_ARR(view.nodeIds), inside = n => I.chain(n).includes(id);
     const shownIn = now.filter(n => inside(n) || (I.ty(n) === BZ_BE && inside(bzProps(I.el(n)).attachedTo)));

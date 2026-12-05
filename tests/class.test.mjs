@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -1260,4 +1261,101 @@ test('Finding [4]: classClash checks effective fallback name when clearing label
   }
   assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', ''), null);
   assert.equal(clsT.edits.field(m, m.views[0], 'cUnique', 'label', undefined), null);
+});
+
+test('audit 93 [3]: classProblems and validate preserve raw members[j] indices past strings, non-objects, and sparse holes', () => {
+  const sparseMembers = [];
+  sparseMembers[0] = 'okString';
+  sparseMembers[1] = null;
+  sparseMembers[2] = ['not', 'a', 'member'];
+  sparseMembers[4] = { id: 'm1', type: 'uml.Property', label: 'bad', props: { multiplicity: 'bad..mult' } };
+  sparseMembers[5] = { id: 'lit1', type: 'uml.EnumerationLiteral', label: 'X' };
+
+  const stereoMembers = [
+    42,
+    null,
+    { id: 't1', type: 'uml.Property', label: 'tag', props: { valueType: { bad: 1 }, multiplicity: 'bad..m' } },
+    { id: 'op1', type: 'uml.Operation', label: 'fn', props: { parameters: { bad: 1 } } },
+  ];
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Class', label: 'Order', members: sparseMembers },
+      { id: 'st1', type: 'uml.Stereotype', label: 'Entity', parent: 'prof1', members: stereoMembers },
+      { id: 'prof1', type: 'uml.Profile', label: 'P', members: ['nonObj', null] },
+      { id: 'cmt1', type: 'uml.Comment', label: 'Note', members: ['nonObj', null] },
+    ],
+    edges: [],
+    views: [
+      { id: 'v1', diagram: 'uml.class', nodeIds: ['c1', 'prof1', 'st1', 'cmt1'] },
+    ],
+  };
+
+  const c1Paths = classProblems(m, m.views[0]).map(p => [p.path, p.rule]);
+  assert.deepEqual(c1Paths, [
+    ['nodes[0].members[4].props.multiplicity', 'multiplicity'],
+    ['nodes[0].members[5]', 'member-kinds'],
+    ['nodes[1].members[2].props.multiplicity', 'multiplicity'],
+    ['nodes[1].members[2].props.valueType', undefined],
+  ]);
+
+  const clsErrors = diagramOf({ diagram: 'uml.class' }).validate(m, m.views[0]).map(e => e.path);
+  assert.ok(clsErrors.includes('nodes[0].members[4].props.multiplicity'), `expected nodes[0].members[4].props.multiplicity in ${JSON.stringify(clsErrors)}`);
+  assert.ok(clsErrors.includes('nodes[0].members[5]'), `expected nodes[0].members[5] in ${JSON.stringify(clsErrors)}`);
+  assert.ok(clsErrors.includes('nodes[1].members[2].props.multiplicity'), `expected nodes[1].members[2].props.multiplicity in ${JSON.stringify(clsErrors)}`);
+  assert.ok(clsErrors.includes('nodes[1].members[2].props.valueType'), `expected nodes[1].members[2].props.valueType in ${JSON.stringify(clsErrors)}`);
+  assert.ok(!clsErrors.some(p => /^nodes\[[01]\]\.members\[0\]/.test(p)), `unexpected shifted index 0 error in ${JSON.stringify(clsErrors)}`);
+
+  const mixed = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'c1',
+        type: 'uml.Class',
+        label: 'Mixed',
+        members: [
+          'stringMember0',
+          { id: 'p1', type: 'uml.Property', label: 'dup' },
+          { id: 'p2', type: 'uml.Property', label: 'dup', props: { multiplicity: 'bad..mult' } },
+        ],
+      },
+    ],
+    edges: [],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['c1'] }],
+  };
+  const valPaths = validate(mixed).map(e => [e.path, e.rule]);
+  assert.ok(valPaths.some(([p, r]) => p === 'nodes[0].members[2]' && r === 'member-names'), `expected nodes[0].members[2] member-names in ${JSON.stringify(valPaths)}`);
+  assert.ok(valPaths.some(([p, r]) => p === 'nodes[0].members[2].props.multiplicity' && r === 'multiplicity'), `expected nodes[0].members[2].props.multiplicity in ${JSON.stringify(valPaths)}`);
+  assert.ok(!valPaths.some(([p, r]) => p === 'nodes[0].members[1]' && r === 'member-names'), `unexpected shifted path in ${JSON.stringify(valPaths)}`);
+});
+
+test('audit 95 [3]: uml.class validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, type: 'uml.Class', label: `C${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.class', nodeIds: [`c${i}`, `c${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear class validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  // In-place mutation must invalidate WeakMap cache on repeat validate()
+  const mut = mk(6);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[1].label = mut.nodes[0].label;
+  assert.equal(validate(mut).filter(p => p.rule === 'classifier-names').length, 1);
 });

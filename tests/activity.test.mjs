@@ -1155,3 +1155,163 @@ test('audit 90 [7]: actRemove and canvas fallback emit reparent and hide before 
     assert.deepEqual(errors(cli.model), []);
   }
 });
+
+test('audit 91 [9]: actProblems(), describe(), layout(), and actRemove() handle deep, hidden, and cyclic partitions accurately', () => {
+  // Hidden partition chain + shown partitions + cyclic partitions
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p0', type: 'uml.ActivityPartition', label: 'Outer' },
+      { id: 'h1', type: 'uml.ActivityPartition', label: 'Hidden1', parent: 'p0' },
+      { id: 'h2', type: 'uml.ActivityPartition', label: 'Hidden2', parent: 'h1' },
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'Inner', parent: 'h2' },
+      { id: 'c1', type: 'uml.ActivityPartition', label: 'Cyc1', parent: 'c2' },
+      { id: 'c2', type: 'uml.ActivityPartition', label: 'Cyc2', parent: 'c1' },
+      { id: 'c3', type: 'uml.ActivityPartition', label: 'UnderCyc', parent: 'c1' },
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: 'p1' },
+      { id: 'a2', type: 'uml.Action', label: 'A2', parent: 'c3' },
+    ],
+    edges: [{ id: 'f1', type: 'uml.ControlFlow', from: 'a1', to: 'a2' }],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p0', 'p1', 'c1', 'c2', 'c3', 'a1', 'a2'] }],
+  };
+  const d = describe(m, 'v');
+  assert.match(d, /Partition Outer, 1 node/);
+  assert.match(d, /Partition Inner, 1 node/);
+  assert.match(d, /Partition Cyc1, 1 node/);
+  assert.match(d, /Partition UnderCyc, 1 node/);
+  assert.match(d, /Action A1, in Inner/);
+  assert.match(d, /Action A2, in UnderCyc/);
+  const g = layout(m, 'v');
+  assert.equal(g.bands.length, 5);
+  assert.deepEqual(actProblems(m, m.views[0]), []);
+  const rem = actRemove(m, m.views[0], ['c1', 'c3'], true);
+  assert.ok(rem.some(c => c.op === 'reparent' && c.id === 'a2' && c.parent === 'c2'));
+  const remAll = actRemove(m, m.views[0], ['c1', 'c2', 'c3'], true);
+  assert.ok(remAll.some(c => c.op === 'reparent' && c.id === 'a2' && c.parent === null));
+});
+
+test('audit 91 [9]: actProblems(), validate(), describe(), actGeo(), and layout() scale near-linearly on deeply nested partitions (timed)', () => {
+  const measure = (fn, mk, qN, fN) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mq); fn(mf); fn(mq); fn(mf);
+    let tq = Infinity, tf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t0 = performance.now(); fn(mf); tf = Math.min(tf, performance.now() - t0);
+      t0 = performance.now(); fn(mq); tq = Math.min(tq, performance.now() - t0);
+    }
+    return [tq, tf, tf / Math.max(tq, 1)];
+  };
+
+  const mkAct = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const pid = 'p' + i, a = 'a' + i, b = 'b' + i;
+      nodes.push({ id: pid, type: 'uml.ActivityPartition', label: 'P' + i, ...(i ? { parent: 'p' + (i - 1) } : {}) });
+      nodes.push({ id: a, type: 'uml.Action', label: 'A' + i, parent: pid });
+      nodes.push({ id: b, type: 'uml.Action', label: 'B' + i, parent: pid });
+      nodeIds.push(pid, a, b);
+      edges.push({ id: 'f' + i, type: 'uml.ControlFlow', from: a, to: b });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.activity', nodeIds }] };
+  };
+  const mkDeepAct = n => {
+    const nodes = [];
+    for (let i = 0; i < n; i++) nodes.push({ id: 'p' + i, type: 'uml.ActivityPartition', label: 'P' + i, ...(i ? { parent: 'p' + (i - 1) } : {}) });
+    nodes.push({ id: 'init', type: 'uml.InitialNode', parent: 'p' + (n - 1) }, { id: 'a0', type: 'uml.Action', label: 'A', parent: 'p' + (n - 1) });
+    return { schemaVersion: 2, nodes, edges: [{ id: 'f', type: 'uml.ControlFlow', from: 'init', to: 'a0' }], views: [{ id: 'v', diagram: 'uml.activity', nodeIds: nodes.map(x => x.id) }] };
+  };
+
+  assert.deepEqual(validate(mkAct(2000)), []);
+  assert.deepEqual(validate(mkDeepAct(4000)), []);
+
+  for (const [label, fn, mk, qN, fN] of [
+    ['activity actProblems()', m => actProblems(m, m.views[0]), mkAct, 500, 2000],
+    ['activity validate()', validate, mkAct, 250, 1000],
+    ['activity describe()', m => describe(m, 'v'), mkAct, 250, 1000],
+    ['activity deep actGeo()', m => T.layout({ model: m, view: m.views[0], pos: { init: [0, 0], a0: [1, 0] } }), mkDeepAct, 1000, 4000],
+    ['activity deep layout()', m => layout(m, 'v'), mkDeepAct, 500, 2000],
+  ]) {
+    const [tq, tf, ratio] = measure(fn, mk, qN, fN);
+    console.log(`# ${label} ${qN}=${tq.toFixed(2)}ms ${fN}=${tf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(ratio < 8, `${label} expected < 8x for 4x partition depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+  }
+});
+
+test('audit 92 [15] sibling: actRemove() breaks partition parent cycles without self-parenting reparent commands', () => {
+  // 1) 2-partition cycle p1 <-> p2 with child action a1 under p1
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p2' },
+      { id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' },
+      { id: 'a1', type: 'uml.Action', label: 'A1', parent: 'p1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2', 'a1'] }],
+  };
+  const a2 = apply(m2, actRemove(m2, m2.views[0], ['p1'], true));
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null], ['a1', 'p2']]);
+  assert.deepEqual(errors(a2), []);
+
+  // 2) 3-partition cycle p1 -> p3 -> p2 -> p1
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p3' },
+      { id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' },
+      { id: 'p3', type: 'uml.ActivityPartition', label: 'P3', parent: 'p2' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2', 'p3'] }],
+  };
+  const a3 = apply(m3, actRemove(m3, m3.views[0], ['p1'], true));
+  assert.deepEqual(a3.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null], ['p3', 'p2']]);
+  assert.deepEqual(errors(a3), []);
+
+  // 3) Mixed view-own partition <-> model partition cycle with fromModel=false
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [{ id: 'p2', type: 'uml.ActivityPartition', label: 'P2', parent: 'p1' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'uml.activity', nodeIds: ['p1', 'p2'], nodes: [{ id: 'p1', type: 'uml.ActivityPartition', label: 'P1', parent: 'p2' }] }],
+  };
+  const aOwn = apply(mOwn, actRemove(mOwn, mOwn.views[0], ['p1'], false));
+  assert.deepEqual(aOwn.nodes.map(n => [n.id, n.parent ?? null]), [['p2', null]]);
+  assert.deepEqual(aOwn.views[0].nodes, []);
+  assert.deepEqual(errors(aOwn), []);
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.activity views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `p_${i}`, type: 'uml.ActivityPartition', label: `Lane ${i}` },
+        { id: `init_${i}`, type: 'uml.InitialNode', parent: `p_${i}` },
+        { id: `a_${i}`, type: 'uml.Action', label: `Act ${i}`, parent: `p_${i}` },
+        { id: `fin_${i}`, type: 'uml.ActivityFinalNode', parent: `p_${i}` },
+      );
+      edges.push(
+        { id: `f1_${i}`, type: 'uml.ControlFlow', from: `init_${i}`, to: `a_${i}` },
+        { id: `f2_${i}`, type: 'uml.ControlFlow', from: `a_${i}`, to: `fin_${i}` },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.activity', nodeIds: [`p_${i}`, `init_${i}`, `a_${i}`, `fin_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.activity validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes[2].parent = 'init_0';
+  assert.ok(validate(qM).some(p => p.rule === 'partition-owner' && p.ids.includes('a_0')));
+});

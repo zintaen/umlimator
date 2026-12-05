@@ -1,7 +1,7 @@
 import { Camera } from './camera.js';
 import { typedEditor } from './edit.js';
 import { hintHTML, hinter, pieces } from './pieces.js';
-import { STYLES } from './styles.js';
+import { PAGE_STYLES, STYLES } from './styles.js';
 import { esc, hostMeasure, linesW, measured, sansW } from '../core/text.js';
 import { boxTabAt, cardLook, drawnPts, num, sidePorts, tabAfter, tabLine } from '../draw/shapes.js';
 import { hit } from '../layout/layered.js';
@@ -26,8 +26,9 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 // through SPEEDS. Reduced motion still wins: nothing rides or flows under it, whatever the speed
 const speedOf = v => { const n = typeof v === 'number' || (typeof v === 'string' && v.trim() !== '') ? +v : NaN; return n >= 0.25 && n <= 4 ? n : null; };
 const SPEEDS = [0.5, 1, 1.5, 2];
-let SHEET = null;
+let SHEET = null, PAGE_SHEET = null;
 const sheet = () => { if (!SHEET) { SHEET = new CSSStyleSheet(); SHEET.replaceSync(STYLES); } return SHEET; };
+const pageSheet = () => { if (!PAGE_SHEET) { PAGE_SHEET = new CSSStyleSheet(); PAGE_SHEET.replaceSync(PAGE_STYLES); } return PAGE_SHEET; };
 const INNER = Symbol('umlimator.inner'); // what mountPage needs from render() beyond the public handle
 
 /* render(container, model, options) -> handle: the canvas for one view at a time, with drill-down. */
@@ -51,6 +52,8 @@ export function render(container, model, options = {}) {
   const host = document.createElement('div');
   host.className = 'umlimator'; host.style.cssText = 'display:block;position:relative;width:100%;height:100%;min-height:0';
   container.appendChild(host);
+  const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); // host.focus() lands in the map (on the selected card)
+  root.adoptedStyleSheets = [sheet()];
   // text is measured in the host's font (--um-sans); measure: false keeps the font-independent estimate
   const own = typeof options.measure === 'function' ? options.measure : null;
   let measure = options.measure === false ? null : own || hostMeasure(host), current = model;
@@ -59,8 +62,6 @@ export function render(container, model, options = {}) {
   const asked = O(); // per view: card id -> the inner view it waits for, when E or Alt + click asked to unfold it before the host loaded that view
   // stableFrom: the model before an edit, whose cells the cards it left alone keep in the first picture (layout-flow.md section 8)
   let ctx = mapContext(model, { measure, kinds: !!P.kinds, images: options.images, say: true, expand: expanded, ...(options.stableFrom && options.stableLayout !== false ? { base: options.stableFrom } : {}) }); // kinds: the standalone page guesses line kinds from label words, for its legend
-  const root = host.attachShadow({ mode: 'open', delegatesFocus: true }); // host.focus() lands in the map (on the selected card)
-  root.adoptedStyleSheets = [sheet()];
   // the standalone page's pieces a host asks for (#99), in a frame around the canvas: the views list left of the map (after
   // it in the tab order, so focus given to the element still lands on the map), the details panel under it, the legend and
   // the hint line over it. With none of them the map is drawn as it always was.
@@ -126,7 +127,7 @@ export function render(container, model, options = {}) {
     emit('select', { target: copyRef(sel), targets: picked() });
   };
   const edgeRef = e => ({ type: 'edge', ids: edgeRefIds(e), view: cur });
-  const edgeIndex = ref => geo.edges.findIndex(e => { const ids = edgeRefIds(e); return ids.length === ref.ids.length && ids.every((x, i) => x === ref.ids[i]); });
+  const edgeIndex = ref => ref && Array.isArray(ref.ids) ? geo.edges.findIndex(e => { const ids = edgeRefIds(e); return ids.length === ref.ids.length && ids.every((x, i) => x === ref.ids[i]); }) : -1;
   const exists = ref => !ref ? true : ref.type === 'node' ? Object.hasOwn(geo.byId, ref.id) : ref.type === 'edge' ? edgeIndex(ref) >= 0
     : ref.type === 'container' ? (geo.families || []).some(f => f.id === ref.id) : false;
 
@@ -284,7 +285,7 @@ export function render(container, model, options = {}) {
       stage.classList.add('focusing');
     } else if (sel.type === 'edge') {
       const e = geo.edges[edgeIndex(sel)];
-      svg.querySelectorAll('.node').forEach(g => { g.classList.toggle('sel', ns.includes(g.dataset.id)); g.classList.toggle('nb', g.dataset.id === e.from || g.dataset.id === e.to); }); // a card selected before the line stays selected
+      if (e) svg.querySelectorAll('.node').forEach(g => { g.classList.toggle('sel', ns.includes(g.dataset.id)); g.classList.toggle('nb', g.dataset.id === e.from || g.dataset.id === e.to); }); // a card selected before the line stays selected
       stage.classList.add('focusing');
     } else if (sel.type === 'container') {
       const f = famG(sel.id); if (f) f.classList.add('sel');
@@ -507,7 +508,7 @@ export function render(container, model, options = {}) {
      puts the cards back where they were then */
   let pending = null; // the latest gesture's: { op, view, card, place, to, exact, label, ids, base, at }
   const moves = []; // { view, base, after, before, then }: places an update applied, and the ones before it
-  const viewIn = (m, vid) => arrOf(m && m.views).find(v => v && v.id === vid) || {};
+  const viewIn = (m, vid) => (vid != null && arrOf(m && m.views).find(v => v && typeof v === 'object' && !Array.isArray(v) && v.id === vid)) || {};
   const boxIdOf = (m, vid, id) => { const bs = arrOf(viewIn(m, vid).containers).filter(b => b && b.id != null && arrOf(b.nodeIds).includes(id)); // the innermost box listing it
     return ((bs.find(b => !bs.some(o => o.parent === b.id)) || bs[0]) || {}).id ?? null; };
   const norm = t => String(t ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -543,14 +544,15 @@ export function render(container, model, options = {}) {
     if (!gridView()) return h;
     const T = geo.down, X = n => T ? n.y + n.h / 2 : n.x + n.w / 2, Y = n => T ? n.x : n.y; // a typed view laid out down: its columns run down
     if (T) [x, y] = [y, x];
-    const cols = [...new Set(geo.nodes.filter(n => !n.aside).map(n => n.col))].sort((a, b) => a - b); // the row of cards with no line keeps off the columns
-    const mid = c => { const ns = geo.nodes.filter(n => n.col === c && !n.aside); return ns.reduce((a, n) => a + X(n), 0) / ns.length; };
+    const main = geo.nodes.filter(n => !n.aside), pool = main.length ? main : geo.nodes; // the row of cards with no line keeps off the columns
+    const cols = [...new Set(pool.map(n => n.col))].sort((a, b) => a - b);
+    const mid = c => { const ns = pool.filter(n => n.col === c); return ns.reduce((a, n) => a + X(n), 0) / ns.length; };
     const first = cols[0], last = cols[cols.length - 1], step = cols.length > 1 ? (mid(last) - mid(first)) / (last - first) : 260;
     let col = first, best = Infinity; cols.forEach(c => { const d = Math.abs(mid(c) - x); if (d < best) { best = d; col = c; } });
     if (x > mid(last) + step / 2) col = last + Math.round((x - mid(last)) / step);
     else if (x < mid(first) - step / 2) col = Math.max(0, first - Math.round((mid(first) - x) / step));
-    const a = geo.nodes[0], b = geo.nodes.find(n => n.row !== a.row), pitch = b ? (Y(b) - Y(a)) / (b.row - a.row) : 108;
-    const on = geo.nodes.find(n => n.col === col && !n.aside && y >= Y(n) && y <= Y(n) + (T ? n.w : n.h)); // on a card of the column: its row, half rows too
+    const a = pool[0], b = pool.find(n => n.row !== a.row) || geo.nodes.find(n => !n.holder && n.row !== a.row), dp = b ? (Y(b) - Y(a)) / (b.row - a.row) : 0, pitch = dp > 0 ? dp : 108;
+    const on = pool.find(n => n.col === col && y >= Y(n) && y <= Y(n) + (T ? n.w : n.h)); // on a card of the column: its row, half rows too
     h.col = col; h.row = on ? on.row : Math.max(0, Math.round((y - (Y(a) - a.row * pitch) - 32) / pitch));
     return h;
   }
@@ -697,14 +699,16 @@ export function render(container, model, options = {}) {
   function withPlaces(m, use = null, prev = null, restored = null) { // use: an edit the update applied, { view, hv: id -> its place, ex: a reordered group's places }; prev: the model before; restored: view whose places came from moves undo/redo
     if (options.stableLayout === false) return m;
     const out = copyOf(m);
-    (out.views || []).forEach(v => {
+    arrOf(out.views).forEach(v => {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return;
       const bx = boxesIn(out, v), pv = viewIn(prev, v.id), A = ownersOn(boxesIn(prev, pv)), B = ownersOn(bx);
       const shown = new Set(arrOf(pv.nodeIds)), again = A.size + B.size > 0 && arrOf(v.nodeIds).some(id => shown.has(id) && (A.get(id) ?? null) !== (B.get(id) ?? null));
-      const { hv = {}, ex = {} } = use && use.view === v.id && !again ? use : {}, was = again ? null : placed[v.id] && O(placed[v.id]), H = O(hv), E = O(ex);
+      const { hv = {}, ex = {} } = use && v.id != null && use.view === v.id && !again ? use : {}, was = again ? null : v.id != null && placed[v.id] && O(placed[v.id]), H = O(hv), E = O(ex);
       if (!was && !Object.keys(hv).length && !Object.keys(ex).length) return;
-      const ids = (v.nodeIds || []).filter(id => typeof id === 'string' && !bx.some(b => b.id === id)), mine = O(v.layout), L = O(), taken = new Set(), key = p => p[0] + ',' + p[1];
+      const layoutObj = o => (o && typeof o === 'object' && !Array.isArray(o) ? O(o) : O());
+      const ids = arrOf(v.nodeIds).filter(id => typeof id === 'string' && !bx.some(b => b.id === id)), mine = layoutObj(v.layout), L = O(), taken = new Set(), key = p => p[0] + ',' + p[1];
       // a card the model before pinned, its pin gone in this one: drop its saved slot so clamped or settled pins lay out afresh (audit 33, 85 #2)
-      const pins = O(pv.layout), unpinned = id => v.id !== restored && Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]);
+      const pins = layoutObj(pv.layout), unpinned = id => v.id !== restored && Array.isArray(pins[id]) && !Array.isArray(mine[id]) && was && Array.isArray(was[id]);
       const put = (id, p) => { let [c, r] = p; while (taken.has(key([c, r]))) r++; L[id] = [c, r]; taken.add(key([c, r])); };
       // the host's pins of what the view draws as cards but does not list (a composite's parts): kept, as its own (audit 35)
       Object.keys(mine).forEach(id => { if (!ids.includes(id)) L[id] = mine[id]; });
@@ -1090,7 +1094,7 @@ export function render(container, model, options = {}) {
     const lit = (o, x, r) => { o[x] = { level: Math.max(lv(r), (o[x] || {}).level || 0) }; }, list = [].concat(refs).filter(Boolean);
     list.forEach(r => { const id = r.type === 'node' ? r.id : r.node, box = r.type === 'container' ? r.id : r.container; // a chip or badge: its card, or its box
       if (id != null) lit(L.nodes, id, r);
-      else if (r.type === 'edge') (r.ids || []).forEach(x => lit(L.edges, x, r));
+      else if (r.type === 'edge') { if (Array.isArray(r.ids)) r.ids.forEach(x => { if (x != null) lit(L.edges, x, r); }); }
       else if (box != null) { const vid = r.view ?? cur, [ins, boxes] = boxTree(vid, box), at = x => ins.has(x) || boxes.has(x);
         ins.forEach(x => lit(L.nodes, x, r)); boxes.forEach(x => lit(L.nodes, x, r));
         if (ctx.V[vid]) { const g = vid === cur && geo ? geo : pic(vid).g;
@@ -1492,4 +1496,4 @@ export function render(container, model, options = {}) {
   };
 }
 
-export { h, reducedMotion, pngOf, speedOf };
+export { h, reducedMotion, pngOf, speedOf, sheet, pageSheet };

@@ -186,3 +186,101 @@ test('audit cf1: a view listing thousands of line ids over thousands of lines la
   const lay = layout(m, 'v', { stableFrom: { ...m, views: [{ ...m.views[0], nodeIds: ['a', 'b'] }] } });
   assert.deepEqual(lay.edges.map(e => [e.from, e.to]).sort(), [['a', 'b'], ['b', 'c']]);
 });
+
+test('keepHub() preserves views[].lanes edits across stableFrom, prev, base, diff, and undo', async () => {
+  const { mapContext } = await import('../src/map/context.js');
+  const s16 = JSON.parse(readFileSync(new URL('../bench/models/s16.json', import.meta.url), 'utf8'));
+  const fmt = p => ({ boxed: p.boxed, lanes: p.lanes.map(l => [l.title, l.ids]) });
+
+  const c0 = mapContext(s16);
+  c0.planOf('job');
+
+  const rename = structuredClone(s16);
+  rename.views.find(v => v.id === 'job').lanes[0].title = 'Prepare';
+
+  const moveCard = structuredClone(s16);
+  const mv = moveCard.views.find(v => v.id === 'job');
+  mv.lanes[0].nodeIds = [];
+  mv.lanes[1].nodeIds = ['crop', 'colour', 'printer'];
+
+  const reorder = structuredClone(s16);
+  const rv = reorder.views.find(v => v.id === 'job');
+  rv.lanes = [rv.lanes[3], rv.lanes[0], rv.lanes[1], rv.lanes[2]];
+
+  const noLanes = structuredClone(s16);
+  noLanes.views.find(v => v.id === 'job').lanes = false;
+
+  const autoLanes = structuredClone(s16);
+  delete autoLanes.views.find(v => v.id === 'job').lanes;
+
+  for (const [label, edited] of [
+    ['rename', rename],
+    ['moveCard', moveCard],
+    ['reorder', reorder],
+    ['lanes:false', noLanes],
+    ['delete lanes', autoLanes],
+  ]) {
+    const freshPlan = fmt(mapContext(edited).planOf('job'));
+    const prevPlan = fmt(mapContext(edited, { prev: c0.planCache }).planOf('job'));
+    const basePlan = fmt(mapContext(edited, { base: s16 }).planOf('job'));
+    assert.deepEqual(prevPlan, freshPlan, `${label} (prev)`);
+    assert.deepEqual(basePlan, freshPlan, `${label} (base)`);
+
+    const gFresh = layout(edited, 'job');
+    const gStable = layout(edited, 'job', { stableFrom: s16 });
+    assert.deepEqual(
+      gStable.families.map(f => [f.label, [...f.nodeIds].sort()]),
+      gFresh.families.map(f => [f.label, [...f.nodeIds].sort()]),
+      `${label} (layout stableFrom families)`,
+    );
+    const d = diff(s16, edited);
+    const gDiff = layout(d.model, 'job', { stableFrom: d.stableFrom });
+    assert.deepEqual(
+      gDiff.families.map(f => [f.label, [...f.nodeIds].sort()]),
+      gFresh.families.map(f => [f.label, [...f.nodeIds].sort()]),
+      `${label} (diff)`,
+    );
+
+    // Undo back to s16 from edited planCache restores original lanes
+    const cEdited = mapContext(edited, { prev: c0.planCache });
+    cEdited.planOf('job');
+    const cUndo = mapContext(s16, { prev: cEdited.planCache });
+    assert.deepEqual(fmt(cUndo.planOf('job')), fmt(mapContext(s16).planOf('job')), `${label} (undo)`);
+  }
+
+  // Adding explicit lanes onto an unboxed auto sequence hub switches boxed on and draws explicit lanes
+  const hub = {
+    nodes: [
+      { id: 'api', label: 'API', kind: 'public' },
+      { id: 'auth', label: 'Auth' },
+      { id: 'val', label: 'Check' },
+      { id: 'db', label: 'Store', kind: 'database' },
+      { id: 'mail', label: 'Send' },
+    ],
+    edges: [
+      { id: 'e1', from: 'api', to: 'auth', label: 'checks' },
+      { id: 'e2', from: 'api', to: 'val', label: 'checks' },
+      { id: 'e3', from: 'api', to: 'db', label: 'saves' },
+      { id: 'e4', from: 'api', to: 'mail', label: 'sends' },
+    ],
+    views: [{ id: 'v', render: 'sequence', nodeIds: ['api', 'auth', 'val', 'db', 'mail'] }],
+  };
+  const hubWithLanes = structuredClone(hub);
+  hubWithLanes.views[0].lanes = [{ title: 'Guard', nodeIds: ['auth', 'val'] }, { title: 'Persist', nodeIds: ['db', 'mail'] }];
+  const ch0 = mapContext(hub); ch0.planOf('v');
+  const chPrev = mapContext(hubWithLanes, { prev: ch0.planCache });
+  assert.deepEqual(fmt(chPrev.planOf('v')), fmt(mapContext(hubWithLanes).planOf('v')));
+
+  // Adding a new card inside one explicit lane preserves existing lane titles & previous card order in untouched lanes
+  const hubMore = structuredClone(hubWithLanes);
+  hubMore.nodes.push({ id: 'log', label: 'Audit' });
+  hubMore.edges.push({ id: 'e5', from: 'api', to: 'log', label: 'logs' });
+  hubMore.views[0].nodeIds.push('log');
+  hubMore.views[0].lanes[1].nodeIds.push('log');
+  const cm0 = mapContext(hubWithLanes); cm0.planOf('v');
+  const cm1 = mapContext(hubMore, { prev: cm0.planCache });
+  assert.deepEqual(fmt(cm1.planOf('v')), {
+    boxed: true,
+    lanes: [['Guard', ['auth', 'val']], ['Persist', ['db', 'mail', 'log']]],
+  });
+});

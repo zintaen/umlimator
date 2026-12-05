@@ -1576,3 +1576,360 @@ test('audit 90 [8]: stHide and canvas fallback emit hides before deletes and ski
     assert.deepEqual(errorsOf(cli.model), []);
   }
 });
+
+test('audit 91 [8]: stProblems(), describe(), ST_TYPE.boxes(), and stRemove() handle deep orthogonal regions, fork-join, cycles, and cascades', () => {
+  // Deep fork-join + region-cross + composite-inner across nested regions
+  const mkDeepOrtho = d => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < d; k++) {
+      const parent = k ? `r${k - 1}a` : undefined;
+      nodes.push({
+        id: `s${k}`, type: 'uml.State', label: `S${k}`, ...(parent ? { parent } : {}),
+        members: [{ id: `r${k}a`, type: 'uml.Region', label: `R${k}a` }, { id: `r${k}b`, type: 'uml.Region', label: `R${k}b` }],
+      });
+      nodes.push({ id: `ia${k}`, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: `r${k}a` });
+      nodes.push({ id: `ib${k}`, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: `r${k}b` });
+      nodes.push({ id: `la${k}`, type: 'uml.State', label: `LA${k}`, parent: `r${k}a` });
+      nodes.push({ id: `lb${k}`, type: 'uml.State', label: `LB${k}`, parent: `r${k}b` });
+      edges.push({ id: `ta${k}`, type: 'uml.Transition', from: `ia${k}`, to: `la${k}` });
+      edges.push({ id: `tb${k}`, type: 'uml.Transition', from: `ib${k}`, to: `lb${k}` });
+      nodeIds.push(`s${k}`, `ia${k}`, `ib${k}`, `la${k}`, `lb${k}`);
+    }
+    nodes.push({ id: 'fk', type: 'uml.Pseudostate', props: { kind: 'fork' } });
+    nodeIds.push('fk');
+    edges.push(
+      { id: 'fk0', type: 'uml.Transition', from: 'fk', to: `la${d - 1}` },
+      { id: 'fk1', type: 'uml.Transition', from: 'fk', to: `lb${d - 1}` },
+    );
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const deepBadFork = mkDeepOrtho(40);
+  // la39 is under r0a..r39a, lb39 is under r39b -> LCA is s39 (r39a vs r39b): valid orthogonal fork
+  assert.deepEqual(stProblems(deepBadFork, deepBadFork.views[0]).filter(p => p.rule === 'fork-join'), []);
+  // Adding a third branch into r0b (different state s0, not s39) breaks fork-join; cross-region edge warns region-cross
+  const bad = structuredClone(deepBadFork);
+  bad.edges.push(
+    { id: 'fk2', type: 'uml.Transition', from: 'fk', to: 'lb0' },
+    { id: 'cross', type: 'uml.Transition', from: 'la39', to: 'lb0' },
+    { id: 'inner', type: 'uml.Transition', from: 's0', to: 'la39' },
+  );
+  const probs = stProblems(bad, bad.views[0]);
+  assert.ok(probs.some(p => p.rule === 'fork-join' && p.ids.includes('fk')));
+  const rc = probs.find(p => p.rule === 'region-cross' && p.ids.includes('cross'));
+  assert.deepEqual(rc && rc.ids, ['cross', 'r0a', 'r0b']);
+  assert.ok(probs.some(p => p.rule === 'composite-inner' && p.ids.includes('inner')));
+  assert.equal(T.boxes(deepBadFork, deepBadFork.views[0]).length, 120); // 40 states + 80 regions
+
+  // Cyclic parent chain + stHide/stRemove cascade order
+  const cyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 's1', type: 'uml.State', label: 'S1', parent: 'r2', members: [{ id: 'r1', type: 'uml.Region' }] },
+      { id: 's2', type: 'uml.State', label: 'S2', parent: 'r1', members: [{ id: 'r2', type: 'uml.Region' }] },
+      { id: 'a', type: 'uml.State', label: 'A', parent: 'r1' },
+      { id: 'b', type: 'uml.State', label: 'B', parent: 'r2' },
+    ],
+    edges: [{ id: 't1', type: 'uml.Transition', from: 'a', to: 's1' }],
+    views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds: ['s1', 's2', 'a', 'b'], edges: ['t1'] }],
+  };
+  assert.ok(stProblems(cyc, cyc.views[0]).some(p => p.rule === 'composite-inner'));
+  const rem = T.edits.remove(cyc, cyc.views[0], ['r1'], true);
+  assert.match(rem.say, /4 elements/);
+  const hideRes = T.edits.remove(deepBadFork, deepBadFork.views[0], ['s0', 's1'], false);
+  assert.ok(hideRes && hideRes.commands.length === 200);
+});
+
+test('audit 91 [8]: stProblems(), validate(), describe(), ST_TYPE.boxes(), and stRemove() scale near-linearly on deeply nested states and regions (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const measure = (fn, mk, qN, fN) => {
+    const mq = mk(qN), mf = mk(fN);
+    fn(mq); fn(mf); fn(mq); fn(mf);
+    let tq = Infinity, tf = Infinity;
+    for (let i = 0; i < 5; i++) {
+      let t0 = performance.now(); fn(mf); tf = Math.min(tf, performance.now() - t0);
+      t0 = performance.now(); fn(mq); tq = Math.min(tq, performance.now() - t0);
+    }
+    return [tq, tf, tf / Math.max(tq, 1)];
+  };
+
+  const mkReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const cid = 'c' + i, rid = 'r' + i, init = 'i' + i, leaf = 'l' + i;
+      nodes.push({ id: cid, type: 'uml.State', label: 'C' + i, ...(i ? { parent: 'r' + (i - 1) } : {}), members: [{ id: rid, type: 'uml.Region', label: 'R' + i }] });
+      nodes.push({ id: init, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: rid });
+      nodes.push({ id: leaf, type: 'uml.State', label: 'L' + i, parent: rid });
+      nodeIds.push(cid, init, leaf);
+      edges.push({ id: 't' + i, type: 'uml.Transition', from: init, to: leaf });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkNoReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      const cid = 'c' + i, init = 'i' + i, leaf = 'l' + i;
+      nodes.push({ id: cid, type: 'uml.State', label: 'C' + i, ...(i ? { parent: 'c' + (i - 1) } : {}) });
+      nodes.push({ id: init, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: cid });
+      nodes.push({ id: leaf, type: 'uml.State', label: 'L' + i, parent: cid });
+      nodeIds.push(cid, init, leaf);
+      edges.push({ id: 't' + i, type: 'uml.Transition', from: init, to: leaf });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkTwoReg = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < n; k++) {
+      const parent = k ? 'r' + (k - 1) + 'a' : undefined;
+      nodes.push({ id: 's' + k, type: 'uml.State', label: 'S' + k, ...(parent ? { parent } : {}), members: [{ id: 'r' + k + 'a', type: 'uml.Region' }, { id: 'r' + k + 'b', type: 'uml.Region' }] });
+      nodes.push({ id: 'i' + k, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 'r' + k + 'b' });
+      nodes.push({ id: 'l' + k, type: 'uml.State', label: 'L' + k, parent: 'r' + k + 'b' });
+      edges.push({ id: 't' + k, type: 'uml.Transition', from: 'i' + k, to: 'l' + k });
+      nodeIds.push('s' + k, 'i' + k, 'l' + k);
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkCompNoRegTrans = n => {
+    const nodes = [], edges = [], nodeIds = [];
+    for (let k = 0; k < n; k++) {
+      const parent = k ? 's' + (k - 1) : undefined;
+      nodes.push({ id: 's' + k, type: 'uml.State', label: 'S' + k, ...(parent ? { parent } : {}) });
+      nodes.push({ id: 'i' + k, type: 'uml.Pseudostate', props: { kind: 'initial' }, parent: 's' + k });
+      nodes.push({ id: 'l' + k, type: 'uml.State', label: 'L' + k, parent: 's' + k });
+      edges.push({ id: 't' + k, type: 'uml.Transition', from: 'i' + k, to: 'l' + k });
+      nodeIds.push('s' + k, 'i' + k, 'l' + k);
+      if (k + 1 < n) edges.push({ id: 'e' + k, type: 'uml.Transition', from: 'l' + k, to: 's' + (k + 1), props: { trigger: 'go' + k } });
+    }
+    return { schemaVersion: 2, nodes, edges, views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+  const mkDeepHide = n => {
+    const nodes = [], nodeIds = [];
+    for (let i = 0; i < n; i++) {
+      nodes.push({ id: 's' + i, type: 'uml.State', label: 'S' + i, ...(i ? { parent: 'r' + (i - 1) } : {}), members: [{ id: 'r' + i, type: 'uml.Region' }] });
+      nodes.push({ id: 'l' + i, type: 'uml.State', label: 'L' + i, parent: 'r' + i });
+      nodeIds.push('s' + i, 'l' + i);
+    }
+    return { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.state-machine', nodeIds }] };
+  };
+
+  assert.deepEqual(validate(mkReg(1000)), []);
+  assert.deepEqual(validate(mkNoReg(1000)), []);
+  assert.deepEqual(validate(mkTwoReg(1000)), []);
+
+  for (const [label, fn, mk, qN, fN] of [
+    ['state(reg) validate()', validate, mkReg, 250, 1000],
+    ['state(reg) describe()', m => describe(m, 'v'), mkReg, 250, 1000],
+    ['state(no-reg) stProblems()', m => stProblems(m, m.views[0]), mkNoReg, 500, 2000],
+    ['state(no-reg) validate()', validate, mkNoReg, 250, 1000],
+    ['state(two-reg) boxes()', m => T.boxes(m, m.views[0]), mkTwoReg, 250, 1000],
+    ['state(comp-trans) describe()', m => describe(m, 'v'), mkCompNoRegTrans, 500, 2000],
+    ['state(deep-hide) stRemove()', m => T.edits.remove(m, m.views[0], m.views[0].nodeIds.filter((_, i) => i % 2 === 0), false), mkDeepHide, 1000, 4000],
+  ]) {
+    const [tq, tf, ratio] = measure(fn, mk, qN, fN);
+    console.log(`# ${label} ${qN}=${tq.toFixed(2)}ms ${fN}=${tf.toFixed(2)}ms (${ratio.toFixed(2)}x)`);
+    assert.ok(ratio < 8, `${label} expected < 8x for 4x depth, got ${ratio.toFixed(2)}x (${tq.toFixed(2)}ms -> ${tf.toFixed(2)}ms)`);
+  }
+});
+
+test('audit 92 [9]: stHide() reports Deleted for view.nodes deletions and accurately describes mixed hide/delete selections', () => {
+  // 1. View-owned composite holding view-owned substates (single, nested, and multi-host)
+  const m1 = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs_own', 'sub_own'],
+      nodes: [
+        { id: 'cs_own', type: 'uml.State', label: 'CSOwn' },
+        { id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs_own' },
+      ],
+    }],
+  };
+  assert.deepEqual(validate(m1), []);
+  const r1 = T.edits.remove(m1, m1.views[0], ['cs_own'], false);
+  assert.deepEqual(r1, {
+    commands: [{ op: 'delete', id: 'cs_own' }, { op: 'delete', id: 'sub_own' }],
+    say: 'Deleted CSOwn and the 1 element it holds',
+  });
+  const after1 = apply(m1, r1.commands);
+  assert.deepEqual(after1.views[0].nodes, []);
+  assert.deepEqual(after1.views[0].nodeIds, []);
+
+  const statuses = [], says = [];
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say: s => says.push(s), status: s => statuses.push(s), emit() {}, view: () => 'v', model: () => m1,
+    picked: () => [], sel: () => ({ type: 'container', id: 'cs_own', view: 'v' }),
+    geo: () => layout(m1, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false, ['cs_own']);
+  assert.deepEqual(statuses, ['Deleted CSOwn and the 1 element it holds']);
+  assert.deepEqual(says, ['Deleted CSOwn and the 1 element it holds']);
+
+  const cli1 = runEditCliState(m1, [{ tool: 'remove', view: 'v', ids: ['cs_own'], from_model: false }]);
+  assert.equal(cli1.error, undefined, cli1.error);
+  assert.deepEqual(cli1.steps[0].said, ['Deleted CSOwn and the 1 element it holds']);
+  assert.deepEqual(cli1.model.views[0].nodes, []);
+
+  // Two view-owned composites holding nested view-owned substates
+  const mMultiOwn = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['c1', 's1', 'c2', 's2'],
+      nodes: [
+        { id: 'c1', type: 'uml.State', label: 'One' },
+        { id: 's1', type: 'uml.State', label: 'Sub1', parent: 'c1' },
+        { id: 'c2', type: 'uml.State', label: 'Two' },
+        { id: 's2', type: 'uml.State', label: 'Sub2', parent: 'c2' },
+      ],
+    }],
+  };
+  assert.deepEqual(T.edits.remove(mMultiOwn, mMultiOwn.views[0], ['c1', 'c2'], false).say, 'Deleted One, Two and the 2 elements they hold');
+
+  // 2. Model composite holding view-owned substate (and mixed model + view-owned substates)
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'cs', type: 'uml.State', label: 'CS' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 'sub_own'],
+      nodes: [{ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs' }],
+    }],
+  };
+  assert.deepEqual(validate(m2), []);
+  const r2 = T.edits.remove(m2, m2.views[0], ['cs'], false);
+  assert.deepEqual(r2.commands, [{ op: 'hide', id: 'cs', view: 'v' }, { op: 'delete', id: 'sub_own' }]);
+  assert.equal(r2.say, 'Removed CS from the view and deleted the 1 element it holds');
+
+  const m2Mix = structuredClone(m2);
+  m2Mix.nodes.push({ id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'cs' });
+  m2Mix.views[0].nodeIds.push('sub_m');
+  const r2Mix = T.edits.remove(m2Mix, m2Mix.views[0], ['cs'], false);
+  assert.deepEqual(r2Mix.commands, [
+    { op: 'hide', id: 'cs', view: 'v' },
+    { op: 'hide', id: 'sub_m', view: 'v' },
+    { op: 'delete', id: 'sub_own' },
+  ]);
+  assert.equal(r2Mix.say, 'Removed CS from the view with the 1 element it holds and deleted the 1 element that lived in this view only');
+
+  // 3. View-owned composite holding model substate (and mixed model + view-owned substates)
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [{ id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'cs_own' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs_own', 'sub_m'],
+      nodes: [{ id: 'cs_own', type: 'uml.State', label: 'CSOwn' }],
+    }],
+  };
+  const r3 = T.edits.remove(m3, m3.views[0], ['cs_own'], false);
+  assert.deepEqual(r3.commands, [{ op: 'hide', id: 'sub_m', view: 'v' }, { op: 'delete', id: 'cs_own' }]);
+  assert.equal(r3.say, 'Deleted CSOwn and removed the 1 element it holds from the view');
+  assert.equal(apply(m3, r3.commands).nodes[0].id, 'sub_m');
+
+  const m3Mix = structuredClone(m3);
+  m3Mix.views[0].nodes.push({ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'cs_own' });
+  m3Mix.views[0].nodeIds.push('sub_own');
+  const r3Mix = T.edits.remove(m3Mix, m3Mix.views[0], ['cs_own'], false);
+  assert.equal(r3Mix.say, 'Deleted CSOwn and the 1 element it holds, and removed the 1 element it held from the view');
+
+  // 4. Model region holding only view-owned substate, and paired with model region holding model substate
+  const m4 = {
+    schemaVersion: 2,
+    nodes: [{
+      id: 'cs', type: 'uml.State', label: 'CS',
+      members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }, { id: 'r2', type: 'uml.Region', label: 'R2' }],
+    }, { id: 'sub_m', type: 'uml.State', label: 'SubM', parent: 'r2' }],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 'sub_own', 'sub_m'],
+      nodes: [{ id: 'sub_own', type: 'uml.State', label: 'SubOwn', parent: 'r1' }],
+    }],
+  };
+  assert.deepEqual(validate(m4), []);
+  const r4 = T.edits.remove(m4, m4.views[0], ['r1'], false);
+  assert.deepEqual(r4, { commands: [{ op: 'delete', id: 'sub_own' }], say: 'Deleted the 1 element region R1 holds' });
+  assert.equal(T.edits.remove(m4, m4.views[0], ['r1', 'r2'], false).say, 'Removed region R2 from the view with the 1 element it holds; deleted the 1 element region R1 holds');
+
+  // 5. View-owned simple state / edge paired with empty model region (shownLeft and edge-only branches)
+  const m5 = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'cs', type: 'uml.State', label: 'CS', members: [{ id: 'r1', type: 'uml.Region', label: 'R1' }] },
+      { id: 's_m', type: 'uml.State', label: 'SM' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'uml.state-machine',
+      nodeIds: ['cs', 's_m', 's_own'],
+      nodes: [{ id: 's_own', type: 'uml.State', label: 'SOwn' }],
+      edges: [{ id: 't_own', type: 'uml.Transition', from: 's_own', to: 's_m' }],
+    }],
+  };
+  assert.deepEqual(validate(m5), []);
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['s_own', 'r1'], false), {
+    commands: [{ op: 'delete', id: 's_own' }],
+    say: 'Deleted SOwn',
+  });
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['s_own', 's_m', 'r1'], false), {
+    commands: [{ op: 'hide', id: 's_m', view: 'v' }, { op: 'delete', id: 's_own' }],
+    say: 'Deleted SOwn; removed SM from the view',
+  });
+  assert.deepEqual(T.edits.remove(m5, m5.views[0], ['t_own', 'r1'], false), {
+    commands: [{ op: 'delete', id: 't_own' }],
+    say: 'Deleted 1 element',
+  });
+
+  // 6. View-owned composite holding own substate alongside unrelated model state and subject-holding view-own composite
+  const m6 = structuredClone(m1);
+  m6.nodes.push({ id: 's_m', type: 'uml.State', label: 'SM' });
+  m6.views[0].nodeIds.push('s_m');
+  assert.equal(T.edits.remove(m6, m6.views[0], ['cs_own', 's_m'], false).say, 'Deleted CSOwn and the 1 element it holds; removed SM from the view');
+
+  const m7 = structuredClone(m3);
+  m7.views[0].subject = 'sub_m';
+  assert.equal(T.edits.remove(m7, m7.views[0], ['cs_own'], false).say, "Deleted CSOwn; kept SubM, the view's subject: change the view's subject, or Shift + Delete deletes it");
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.state-machine views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `init_${i}`, type: 'uml.Pseudostate', parent: `reg_${i}`, props: { kind: 'initial' } },
+        { id: `s1_${i}`, type: 'uml.State', label: `S1_${i}`, parent: `reg_${i}` },
+        { id: `comp_${i}`, type: 'uml.State', label: `Comp_${i}`, members: [{ id: `reg_${i}`, type: 'uml.Region', label: 'R1' }] },
+      );
+      edges.push({ id: `t_${i}`, type: 'uml.Transition', from: `init_${i}`, to: `s1_${i}`, props: {} });
+      views.push({ id: `v_${i}`, diagram: 'uml.state-machine', nodeIds: [`comp_${i}`, `init_${i}`, `s1_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.state-machine validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes.push({ id: 'cmt_bad', type: 'uml.Comment', label: 'c', parent: 's1_0' });
+  assert.ok(validate(qM).some(p => p.rule === 'owner-kinds' && p.ids.includes('cmt_bad')));
+});

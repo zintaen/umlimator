@@ -43,7 +43,8 @@ part = shards.Parts(__file__, {
     **{f"typed {n}": SLOW.get(n, 8) for n in TYPED_EXAMPLES},
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
-    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4})
+    "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22,
+    "audit 92 fix92a-cli-ui": 6, "audit 93 fix93b-cli-mcp": 8, "audit 95 fix95a-cli-mcp": 4})
 
 
 def ok(name, cond, info=""):
@@ -355,6 +356,26 @@ with tempfile.TemporaryDirectory() as tmp:
                             "--diagram", "uml.sequence", "--out", str(t / "bare" / "out.json")], capture_output=True, text=True)
         ok("trace --diagram uml.sequence · with no src/, it says it needs a full clone and writes nothing",
            r.returncode != 0 and "src/uml/convert.js" in r.stderr and not (t / "bare" / "out.json").exists(), (r.returncode, r.stderr[-300:]))
+        # audit 94 [6]: trace --diagram uml.sequence avoids overwriting existing nodes/edges named <view>.<card> / <view>.m<n>
+        (t / "collide.json").write_text(json.dumps({
+            "schemaVersion": 2,
+            "nodes": [{"id": "s1", "kind": "service", "label": "Web"}, {"id": "s2", "kind": "database", "label": "Auth"},
+                      {"id": "tr.s1", "kind": "service", "label": "ImportantCard"}],
+            "edges": [{"id": "tr.m1", "from": "s1", "to": "tr.s1", "label": "ImportantEdge"}],
+            "views": [{"id": "arch", "nodeIds": ["s1", "s2", "tr.s1"], "edges": ["tr.m1"]}],
+        }))
+        (t / "collide-trace.json").write_text(json.dumps({"resourceSpans": [
+            span("s1", "sp1", "", "req", 0, 10000000),
+            span("s2", "sp2", "sp1", "auth", 1000000, 5000000),
+        ]}))
+        r = cli("trace", str(t / "collide.json"), str(t / "collide-trace.json"), "--view", "tr", "--diagram", "uml.sequence", "--out", str(t / "collide-out.json")) or {}
+        got_c = json.loads((t / "collide-out.json").read_text(encoding="utf-8")) if (t / "collide-out.json").is_file() else {}
+        tr_c = next((w for w in got_c.get("views", []) if w.get("id") == "tr"), {})
+        ok("trace --diagram uml.sequence · target-prefixed existing nodes and edges are preserved without duplicate IDs (audit 94 [6])",
+           next((n for n in got_c.get("nodes", []) if n.get("id") == "tr.s1"), {}) == {"id": "tr.s1", "kind": "service", "label": "ImportantCard"}
+           and next((e for e in got_c.get("edges", []) if e.get("id") == "tr.m1"), {}) == {"id": "tr.m1", "from": "s1", "to": "tr.s1", "label": "ImportantEdge"}
+           and tr_c.get("nodeIds") == ["tr.s1~2", "tr.s2"]
+           and [e.get("id") for e in tr_c.get("edges", [])] == ["tr.m1~2"], (r, tr_c))
 
     if part("timelapse"):
         # a repository with three versions of a map, then an edit in the working tree: a time-lapse, and what a pull request changes
@@ -3513,5 +3534,475 @@ if part("audit 88 fix88b-cli"):
            and p_empty.returncode == 1 and not (t / "stills-empty").exists() and "--views: no view ''" in p_empty.stderr
            and p_trail.returncode == 1 and not (t / "stills-trail").exists() and "--views: no view ''" in p_trail.stderr,
            (r_e_empty.returncode, r_e_empty.stderr, p_empty.returncode, p_empty.stderr, p_trail.returncode, p_trail.stderr))
+if part("audit 91 fix91a-cli-tl"):
+    import html as _html, types as _types
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        run_cli = lambda *x, cwd=None: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *x], capture_output=True, text=True, cwd=cwd)
+
+        # Finding [20]: upstream_view() includes views[*].nodes members (at any depth), plus sibling still_keys()
+        m_vnodes = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "type": "uml.Class", "label": "A"}],
+            "edges": [],
+            "views": [{
+                "id": "v1", "diagram": "uml.class", "nodeIds": ["a", "m1"],
+                "nodes": [{"id": "m1", "type": "uml.Class", "label": "M1",
+                           "members": [{"id": "m1.p", "type": "uml.Property", "label": "p",
+                                        "members": [{"id": "m1.p.q", "type": "uml.Property", "label": "q"}]}]}],
+                "edges": [{"id": "ve1", "type": "uml.Dependency", "from": "m1.p", "to": "a"},
+                          {"id": "ve2", "type": "uml.Dependency", "from": "m1.p.q", "to": "a"}],
+            }],
+        }
+        m_comp_vnodes = {
+            "schemaVersion": 2,
+            "nodes": [{"id": "c1", "type": "uml.Component", "label": "C1", "members": [{"id": "c1.p", "type": "uml.Port", "label": "p"}]}],
+            "edges": [{"id": "asm", "type": "uml.Connector", "from": "c1.p", "to": "c2.p", "props": {"kind": "assembly"}}],
+            "views": [{
+                "id": "vc", "diagram": "uml.component", "nodeIds": ["c1", "c2"],
+                "nodes": [{"id": "c2", "type": "uml.Component", "label": "C2", "members": [{"id": "c2.p", "type": "uml.Port", "label": "q"}]}],
+            }],
+        }
+        uv_ids = [n["id"] for n in u.upstream_view(m_vnodes)["nodes"]]
+        uv_dup = [n["id"] for n in u.upstream_view({
+            "schemaVersion": 2,
+            "nodes": [{"id": "a", "members": [{"id": "a.1"}]}],
+            "views": [{"id": "v", "nodes": [{"id": "m", "members": [{"id": "a"}, {"id": "m.1", "members": [{"id": "m.1.x"}]}]}]}],
+        })["nodes"]]
+        uv_v1 = [n["id"] for n in u.upstream_view({
+            "nodes": [], "views": [{"id": "v", "nodes": [{"id": "m", "members": [{"id": "m.1"}]}]}],
+        })["nodes"]]
+        (t / "vnodes.json").write_text(json.dumps(m_vnodes), encoding="utf-8")
+        (t / "comp_vnodes.json").write_text(json.dumps(m_comp_vnodes), encoding="utf-8")
+        (t / "obs_vnodes.json").write_text("[]", encoding="utf-8")
+        rv1 = run_cli("render", str(t / "vnodes.json"), "--out", str(t / "vnodes.html"))
+        rv2 = run_cli("render", str(t / "comp_vnodes.json"), "--out", str(t / "comp_vnodes.html"))
+        dv1 = run_cli("diff", str(t / "vnodes.json"), str(t / "vnodes.json"), "--out", str(t / "vnodes-diff.html"))
+        dr1 = run_cli("drift", str(t / "vnodes.json"), str(t / "obs_vnodes.json"), "--out", str(t / "vnodes-drift.html"))
+        mcp_res = subprocess.run(
+            [sys.executable, "-c",
+             "import json, pathlib, sys; sys.path.insert(0, sys.argv[1]); import umlimator_mcp as m; "
+             "m.MODEL, m.MAPID = pathlib.Path(sys.argv[2]), 'm'; m.drawn[:] = [None, None, None]; "
+             "shown, why = m.page(); print(json.dumps([shown is not None, why]))",
+             str(ROOT), str(t / "vnodes.json")],
+            capture_output=True, text=True,
+        )
+        mcp_ok = json.loads(mcp_res.stdout) if mcp_res.returncode == 0 else [False, mcp_res.stderr]
+        # Sibling still_keys(): member inside views[*].nodes referenced by model edge on map view changes still key when edge changes
+        p_sk1, p_sk2 = t / "sk1.html", t / "sk2.html"
+        m_sk = {
+            "title": "SK", "nodes": [{"id": "a", "label": "A"}],
+            "edges": [{"id": "e1", "from": "m1.p", "to": "a", "label": "before"}],
+            "views": [{"id": "v1", "title": "V1", "nodeIds": ["a", "m1"],
+                       "nodes": [{"id": "m1", "label": "M1", "members": [{"id": "m1.p", "label": "p"}]}]}],
+        }
+        u.write(p_sk1, f'<!doctype html><script id="visual-data" type="application/json">{u.script_json(m_sk)}</script>')
+        m_sk["edges"][0]["label"] = "after"
+        u.write(p_sk2, f'<!doctype html><script id="visual-data" type="application/json">{u.script_json(m_sk)}</script>')
+        sk1, sk2 = u.still_keys(p_sk1, [2.0, "light", False]), u.still_keys(p_sk2, [2.0, "light", False])
+        ok("upstream_view() and still_keys() include views[*].nodes members across render, diff, drift, and mcp (audit 91 [20])",
+           uv_ids == ["a", "m1.p", "m1.p.q"] and uv_dup == ["a", "a.1", "a", "m.1", "m.1.x"] and uv_v1 == []
+           and rv1.returncode == 0 and (t / "vnodes.html").is_file()
+           and rv2.returncode == 0 and (t / "comp_vnodes.html").is_file()
+           and dv1.returncode == 0 and (t / "vnodes-diff.html").is_file()
+           and dr1.returncode == 0 and (t / "vnodes-drift.html").is_file()
+           and mcp_ok == [True, None]
+           and sk1["v1"] != sk2["v1"],
+           (uv_ids, uv_dup, uv_v1, rv1.returncode, rv1.stderr[-300:], rv2.returncode, rv2.stderr[-300:],
+            dv1.returncode, dv1.stderr[-300:], dr1.returncode, dr1.stderr[-300:], mcp_ok, sk1, sk2))
+
+        # Finding [21]: visual_cmd() and write_page() do not re-scan substituted --docs placeholders
+        m_docs = {
+            "title": 'A"B __VISUAL_TITLE__ <script>',
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [{"id": "e", "from": "a", "to": "b", "label": "calls"}],
+            "views": [{"id": "v1", "title": "V1", "nodeIds": ["a", "b"]}],
+        }
+        (t / "docs_m.json").write_text(json.dumps(m_docs), encoding="utf-8")
+        ph_docs = [
+            ("lib", "https://example.com/*__UMLIMATOR_LIB__*/", True),
+            ("rel_lib", "docs/*__UMLIMATOR_LIB__*/index.html", False),
+            ("data", "https://example.com/?q=/*__VISUAL_DATA__*/null", False),
+            ("title", "https://example.com/?t=__VISUAL_TITLE__", False),
+            ("theme_docs", "https://example.com/?a=/*__UMLIMATOR_THEME__*/&b=/*__UMLIMATOR_DOCS__*/null", False),
+            ("all", "https://example.com/?a=/*__UMLIMATOR_THEME__*/&b=/*__UMLIMATOR_DOCS__*/null&c=/*__UMLIMATOR_LIB__*/&d=/*__VISUAL_DATA__*/null&e=__VISUAL_TITLE__", True),
+            ("backref", "https://example.com/\\1?g=\\g", False),
+        ]
+        docs_bad = {}
+        for name, href, with_check in ph_docs:
+            out_d = t / f"docs-{name}.html"
+            args_d = ["render", str(t / "docs_m.json"), "--docs", href, "--out", str(out_d)]
+            if not with_check:
+                args_d.append("--no-check")
+            rd = run_cli(*args_d)
+            txt = out_d.read_text(encoding="utf-8") if out_d.is_file() else ""
+            doc_m = re.search(r'<script id="umlimator-docs" type="application/json">(.*?)</script>', txt, re.S)
+            mod_m = re.search(r'<script type="module">(.*?)</script>', txt, re.S)
+            ttl_m = re.search(r'<title>(.*?)</title>', txt, re.S)
+            try:
+                parsed_doc = json.loads(doc_m.group(1)) if doc_m else None
+            except ValueError as err:
+                parsed_doc = f"JSON_ERR: {err}"
+            if (rd.returncode != 0 or parsed_doc != href
+                    or not mod_m or "/*__UMLIMATOR_LIB__*/" in mod_m.group(1) or "export function render" not in mod_m.group(1)
+                    or not ttl_m or ttl_m.group(1) != _html.escape(m_docs["title"], quote=False)):
+                docs_bad[name] = (rd.returncode, rd.stderr[-300:], parsed_doc, ttl_m and ttl_m.group(1))
+        # Direct write_page() when #umlimator-docs precedes #visual-data and <title>
+        tpl_pre = t / "tpl-pre.html"
+        out_pre = t / "out-pre.html"
+        tpl_pre.write_text(
+            '<!doctype html><script id="umlimator-docs" type="application/json">"/*__VISUAL_DATA__*/null&__VISUAL_TITLE__"</script>'
+            '<title>__VISUAL_TITLE__</title><script id="visual-data" type="application/json">/*__VISUAL_DATA__*/null</script>',
+            encoding="utf-8",
+        )
+        v_stub = _types.SimpleNamespace(
+            TEMPLATE=tpl_pre, PLACEHOLDER="/*__VISUAL_DATA__*/null",
+            escape=lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"),
+        )
+        u.write_page(v_stub, out_pre, {"title": "RealTitle", "nodes": [], "views": []})
+        pre_txt = out_pre.read_text(encoding="utf-8")
+        pre_doc = re.search(r'<script id="umlimator-docs" type="application/json">(.*?)</script>', pre_txt, re.S)
+        pre_ttl = re.search(r'<title>(.*?)</title>', pre_txt, re.S)
+        ok("visual_cmd() and write_page() preserve placeholder substrings in --docs without re-scanning (audit 91 [21])",
+           not docs_bad and pre_doc and json.loads(pre_doc.group(1)) == "/*__VISUAL_DATA__*/null&__VISUAL_TITLE__"
+           and pre_ttl and pre_ttl.group(1) == "RealTitle",
+           (docs_bad, pre_txt))
+
+        # Finding [22]: engine/assets/timelapse.html has <h1> and <main>, and sibling umlimator_mcp.WAITING has <main>
+        g_tl = t / "repo-tl"; g_tl.mkdir()
+        git_tl = lambda *x: subprocess.run(["git", "-C", str(g_tl), "-c", "user.name=t", "-c", "user.email=t@t", *x], capture_output=True, text=True, check=True)
+        git_tl("init", "-q")
+        (g_tl / "m.json").write_text(json.dumps({"title": "TL", "nodes": [{"id": "a", "label": "A"}], "edges": [], "views": [{"id": "v", "title": "V", "nodeIds": ["a"]}]}), encoding="utf-8")
+        git_tl("add", "m.json"); git_tl("commit", "-qm", "v1")
+        rtl = run_cli("timelapse", "m.json", "--out", str(t / "tl91.html"), cwd=g_tl)
+        tl_html = (t / "tl91.html").read_text(encoding="utf-8") if (t / "tl91.html").is_file() else ""
+        tl_head = tl_html.split('<script id="versions"', 1)[0]
+        tl_main = re.search(r"<main\b[^>]*>(.*?)</main>", tl_head, re.S)
+        import umlimator_mcp as mcp91
+        wait_main = re.search(r"<main\b[^>]*>(.*?)</main>", mcp91.WAITING, re.S)
+        ok("timelapse.html includes <h1> and wraps viewer and live region in <main>; mcp WAITING wraps body in <main> (audit 91 [22])",
+           rtl.returncode == 0 and re.search(r"<h1\b[^>]*>[^<]+</h1>", tl_head) is not None
+           and tl_main is not None and 'id="map"' in tl_main.group(1) and 'id="said"' in tl_main.group(1)
+           and wait_main is not None and "<h1" in wait_main.group(1),
+           (rtl.returncode, rtl.stderr[-300:], tl_head[:800]))
+
+if part("audit 92 fix92a-cli-ui"):
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        dot_m = {
+            "schemaVersion": 2, "title": "Dot JSON",
+            "nodes": [{"id": "a", "label": "A"}], "edges": [],
+            "views": [{"id": "v", "diagram": "map", "nodeIds": ["a"]}],
+        }
+        sh = lambda repo, *x: subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *x],
+            capture_output=True, text=True, check=True,
+        )
+
+        # Case 1: modified and deleted root .json write %2Ejson.html and stills under %2Ejson/, never .html or --out root
+        g1 = t / "g1"; g1.mkdir(); sh(g1, "init", "-q")
+        (g1 / ".json").write_text(json.dumps(dot_m), encoding="utf-8")
+        sh(g1, "add", ".json"); sh(g1, "commit", "-qm", "init")
+        m_mod = json.loads(json.dumps(dot_m)); m_mod["nodes"][0]["label"] = "B"
+        (g1 / ".json").write_text(json.dumps(m_mod), encoding="utf-8")
+        out_mod = t / "out_mod"
+        r_mod = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_mod)],
+                               cwd=g1, capture_output=True, text=True)
+        got_mod = json.loads(r_mod.stdout or "[]")
+        names_mod = sorted(p.name for p in out_mod.iterdir()) if out_mod.is_dir() else []
+        sub_mod = sorted(p.name for p in (out_mod / "%2Ejson").iterdir()) if (out_mod / "%2Ejson").is_dir() else []
+        ok("diff --base · modified root '.json' writes '%2Ejson.html' and puts stills in '%2Ejson/', not '.html' or '--out' root (audit 92 [22])",
+           r_mod.returncode == 0
+           and len(got_mod) == 1 and got_mod[0].get("file") == ".json"
+           and Path(got_mod[0].get("out", "")).name == "%2Ejson.html"
+           and [Path(s).relative_to(out_mod).as_posix() for s in got_mod[0].get("stills", [])] == ["%2Ejson/v.png"]
+           and names_mod == ["%2Ejson", "%2Ejson.html", "summary.md"]
+           and sub_mod == [".stills", "v.png", "v.svg"],
+           (r_mod.returncode, got_mod, names_mod, sub_mod, r_mod.stderr[-300:]))
+
+        (g1 / ".json").unlink()
+        out_del = t / "out_del"
+        r_del = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_del)],
+                               cwd=g1, capture_output=True, text=True)
+        got_del = json.loads(r_del.stdout or "[]")
+        names_del = sorted(p.name for p in out_del.iterdir()) if out_del.is_dir() else []
+        ok("diff --base · deleted root '.json' writes '%2Ejson.html' and puts stills in '%2Ejson/' without spilling into '--out' root (audit 92 [22])",
+           r_del.returncode == 0
+           and len(got_del) == 1 and got_del[0].get("file") == ".json"
+           and Path(got_del[0].get("out", "")).name == "%2Ejson.html"
+           and [Path(s).relative_to(out_del).as_posix() for s in got_del[0].get("stills", [])] == ["%2Ejson/v.png"]
+           and names_del == ["%2Ejson", "%2Ejson.html", "summary.md"],
+           (r_del.returncode, got_del, names_del, r_del.stderr[-300:]))
+
+        # Case 2: root .json alongside v.png.json, ..json, %2Ejson.json, and .arch/map.json do not collide or spill
+        g2 = t / "g2"; g2.mkdir(); (g2 / ".arch").mkdir(); sh(g2, "init", "-q")
+        m_vpng = json.loads(json.dumps(dot_m)); m_vpng["views"][0]["id"] = "w"
+        inputs = {".json": dot_m, "v.png.json": m_vpng, "..json": dot_m, "%2Ejson.json": dot_m, ".arch/map.json": dot_m}
+        for fn, m_in in inputs.items():
+            (g2 / fn).write_text(json.dumps(m_in), encoding="utf-8")
+        sh(g2, "add", "."); sh(g2, "commit", "-qm", "init")
+        for fn, m_in in inputs.items():
+            m_up = json.loads(json.dumps(m_in)); m_up["nodes"][0]["label"] = f"Edited {fn}"
+            (g2 / fn).write_text(json.dumps(m_up), encoding="utf-8")
+        out_multi = t / "out_multi"
+        r_multi = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", "--base", "HEAD", "--out", str(out_multi)],
+                                 cwd=g2, capture_output=True, text=True)
+        got_multi = json.loads(r_multi.stdout or "[]")
+        top_names = sorted(p.name for p in out_multi.iterdir()) if out_multi.is_dir() else []
+        out_pages = [Path(x["out"]).name for x in got_multi if "out" in x]
+        ok("diff --base · root '.json' alongside 'v.png.json', '..json', '%2Ejson.json', and '.arch/map.json' keeps unique non-hidden pages and stills dirs (audit 92 [22])",
+           r_multi.returncode == 0 and len(got_multi) == len(inputs)
+           and all("error" not in x and len(x.get("stills", [])) == 1 for x in got_multi)
+           and len({p.casefold() for p in out_pages}) == len(inputs)
+           and not any(n.startswith(".") for n in top_names)
+           and (out_multi / "v.png").is_dir() and not (out_multi / "v.svg").exists(),
+           (r_multi.returncode, got_multi, top_names, r_multi.stderr[-300:]))
+
+if part("audit 93 fix93b-cli-mcp"):
+    import umlimator_mcp as mcp93
+    with tempfile.TemporaryDirectory() as tmp93:
+        t93 = Path(tmp93)
+        run93 = lambda *args: subprocess.run([sys.executable, str(ROOT / "umlimator.py"), *args], capture_output=True, text=True)
+        keep93 = (mcp93.MODEL, mcp93.MAPID, list(mcp93.drawn), mcp93.tried, mcp93.why)
+        try:
+            # Finding 19: upstream_view() strips validated non-empty container stops on map views' tour across render, diff, drift, and mcp.page()
+            flat_m93 = {
+                "schemaVersion": 1,
+                "nodes": [{"id": "a", "name": "Service A", "kind": "service"}, {"id": "b", "name": "Service B", "kind": "service"}],
+                "edges": [{"id": "e1", "from": "box1", "to": "b", "kind": "calls"}],
+                "views": [{"id": "v1", "title": "Service Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Zone 1", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            nested_m93 = {
+                "schemaVersion": 1,
+                "nodes": [{"id": "a", "name": "Service A", "kind": "service"}, {"id": "b", "name": "Service B", "kind": "service"}],
+                "edges": [{"id": "e1", "from": "a", "to": "b", "kind": "calls"}],
+                "views": [{"id": "v1", "title": "Service Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "outer", "label": "Outer", "nodeIds": []},
+                                          {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["a"]}],
+                           "tour": ["outer", "b"]}],
+            }
+            v2_map93 = {
+                "schemaVersion": 2,
+                "nodes": [{"id": "a", "label": "Service A"}, {"id": "b", "label": "Service B"}],
+                "edges": [{"from": "outer", "to": "b", "label": "calls"}],
+                "views": [{"id": "v1", "diagram": "map", "title": "V2 Map", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "outer", "label": "Outer"},
+                                          {"id": "inner", "label": "Inner", "parent": "outer", "nodeIds": ["a"]}],
+                           "tour": ["outer", "b"]}],
+            }
+            v1_diag93 = {
+                "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                "edges": [{"from": "box1", "to": "b"}],
+                "views": [{"id": "v1", "diagram": "uml.class", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Box 1", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            cyc_m93 = {
+                "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                "edges": [{"from": "a", "to": "b"}],
+                "views": [{"id": "v1", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "c1", "label": "C1", "parent": "c2", "nodeIds": ["a"]},
+                                          {"id": "c2", "label": "C2", "parent": "c1", "nodeIds": []}],
+                           "tour": ["c2", "b"]}],
+            }
+            atlas93 = json.loads((ROOT / "tests" / "fixtures" / "atlas-overview.json").read_text(encoding="utf-8"))
+            next(v for v in atlas93["views"] if v["id"] == "machines")["tour"] = ["page", "handle", "mapstate"]
+
+            obs93 = t93 / "obs.json"
+            obs93.write_text('{"edges":[{"from":"a","to":"b"}]}', encoding="utf-8")
+            (t93 / "obs_atlas.json").write_text('{"edges":[]}', encoding="utf-8")
+            results93 = {}
+            for name93, m93, obs_file, want_up in [
+                ("flat", flat_m93, obs93, ["b"]),
+                ("nested", nested_m93, obs93, ["b"]),
+                ("v2_map", v2_map93, obs93, ["b"]),
+                ("atlas", atlas93, t93 / "obs_atlas.json", ["page", "mapstate"]),
+            ]:
+                p93 = t93 / f"{name93}.json"
+                p93.write_text(json.dumps(m93), encoding="utf-8")
+                up_v = u.upstream_view(m93)["views"]
+                up_tour = next(v for v in up_v if v.get("tour") is not None)["tour"]
+                r_ren = run93("render", str(p93), "--out", str(t93 / f"{name93}.html"))
+                r_nc = run93("render", str(p93), "--no-check", "--out", str(t93 / f"{name93}-nc.html"))
+                r_diff = run93("diff", str(p93), str(p93), "--out", str(t93 / f"{name93}-diff.html"))
+                r_drift = run93("drift", str(p93), str(obs_file), "--out", str(t93 / f"{name93}-drift.html"))
+                mcp93.MODEL, mcp93.MAPID = p93, "m93"
+                mcp93.drawn[:] = [None, None, None]; mcp93.tried = None; mcp93.why = None
+                shown93, why93 = mcp93.page()
+                html_txt = (t93 / f"{name93}-nc.html").read_text(encoding="utf-8") if (t93 / f"{name93}-nc.html").is_file() else ""
+                results93[name93] = {
+                    "up_ok": up_tour == want_up,
+                    "rcs": [r_ren.returncode, r_nc.returncode, r_diff.returncode, r_drift.returncode],
+                    "mcp": [shown93 is not None, why93],
+                    "has_orig_tour": any(tok in html_txt for tok in ('"box1"', '"outer"', '"handle"')),
+                    "err": (r_ren.stderr or r_diff.stderr or r_drift.stderr)[-200:],
+                }
+
+            uv_v1_diag = u.upstream_view(v1_diag93)["views"][0]["tour"]
+            uv_cyc = u.upstream_view(cyc_m93)["views"][0]["tour"]
+
+            # Negative controls must still be rejected by visual.py (empty box, off-view box, unknown stop, stepIds box, schemaVersion 2 typed view)
+            neg93 = {}
+            neg_specs = [
+                ("empty", lambda d: (d["views"][0]["containers"].append({"id": "emptybox", "label": "Empty"}), d["views"][0].__setitem__("tour", ["emptybox", "b"])),
+                 "tour stop 'emptybox' is not in nodeIds"),
+                ("offview", lambda d: (d["nodes"].append({"id": "off", "label": "Off"}), d["views"][0]["containers"].append({"id": "offbox", "label": "OffBox", "nodeIds": ["off"]}), d["views"][0].__setitem__("tour", ["offbox", "b"])),
+                 "tour stop 'offbox' is not in nodeIds"),
+                ("unknown", lambda d: d["views"][0].__setitem__("tour", ["ghost", "b"]),
+                 "tour stop 'ghost' is not in nodeIds"),
+                ("stepIds", lambda d: d["views"][0].__setitem__("stepIds", ["outer"]),
+                 "main step 'outer' is not in nodeIds"),
+            ]
+            for label93, mut93, want_err93 in neg_specs:
+                bad93 = json.loads(json.dumps(v2_map93))
+                mut93(bad93)
+                p_bad93 = t93 / f"bad_{label93}.json"
+                p_bad93.write_text(json.dumps(bad93), encoding="utf-8")
+                rb93 = run93("render", str(p_bad93), "--out", str(t93 / f"bad_{label93}.html"))
+                neg93[label93] = (rb93.returncode != 0 and want_err93 in rb93.stderr, rb93.returncode, rb93.stderr[-200:])
+
+            typed_bad93 = {
+                "schemaVersion": 2,
+                "nodes": [{"id": "a", "type": "uml.Class", "label": "A"}, {"id": "b", "type": "uml.Class", "label": "B"}],
+                "edges": [],
+                "views": [{"id": "v1", "diagram": "uml.class", "nodeIds": ["a", "b"],
+                           "containers": [{"id": "box1", "label": "Box", "nodeIds": ["a"]}],
+                           "tour": ["box1", "b"]}],
+            }
+            p_tbad93 = t93 / "typed_bad.json"
+            p_tbad93.write_text(json.dumps(typed_bad93), encoding="utf-8")
+            rtbad93 = run93("render", str(p_tbad93), "--out", str(t93 / "typed_bad.html"))
+            neg93["typed"] = (
+                u.upstream_view(typed_bad93)["views"][0]["tour"] == ["box1", "b"]
+                and rtbad93.returncode != 0 and "tour stop 'box1' is not in nodeIds" in rtbad93.stderr,
+                rtbad93.returncode, rtbad93.stderr[-200:],
+            )
+
+            ok("upstream_view() allows validated non-empty container stops in map views' tour across render, diff, drift, and mcp while keeping invalid/typed cases rejected (audit 93 [19])",
+               all(v["up_ok"] and v["rcs"] == [0, 0, 0, 0] and v["mcp"] == [True, None] and v["has_orig_tour"] for v in results93.values())
+               and uv_v1_diag == ["b"] and uv_cyc == ["b"]
+               and all(val[0] for val in neg93.values()),
+               (results93, uv_v1_diag, uv_cyc, neg93))
+        finally:
+            mcp93.MODEL, mcp93.MAPID = keep93[:2]
+            mcp93.drawn[:] = keep93[2]
+            mcp93.tried, mcp93.why = keep93[3], keep93[4]
+
+if part("audit 95 fix95a-cli-mcp"):
+    with tempfile.TemporaryDirectory() as tmp95:
+        t95 = Path(tmp95)
+        db95, da95 = t95 / "before_dir", t95 / "after_dir"
+        (db95 / "sub").mkdir(parents=True)
+        da95.mkdir()
+        svg_before95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- BEFORE-95 --></svg>"
+        svg_sub95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- SUB-95 --></svg>"
+        svg_after95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- AFTER-95 --></svg>"
+        svg_only_after95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- ONLY-AFTER-95 --></svg>"
+        svg_secret95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- SECRET-95 --></svg>"
+        (t95 / "secret.svg").write_text(svg_secret95, encoding="utf-8")
+        (db95 / "logo.svg").write_text(svg_before95, encoding="utf-8")
+        (db95 / "sub" / "sub.svg").write_text(svg_sub95, encoding="utf-8")
+        (db95 / "link_ok.svg").symlink_to(db95 / "sub" / "sub.svg")
+        (db95 / "link_bad.svg").symlink_to(t95 / "secret.svg")
+        bfile_only95, afile_only95 = db95 / "before_only.json", da95 / "after_only.json"
+        bfile_only95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a"]},
+                {"id": "v_old", "title": "Old", "nodeIds": ["a"], "intake": [{"label": "In", "to": "a", "logo": "logo.svg"}]},
+            ],
+        }), encoding="utf-8")
+        afile_only95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [{"id": "v1", "title": "Main", "nodeIds": ["a", "b"]}],
+        }), encoding="utf-8")
+        out_only95 = t95 / "diff_only.html"
+        r_only95 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", str(bfile_only95), str(afile_only95), "--out", str(out_only95)],
+                                  capture_output=True, text=True)
+        data_only95 = u.page_data(out_only95)[0] if out_only95.is_file() else {}
+        old_only95 = next((v for v in data_only95.get("views", []) if v.get("id") == "v_old"), {})
+        dec95 = lambda s: base64.b64decode(s.split(",", 1)[1]).decode() if isinstance(s, str) and "base64," in s else ""
+
+        (da95 / "logo.svg").write_text(svg_after95, encoding="utf-8")
+        (da95 / "only_after.svg").write_text(svg_only_after95, encoding="utf-8")
+        bfile95, afile95 = db95 / "before.json", da95 / "after.json"
+        bfile95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a"], "intake": [{"label": "kept", "to": "a", "logo": "logo.svg"}]},
+                {"id": "v_old", "title": "Old", "nodeIds": ["a"], "intake": [
+                    {"label": "ok", "to": "a", "logo": "logo.svg"},
+                    {"label": "sub", "to": "a", "logo": "sub/sub.svg"},
+                    {"label": "link_ok", "to": "a", "logo": "link_ok.svg"},
+                    {"label": "missing_in_before", "to": "a", "logo": "only_after.svg"},
+                    {"label": "escape", "to": "a", "logo": "../secret.svg"},
+                    {"label": "link_bad", "to": "a", "logo": "link_bad.svg"},
+                    {"label": "bad_data", "to": "a", "logo": "data:text/html;base64,PHNjcmlwdD4="},
+                    {"label": "good_data", "to": "a", "logo": "DATA:IMAGE/PNG;base64,iVBORw0KGgo="},
+                ]},
+            ],
+        }), encoding="utf-8")
+        afile95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a", "b"], "intake": [{"label": "kept", "to": "a", "logo": "logo.svg"}]},
+                {"id": "v_new", "title": "New", "nodeIds": ["b"], "intake": [
+                    {"label": "new_ok", "to": "b", "logo": "only_after.svg"},
+                    {"label": "new_missing", "to": "b", "logo": "sub/sub.svg"},
+                ]},
+            ],
+        }), encoding="utf-8")
+        both95 = []
+        for idx95, extra95 in enumerate(([], ["--no-stable"])):
+            out95 = t95 / f"diff_{idx95}.html"
+            r95 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", str(bfile95), str(afile95), "--out", str(out95), *extra95],
+                                 capture_output=True, text=True)
+            html95 = out95.read_text(encoding="utf-8") if out95.is_file() else ""
+            d95 = u.page_data(out95)[0] if out95.is_file() else {}
+            by95 = {v["id"]: v for v in d95.get("views", []) if isinstance(v, dict) and "id" in v}
+            v1_i = by95.get("v1", {}).get("intake") or [{}]
+            vn_i = by95.get("v_new", {}).get("intake") or [{}, {}]
+            vo_i = by95.get("v_old", {}).get("intake") or [{}] * 8
+            base_ok95 = True
+            if not extra95:
+                m_base95 = re.search(r'<script id="umlimator-base" type="application/json">(.*?)</script>', html95, re.S)
+                b_views95 = {v["id"]: v for v in json.loads(m_base95.group(1).replace("<\\/", "</")).get("views", [])} if m_base95 else {}
+                base_ok95 = dec95((b_views95.get("v1", {}).get("intake") or [{}])[0].get("logo")) == svg_before95
+            both95.append((
+                r95.returncode == 0
+                and "SECRET-95" not in html95
+                and base64.b64encode(svg_secret95.encode()).decode() not in html95
+                and dec95(v1_i[0].get("logo")) == svg_after95
+                and dec95(vn_i[0].get("logo")) == svg_only_after95
+                and "logo" not in vn_i[1]
+                and f"{afile95}: views[1].intake[1].logo is no SVG file in the model's folder" in r95.stderr
+                and dec95(vo_i[0].get("logo")) == svg_before95
+                and dec95(vo_i[1].get("logo")) == svg_sub95
+                and dec95(vo_i[2].get("logo")) == svg_sub95
+                and all("logo" not in vo_i[k] for k in (3, 4, 5, 6))
+                and vo_i[7].get("logo") == "DATA:IMAGE/PNG;base64,iVBORw0KGgo="
+                and f"{bfile95}: views[2].intake[3].logo is no SVG file in the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[4].logo is a path outside the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[5].logo is a path outside the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[6].logo is a data URI that is not an image" in r95.stderr
+                and base_ok95,
+                r95.returncode, r95.stderr[-500:], [x.get("logo", "")[:32] for x in vo_i], base_ok95,
+            ))
+        ok("diff · removed views resolve relative intake[].logo paths and validation warnings against BEFORE's directory while kept/added views resolve against AFTER's (audit 95 [19])",
+           r_only95.returncode == 0 and r_only95.stderr.strip() == ""
+           and dec95((old_only95.get("intake") or [{}])[0].get("logo")) == svg_before95
+           and all(row[0] for row in both95),
+           (r_only95.returncode, r_only95.stderr, old_only95, both95))
+
 part.done()
 sys.exit(1 if failed else 0)

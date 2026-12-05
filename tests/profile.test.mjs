@@ -9,7 +9,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
+import { diff } from '../src/map/diff.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import '../src/map/typed.js';
@@ -1010,4 +1012,286 @@ test('Finding [2]: uml.Profile with applied stereotypes includes stereotype and 
   assert.deepEqual(gClosed.byId.subP.stereotypes, ['profile', 'domain']);
   assert.equal(gClosed.byId.subP.aria, 'Profile Web (closed), «domain» team = core, «route»');
   assert.ok(describe(m, 'vClosed').includes('Profile Web (closed), «domain» team = core, «route».'));
+});
+
+test('audit 91 [7]: prAdd honors at.box and at.parent for Stereotype, MetaclassReference, and Enumeration including uml.Package', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const edit = (model, step) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [step] }),
+    encoding: 'utf8',
+  }));
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Profile', 'P1'),
+      N('s1', 'Stereotype', 'Foo', 'p1'),
+      N('e1', 'Enumeration', 'Color', 'p1'),
+      N('p2', 'Profile', 'P2'),
+      N('pkg', 'Package', 'Pkg'),
+      N('cls', 'Class', 'Cls', 'p1'),
+    ],
+    edges: [],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['p1', 's1', 'e1', 'p2', 'pkg', 'cls'] }],
+  };
+  const v = m.views[0], E = t => ({ type: 'uml.' + t });
+
+  // at.box and at.parent override at.sel and view.nodeIds[0] for Stereotype, MetaclassReference, and Enumeration
+  for (const at of [{ box: 'p2' }, { parent: 'p2' }, { sel: ['p1'], box: 'p2' }, { sel: ['p1'], parent: 'p2' }]) {
+    assert.deepEqual(T.edits.add(m, v, E('Stereotype'), 'Foo', at), [{ op: 'add', element: { id: 'stereotype1', type: 'uml.Stereotype', label: 'Foo', parent: 'p2' }, view: 'vp' }]);
+    assert.deepEqual(T.edits.add(m, v, E('MetaclassReference'), 'Class', at), [{ op: 'add', element: { id: 'metaclass1', type: 'uml.MetaclassReference', label: 'Class', parent: 'p2' }, view: 'vp' }]);
+    assert.deepEqual(T.edits.add(m, v, E('Enumeration'), 'Color', at), [{ op: 'add', element: { id: 'enumeration1', type: 'uml.Enumeration', label: 'Color', parent: 'p2' }, view: 'vp' }]);
+  }
+  const fuzzy = T.edits.add(m, v, E('MetaclassReference'), 'Clas', { box: 'p2' });
+  assert.equal(fuzzy.pick[0], 'Class');
+  assert.equal(fuzzy.then(0)[0].element.parent, 'p2');
+
+  // Canvas slots pass parent: null without box: still resolves via at.sel / view.nodeIds
+  assert.equal(T.edits.add(m, v, E('Stereotype'), 'Bar', { sel: ['p2'], parent: null })[0].element.parent, 'p2');
+
+  // Stereotype and MetaclassReference reject non-profile boxes before checking p1 clashes; missing owner rejected cleanly
+  for (const bad of ['pkg', 'cls']) {
+    assert.equal(T.edits.add(m, v, E('Stereotype'), 'Foo', { box: bad }).error, 'A stereotype is owned by a profile');
+    assert.equal(T.edits.add(m, v, E('MetaclassReference'), 'Class', { box: bad }).error, 'A metaclass is owned by a profile');
+  }
+  assert.equal(T.edits.add(m, v, E('Stereotype'), 'Foo', { box: 'missing' }).error, 'No owner "missing"');
+
+  // Enumeration accepts uml.Package (checking clashes in pkg, not p1) and rejects non-package/non-profile boxes
+  const addEnumPkg = T.edits.add(m, v, E('Enumeration'), 'Color', { box: 'pkg' });
+  assert.deepEqual(addEnumPkg, [{ op: 'add', element: { id: 'enumeration1', type: 'uml.Enumeration', label: 'Color', parent: 'pkg' }, view: 'vp' }]);
+  assert.deepEqual(validate(apply(m, addEnumPkg)), []);
+  assert.equal(T.edits.add(m, v, E('Enumeration'), 'Color', { box: 'cls' }).error, 'owner-kinds: "Color" cannot be owned by "Cls", a class: not a package');
+
+  const pkgHasColor = structuredClone(m);
+  pkgHasColor.nodes[4].parent = 'p1';
+  pkgHasColor.nodes[2].parent = 'pkg';
+  assert.equal(T.edits.add(pkgHasColor, pkgHasColor.views[0], E('Enumeration'), 'Color', { box: 'pkg' }).error, 'Pkg has a classifier named Color already');
+
+  // umlimator_edit.mjs integration: Package Enumeration works even when p1 has Color or no profile is in vp.nodeIds
+  const cliEnum = edit(m, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'pkg' });
+  assert.equal(cliEnum.error, undefined);
+  assert.deepEqual(validate(cliEnum.model), []);
+  assert.equal(cliEnum.model.nodes.find(n => n.label === 'Color' && n.parent === 'pkg')?.type, 'uml.Enumeration');
+
+  const noProfM = { schemaVersion: 2, nodes: [N('pkg', 'Package', 'Pkg')], edges: [], views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['pkg'] }] };
+  const cliNoProf = edit(noProfM, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'pkg' });
+  assert.equal(cliNoProf.error, undefined);
+  assert.equal(cliNoProf.model.nodes.find(n => n.label === 'Color')?.parent, 'pkg');
+
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Stereotype', label: 'Foo', box: 'pkg' }).error, /A stereotype is owned by a profile/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Metaclass', label: 'Class', box: 'pkg' }).error, /A metaclass is owned by a profile/);
+  assert.match(edit(m, { tool: 'add_card', view: 'vp', type: 'Enumeration', label: 'Color', box: 'cls' }).error, /owner-kinds:/);
+});
+
+test('audit 92 [4]: profile diff omits deleted stereotypes, profile applications, extensions, generalizations, and tags on staying elements', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'Conv' },
+      { id: 'mc', type: 'uml.MetaclassReference', label: 'Class', parent: 'prof' },
+      { id: 'stBase', type: 'uml.Stereotype', label: 'tracked', parent: 'prof', members: [
+        { id: 'tOwner', type: 'uml.Property', label: 'owner', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'stEnt', type: 'uml.Stereotype', label: 'entity', parent: 'prof', members: [
+        { id: 'tTbl', type: 'uml.Property', label: 'table', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'stOwned', type: 'uml.Stereotype', label: 'owned', parent: 'prof', members: [
+        { id: 'tTeam', type: 'uml.Property', label: 'team', props: { valueType: 'String', multiplicity: '0..1' } },
+      ] },
+      { id: 'sales', type: 'uml.Package', label: 'sales' },
+      { id: 'ord', type: 'uml.Class', label: 'Order', parent: 'sales', props: { stereotypes: ['entity'], tags: { entity: { table: 'orders' }, owned: { team: 'core' } } } },
+      { id: 'legacy', type: 'uml.Class', label: 'Legacy', parent: 'sales', props: { stereotypes: ['entity'], tags: { entity: { table: 'legacy' } } } },
+    ],
+    edges: [
+      { id: 'pa', type: 'uml.ProfileApplication', from: 'sales', to: 'prof' },
+      { id: 'extEnt', type: 'uml.Extension', from: 'stEnt', to: 'mc' },
+      { id: 'extOwned', type: 'uml.Extension', from: 'stOwned', to: 'mc', props: { isRequired: true } },
+      { id: 'gen', type: 'uml.Generalization', from: 'stEnt', to: 'stBase' },
+    ],
+    views: [{ id: 'vp', diagram: 'uml.profile', nodeIds: ['prof', 'mc', 'stBase', 'stEnt', 'stOwned', 'sales', 'ord', 'legacy'] }],
+  });
+  const aria = (m, id) => { const g = layout(m, 'vp'); return (g.byId[id] || g.families.find(f => f.id === id))?.aria; };
+  const svgAria = (s, id) => new RegExp(`data-id="${id}"[^>]*aria-label="([^"]*)"`).exec(s)?.[1]?.replace(/, (?:changed|added|removed)$/, '');
+  const comps = (m, id) => (layout(m, 'vp').byId[id].compartments || []).map(c => c.name);
+  const pdfRows = m => tablesOf(mapContext(m), m.views[0], layout(m, 'vp'))[0].rows.map(r => r.replace(/<[^>]+>/g, ''));
+
+  // 1) Delete stereotype entity (+ clear ord's explicit usage) & delete legacy class: ord matches after; removed legacy keeps before tags
+  const m1After = apply(mk(), [
+    { op: 'delete', id: 'stEnt' },
+    { op: 'delete', id: 'legacy' },
+    { op: 'set', id: 'ord', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: { owned: { team: 'core' } } },
+  ]);
+  const d1 = diff(mk(), m1After).model;
+  assert.deepEqual(validate(d1), []);
+  assert.deepEqual(comps(d1, 'ord'), comps(m1After, 'ord'));
+  const s1A = svgOf(layout(m1After, 'vp')), s1D = svgOf(layout(d1, 'vp'));
+  assert.equal(svgAria(s1D, 'ord'), svgAria(s1A, 'ord'));
+  assert.ok(!s1D.includes('table = orders'));
+  assert.ok(!aria(d1, 'prof').includes('«entity»'));
+  assert.ok(aria(d1, 'legacy').includes('«entity»') && aria(d1, 'legacy').includes('table = legacy'));
+  assert.ok(!describe(d1, 'vp').includes('table = orders'));
+  assert.ok(pdfRows(d1).every(r => !r.includes('table = orders')));
+  assert.deepEqual(diagramOf({ diagram: 'uml.profile' }).rows(d1, d1.views[0], 'ord'), diagramOf({ diagram: 'uml.profile' }).rows(m1After, m1After.views[0], 'ord'));
+
+  // 2) Delete ProfileApplication: ord & sales match after
+  const m2After = apply(mk(), [
+    { op: 'delete', id: 'pa' },
+    { op: 'set', id: 'ord', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: undefined },
+    { op: 'set', id: 'legacy', path: ['props', 'stereotypes'], value: undefined },
+    { op: 'set', id: 'legacy', path: ['props', 'tags'], value: undefined },
+  ]);
+  const d2 = diff(mk(), m2After).model;
+  assert.deepEqual(validate(d2), []);
+  assert.deepEqual(comps(d2, 'ord'), comps(m2After, 'ord'));
+  assert.equal(aria(d2, 'ord'), aria(m2After, 'ord'));
+  assert.ok(!aria(d2, 'prof').includes('applied to sales'));
+
+  // 3) Delete required Extension: mc and stOwned and ord match after
+  const m3After = apply(mk(), [
+    { op: 'delete', id: 'extOwned' },
+    { op: 'set', id: 'ord', path: ['props', 'tags'], value: { entity: { table: 'orders' } } },
+  ]);
+  const d3 = diff(mk(), m3After).model;
+  assert.deepEqual(validate(d3), validate(m3After));
+  assert.deepEqual(validate(d3), []);
+  assert.deepEqual(comps(d3, 'ord'), comps(m3After, 'ord'));
+  assert.equal(aria(d3, 'mc'), aria(m3After, 'mc'));
+  assert.equal(aria(d3, 'stOwned'), aria(m3After, 'stOwned'));
+  assert.equal(aria(d3, 'ord'), aria(m3After, 'ord'));
+
+  // 4) Delete Generalization between stereotypes: stEnt loses inherited owner tag & "a kind of «tracked»"
+  const m4After = apply(mk(), [{ op: 'delete', id: 'gen' }]);
+  const d4 = diff(mk(), m4After).model;
+  assert.deepEqual(validate(d4), []);
+  assert.equal(aria(d4, 'stEnt'), aria(m4After, 'stEnt'));
+  assert.equal(aria(d4, 'ord'), aria(m4After, 'ord'));
+  assert.ok(!svgOf(layout(d4, 'vp')).includes('owner ='));
+});
+
+test('audit 94 [5]: stereotype and metaclass ownerRequired omits "none" when owned across UML and SysML types offering owners', async () => {
+  const { typedEditor } = await import('../src/canvas/edit.js');
+  await import('../src/uml/class.js');
+  await import('../src/uml/object.js');
+  await import('../src/uml/composite.js');
+  await import('../src/sysml/blocks.js');
+  await import('../src/sysml/internal.js');
+  await import('../src/sysml/parametric.js');
+
+  const expectedDiagrams = [
+    'uml.profile', 'uml.class', 'uml.package', 'uml.object', 'uml.composite-structure',
+    'sysml.block-definition', 'sysml.internal-block', 'sysml.parametric',
+  ];
+  for (const diagram of expectedDiagrams) {
+    assert.deepEqual(diagramOf({ diagram }).ownerRequired, ['uml.Stereotype', 'uml.MetaclassReference'], diagram);
+  }
+
+  const makeEl = tag => {
+    const el = {
+      tagName: tag.toUpperCase(), _html: '', children: [], dataset: {}, style: {}, hidden: false, attributes: {},
+      setAttribute(k, v) { this.attributes[k] = v; }, removeAttribute(k) { delete this.attributes[k]; },
+      addEventListener() {}, removeEventListener() {}, appendChild(c) { this.children.push(c); return c; }, remove() {},
+      querySelector(s) { const k = s.match(/^\.([\w-]+)$/); return k ? this.children.find(c => (c.className || '').split(/\s+/).includes(k[1])) || null : null; },
+      querySelectorAll: () => [], contains: () => false,
+      set innerHTML(h) {
+        this._html = h;
+        if (tag === 'aside') for (const [, cls] of h.matchAll(/<section class="([^"]+)"/g)) {
+          const sec = makeEl('section'); sec.className = cls; this.children.push(sec);
+        }
+      },
+      get innerHTML() { return this._html; },
+    };
+    return el;
+  };
+  const prevDoc = globalThis.document;
+  globalThis.document = { createElement: makeEl };
+  try {
+    const base = {
+      schemaVersion: 2,
+      nodes: [
+        N('prof', 'Profile', 'Conv'),
+        N('st', 'Stereotype', 'entity', 'prof'),
+        N('mc', 'MetaclassReference', 'Class', 'prof'),
+        N('loose', 'Stereotype', 'loose'),
+        { id: 'subj', type: 'sysml.Block', label: 'Subj' },
+        { id: 'csubj', type: 'uml.Class', label: 'CSubj' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'uml.profile', nodeIds: ['prof', 'st', 'mc', 'loose'] }],
+    };
+    for (const diagram of expectedDiagrams) {
+      const m = structuredClone(base);
+      m.views[0].diagram = diagram;
+      if (diagram === 'uml.composite-structure') m.views[0].subject = 'csubj';
+      if (diagram === 'sysml.internal-block' || diagram === 'sysml.parametric') m.views[0].subject = 'subj';
+      const D = diagramOf(m.views[0]);
+      for (const ownedId of ['st', 'mc']) {
+        assert.ok(D.edits.owner(m, m.views[0], ownedId, null)?.error, `${diagram} refuses null owner for ${ownedId}`);
+        const host = makeEl('div'), stDiv = makeEl('div'); host.appendChild(stDiv);
+        const emitted = [];
+        const ed = typedEditor({
+          root: host, stage: stDiv, can: () => true, model: () => m, view: () => 'v',
+          sel: () => ({ type: 'node', id: ownedId, view: 'v' }),
+          picked: () => [{ type: 'node', id: ownedId, view: 'v' }],
+          geo: () => ({ byId: {}, nodes: [], edges: [] }), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+          emit: c => { emitted.push(c); return true; }, status() {}, say() {}, drawn: () => true, touch() {},
+        });
+        ed.mount();
+        const selHtml = host.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML.match(/<select[^>]*data-owner[\s\S]*?<\/select>/)?.[0] || '';
+        assert.doesNotMatch(selHtml, /<option value="">none<\/option>/, `${diagram} ${ownedId} hides "none"`);
+        assert.match(selHtml, /<option value="prof" selected>Conv<\/option>/, `${diagram} ${ownedId} shows owner`);
+        assert.equal(ed.owner(ownedId, null), false);
+        assert.deepEqual(emitted, []);
+      }
+
+      // Unowned malformed stereotype still offers "none" so its owner field isn't silently misbound
+      const hostLoose = makeEl('div'), stLoose = makeEl('div'); hostLoose.appendChild(stLoose);
+      const edLoose = typedEditor({
+        root: hostLoose, stage: stLoose, can: () => true, model: () => m, view: () => 'v',
+        sel: () => ({ type: 'node', id: 'loose', view: 'v' }),
+        picked: () => [{ type: 'node', id: 'loose', view: 'v' }],
+        geo: () => ({ byId: {}, nodes: [], edges: [] }), cam: () => ({ s: { cx: 0, cy: 0, k: 1 } }), toWorld: (x, y) => [x, y],
+        emit: () => true, status() {}, say() {}, drawn: () => true, touch() {},
+      });
+      edLoose.mount();
+      const looseHtml = hostLoose.querySelector('.um-editor')?.querySelector('.um-props')?.innerHTML.match(/<select[^>]*data-owner[\s\S]*?<\/select>/)?.[0] || '';
+      assert.match(looseHtml, /<option value=""[^>]*>none<\/option>/, `${diagram} unowned still shows "none"`);
+    }
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('audit 95 [3]: uml.profile validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      ...Array.from({ length: n }, (_, i) => ({ id: `st${i}`, type: 'uml.Stereotype', parent: 'prof', label: `s${i}` })),
+    ],
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.profile', nodeIds: ['prof', `st${i}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# profile multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear profile validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[2].label = mut.nodes[1].label;
+  assert.equal(validate(mut).filter(p => p.rule === 'stereotype-names').length, 1);
 });

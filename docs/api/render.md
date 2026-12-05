@@ -200,7 +200,9 @@ focus(ref?: Ref | null): void;
 ```
 
 Puts keyboard focus on the card or line `ref` names (a chip or badge: its card), by default the selected one, else on
-the map. The map's element delegates focus too, so `container.focus()` lands on the selected card.
+the map. Call `handle.focus()` rather than `container.focus()`: the rendered `.umlimator` host element inside
+`container` (like `<umlimator-map>`) delegates focus, so focusing that host element (`.umlimator` or `<umlimator-map>`)
+lands on the selected card or line (else the map), whereas `container.focus()` does not delegate into the map.
 
 ### on
 
@@ -392,8 +394,12 @@ listeners it added to the document and the window.
 | `stableFrom` | The model before an edit, as `render()`'s [`stableFrom`](#renderoptions). A page the CLI writes with `diff` (unless `--no-stable`), or the MCP page after an edit, holds it in a `#umlimator-base` script. |
 | `docs` | URL of a docs page to link to as **Back to Docs** at the end of the header (`umlimator.py render --docs`). Omitted in a frame and ignored when the URL uses a script scheme such as `javascript:` or `data:`. |
 
+It also adopts the viewer chrome and piece stylesheets onto `document` (`umlimator/theme.css` is optional, for the default `--um-*` colours and fonts; `--um-sans` and `--um-mono` fall back to `sans-serif` and `monospace` when unset).
+
 ```js
 import { mountPage } from 'umlimator';
+import 'umlimator/theme.css';
+
 const map = mountPage(document.body, model);
 ```
 

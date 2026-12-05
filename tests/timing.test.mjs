@@ -1145,3 +1145,203 @@ test('audit 90 [6]: tmRemove emits hides before deletes and skips cascaded model
   assert.equal(cli.error, undefined, cli.error);
   assert.deepEqual(errors(cli.model), []);
 });
+
+test('audit 93 [5]: tmRemove and base canvas remove handle mixed plain-Delete selections containing non-lifeline items', () => {
+  const mkMixed = (more = {}) => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'a', type: 'uml.Lifeline', label: 'Client', props: { states: ['Idle', 'Busy'] } },
+      { id: 'n1', type: 'uml.Comment', label: 'Note' },
+      ...(more.nodes || []),
+    ],
+    edges: more.edges || [],
+    views: [{
+      id: 'v1',
+      diagram: 'uml.timing',
+      nodeIds: more.nodeIds || ['a', 'n1'],
+      ...(more.viewNodes ? { nodes: more.viewNodes } : {}),
+      ...(more.viewEdges !== undefined ? { edges: more.viewEdges } : {}),
+      ...(more.subject ? { subject: more.subject } : {}),
+      timeline: {
+        changes: [{ id: 'c1', lifeline: 'a', at: 1, state: 'Busy' }],
+        constraints: [{ id: 'k1', type: 'uml.TimeConstraint', from: 'c1', label: '{<=5}' }],
+      },
+    }],
+  });
+
+  // 1. Change c1 + model uml.Comment n1 in either selection order (fromModel = false)
+  for (const sel of [['c1', 'n1'], ['n1', 'c1']]) {
+    const m = mkMixed();
+    const res = TM_TYPE.edits.remove(m, m.views[0], sel, false);
+    assert.ok(res && Array.isArray(res.commands), `expected commands for ${sel.join(',')}`);
+    assert.deepEqual(res.commands, [{ op: 'hide', id: 'n1', view: 'v1' }, { op: 'delete', id: 'c1' }]);
+    const next = apply(m, res.commands);
+    assert.deepEqual(next.views[0].nodeIds, ['a']);
+    assert.deepEqual(next.views[0].timeline.changes, []);
+    assert.deepEqual(next.views[0].timeline.constraints, []);
+    assert.ok(next.nodes.some(n => n.id === 'n1'));
+    assert.deepEqual(errors(next), []);
+  }
+
+  // 2. Constraint k1 + model uml.Comment n1 (fromModel = false)
+  {
+    const m = mkMixed();
+    const res = tmRemove(m, m.views[0], ['k1', 'n1'], false);
+    assert.deepEqual(res.commands, [{ op: 'hide', id: 'n1', view: 'v1' }, { op: 'delete', id: 'k1' }]);
+    const next = apply(m, res.commands);
+    assert.deepEqual(next.views[0].nodeIds, ['a']);
+    assert.deepEqual(next.views[0].timeline.constraints, []);
+    assert.equal(next.views[0].timeline.changes.length, 1);
+  }
+
+  // 3. Change c1 + non-message edge e1 (listed in view.edges vs unlisted model.edges)
+  {
+    const mListed = mkMixed({
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'n1', to: 'a' }],
+      viewEdges: ['e1'],
+    });
+    const rListed = tmRemove(mListed, mListed.views[0], ['c1', 'e1'], false);
+    assert.deepEqual(rListed.commands, [{ op: 'hide', id: 'e1', view: 'v1' }, { op: 'delete', id: 'c1' }]);
+    const nextListed = apply(mListed, rListed.commands);
+    assert.deepEqual(nextListed.views[0].edges, []);
+    assert.equal(nextListed.edges.length, 1);
+
+    const mUnlisted = mkMixed({
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'n1', to: 'a' }],
+    });
+    const rUnlisted = tmRemove(mUnlisted, mUnlisted.views[0], ['c1', 'e1'], false);
+    assert.deepEqual(rUnlisted.commands, [{ op: 'delete', id: 'c1' }]);
+    assert.match(rUnlisted.say, /every line between its cards/);
+    assert.deepEqual(apply(mUnlisted, rUnlisted.commands).views[0].timeline.changes, []);
+  }
+
+  // 4. Change c1 + view-owned uml.Comment in view.nodes + cascaded model edge e1 (fromModel = false)
+  {
+    const mOwn = mkMixed({
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'nOwn', to: 'a' }],
+      nodeIds: ['a', 'nOwn'],
+      viewNodes: [{ id: 'nOwn', type: 'uml.Comment', label: 'Local note' }],
+      viewEdges: ['e1'],
+    });
+    const res = tmRemove(mOwn, mOwn.views[0], ['c1', 'nOwn', 'e1'], false);
+    assert.deepEqual(res.commands, [{ op: 'delete', id: 'c1' }, { op: 'delete', id: 'nOwn' }]);
+    const next = apply(mOwn, res.commands);
+    assert.deepEqual(next.views[0].nodes, []);
+    assert.deepEqual(next.edges, []);
+    assert.deepEqual(next.views[0].timeline.changes, []);
+  }
+
+  // 5. Change c1 + view.subject skips hiding subject while deleting change
+  {
+    const mSubj = mkMixed({ subject: 'n1' });
+    const res = tmRemove(mSubj, mSubj.views[0], ['c1', 'n1'], false);
+    assert.deepEqual(res.commands, [{ op: 'delete', id: 'c1' }]);
+    assert.match(res.say, /view's subject/);
+    const next = apply(mSubj, res.commands);
+    assert.deepEqual(next.views[0].nodeIds, ['a', 'n1']);
+    assert.deepEqual(next.views[0].timeline.changes, []);
+  }
+
+  // 6. Lifeline a + model uml.Comment n1 (fromModel = false) and fromModel = true (Shift+Delete)
+  {
+    const m = mkMixed();
+    const rLife = tmRemove(m, m.views[0], ['a', 'n1'], false);
+    assert.deepEqual(rLife.commands, [{ op: 'hide', id: 'a', view: 'v1' }, { op: 'hide', id: 'n1', view: 'v1' }]);
+    assert.deepEqual(apply(m, rLife.commands).views[0].nodeIds, []);
+
+    const rModel = tmRemove(m, m.views[0], ['c1', 'n1'], true);
+    assert.deepEqual(rModel.commands, [{ op: 'delete', id: 'c1' }, { op: 'delete', id: 'n1' }]);
+    assert.match(rModel.say, /Deleted 1 change and 1 constraint.*deleted 1 other element/);
+    const nextModel = apply(m, rModel.commands);
+    assert.deepEqual(nextModel.nodes.map(n => n.id), ['a']);
+    assert.deepEqual(nextModel.views[0].timeline.changes, []);
+  }
+
+  // 7. Pure non-timing selection still delegates (returns null)
+  {
+    const m = mkMixed();
+    assert.equal(tmRemove(m, m.views[0], ['n1'], false), null);
+    assert.equal(tmRemove(m, m.views[0], ['n1'], true), null);
+  }
+
+  // 8. CLI remove and direct typedEditor fallback (including base canvas remove on timeline items)
+  {
+    const m = mkMixed();
+    const cli = runEditCliTiming(m, [{ tool: 'remove', view: 'v1', ids: ['c1', 'n1'] }]);
+    assert.equal(cli.error, undefined, cli.error);
+    assert.deepEqual(cli.commands, [{ op: 'hide', id: 'n1', view: 'v1' }, { op: 'delete', id: 'c1' }]);
+    assert.deepEqual(cli.model.views[0].nodeIds, ['a']);
+    assert.deepEqual(cli.model.views[0].timeline.changes, []);
+
+    let cur = structuredClone(m);
+    const ed = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: cs => { cur = apply(cur, cs); }, view: () => 'v1', model: () => cur,
+      picked: () => [{ type: 'node', id: 'c1', view: 'v1' }, { type: 'node', id: 'n1', view: 'v1' }],
+      sel: () => null, geo: () => ({ nodes: [], edges: [], byId: {}, slots: [] }), cam: () => null, focus() {}, touch() {},
+    });
+    ed.remove(false);
+    assert.deepEqual(cur.views[0].nodeIds, ['a']);
+    assert.deepEqual(cur.views[0].timeline.changes, []);
+
+    // Base canvas remove() directly (on a view without a custom remove hook) deletes timeline.changes & constraints instead of hiding
+    const mBase = mkMixed();
+    mBase.views[0].diagram = 'test.no-remove-hook';
+    let baseCur = structuredClone(mBase), baseCmds = null;
+    const edBase = typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+      emit: cs => { baseCmds = cs; baseCur = apply(baseCur, cs); }, view: () => 'v1', model: () => baseCur,
+      picked: () => [], sel: () => null, geo: () => ({ nodes: [], edges: [], byId: {}, slots: [] }), cam: () => null, focus() {}, touch() {},
+    });
+    edBase.remove(false, ['c1', 'k1', 'n1']);
+    assert.deepEqual(baseCmds, [{ op: 'hide', id: 'n1', view: 'v1' }, { op: 'delete', id: 'c1' }, { op: 'delete', id: 'k1' }]);
+    assert.deepEqual(baseCur.views[0].nodeIds, ['a']);
+    assert.deepEqual(baseCur.views[0].timeline.changes, []);
+    assert.deepEqual(baseCur.views[0].timeline.constraints, []);
+  }
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.timing views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}`, props: { states: ['Idle', 'Run'] } },
+        { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}`, props: { states: ['Off', 'On'] } },
+      );
+      edges.push(
+        { id: `m1_${i}`, type: 'uml.Message', from: `a_${i}`, to: `b_${i}`, label: 'go', props: { sort: 'call', sentAt: 1, receivedAt: 2 } },
+        { id: `m2_${i}`, type: 'uml.Message', from: `b_${i}`, to: `a_${i}`, label: 'done', props: { sort: 'reply', replyTo: `m1_${i}`, sentAt: 5, receivedAt: 6 } },
+      );
+      views.push({
+        id: `v_${i}`, diagram: 'uml.timing', nodeIds: [`a_${i}`, `b_${i}`], edges: [`m1_${i}`, `m2_${i}`],
+        timeline: {
+          unit: 'ms',
+          changes: [
+            { id: `c1_${i}`, lifeline: `a_${i}`, at: 0, state: 'Idle' },
+            { id: `c2_${i}`, lifeline: `a_${i}`, at: 1, state: 'Run' },
+            { id: `c3_${i}`, lifeline: `b_${i}`, at: 0, state: 'Off' },
+            { id: `c4_${i}`, lifeline: `b_${i}`, at: 2, state: 'On' },
+          ],
+          constraints: [{ id: `k_${i}`, type: 'uml.DurationConstraint', from: `c2_${i}`, to: `c4_${i}`, label: '1ms' }],
+        },
+      });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(200), fM = build(800);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.timing validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges[0].parent = 'box_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'timing-kinds' && p.ids.includes('m1_0')));
+});

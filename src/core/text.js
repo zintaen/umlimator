@@ -116,7 +116,7 @@ let ctx2d; // the 2D context text is measured on, probed once per module: jsdom 
 function hostMeasure(el) { // widths in the font the host gives the map (--um-sans), memoised; null without a 2D canvas (jsdom)
   if (ctx2d === undefined) ctx2d = document.createElement('canvas').getContext('2d');
   const c = ctx2d; if (!c) return null;
-  const cs = getComputedStyle(el), family = cs.getPropertyValue('--um-sans').trim() || cs.fontFamily || 'sans-serif', memo = new Map();
+  const cs = getComputedStyle(el), family = (cs.getPropertyValue('--um-sans') || '').trim() || 'sans-serif', memo = new Map();
   return (s, px) => { const k = px + '\u0000' + s; let w = memo.get(k); if (w === undefined) { c.font = `600 ${px}px ${family}`; w = c.measureText(s).width; memo.set(k, w); } return w; };
 }
 /* the last i in [lo, hi] where ok(i) holds, ok true up to some i and false after it; lo - 1 when it holds for none. A text's

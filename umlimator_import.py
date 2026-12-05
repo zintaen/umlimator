@@ -652,12 +652,12 @@ def structurizr(text, name):
                 els[cid] = {"type": typ, "name": nm, "desc": desc, "tech": tech, "tags": tags, "parent": parent, "group": grp}
                 if alias:
                     path[cid] = full
-                    ref.setdefault(alias.lower(), (alias, cid))
-                    bare.setdefault(alias.lower(), []).append(full)
                     was = ref.get(full.lower())
-                    if was and was[0] != full and full.lower() in fulls:  # one identifier twice, in two cases: Structurizr refuses it
-                        m.say(no, f"{full}: Structurizr reads identifiers ignoring case, so this is {was[0]} again; references name {was[0]}")
+                    if was and full.lower() in fulls:  # one identifier twice (in the same or another case): Structurizr refuses it
+                        m.say(no, f"{full}: Structurizr reads identifiers ignoring case, so this is {was[0]} again; references name {was[0]}" if was[0] != full else f"{full}: duplicate identifier; references name the first")
                     else:
+                        ref.setdefault(alias.lower(), (alias, cid))
+                        bare.setdefault(alias.lower(), []).append(full)
                         ref[full.lower()] = (full, cid)
                         fulls.add(full.lower())
                 push = ("el", cid)
@@ -731,7 +731,7 @@ def structurizr(text, name):
         if twice(t):
             return None
         return (ref.get(t.lower()) or ("", None))[1] or (t if t in els else None)
-    lines = []
+    lines, twice_clip = [], {}
     for r in rels:
         if r["src"] is None or r["dst"] is None:  # this -> x or x -> this with no element around it, in the model or a group there (audits 25, 68)
             m.say(r["line"], f"{r['src'] or 'this'} -> {r['dst'] or 'this'}: this names no element here")
@@ -740,10 +740,16 @@ def structurizr(text, name):
         b = r["dst"] if r.get("this_dst") else find(r["dst"], r["scope"])
         if not (a and b):
             t = r["src"] if not a else r["dst"]
-            m.say(r["line"], f"{r['src']} -> {r['dst']}: " + (f"{t} names {clip(', '.join(twice(t)), 80)}: write the one it means" if twice(t) else f"{t} is not an element"))
+            ts = twice(t)
+            if ts:
+                k = t.lower()
+                msg = twice_clip.get(k)
+                if msg is None:
+                    msg = twice_clip[k] = clip(", ".join(ts[:42]), 80)  # <= 42 items already exceeds 80 chars after stripping spaces
+            m.say(r["line"], f"{r['src']} -> {r['dst']}: " + (f"{t} names {msg}: write the one it means" if ts else f"{t} is not an element"))
             continue
         if r["tags"]:  # a relationship's tags style it in Structurizr; nothing here reads them, so they are said (audit 20)
-            m.say(r["line"], f"{r['src']} -> {r['dst']}: tags {clip(', '.join(r['tags']), 60)} are not imported")
+            m.say(r["line"], f"{r['src']} -> {r['dst']}: tags {clip(', '.join(r['tags'][:32]), 60)} are not imported")
         if eid := m.line(a, b, r["desc"], r["tech"], where=r["line"], loop=els[b]["type"] == "person"):
             lines.append((a, b, eid, r))
     holders = {e["parent"] for e in els.values()}
@@ -1577,8 +1583,12 @@ def kubernetes(d, name):
         objs.append((i, kind, ns, nm, spec, cid))
         if kind == "Service":
             ext = spec.get("type") == "ExternalName"
+            ext_name = word(spec.get("externalName"))
+            if ext and spec.get("externalName") is not None and ext_name is None:
+                m.say(at(i), f"Service {nm}: externalName {spell(spec.get('externalName'))} is not text: not imported")
             ports = ", ".join(f"{word(p.get('port'))}→{word(p.get('targetPort')) or word(p.get('port'))}" for p in objs_in(spec.get("ports")) if word(p.get("port")))
-            m.card(cid, nm, "external" if ext else "cloud", f"Service · {word(spec.get('externalName')) if ext else word(spec.get('type')) or 'ClusterIP'}" + (f" · {ports}" if ports and not ext else ""))
+            sub = (ext_name or "").strip() or "ExternalName" if ext else (word(spec.get("type")) or "").strip() or "ClusterIP"
+            m.card(cid, nm, "external" if ext else "cloud", f"Service · {sub}" + (f" · {ports}" if ports and not ext else ""))
         elif kind == "Ingress":
             hosts = list(dict.fromkeys(word(r["host"]) for r in objs_in(spec.get("rules")) if word(r.get("host"))))
             m.card(cid, nm, "cloud", f"Ingress · {hosts[0]}" if hosts else "Ingress", f"Hosts: {', '.join(hosts)}." if len(hosts) > 1 else None)
@@ -1643,7 +1653,9 @@ def kubernetes(d, name):
                     if to and to not in seen:
                         seen.add(to)
                         m.line(cid, to, word(env.get("name")))
-    spaces = sorted({ns for _, _, ns, _, _, _ in objs})
-    boxes = [{"id": m.uniq(f"namespace-{ns}"), "label": ns, "nodeIds": [c for _, _, n, _, _, c in objs if n == ns]} for ns in spaces] if len(spaces) > 1 else []
+    spaces = {}
+    for _, _, ns, _, _, c in objs:
+        spaces.setdefault(ns, []).append(c)
+    boxes = [{"id": m.uniq(f"namespace-{ns}"), "label": ns, "nodeIds": spaces[ns]} for ns in sorted(spaces)] if len(spaces) > 1 else []
     m.view("cluster", [c for *_, c in objs], boxes)
     return m

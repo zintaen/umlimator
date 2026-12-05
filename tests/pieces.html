@@ -143,6 +143,17 @@ try {
       JSON.stringify(src) === '["-","src/a.js"]' && JSON.stringify(hrefs) === '["https://github.com/eve","https://example.org/y"]', [src, hrefs]);
     h.destroy(); }
 
+  { const M = { authors: { alice: { name: 'Alice Author' }, bob: { name: 'Bob Credited' }, carol: { name: 'Carol Override' } },
+      nodes: [{ id: 'a', label: 'Service A', author: 'alice', credits: ['bob'] }],
+      views: [{ id: 'system', title: 'S', nodeIds: ['a'], nodeOverrides: { a: { credits: ['carol'] } } }] };
+    const [h, sr, q] = make({ details: true }, M);
+    h.select({ type: 'node', id: 'a' });
+    const authors = [...sr.querySelectorAll('.panel .author')].map(a => a.textContent.trim());
+    const text = q('.panel').textContent;
+    check('audit 91 [25]: details panel renders node.author and omits node.credits and nodeOverride.credits',
+      authors.length === 1 && authors[0].includes('Alice Author') && !/Bob|bob|Carol|carol/.test(text), { authors, text });
+    h.destroy(); }
+
   { const ev = [], [h, sr, q] = make({ details: true, on: { open: e => { ev.push(e.view); e.preventDefault(); } } }); // audit 5
     click(q('.node[data-id="trips"]')); await wait(100); // the panel opens, the stage shrinks and the view is refitted: the card moves away
     ['click', 'dblclick'].forEach(t => q('.stage').dispatchEvent(new MouseEvent(t, { bubbles: true, composed: true, detail: 2 }))); // the second click, and the dblclick, land on the stage

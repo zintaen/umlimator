@@ -340,3 +340,171 @@ test('audit 82: mountPage() options.docs drops obfuscated javascript:, data: and
     }
   });
 });
+
+// audit 91 finding 2: render().update() withPlaces()/viewIn() must guard null/primitive/array views, non-array nodeIds, and non-object layout maps
+test('audit 91 [2]: render().update() survives non-object views, non-array nodeIds and bad layout maps in withPlaces()', async () => {
+  const { render: renderCore } = await import('../lib/umlimator.js');
+  const { render: renderAll } = await import('../lib/umlimator-all.js');
+  for (const [tag, renderFn] of [['core', renderCore], ['all', renderAll]]) {
+    await withDomShim(async (doc) => {
+      const mValid = {
+        title: 'T',
+        nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+        edges: [{ id: 'e1', from: 'a', to: 'b' }],
+        views: [{ id: 'v1', nodeIds: ['a', 'b'], layout: { a: [1, 1] } }],
+      };
+      const host = doc.createElement('div'); doc.body.appendChild(host);
+      const h = renderFn(host, mValid, { view: 'v1' });
+      const sr = host.firstElementChild.shadowRoot;
+      assert.equal(h.view, 'v1', `${tag}: initial view`);
+
+      // Mixed invalid view entries + non-object layout before/after
+      assert.doesNotThrow(() => h.update({
+        ...mValid,
+        views: [null, undefined, 42, 'bad', [], { id: 'v1', nodeIds: ['a', 'b'], layout: 'bad' }],
+      }), `${tag}: mixed invalid views + string layout`);
+      assert.equal(h.view, 'v1');
+      assert.equal(sr.querySelectorAll('.node').length, 2);
+
+      // Non-array nodeIds in views[0]
+      assert.doesNotThrow(() => h.update({
+        ...mValid,
+        views: [null, { id: 'v1', nodeIds: 'not-array', layout: ['bad'] }],
+      }), `${tag}: non-array nodeIds + array layout`);
+
+      // All-invalid views array recovers to empty state without crashing
+      assert.doesNotThrow(() => h.update({ ...mValid, views: [null] }), `${tag}: views=[null]`);
+      assert.equal(sr.querySelectorAll('.node').length, 0);
+
+      // Recovers back to a valid model after [null]
+      assert.doesNotThrow(() => h.update(mValid), `${tag}: recover to mValid`);
+      assert.equal(h.view, 'v1');
+      assert.equal(sr.querySelectorAll('.node').length, 2);
+      h.destroy(); host.remove();
+    });
+  }
+});
+
+// audit 94 finding 0: edgeIndex() and highlight() must guard Array.isArray(ref.ids) against missing/null/non-array ids
+test('audit 94 [0]: render() select, focus, highlight, and play() ignore malformed edge Refs without throwing', async () => {
+  const { render: renderCore } = await import('../lib/umlimator.js');
+  const { render: renderAll } = await import('../lib/umlimator-all.js');
+  const model = {
+    title: 'Edge Ref Guard',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }],
+    edges: [{ id: 'e', from: 'a', to: 'b', label: 'e' }, { id: 'e1', from: 'b', to: 'c', label: 'e1' }],
+    views: [{ id: 'v', nodeIds: ['a', 'b', 'c'] }, { id: 'other', nodeIds: ['a', 'b'] }],
+  };
+  const badRefs = [
+    { type: 'edge' },
+    { type: 'edge', id: 'e1' },
+    { type: 'edge', ids: null },
+    { type: 'edge', ids: 123 },
+    { type: 'edge', ids: 'e1' },
+    { type: 'edge', ids: 'e' },
+    { type: 'edge', ids: {} },
+  ];
+  for (const [tag, renderFn] of [['core', renderCore], ['all', renderAll]]) {
+    await withDomShim(async (doc) => {
+      for (const bad of badRefs) {
+        const hOpt = doc.createElement('div'); doc.body.appendChild(hOpt);
+        const cOpt = renderFn(hOpt, model, { view: 'v', select: bad });
+        assert.equal(cOpt.selection, null, `${tag}: options.select ${JSON.stringify(bad)}`);
+        cOpt.destroy(); hOpt.remove();
+      }
+      const host = doc.createElement('div'); doc.body.appendChild(host);
+      const ctrl = renderFn(host, model, { view: 'v' });
+      const sr = host.firstElementChild.shadowRoot;
+      const stage = sr.querySelector('.stage');
+
+      for (const bad of badRefs) {
+        assert.doesNotThrow(() => ctrl.select(bad), `${tag}: select ${JSON.stringify(bad)}`);
+        assert.equal(ctrl.selection, null, `${tag}: selection stays null for ${JSON.stringify(bad)}`);
+        assert.doesNotThrow(() => ctrl.focus(bad), `${tag}: focus ${JSON.stringify(bad)}`);
+        assert.doesNotThrow(() => ctrl.highlight(bad), `${tag}: highlight ${JSON.stringify(bad)}`);
+        assert.equal(stage.classList.contains('um-lit'), false, `${tag}: highlight ${JSON.stringify(bad)} must not dim`);
+        assert.doesNotThrow(() => ctrl.highlight([{ ...bad, view: 'other' }]), `${tag}: cross-view highlight ${JSON.stringify(bad)}`);
+      }
+      ctrl.select({ type: 'edge', ids: ['e1'] });
+      assert.deepEqual(ctrl.selection, { type: 'edge', ids: ['e1'], view: 'v' }, `${tag}: valid edge Ref still selects`);
+      ctrl.highlight([{ type: 'edge', ids: ['e1'] }]);
+      assert.equal(stage.classList.contains('um-lit'), true, `${tag}: valid edge Ref still highlights`);
+      ctrl.highlight(null);
+      ctrl.select(null);
+
+      const rejs = [];
+      const onRej = err => rejs.push(err);
+      process.on('unhandledRejection', onRej);
+      try {
+        const p = ctrl.play({
+          id: 'bad-edge-refs',
+          steps: [
+            { view: 'v', select: { type: 'edge', id: 'e1' }, highlight: [{ type: 'edge', ids: 'e1', view: 'other' }] },
+            { view: 'v', select: { type: 'edge', ids: 'e' }, highlight: [{ type: 'edge', ids: null }] },
+          ],
+        }, { auto: false });
+        await new Promise(r => setTimeout(r, 25));
+        p.next();
+        await new Promise(r => setTimeout(r, 25));
+        p.stop();
+        assert.deepEqual(rejs, [], `${tag}: play() must not trigger unhandled rejections`);
+        assert.equal(ctrl.selection, null, `${tag}: play() malformed select clears selection`);
+      } finally {
+        process.off('unhandledRejection', onRej);
+      }
+      ctrl.destroy(); host.remove();
+    });
+  }
+});
+
+// audit 94 finding 21: svgOf() places card subtitle and chips before right-edge corner pills and gives corner badges depth-read
+test('audit 94 [21]: svgOf() card aria-label orders subtitle/chips before author/change/open-hint and marks corner pills depth-read', async () => {
+  const { render: renderCore } = await import('../lib/umlimator.js');
+  const model = {
+    title: 'Card Aria Order',
+    authors: { jdoe: { name: 'Jane Doe' } },
+    nodes: [
+      { id: 's1', label: 'Storefront', kind: 'frontend', badges: ['public'], sublabel: 'the shop in the browser', opensView: 'inner' },
+      { id: 's2', label: 'Shop app', kind: 'mobile', sublabel: 'iOS and Android', change: 'new' },
+      { id: 's3', label: 'Shop API', kind: 'backend', sublabel: 'runs orders', verbs: ['checkout', 'refund'], opensView: 'inner' },
+      { id: 's4', label: 'Skill', kind: 'skill-dep', author: 'jdoe', sublabel: 'helper skill' },
+      { id: 's5', label: 'Inner', kind: 'backend', sublabel: 'inside' },
+    ],
+    edges: [{ from: 's1', to: 's2' }, { from: 's2', to: 's3' }],
+    views: [
+      { id: 'v', subAndChips: true, nodeIds: ['s1', 's2', 's3', 's4'] },
+      { id: 'inner', parent: 'v', nodeIds: ['s5'] },
+    ],
+  };
+  await withDomShim(async (doc) => {
+    const host = doc.createElement('div'); doc.body.appendChild(host);
+    const ctrl = renderCore(host, model, { view: 'v' });
+    const sr = host.firstElementChild.shadowRoot;
+    const card = id => [...sr.querySelectorAll('.node')].find(g => g.getAttribute('data-id') === id);
+
+    assert.equal(card('s1').getAttribute('aria-label'), 'Storefront, public, the shop in the browser, 1 (cards inside, opens the inner view)');
+    assert.equal(card('s2').getAttribute('aria-label'), 'Shop app, iOS and Android, new');
+    assert.equal(card('s3').getAttribute('aria-label'), 'Shop API, runs orders, checkout, refund, 1 (cards inside, opens the inner view)');
+    assert.equal(card('s4').getAttribute('aria-label'), 'Skill, external, helper skill, (by Jane Doe) J @jdoe');
+
+    const s1Kids = [...card('s1').children];
+    const s1SubIdx = s1Kids.findIndex(e => e.classList.contains('n-sub'));
+    const s1HintIdx = s1Kids.findIndex(e => e.classList.contains('open-hint'));
+    assert.ok(s1SubIdx >= 0 && s1HintIdx > s1SubIdx, 's1 .n-sub precedes .open-hint in SVG DOM');
+
+    const s2Kids = [...card('s2').children];
+    const s2SubIdx = s2Kids.findIndex(e => e.classList.contains('n-sub'));
+    const s2NewIdx = s2Kids.findIndex(e => e.classList.contains('depth-read') && !!e.querySelector('.badge-tx'));
+    assert.ok(s2SubIdx >= 0 && s2NewIdx > s2SubIdx, 's2 .n-sub precedes NEW badge group in SVG DOM');
+    assert.ok(card('s1').querySelector('.open-hint').classList.contains('depth-read'), 'map card open-hint has depth-read');
+    assert.ok(card('s4').querySelector('.ntag').classList.contains('depth-read'), 'map card ntag has depth-read');
+    assert.ok(card('s3').querySelector('.open-hint').classList.contains('depth-read'), 's3 open-hint has depth-read');
+    const s3Kids = [...card('s3').children];
+    assert.ok(s3Kids.findIndex(e => e.classList.contains('verbs')) < s3Kids.findIndex(e => e.classList.contains('open-hint')), 's3 .verbs precedes .open-hint in SVG DOM');
+    ctrl.destroy(); host.remove();
+  });
+  const { mapContext } = await import('../src/map/context.js');
+  const markup = mapContext(model, { say: true }).buildView('v').markup;
+  const s2At = markup.indexOf('data-id="s2"');
+  assert.ok(markup.indexOf('data-o="s2" data-t="ns"', s2At) < markup.indexOf('>NEW</text>', s2At), 'raw SVG markup has .n-sub before NEW');
+});

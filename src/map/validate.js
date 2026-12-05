@@ -20,7 +20,24 @@ const NOT_DRAWN = 'not drawn, and the panel shows it as';
 function fieldTextProblems(m, v, T, memos = new Map()) {
   const memoOf = f => memos.get(f) || memos.set(f, new Map()).get(f);
   const F = T && T.props && typeof T.props === 'object' ? T.props : null; if (!F) return [];
-  const arr = x => (Array.isArray(x) ? x : []), obj = x => x && typeof x === 'object' && !Array.isArray(x), out = [], vi = arr(m.views).indexOf(v), shown = new Set(arr(v.nodeIds)), mems = new Set();
+  const arr = x => (Array.isArray(x) ? x : []), obj = x => x && typeof x === 'object' && !Array.isArray(x), out = [], shown = new Set(arr(v.nodeIds)), mems = new Set();
+  let base = memos.get(m);
+  if (!base) {
+    const viewIdx = new Map(), nodes = new Map(), lines = new Map(), edgesByFrom = new Map(), edgesByTo = new Map();
+    arr(m.views).forEach((vw, i) => { if (!viewIdx.has(vw)) viewIdx.set(vw, i); });
+    arr(m.nodes).forEach((n, i) => { if (obj(n) && typeof n.id === 'string' && !nodes.has(n.id)) nodes.set(n.id, [n, `nodes[${i}]`]); });
+    arr(m.edges).forEach((e, i) => {
+      if (!obj(e)) return;
+      const at = `edges[${i}]`;
+      if (typeof e.id === 'string' && !lines.has(e.id)) lines.set(e.id, [e, at]);
+      const rec = [e, at, i];
+      let lf = edgesByFrom.get(e.from); if (!lf) edgesByFrom.set(e.from, lf = []); lf.push(rec);
+      let lt = edgesByTo.get(e.to); if (!lt) edgesByTo.set(e.to, lt = []); lt.push(rec);
+    });
+    base = { viewIdx, nodes, lines, edgesByFrom, edgesByTo };
+    memos.set(m, base);
+  }
+  const vi = base.viewIdx.get(v) ?? -1;
   const check = (x, at, kind) => { if (!obj(x.props) || typeof kind !== 'string' || !Object.hasOwn(F, kind)) return;
     arr(F[kind]).forEach(f => { if (!obj(f) || f.kind !== 'text' || typeof f.key !== 'string') return; const path = Array.isArray(f.path) ? f.path.map(String) : [f.key];
       let o = x.props; for (const k of path.slice(0, -1)) o = obj(o) && Object.hasOwn(o, k) ? o[k] : undefined;
@@ -29,13 +46,28 @@ function fieldTextProblems(m, v, T, memos = new Map()) {
       // ran depLeaf, a depPic per view, on every node: validate() went quadratic); memo: one per validate() run, for drawn's own use
       const p = obj(o) && Object.hasOwn(o, key) ? labelProblem(o, where, key) : null;
       if (p) out.push(f.drawn === false || (typeof f.drawn === 'function' && !f.drawn(m, x, memoOf(f))) ? labelProblem(o, where, key, NOT_DRAWN) : p); }); };
-  const nodes = new Map(); [...Array.from(arr(m.nodes), (n, i) => [n, `nodes[${i}]`]), ...Array.from(arr(v.nodes), (n, j) => [n, `views[${vi}].nodes[${j}]`])].forEach( // Array.from: a hole is an undefined entry (audit 57)
-    ([n, at]) => { if (obj(n) && typeof n.id === 'string' && !nodes.has(n.id)) nodes.set(n.id, [n, at]); });
-  shown.forEach(id => { if (!nodes.has(id)) return; const [n, at] = nodes.get(id); check(n, at, drawnKind(T, n));
+  let vNodes = null;
+  if (arr(v.nodes).length) {
+    vNodes = new Map();
+    Array.from(v.nodes, (n, j) => [n, `views[${vi}].nodes[${j}]`]).forEach(([n, at]) => {
+      if (obj(n) && typeof n.id === 'string' && !base.nodes.has(n.id) && !vNodes.has(n.id)) vNodes.set(n.id, [n, at]);
+    });
+  }
+  shown.forEach(id => {
+    const hit = base.nodes.get(id) || (vNodes && vNodes.get(id)); if (!hit) return;
+    const [n, at] = hit; check(n, at, drawnKind(T, n));
     arr(n.members).forEach((x, j) => { if (obj(x)) { check(x, `${at}.members[${j}]`, x.type); mems.add(x.id); } }); });
-  const lines = new Map(); arr(m.edges).forEach((e, i) => { if (obj(e) && typeof e.id === 'string' && !lines.has(e.id)) lines.set(e.id, [e, `edges[${i}]`]); });
-  if (Array.isArray(v.edges)) v.edges.forEach((e, j) => { const r = typeof e === 'string' ? lines.get(e) : obj(e) ? [e, `views[${vi}].edges[${j}]`] : null; if (r) check(r[0], r[1], r[0].type); });
-  else { const on = id => shown.has(id) || mems.has(id); arr(m.edges).forEach((e, i) => { if (obj(e) && on(e.from) && on(e.to)) check(e, `edges[${i}]`, e.type); }); }
+  if (Array.isArray(v.edges)) v.edges.forEach((e, j) => { const r = typeof e === 'string' ? base.lines.get(e) : obj(e) ? [e, `views[${vi}].edges[${j}]`] : null; if (r) check(r[0], r[1], r[0].type); });
+  else {
+    const on = id => shown.has(id) || mems.has(id), onIds = [...shown];
+    for (const id of mems) if (!shown.has(id)) onIds.push(id);
+    let degF = 0, degT = 0;
+    for (const id of onIds) { degF += base.edgesByFrom.get(id)?.length ?? 0; degT += base.edgesByTo.get(id)?.length ?? 0; }
+    const byFrom = degF <= degT, map = byFrom ? base.edgesByFrom : base.edgesByTo, matches = [];
+    for (const id of onIds) { const list = map.get(id); if (list) for (const rec of list) if (on(byFrom ? rec[0].to : rec[0].from)) matches.push(rec); }
+    if (matches.length > 1) matches.sort((a, b) => a[2] - b[2]);
+    for (const [e, at] of matches) check(e, at, e.type);
+  }
   return out;
 }
 
@@ -166,11 +198,11 @@ export function validate(model) {
   // the map's, a story's, a lens's, a rule's and a lane's title are drawn too: the brand, the menus, a rule's mark (audit 34)
   const titled = (x, at, key = 'title') => { const t = labelProblem(x, at, key); if (t) out.push(at ? t : { ...t, path: key }); };
   titled(m, '');
-  VIEWS.forEach(([v, i]) => { if (Array.isArray(v.lanes)) v.lanes.forEach((l, j) => { if (l && typeof l === 'object') titled(l, `views[${i}].lanes[${j}]`, l.title == null || l.title === '' ? 'label' : 'title'); }); });
+  VIEWS.forEach(([v, i]) => { if (Array.isArray(v.lanes)) v.lanes.forEach((l, j) => { if (!l || typeof l !== 'object' || Array.isArray(l)) err(`views[${i}].lanes[${j}]`, 'a lane is an object: left out'); else titled(l, `views[${i}].lanes[${j}]`, l.title == null || l.title === '' ? 'label' : 'title'); }); });
   if (m.root != null && !vids.has(m.root)) err('root', `root "${m.root}" is not a view`);
   const later = (x, at) => { if (x && x.opensView && !vids.has(x.opensView)) warn(at + '.opensView', `opens "${x.opensView}", a view the model does not have: fine if the host loads it when it is opened`); };
   arr(m.nodes).forEach((n, i) => later(n, `nodes[${i}]`));
-  VIEWS.forEach(([v, i]) => { gone(v, `views[${i}].`); ['nodeIds', 'edges', 'containers', 'intake', 'stepIds', 'tour', 'browserOrder'].forEach(k => list(v, `views[${i}]`, k)); });
+  VIEWS.forEach(([v, i]) => { gone(v, `views[${i}].`); ['nodeIds', 'nodes', 'edges', 'containers', 'intake', 'stepIds', 'tour', 'browserOrder'].forEach(k => list(v, `views[${i}]`, k)); });
   // a frontend card is drawn as a browser: a person's icon on one says the model means a person (0.15.0); not said of a card
   // only typed views hold, which keep their own notation (0.21.0)
   const typedOnly = id => { const vs = views.filter(v => arr(v.nodeIds).includes(id)); return vs.length && vs.every(v => typedView(v) && diagramOf(v)); };
@@ -239,7 +271,7 @@ export function validate(model) {
       if (b != null) warn(p, `joins the box "${b}" and "${x}", which it holds: not drawn${p.startsWith('edges[') ? ` in view "${v.id}"` : ''}`); };
     if (Array.isArray(v.edges)) v.edges.forEach((e, j) => joins(typeof e === 'string' ? byId.get(e) : e, `${at}.edges[${j}]`)); else arr(m.edges).forEach((e, j) => joins(e, `edges[${j}]`));
     Object.keys(v.layout || {}).forEach(id => { if (!mine.has(id)) warn(`${at}.layout.${id}`, `"${id}" is not one of the view's cards: its place is ignored`); });
-    if (Array.isArray(v.lanes)) v.lanes.forEach((l, j) => arr(l && l.nodeIds).forEach((id, k) => { if (!mine.has(id)) warn(`${at}.lanes[${j}].nodeIds[${k}]`, `"${id}" is not one of the view's cards: left out of the lane`); }));
+    if (Array.isArray(v.lanes)) v.lanes.forEach((l, j) => { if (l && typeof l === 'object' && !Array.isArray(l)) arr(l.nodeIds).forEach((id, k) => { if (!mine.has(id)) warn(`${at}.lanes[${j}].nodeIds[${k}]`, `"${id}" is not one of the view's cards: left out of the lane`); }); });
   });
   arrangeProblems(m, views, warn);
   // rules (#70): an id, and from, to or noCycles; a selector that names nothing picks nothing, and a misspelt kind picks script cards
@@ -417,7 +449,7 @@ export function validate(model) {
     out.push(...typedProblems(m).filter(p => !(p.level === 'error' && said.has(p.path))));
     VIEWS.forEach(([v, i]) => { const at = `views[${i}].diagram`; // a well-formed name of a type this release does not draw (M13)
       if (typedView(v) && !diagramOf(v) && !out.some(p => p.path === at)) warn(at, `diagram "${v.diagram}" is not drawn by this release: its nodes are drawn as plain cards`); });
-    const once = new Set(), say = p => { const k = JSON.stringify([p.level, p.path, p.message]); if (!once.has(k)) { once.add(k); out.push(p); } };
+    const once = new Set(), seenObj = new Set(), say = p => { if (seenObj.has(p)) return; seenObj.add(p); const k = JSON.stringify([p.level, p.path, p.message]); if (!once.has(k)) { once.add(k); out.push(p); } };
     // each view's type's rules, a problem once; a validate(model) that takes no view, once a type
     views.filter(typedView).forEach(v => { const T = diagramOf(v); if (!T || !T.validate || once.has(T)) return; if (T.validate.length < 2) once.add(T); T.validate(m, v).forEach(say); });
     if (TYPED.across) arrOf(TYPED.across(m)).forEach(say);

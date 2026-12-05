@@ -3,7 +3,7 @@ import { brLines, esc, fit, joinWords, textW, widest, wrapLines } from '../core/
 import { SHAPE, r2 } from '../draw/shapes.js';
 import { layoutTree } from '../layout/tree.js';
 import '../typed/edit.js'; // TYPED.edit, which the outline's Show on a topic wraps (mmShow)
-import { usedIds, jsonText, labelOr } from '../core/model.js';
+import { isGone, usedIds, jsonText, labelOr } from '../core/model.js';
 import { goneIn, liveOf } from '../typed/draw.js';
 
 /* ---------- the mindmap, mindmap (work package 4a.4, notes/milestone-4a.md §7) ----------
@@ -24,14 +24,17 @@ const mmText = n => String(labelOr(n.label, n.id)); // a label "" by its id, as 
 const mmOne = n => mmText(n).replace(/\s+/g, ' ').trim(); // its text on one line, as describe() and the hint line say it
 const mmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 const mmErr = error => ({ error });
+const mmGet = (o, k) => { try { return MM_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
+const mmKeys = o => { try { return MM_OBJ(o) ? Object.keys(o) : []; } catch { return []; } };
 
 /* The view read once: its nodes by id, the topics it shows (nodeIds order, once each), each one's nearest shown ancestor
    (up), its shown children in order, the roots, the trees (each root's, then one of what no root reaches: a cycle), each
    shown topic's depth in its tree, and present.<id>.side where it is left or right. Linear: each hidden ancestor walked once */
-function mmIndex(model, V) {
+function mmIndex(model, V, live = false) {
   const N = new Map(); [...MM_ARR(V.nodes), ...MM_ARR(model && model.nodes)].forEach(n => { if (MM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
-  const topic = id => N.has(id) && N.get(id).type === MM_T, pos = new Map();
-  MM_ARR(V.nodeIds).forEach((id, i) => { if (topic(id) && !pos.has(id)) pos.set(id, i); });
+  const ovGone = id => isGone(mmGet(mmGet(V, 'nodeOverrides'), id)) || mmGet(mmGet(mmGet(V, 'diffMarks'), 'marks'), id) === 'removed';
+  const topic = id => N.has(id) && N.get(id).type === MM_T && (!live || !isGone(N.get(id))), pos = new Map();
+  MM_ARR(V.nodeIds).forEach((id, i) => { if (topic(id) && (!live || !ovGone(id)) && !pos.has(id)) pos.set(id, i); });
   const ids = [...pos.keys()], shown = new Set(ids), P = MM_OBJ(V.present) ? V.present : {};
   const parentOf = id => { const p = N.get(id).parent; return p != null && topic(p) ? p : null; };
   const A = new Map(), up = id => { if (A.has(id)) return A.get(id); // the nearest shown ancestor, or null
@@ -50,8 +53,8 @@ function mmIndex(model, V) {
     trees.at(-1).list.forEach(id => A.set(id, hung.has(id) ? hung.get(id) : from.get(id))); kids.forEach(l => { l.length = 0; });
     ids.forEach(id => { const u = up(id); if (u != null) kids.get(u).push(id); }); }
   trees.forEach(t => t.list.sort((a, b) => pos.get(a) - pos.get(b))); // children in nodeIds order
-  const side = id => (MM_OBJ(P[id]) && (P[id].side === 'left' || P[id].side === 'right') ? P[id].side : null);
-  return { N, topic, pos, ids, shown, up, kids, roots, trees, depth, hung, P, side, parentOf };
+  const side = id => { const s = mmGet(mmGet(P, id), 'side'); return s === 'left' || s === 'right' ? s : null; };
+  return { N, topic, ovGone, pos, ids, shown, up, kids, roots, trees, depth, hung, P, side, parentOf };
 }
 
 /* a topic's text, wrapped to four lines of 200 px (a line break breaks one: \n, \r\n, \r, U+2028, U+2029, as brLines reads
@@ -128,7 +131,7 @@ SHAPE['mm-topic'] = {
       return `<g class="open-hint depth-read"><title>Open ${esc(n.opens)} (or double-click the topic)</title><rect x="${x}" y="${y}" width="20" height="14" rx="7" class="n-mask" stroke="${c}"/><text x="${r2(x + 10)}" y="${r2(y + 10.5)}" text-anchor="middle" class="badge-tx" fill="${c}">⤢</text></g>`; })() : '';
     return `<g class="node mm-topic${n.root ? ' mm-root' : ''}" data-id="${esc(n.id)}" data-shape="mm-topic" tabindex="-1" role="img" aria-label="${esc(n.aria)}"><title>${esc(n.label)}</title>`
       + `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${n.root ? 12 : 9}" class="n-mask"/><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="${n.root ? 12 : 9}" class="n-body" fill="transparent" stroke="${c}"${n.root ? ' stroke-width="2"' : ''}/>`
-      + `<text text-anchor="middle" class="n-label mm-text" fill="var(--um-text)" style="font:${S.wt} ${S.px}px var(--um-sans)" data-o="${esc(n.id)}" data-t="nl">${text}</text>${hint}</g>`; },
+      + `<text text-anchor="middle" class="n-label mm-text" fill="var(--um-text)" style="font:${S.wt} ${S.px}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}" data-t="nl">${text}</text>${hint}</g>`; },
 };
 
 /* ---- validators (§7.2). Each problem: { level, rule, path, message, ids } ---- */
@@ -144,18 +147,18 @@ const MM_RULES = {
 const mmKept = (X, id) => X.depth.get(id) === 0 && X.parentOf(id) != null && !X.shown.has(X.parentOf(id));
 function mmProblems(model, view) {
   const out = [], V = mmView(model, view); if (!MM_OBJ(model) || !V) return out;
-  const vi = MM_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = mmIndex(model, V), q = id => `"${id}"`;
+  const vi = MM_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = mmIndex(model, V, true), q = id => `"${id}"`;
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
-  MM_ARR(model.nodes).forEach((n, i) => { if (!MM_OBJ(n) || n.type !== MM_T || n.parent == null || X.topic(n.parent)) return;
+  MM_ARR(model.nodes).forEach((n, i) => { if (!MM_OBJ(n) || isGone(n) || n.type !== MM_T || n.parent == null || X.topic(n.parent)) return;
     say('error', 'topic-parent', `nodes[${i}].parent`, [n.id], `topic ${q(n.id)}'s parent ${jsonText(n.parent)} is not a topic`); });
   X.roots.slice(1).forEach(r => say('warning', 'mindmap-root', `${at}.nodeIds[${X.pos.get(r)}]`, [X.roots[0], r], `view ${V.id} shows a second root, ${q(r)}, besides ${q(X.roots[0])}: drawn as its own tree under the first`));
-  Object.keys(X.P).forEach(id => { const s = MM_OBJ(X.P[id]) ? X.P[id].side : undefined; if (s === undefined || !X.shown.has(id)) return;
+  mmKeys(X.P).forEach(id => { const s = mmGet(mmGet(X.P, id), 'side'); if (s === undefined || !X.shown.has(id)) return;
     if (mmKept(X, id) && (s === 'left' || s === 'right')) return; // kept for its parent's return, as a hidden topic's (audit 26)
     if (s !== 'left' && s !== 'right') say('warning', 'side-first', `${at}.present.${id}.side`, [id], `${q(id)}'s side ${jsonText(s)} is not left or right: ignored`);
     else if (X.depth.get(id) !== 1) say('warning', 'side-first', `${at}.present.${id}.side`, [id], `${q(id)} is not a first-level topic: its side is ignored, it follows its branch`); });
   // a listed node that is no topic (no type, a typo'd one, another notation's): not drawn, so said, as BPMN says a kind outside
   // its subset; each once, where the view first lists it (audit 28)
-  MM_ARR(V.nodeIds).forEach((id, i) => { if (typeof id !== 'string' || !X.N.has(id) || X.topic(id) || MM_ARR(V.nodeIds).indexOf(id) !== i) return; const t = X.N.get(id).type;
+  MM_ARR(V.nodeIds).forEach((id, i) => { if (typeof id !== 'string' || !X.N.has(id) || isGone(X.N.get(id)) || X.ovGone(id) || X.topic(id) || MM_ARR(V.nodeIds).indexOf(id) !== i) return; const t = X.N.get(id).type;
     say('warning', 'mindmap-kinds', `${at}.nodeIds[${i}]`, [id], t == null || t === '' ? `${q(id)} (${jsonText(mmOne(X.N.get(id)))}) has no type, so it is no mindmap topic: not drawn`
       : `${q(id)} (${jsonText(mmOne(X.N.get(id)))}) is of type ${jsonText(t)}, which is no mindmap topic: not drawn`); });
   const deep = X.ids.filter(id => X.depth.get(id) === MM_DEEP + 1);
@@ -174,18 +177,18 @@ function mmDescribe(model, viewId) {
 /* the PDF's word and rows (§7.1): a topic's depth and its parent */
 const MM_ROW_MEMO = new WeakMap();
 function mmRowIndex(model, V) {
-  const rvn = V.nodes, rvi = V.nodeIds, mn = MM_ARR(model && model.nodes), vn = MM_ARR(rvn), vi = MM_ARR(rvi), p = V.present;
+  const rvn = V.nodes, rvi = V.nodeIds, mn = MM_ARR(model && model.nodes), vn = MM_ARR(rvn), vi = MM_ARR(rvi), p = V.present, pd = mmGet(p, 'dir'), pr = mmGet(p, 'root');
   const n0 = mn[0], nMid = mn[mn.length >> 1], nLast = mn[mn.length - 1], v0 = vn[0], vLast = vn[vn.length - 1];
   const hit = MM_ROW_MEMO.get(V);
   if (hit && (hit.model === model || (Array.isArray(model?.views) && hit.views === model.views)) && hit.ml === mn.length && hit.n0 === n0 && hit.nMid === nMid && hit.nLast === nLast
     && hit.n0L === n0?.label && hit.n0P === n0?.parent && hit.nLL === nLast?.label && hit.nLP === nLast?.parent
     && hit.rvn === rvn && hit.vl === vn.length && hit.v0 === v0 && hit.vLast === vLast && hit.v0L === v0?.label && hit.v0P === v0?.parent && hit.vLL === vLast?.label && hit.vLP === vLast?.parent
     && hit.rvi === rvi && hit.il === vi.length && hit.i0 === vi[0] && hit.iLast === vi[vi.length - 1]
-    && hit.p === p && hit.pd === p?.dir && hit.pr === p?.root && hit.root === V.root) return hit.X;
+    && hit.p === p && hit.pd === pd && hit.pr === pr && hit.root === V.root) return hit.X;
   const X = mmIndex(model, V);
   MM_ROW_MEMO.set(V, { model, views: model?.views, ml: mn.length, n0, nMid, nLast, n0L: n0?.label, n0P: n0?.parent, nLL: nLast?.label, nLP: nLast?.parent,
     rvn, vl: vn.length, v0, vLast, v0L: v0?.label, v0P: v0?.parent, vLL: vLast?.label, vLP: vLast?.parent,
-    rvi, il: vi.length, i0: vi[0], iLast: vi[vi.length - 1], p, pd: p?.dir, pr: p?.root, root: V.root, X });
+    rvi, il: vi.length, i0: vi[0], iLast: vi[vi.length - 1], p, pd, pr, root: V.root, X });
   return X;
 }
 function mmRows(model, view, id) {
@@ -213,7 +216,7 @@ const mmSide = (V, id, value) => ({ op: 'set', view: V.id, path: ['present', id,
 const mmPins = (X, V, g, but) => g.nodes.filter(n => n.depth === 1 && (but instanceof Set ? !but.has(n.id) : n.id !== but) && !X.side(n.id)).map(n => mmSide(V, n.id, n.side));
 // the same for a gesture that has no picture at hand: laid out only when a first-level topic is left to pin
 const mmPinsAt = (model, X, V, at, but = new Set()) => (X.ids.some(id => X.depth.get(id) === 1 && !but.has(id) && !X.side(id)) ? mmPins(X, V, mmGeo(model, V, at), but) : []);
-const mmUnside = (X, V, id) => (MM_OBJ(X.P[id]) && X.P[id].side !== undefined ? [mmSide(V, id, undefined)] : []);
+const mmUnside = (X, V, id) => (mmGet(mmGet(X.P, id), 'side') !== undefined ? [mmSide(V, id, undefined)] : []);
 // T goes under a topic other than the root: its side, if given, goes, and the first-level topics but T (and but, what goes deeper
 // with it) are pinned, as the demote does: a deeper T moved changes the bands' heights all the same (audit 43)
 const mmLeave = (X, V, g, T, but = T.id) => [...mmPins(X, V, g, but), ...mmUnside(X, V, T.id)];
@@ -339,7 +342,9 @@ function mmOwner(model, view, id, parent) {
    deletes it, and apply() takes its descendants. The hint line counts them */
 function mmRemove(model, view, ids, fromModel) {
   const V = mmView(model, view); if (!V) return null;
-  const X = mmIndex(model, V), mine = [...new Set(MM_ARR(ids))]; if (!mine.length || mine.some(id => !X.topic(id))) return null;
+  const X = mmIndex(model, V), raw = [...new Set(MM_ARR(ids))];
+  const mine = raw.filter(id => X.topic(id)), other = raw.filter(id => !X.topic(id));
+  if (!mine.length) return null;
   const said = (list, k, verb) => `${verb} ${list.map(id => mmOne(X.N.get(id))).join(', ')}${k ? ` and ${list.length === 1 ? 'its' : 'their'} ${mmPlural(k, 'subtopic')}` : ''}`;
   // every view's own topics too: apply() deletes another view's own topic under a model topic, so the hint counts it (audit 52, as clRemove)
   if (fromModel) { const M = everyOwn(model, V), MX = mmIndex(M.model, V), all = mmAllKids(MX), gone = new Set(), own = new Set(MM_ARR(M.model.nodes).slice(M.k).filter(MM_OBJ).map(x => x.id));
@@ -368,36 +373,164 @@ function mmRemove(model, view, ids, fromModel) {
     const top = mine.filter(id => rep.get(id) === id);
     // a model topic under one a view alone holds is not taken with it: apply() lifts it (audit 23)
     top.forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); if (gone.has(k)) continue; gone.add(k); MM_ARR(all.get(k)).forEach(c => (!own.has(k) || own.has(c)) && s.push(c)); } });
-    return { commands: [...mmPinsAt(model, X, V, null, gone), ...top.map(id => ({ op: 'delete', id }))], say: said(top, gone.size - top.length, 'Deleted') }; }
-  const top = mine.filter(id => !mine.some(o => o !== id && mmInside(X, o, id))); // one under another goes with it
+    const more = [];
+    if (other.length) {
+      const allEl = new Map(), children = new Map(), edgeByNode = new Map(), ownEdge = new Set();
+      const regAll = x => {
+        if (!MM_OBJ(x) || typeof x.id !== 'string') return;
+        if (!allEl.has(x.id)) allEl.set(x.id, x);
+        MM_ARR(x.members).forEach(m => { regAll(m); if (MM_OBJ(m) && typeof m.id === 'string') (children.get(x.id) || children.set(x.id, []).get(x.id)).push(m.id); });
+      };
+      MM_ARR(M.model.nodes).forEach(n => {
+        regAll(n);
+        if (MM_OBJ(n) && typeof n.id === 'string' && typeof n.parent === 'string' && (!own.has(n.parent) || own.has(n.id))) (children.get(n.parent) || children.set(n.parent, []).get(n.parent)).push(n.id);
+      });
+      const addEdge = (e, isOwn) => {
+        if (!MM_OBJ(e) || typeof e.id !== 'string') return;
+        if (isOwn) ownEdge.add(e.id);
+        regAll(e);
+        [e.from, e.to].forEach(end => { if (typeof end === 'string') (edgeByNode.get(end) || edgeByNode.set(end, []).get(end)).push(e.id); });
+      };
+      MM_ARR(V.edges).forEach(e => addEdge(e, true));
+      MM_ARR(model && model.edges).forEach(e => addEdge(e, false));
+      const deadAll = new Set(gone), cascade = root => {
+        for (const s = [root]; s.length;) {
+          const k = s.pop();
+          MM_ARR(children.get(k)).forEach(c => { if (!deadAll.has(c)) { deadAll.add(c); s.push(c); } });
+          MM_ARR(edgeByNode.get(k)).forEach(eid => { if (!deadAll.has(eid) && (!own.has(k) || ownEdge.has(eid))) { deadAll.add(eid); s.push(eid); } });
+        }
+      };
+      gone.forEach(cascade);
+      const otherOwn = new Set(other.filter(id => allEl.has(id) && !deadAll.has(id) && allEl.get(id).from == null));
+      const isUnderOther = id => {
+        for (let p = allEl.get(id)?.parent, seen = new Set([id]); typeof p === 'string' && !seen.has(p); p = allEl.get(p)?.parent) {
+          seen.add(p);
+          if (otherOwn.has(p) && (!own.has(p) || own.has(id))) return true;
+        }
+        return false;
+      };
+      other.forEach(id => { if (allEl.has(id) && !deadAll.has(id) && !isUnderOther(id) && allEl.get(id).from == null) { more.push(id); deadAll.add(id); cascade(id); } });
+      other.forEach(id => { if (allEl.has(id) && !deadAll.has(id)) { more.push(id); deadAll.add(id); cascade(id); } });
+    }
+    return { commands: [...mmPinsAt(model, X, V, null, gone), ...top.map(id => ({ op: 'delete', id })), ...more.map(id => ({ op: 'delete', id }))],
+      say: `${said(top, gone.size - top.length, 'Deleted')}${more.length ? ` and ${mmPlural(more.length, 'other element')}` : ''}` }; }
+  const mineSet = new Set(mine), underMine = new Map();
+  const hasMineAnc = id => {
+    if (underMine.has(id)) return underMine.get(id);
+    const path = [], seen = new Set([id]); let p = X.up(id), ans = false;
+    while (p != null && !seen.has(p)) {
+      if (mineSet.has(p)) { ans = true; break; }
+      if (underMine.has(p)) { ans = underMine.get(p); break; }
+      seen.add(p); path.push(p); p = X.up(p);
+    }
+    if (p == null || !seen.has(p)) for (let i = 0; i < path.length; i++) underMine.set(path[i], ans);
+    underMine.set(id, ans);
+    return ans;
+  };
+  const top = mine.filter(id => !hasMineAnc(id)); // one under another goes with it
   const hide = []; top.filter(id => X.shown.has(id)).forEach(r => { for (const s = [r]; s.length;) { const k = s.pop(); hide.push(k); s.push(...X.kids.get(k)); } });
-  if (!hide.length) return [];
-  // a topic in the view's own nodes lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
+  // a topic (or element) in the view's own nodes lives in this view only: hiding it is deleting it (audit 21), as the canvas's Delete does
   const modelIds = new Set(MM_ARR(model && model.nodes).filter(MM_OBJ).map(x => x.id));
-  const own = new Set(MM_ARR(V.nodes).filter(MM_OBJ).map(x => x.id).filter(id => !modelIds.has(id)));
-  // the view's subject (or a model topic holding it in members) is never hidden (apply() refuses it): skipped, said
+  const modelEdges = new Set(MM_ARR(model && model.edges).filter(MM_OBJ).map(x => x.id));
+  const own = new Set([...MM_ARR(V.nodes).filter(MM_OBJ).map(x => x.id).filter(id => !modelIds.has(id)),
+    ...MM_ARR(V.edges).filter(MM_OBJ).map(x => x.id).filter(id => !modelEdges.has(id))]);
+  const elMap = new Map(), memIds = new Set(), shownIds = new Set(MM_ARR(V.nodeIds).filter(id => typeof id === 'string'));
+  const shownEdges = new Set(MM_ARR(V.edgeIds).filter(id => typeof id === 'string'));
+  const regEl = (x, isMem) => {
+    if (!MM_OBJ(x) || typeof x.id !== 'string') return;
+    if (!elMap.has(x.id)) elMap.set(x.id, x);
+    if (isMem) memIds.add(x.id);
+    MM_ARR(x.members).forEach(m => regEl(m, true));
+  };
+  MM_ARR(V.nodes).forEach(n => regEl(n, false));
+  MM_ARR(model && model.nodes).forEach(n => regEl(n, false));
+  MM_ARR(V.edges).forEach(e => regEl(e, false));
+  MM_ARR(model && model.edges).forEach(e => regEl(e, false));
+  // the view's subject (or a model element holding it in members) is never hidden (apply() refuses it): skipped, said
   const holdsSubj = id => { if (V.subject == null) return false;
-    for (const s = [X.N.get(id)], seen = new Set(); s.length;) { const y = s.pop(); if (!MM_OBJ(y) || seen.has(y)) continue; seen.add(y);
+    for (const s = [elMap.get(id)], seen = new Set(); s.length;) { const y = s.pop(); if (!MM_OBJ(y) || seen.has(y)) continue; seen.add(y);
       if (y.id === V.subject) return true; MM_ARR(y.members).forEach(m => s.push(m)); }
     return false; };
   const kept = hide.filter(id => !own.has(id) && holdsSubj(id)), keptSet = new Set(kept), out = hide.filter(id => !keptSet.has(id));
   const keptSay = kept.map(id => `kept ${mmOne(X.N.get(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
-  if (!out.length) return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
+  const dead = new Set(out.filter(id => own.has(id))), deadAll = new Set(dead);
+  const otherDels = [], otherHides = [];
+  if (other.length) {
+    const ownChildren = new Map(), ownEdgeByNode = new Map();
+    MM_ARR(V.nodes).forEach(n => { if (MM_OBJ(n) && typeof n.id === 'string' && own.has(n.id) && typeof n.parent === 'string') (ownChildren.get(n.parent) || ownChildren.set(n.parent, []).get(n.parent)).push(n.id); });
+    MM_ARR(V.edges).forEach(e => { if (MM_OBJ(e) && typeof e.id === 'string' && own.has(e.id)) [e.from, e.to].forEach(end => { if (typeof end === 'string') (ownEdgeByNode.get(end) || ownEdgeByNode.set(end, []).get(end)).push(e.id); }); });
+    const addDead = id => {
+      for (const s = [id]; s.length;) {
+        const k = s.pop();
+        if (deadAll.has(k)) continue;
+        deadAll.add(k);
+        MM_ARR(elMap.get(k)?.members).forEach(m => { if (MM_OBJ(m) && typeof m.id === 'string') s.push(m.id); });
+        MM_ARR(ownChildren.get(k)).forEach(c => s.push(c));
+        MM_ARR(ownEdgeByNode.get(k)).forEach(eid => s.push(eid));
+      }
+    };
+    dead.forEach(k => { deadAll.delete(k); addDead(k); });
+    const candOwn = new Set(other.filter(id => own.has(id) && !deadAll.has(id) && elMap.get(id)?.from == null));
+    const hasOwnAnc = id => {
+      for (let p = elMap.get(id)?.parent, seen = new Set([id]); typeof p === 'string' && own.has(p) && !seen.has(p); p = elMap.get(p)?.parent) {
+        seen.add(p);
+        if (candOwn.has(p)) return true;
+      }
+      return false;
+    };
+    other.forEach(id => {
+      if (own.has(id)) {
+        if (!deadAll.has(id) && elMap.get(id)?.from == null && !hasOwnAnc(id)) { otherDels.push(id); addDead(id); }
+      }
+    });
+    other.forEach(id => {
+      if (own.has(id)) {
+        if (!deadAll.has(id)) { otherDels.push(id); addDead(id); }
+      } else if (!memIds.has(id) && elMap.has(id)) {
+        if (modelEdges.has(id)) { if (Array.isArray(V.edgeIds) && shownEdges.has(id)) otherHides.push(id); }
+        else if (shownIds.has(id)) {
+          if (holdsSubj(id)) keptSay.push(`kept ${mmOne(elMap.get(id))}, ${id === V.subject ? 'the' : 'which holds the'} view's subject: change the view's subject, or Shift + Delete deletes it`);
+          else otherHides.push(id);
+        }
+      }
+    });
+  }
+  if (!out.length && !otherHides.length && !otherDels.length) {
+    if (keptSay.length) return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
+    return [];
+  }
   // core hide drops present.<id>: a side set again, so Show brings the topic back on it (a hidden topic's side is ignored)
-  const side = out.filter(id => MM_OBJ(X.P[id]) && X.P[id].side !== undefined).map(id => mmSide(V, id, X.P[id].side));
-  const dead = new Set(out.filter(id => own.has(id)));
-  // apply()'s delete takes what is parented to it: a model topic under a deleted own topic, shown or not, first moves up to
+  const side = out.filter(id => mmGet(mmGet(X.P, id), 'side') !== undefined).map(id => mmSide(V, id, mmGet(mmGet(X.P, id), 'side')));
+  // apply()'s delete takes what is parented to it: a model element under a deleted own node, shown or not, first moves up to
   // its nearest ancestor not deleted (none: a root), so Delete deletes only what lives in this view (audit 22)
-  const lift = id => { let p = X.parentOf(id); for (const seen = new Set(); p != null && dead.has(p) && !seen.has(p); p = X.parentOf(p)) seen.add(p); return p != null && dead.has(p) ? null : p; };
-  const keep = dead.size ? MM_ARR(model && model.nodes).filter(n => MM_OBJ(n) && typeof n.id === 'string' && !own.has(n.id) && X.topic(n.id) && dead.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: lift(n.id) })) : [];
+  const cyc = new Set(), cState = new Map(), parentByEl = id => { const p = elMap.get(id)?.parent; return typeof p === 'string' && elMap.has(p) ? p : null; };
+  if (deadAll.size) {
+    for (const id0 of elMap.keys()) {
+      if (cState.has(id0) || memIds.has(id0)) continue;
+      const path = []; let p = id0;
+      for (; p != null && elMap.has(p) && !cState.has(p); p = parentByEl(p)) { cState.set(p, 1); path.push(p); }
+      if (p != null && cState.get(p) === 1) for (let k = path.indexOf(p); k < path.length; k++) cyc.add(path[k]);
+      for (let k = 0; k < path.length; k++) cState.set(path[k], 2);
+    }
+  }
+  const lift = id => { if (cyc.has(id)) return null; let p = parentByEl(id); for (const seen = new Set([id]); p != null && deadAll.has(p) && !seen.has(p); p = parentByEl(p)) seen.add(p); return p != null && deadAll.has(p) ? null : p; };
+  const keep = deadAll.size ? MM_ARR(model && model.nodes).filter(n => MM_OBJ(n) && typeof n.id === 'string' && !own.has(n.id) && deadAll.has(n.parent)).map(n => ({ op: 'reparent', id: n.id, parent: lift(n.id) })) : [];
   const outSet = new Set(out), outTop = keptSet.size ? out.filter(id => !outSet.has(X.up(id))) : top;
   const k = out.length - (keptSet.size ? outTop.length : top.filter(id => X.shown.has(id)).length), them = n => (n === 1 ? 'it' : 'them');
-  const head = dead.size === out.length ? `${said(outTop, k, 'Deleted')}: ${out.length === 1 ? 'it' : 'they'} lived in this view only; undo brings ${them(out.length)} back`
-    : !dead.size ? `${said(outTop, k, 'Hid')}: the outline's Show, or undo, brings ${them(out.length)} back`
-      : `${said(outTop, k, 'Removed')}: deleted ${mmPlural(dead.size, 'topic')} that lived in this view only, and hid ${mmPlural(out.length - dead.size, 'topic')}, which the outline's Show brings back; undo brings all back`;
-  return { commands: [...mmPinsAt(model, X, V, null, outSet), ...keep, ...out.filter(id => !own.has(id)).map(id => ({ op: 'hide', id, view: V.id })),
-    ...out.filter(id => own.has(id)).map(id => ({ op: 'delete', id })), ...side.filter(c => !own.has(c.path[1]))],
-  say: [head, ...keptSay].join('; ') };
+  let head = '';
+  if (out.length) {
+    head = dead.size === out.length ? `${said(outTop, k, 'Deleted')}: ${out.length === 1 ? 'it' : 'they'} lived in this view only; undo brings ${them(out.length)} back`
+      : !dead.size ? `${said(outTop, k, 'Hid')}: the outline's Show, or undo, brings ${them(out.length)} back`
+        : `${said(outTop, k, 'Removed')}: deleted ${mmPlural(dead.size, 'topic')} that lived in this view only, and hid ${mmPlural(out.length - dead.size, 'topic')}, which the outline's Show brings back; undo brings all back`;
+  }
+  const extra = [];
+  if (otherDels.length) extra.push(`deleted ${otherDels.map(id => mmOne(elMap.get(id))).join(', ')}`);
+  if (otherHides.length) extra.push(`hid ${otherHides.map(id => mmOne(elMap.get(id))).join(', ')}`);
+  const sayParts = [...(head ? [head] : []), ...extra, ...keptSay];
+  return { commands: [...(out.length ? mmPinsAt(model, X, V, null, outSet) : []), ...keep, ...out.filter(id => !own.has(id)).map(id => ({ op: 'hide', id, view: V.id })),
+    ...otherHides.map(id => ({ op: 'hide', id, view: V.id })), ...out.filter(id => own.has(id)).map(id => ({ op: 'delete', id })),
+    ...otherDels.map(id => ({ op: 'delete', id })), ...side.filter(c => !own.has(c.path[1]))],
+  say: sayParts.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
 }
 const mmAllKids = X => { const m = new Map(); X.N.forEach((n, id) => { const p = X.topic(id) && X.parentOf(id); if (p != null) (m.get(p) || m.set(p, []).get(p)).push(id); }); return m; };
 const mmUnder = (X, id, of) => { for (let p = X.parentOf(of), seen = new Set(); p != null && !seen.has(p); seen.add(p), p = X.parentOf(p)) if (p === id) return true; return false; };
@@ -445,6 +578,7 @@ const MM_TYPE = registerDiagramType('mindmap', {
   title: 'mindmap',
   // the kinds of line it draws: any other a view lists is not drawn, which validate() says (src/core/model.js, audit 28)
   drawsOnly: [],
+  listedEdges: true, // draws only view.edges when given, none when omitted
   elements: [{ type: MM_T, label: 'Topic' }],
   lines: [],
   layout: { run: mmRun, pins: false },

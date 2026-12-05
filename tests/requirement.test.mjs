@@ -547,13 +547,15 @@ test('audit 79: a test case or block is not moved into a requirement (Owner fiel
   const nested = { error: `requirement-nested: ${T.rules['requirement-nested']}` };
   for (const [id, p] of [['walkthrough', 'checkout-pages'], ['gateway', 'checkout'], ['load-test', 'search-speed'], ['storefront', 'ordering']]) assert.deepEqual(T.edits.owner(F, Vw, id, p), nested, `${id} -> ${p}`);
   for (const [id, p] of [['walkthrough', 'payments'], ['gateway', null], ['checkout-pages', 'checkout'], ['why-three', 'checkout'], ['card-data', 'bookshop']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
-  // every element to every owner and none: the hook refuses exactly the moves that add a requirement-nested error, or (since
-  // audit 81) a requirement-owner warning
-  const base = new Set(validate(F).map(p => p.message));
+  // every element to every owner and none: owner() allows null, uml.Package, and (for Requirement/Comment) sysml.Requirement;
+  // every requirement-nested or requirement-owner move is refused in its rule's words, and everything owner() lets through adds no error
+  const base = new Set(validate(F).map(p => p.message)), byId = new Map(F.nodes.map(n => [n.id, n]));
+  const allowedOwner = (x, o) => o == null || byId.get(o).type === 'uml.Package' || ((x.type === 'sysml.Requirement' || x.type === 'uml.Comment') && byId.get(o).type === 'sysml.Requirement');
   for (const x of F.nodes) for (const o of [...F.nodes.map(n => n.id), null]) { if (o === x.id || (x.parent ?? null) === o) continue;
     let after; try { after = apply(F, [{ op: 'reparent', id: x.id, parent: o }]); } catch { continue; } // inside itself: apply() refuses it
     const fresh = validate(after).filter(p => (p.rule === 'requirement-nested' || p.rule === 'requirement-owner') && !base.has(p.message));
-    assert.equal(!!T.edits.owner(F, Vw, x.id, o), fresh.length > 0, `${x.id} -> ${o}`); }
+    assert.equal(T.edits.owner(F, Vw, x.id, o) === null, allowedOwner(x, o), `${x.id} -> ${o}`);
+    if (fresh.length > 0) assert.ok(T.edits.owner(F, Vw, x.id, o), `${x.id} -> ${o} adds validation error`); }
   // the Owner field and a drop into the requirement's box, through the page's editor
   await import('../src/typed/edit.js');
   const { typedEditor } = await import('../src/canvas/edit.js');
@@ -582,7 +584,8 @@ test('audit 81: a requirement is not moved into a block or a test case (Owner fi
     assert.deepEqual(T.edits.owner(F, Vw, id, p), owned, `${id} -> ${p}`);
     // what validate() would say of it, had it been moved
     assert.ok(validate(apply(F, [{ op: 'reparent', id, parent: p }])).some(x => x.rule === 'requirement-owner' && x.ids[0] === id), `${id} -> ${p}: warned`); }
-  for (const [id, p] of [['ordering', 'payments'], ['parcel', 'checkout'], ['card-data', null], ['search-speed', 'bookshop'], ['why-three', 'storefront']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  for (const [id, p] of [['ordering', 'payments'], ['parcel', 'checkout'], ['card-data', null], ['search-speed', 'bookshop'], ['why-three', 'ordering'], ['why-three', 'payments']]) assert.equal(T.edits.owner(F, Vw, id, p), null, `${id} -> ${p}`);
+  assert.deepEqual(T.edits.owner(F, Vw, 'why-three', 'storefront'), { error: 'comment "Each extra page loses about one shopper in ten" cannot be owned by block "Storefront": its owner is a requirement or a package' });
   // a drop into the block's box and the Owner field, through the page's editor
   await import('../src/typed/edit.js');
   const { typedEditor } = await import('../src/canvas/edit.js');
@@ -1031,4 +1034,338 @@ test('audit 88 [15]: rqRemove reparents cut containment children past all delete
   };
   const aCyc = apply(mCyc, T.edits.remove(mCyc, mCyc.views[0], ['b->c', 'a', 'b'], true).commands);
   assert.deepEqual(aCyc.nodes.map(n => [n.id, n.parent ?? null]), [['c', null]]);
+});
+
+test('audit 92 [15]: rqRemove() lifts cyclic requirements and packages without self-parenting reparent commands', () => {
+  const EDIT = fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url));
+  const runEdit = (model, steps) => JSON.parse(execFileSync(process.execPath, [EDIT], { input: JSON.stringify({ model, steps }), encoding: 'utf8' }));
+  const node = (m, id) => m.nodes.find(n => n.id === id);
+
+  // 1) 2-node requirement cycle r1 <-> r2: Shift+Delete r1, Delete r1->r2, Shift+Delete r1->r2
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'] }],
+  };
+  const d2 = T.edits.remove(m2, m2.views[0], ['r1'], true);
+  assert.deepEqual(d2.commands, [{ op: 'reparent', id: 'r2', parent: null }, { op: 'delete', id: 'r1' }]);
+  const a2 = apply(m2, d2.commands);
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  assert.deepEqual(validate(a2), []);
+
+  for (const fm of [false, true]) {
+    const c2 = T.edits.remove(m2, m2.views[0], ['r1->r2'], fm);
+    assert.deepEqual(c2.commands, [{ op: 'reparent', id: 'r2', parent: null }]);
+    const ac2 = apply(m2, c2.commands);
+    assert.equal(node(ac2, 'r2').parent, undefined);
+    assert.equal(node(ac2, 'r1').parent, 'r2');
+    assert.deepEqual(validate(ac2), []);
+  }
+
+  // 2) 3-node cycle r1 -> r3 -> r2 -> r1: Shift+Delete r1, Delete r1->r2, and cutting both r1->r2 + r2->r3
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r3', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B'), R('r3', 'R3', 'r2', '3', 'C')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3'] }],
+  };
+  const a3del = apply(m3, T.edits.remove(m3, m3.views[0], ['r1'], true).commands);
+  assert.deepEqual(a3del.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a3del), []);
+
+  const a3cut = apply(m3, T.edits.remove(m3, m3.views[0], ['r1->r2'], false).commands);
+  assert.deepEqual(a3cut.nodes.map(n => [n.id, n.parent ?? null]), [['r1', 'r3'], ['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a3cut), []);
+
+  const a3cuts = apply(m3, T.edits.remove(m3, m3.views[0], ['r1->r2', 'r2->r3'], false).commands);
+  assert.deepEqual(a3cuts.nodes.map(n => [n.id, n.parent ?? null]), [['r1', 'r3'], ['r2', null], ['r3', null]]);
+  assert.deepEqual(validate(a3cuts), []);
+
+  // 3) 4-node cycle deleting two ancestors [r1, r4]
+  const m4 = {
+    schemaVersion: 2,
+    nodes: [R('r1', 'R1', 'r4', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B'), R('r3', 'R3', 'r2', '3', 'C'), R('r4', 'R4', 'r3', '4', 'D')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3', 'r4'] }],
+  };
+  const a4 = apply(m4, T.edits.remove(m4, m4.views[0], ['r1', 'r4'], true).commands);
+  assert.deepEqual(a4.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null], ['r3', 'r2']]);
+  assert.deepEqual(validate(a4), []);
+
+  // 4) Package <-> Requirement 2-cycle
+  const mPkg = {
+    schemaVersion: 2,
+    nodes: [{ id: 'pk', type: 'uml.Package', label: 'P', parent: 'r1' }, R('r1', 'R1', 'pk', '1', 'A')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pk', 'r1'] }],
+  };
+  const aPkg = apply(mPkg, T.edits.remove(mPkg, mPkg.views[0], ['pk'], true).commands);
+  assert.deepEqual(aPkg.nodes.map(n => [n.id, n.parent ?? null]), [['r1', null]]);
+  assert.deepEqual(validate(aPkg), []);
+
+  // 5) View-own 2-cycle and mixed view-own + model cycle on Delete (fromModel=false)
+  const mOwn = {
+    schemaVersion: 2,
+    nodes: [],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'], nodes: [R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')] }],
+  };
+  const aOwn = apply(mOwn, T.edits.remove(mOwn, mOwn.views[0], ['r1'], false).commands);
+  assert.deepEqual(aOwn.views[0].nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  assert.deepEqual(validate(aOwn), []);
+
+  const mMix = {
+    schemaVersion: 2,
+    nodes: [R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2'], nodes: [R('r1', 'R1', 'r2', '1', 'A')] }],
+  };
+  const aMixCut = apply(mMix, T.edits.remove(mMix, mMix.views[0], ['r1->r2'], false).commands);
+  assert.equal(node(aMixCut, 'r2').parent, undefined);
+  assert.deepEqual(validate(aMixCut), []);
+  const aMixDel = apply(mMix, T.edits.remove(mMix, mMix.views[0], ['r1'], false).commands);
+  assert.equal(node(aMixDel, 'r2').parent, undefined);
+  assert.deepEqual(aMixDel.views[0].nodes, []);
+  assert.deepEqual(validate(aMixDel), []);
+
+  // 6) Non-cyclic child r3 hanging off cycle r1 <-> r2: Shift+Delete r1 lifts r2 to null and r3 to r2
+  const mTail = {
+    schemaVersion: 2,
+    nodes: [R('r3', 'R3', 'r1', '3', 'C'), R('r1', 'R1', 'r2', '1', 'A'), R('r2', 'R2', 'r1', '2', 'B')],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['r1', 'r2', 'r3'] }],
+  };
+  const aTail = apply(mTail, T.edits.remove(mTail, mTail.views[0], ['r1'], true).commands);
+  assert.deepEqual(aTail.nodes.map(n => [n.id, n.parent ?? null]), [['r3', 'r2'], ['r2', null]]);
+  assert.deepEqual(validate(aTail), []);
+  const aTailCut = apply(mTail, T.edits.remove(mTail, mTail.views[0], ['r1->r3'], false).commands);
+  assert.equal(node(aTailCut, 'r3').parent, 'r2');
+
+  // 7) typedEditor & umlimator_edit.mjs integration
+  const got = [];
+  let cur = m2;
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true, say() {}, status() {},
+    emit: c => { got.push(...c); cur = apply(cur, c); },
+    view: () => 'vr', model: () => cur, picked: () => [{ type: 'edge', ids: ['r1->r2'], view: 'vr' }], sel: () => null,
+    geo: () => ({ byId: {}, nodes: [], edges: [], families: [] }), cam: () => null, focus() {}, touch() {},
+  });
+  ed.remove(false);
+  assert.deepEqual(got, [{ op: 'reparent', id: 'r2', parent: null }]);
+  assert.deepEqual(validate(cur), []);
+
+  const ed1 = runEdit(m2, [{ tool: 'remove', view: 'vr', ids: ['r1'], from_model: true }]);
+  assert.equal(ed1.error, undefined);
+  assert.deepEqual(ed1.model.nodes.map(n => [n.id, n.parent ?? null]), [['r2', null]]);
+  const ed2 = runEdit(m3, [{ tool: 'remove', view: 'vr', ids: ['r1->r2'], from_model: false }]);
+  assert.equal(ed2.error, undefined);
+  assert.equal(node(ed2.model, 'r2').parent, undefined);
+});
+
+test('audit 94 [13]: RQ_TYPE.owners exposes eligible package and requirement owners for the Properties Owner selector', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  assert.equal(typeof T.owners, 'function');
+  assert.deepEqual(T.ownerRequired, ['uml.Stereotype', 'uml.MetaclassReference']);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg1', type: 'uml.Package', label: 'Safety' },
+      { id: 'pkg2', type: 'uml.Package', label: 'Brakes', parent: 'pkg1' },
+      R('r1', 'Stop distance', 'pkg1', 'R-1', 'Stop within 3m'),
+      R('r1a', 'Wet stop', 'r1', 'R-1.1', 'Stop within 5m'),
+      R('r2', 'Brake torque', null, 'R-2', '40 Nm'),
+      { id: 'tc1', type: 'sysml.TestCase', label: 'Brake test', parent: 'pkg1' },
+      { id: 'b1', type: 'sysml.Block', label: 'Caliper', parent: 'pkg1' },
+      { id: 'c1', type: 'uml.Comment', label: 'Note', parent: 'r1' },
+      { id: 'prof', type: 'uml.Profile', label: 'P' },
+      { id: 'st', type: 'uml.Stereotype', label: 'ReqExt', parent: 'prof' },
+    ],
+    edges: [{ id: 'v1', type: 'sysml.Verify', from: 'tc1', to: 'r1' }],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pkg1', 'pkg2', 'r1', 'r1a', 'r2', 'tc1', 'b1', 'c1'] }],
+  };
+
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'r1'), m.views[0]), [
+    { id: 'pkg1', label: 'Safety' },
+    { id: 'pkg2', label: 'Safety::Brakes' },
+    { id: 'r2', label: 'Brake torque' },
+  ]);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'c1'), m.views[0]), [
+    { id: 'pkg1', label: 'Safety' },
+    { id: 'pkg2', label: 'Safety::Brakes' },
+    { id: 'r1', label: 'Safety::Stop distance' },
+    { id: 'r1a', label: 'Safety::Stop distance::Wet stop' },
+    { id: 'r2', label: 'Brake torque' },
+  ]);
+  for (const id of ['tc1', 'b1']) {
+    assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === id), m.views[0]), [
+      { id: 'pkg1', label: 'Safety' },
+      { id: 'pkg2', label: 'Safety::Brakes' },
+    ]);
+  }
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'pkg1'), m.views[0]), []);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'pkg2'), m.views[0]), [{ id: 'pkg1', label: 'Safety' }]);
+  assert.equal(T.owners(m, m.edges[0], m.views[0]), null);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'st'), m.views[0]), [{ id: 'prof', label: 'P' }]);
+
+  // Cycle safety in rqOwners
+  const mCyc = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pa', type: 'uml.Package', label: 'PA', parent: 'pb' },
+      { id: 'pb', type: 'uml.Package', label: 'PB', parent: 'pa' },
+      R('rx', 'RX', null, 'R-X', 'Text'),
+    ],
+    edges: [],
+    views: [{ id: 'vr', diagram: 'sysml.requirement', nodeIds: ['pa', 'pb', 'rx'] }],
+  };
+  assert.deepEqual(T.owners(mCyc, mCyc.nodes[2], mCyc.views[0]).map(o => o.id), ['pa', 'pb']);
+  assert.deepEqual(T.owners(mCyc, mCyc.nodes[0], mCyc.views[0]), []);
+
+  // Props panel HTML & fixture check
+  const renderProps = (mod, viewId, nodeId) => {
+    const sections = {};
+    const mk = cls => ({ className: cls, hidden: false, _html: '', set innerHTML(v) { this._html = String(v); }, get innerHTML() { return this._html; }, querySelectorAll: () => [], contains: () => false });
+    for (const s of ['um-pal', 'um-props', 'um-probs', 'um-els']) sections['.' + s] = mk(s);
+    const panel = { className: 'um-editor', setAttribute() {}, addEventListener() {}, remove() {}, querySelector: q => sections[q] || null };
+    const prevDoc = globalThis.document;
+    globalThis.document = { createElement: () => panel };
+    try {
+      const root = { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], contains: () => false, appendChild() {} };
+      const stage = { addEventListener() {}, removeEventListener() {}, querySelector: () => null, querySelectorAll: () => [], parentNode: root };
+      const sel = { type: 'node', id: nodeId };
+      const ed = typedEditor({
+        root, stage, model: () => mod, view: () => viewId, geo: () => ({ nodes: [], edges: [], byId: {} }),
+        sel: () => sel, picked: () => [sel], drawn: () => true, can: () => true,
+        emit() {}, status() {}, say() {}, nameOf: id => id, focus() {}, touch() {}, nearest: () => null, selectId() {}, editor() {}, rename() {}, svg: () => null,
+        cam: () => ({ s: { cx: 0, cy: 0, k: 1 }, size: () => [1000, 800], toWorld: (x, y) => [x, y] }),
+      });
+      ed.mount();
+      ed.paint();
+      return sections['.um-props'].innerHTML;
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document;
+      else globalThis.document = prevDoc;
+    }
+  };
+  for (const id of ['r1', 'pkg2', 'tc1', 'b1', 'c1']) {
+    const html = renderProps(m, 'vr', id);
+    assert.ok(html.includes('data-owner'), `${id} renders Owner <select>`);
+  }
+  const stHtml = renderProps(m, 'vr', 'st');
+  assert.ok(stHtml.includes('data-owner') && !stHtml.includes('<option value="">none</option>'), 'owned stereotype omits none');
+  assert.ok(!renderProps(m, 'vr', 'v1').includes('data-owner'), 'edge has no Owner <select>');
+
+  const fix = JSON.parse(readFileSync(new URL('fixtures/sysml-requirement.json', import.meta.url), 'utf8'));
+  const fixV = fix.views.find(v => v.diagram === 'sysml.requirement');
+  assert.ok(renderProps(fix, fixV.id, fixV.nodeIds[0]).includes('data-owner'), 'typedEditor renders Owner <select> on fixture');
+  assert.ok(lib.layout(fix, fixV.id).nodes.length > 0, 'bundle layouts fixture');
+});
+
+test('audit 94 [15]: rqRank() buckets links by LCA, handles >64 deep packages, and scales near-linearly (timed)', async () => {
+  const { ownersOn } = await import('../src/uml/owners.js');
+  const lib = await import('../lib/umlimator-all.js');
+
+  // Functional check: deep >64 nested packages preserve cross-package ranking
+  const deepNodes = [];
+  for (let i = 0; i < 80; i++) deepNodes.push({ id: `dp${i}`, type: 'uml.Package', label: `DP${i}`, ...(i ? { parent: `dp${i - 1}` } : {}) });
+  deepNodes.push(
+    R('dr1', 'DR1', 'dp79', 'D-1', 'One'),
+    { id: 'otherPkg', type: 'uml.Package', label: 'Other' },
+    R('dr2', 'DR2', 'otherPkg', 'D-2', 'Two')
+  );
+  const deepM = {
+    schemaVersion: 2,
+    nodes: deepNodes,
+    edges: [{ id: 'de1', type: 'sysml.DeriveReqt', from: 'dr2', to: 'dr1' }],
+    views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: deepNodes.map(n => n.id) }],
+  };
+  const deepPic = ownersOn(deepM, deepM.views[0], { qualify: false });
+  const deepFrame = { id: 'v->frame', nodeIds: deepPic.holds(null).filter(id => !deepPic.open.has(id)) };
+  const deepBoxes = deepPic.boxes.map(x => ({ ...x, parent: x.parent == null ? deepFrame.id : x.parent }));
+  const deepPos = rqRank(deepFrame, deepBoxes, [['dr1', 'dr2']]);
+  assert.ok(deepPos.dr1[0] < deepPos.dr2[0], 'link >64 deep orders supplier dr1 before dr2');
+  const deepGeo = lib.layout(deepM, 'v');
+  assert.ok(deepGeo.byId.dr1.col < deepGeo.byId.dr2.col && deepGeo.byId.dr1.y < deepGeo.byId.dr2.y);
+
+  // Scaling check: flat depth-1 sibling packages (quarter vs full)
+  const mkFlat = (b, l) => {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        ...Array.from({ length: b }, (_, i) => ({ id: `pkg${i}`, type: 'uml.Package', label: `Pkg${i}` })),
+        ...Array.from({ length: b }, (_, i) => R(`r${i}`, `R${i}`, `pkg${i}`, `R-${i}`, 'X')),
+      ],
+      edges: Array.from({ length: l }, (_, i) => ({ id: `d${i}`, type: 'sysml.DeriveReqt', from: `r${(i + 1) % b}`, to: `r${i % b}` })),
+      views: [{ id: 'v', diagram: 'sysml.requirement', nodeIds: [...Array.from({ length: b }, (_, i) => `pkg${i}`), ...Array.from({ length: b }, (_, i) => `r${i}`)] }],
+    };
+    const pic = ownersOn(m, m.views[0], { qualify: false });
+    const frame = { id: 'v->frame', nodeIds: pic.holds(null).filter(id => !pic.open.has(id)) };
+    const boxes = pic.boxes.map(x => ({ ...x, parent: x.parent == null ? frame.id : x.parent }));
+    const links = m.edges.map(e => [e.to, e.from]);
+    return { frame, boxes, links };
+  };
+  const qIn = mkFlat(500, 1000), fIn = mkFlat(2000, 4000);
+  for (let w = 0; w < 2; w++) { rqRank(qIn.frame, qIn.boxes, qIn.links); rqRank(fIn.frame, fIn.boxes, fIn.links); }
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); rqRank(qIn.frame, qIn.boxes, qIn.links); bq = Math.min(bq, performance.now() - t);
+    t = performance.now(); rqRank(fIn.frame, fIn.boxes, fIn.links); bf = Math.min(bf, performance.now() - t);
+  }
+  const ratio = bf / Math.max(bq, 1);
+  assert.ok(ratio < 8, `rqRank 4x flat scaling: B=500,L=1000=${bq.toFixed(2)}ms, B=2000,L=4000=${bf.toFixed(2)}ms, ratio=${ratio.toFixed(2)}x`);
+});
+
+test('audit 95 [16]: sysml.requirement edits.owner rejects non-package/non-requirement owners, missing/line targets, and cycles, matching owners()', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'pkg', type: 'uml.Package', label: 'Pkg' },
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      { id: 'r1', type: 'sysml.Requirement', label: 'Req 1', props: { reqId: 'R1', text: 'T1' } },
+      { id: 'r2', type: 'sysml.Requirement', label: 'Req 2', parent: 'r1', props: { reqId: 'R2', text: 'T2' } },
+      { id: 'b1', type: 'sysml.Block', label: 'Blk 1' },
+      { id: 'tc1', type: 'sysml.TestCase', label: 'TC 1' },
+      { id: 'c1', type: 'uml.Comment', label: 'Note 1' },
+    ],
+    edges: [{ id: 's1', type: 'sysml.Satisfy', from: 'b1', to: 'r1' }],
+    views: [
+      { id: 'req', diagram: 'sysml.requirement', nodeIds: ['pkg', 'prof', 'r1', 'r2', 'b1', 'tc1', 'c1'] },
+      { id: 'req2', diagram: 'sysml.requirement', nodeIds: ['pkg', 'c1', 'b1', 'r1'] },
+    ],
+  };
+  const V0 = m.views[0], V1 = m.views[1];
+  // Valid moves accepted (returns null) and match T.owners():
+  assert.equal(T.edits.owner(m, V0, 'r1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'r2', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'b1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'tc1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'c1', 'pkg'), null);
+  assert.equal(T.edits.owner(m, V0, 'c1', 'r1'), null);
+  assert.equal(T.edits.owner(m, V1, 'c1', 'r1'), null);
+  assert.equal(T.edits.owner(m, V0, 'r2', null), null);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'c1')).map(o => o.id).sort(), ['pkg', 'r1', 'r2']);
+  assert.deepEqual(T.owners(m, m.nodes.find(n => n.id === 'b1')).map(o => o.id), ['pkg']);
+
+  // Invalid non-package/non-requirement owners refused, including uml.Profile, missing ID, line ID, and ancestor cycle:
+  for (const [id, p] of [
+    ['c1', 'b1'], ['c1', 'tc1'], ['c1', 'prof'],
+    ['b1', 'tc1'], ['b1', 'c1'], ['b1', 'prof'],
+    ['tc1', 'b1'], ['tc1', 'c1'], ['tc1', 'prof'],
+    ['pkg', 'b1'], ['pkg', 'c1'], ['pkg', 'prof'],
+    ['r1', 'prof'], ['r1', 'missing'], ['b1', 'missing'], ['c1', 'missing'],
+    ['c1', 's1'], ['r1', 'r1'], ['r1', 'r2'],
+  ]) {
+    const res = T.edits.owner(m, V0, id, p);
+    assert.ok(res && typeof res.error === 'string' && res.error.length > 0, `${id} -> ${p} should be refused`);
+  }
+  const c1V1 = T.edits.owner(m, V1, 'c1', 'b1');
+  assert.ok(c1V1 && typeof c1V1.error === 'string');
+
+  // End-to-end MCP move_to_box refusal & acceptance on valid owner
+  const mcp = steps => JSON.parse(execFileSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], { input: JSON.stringify({ model: m, steps }), encoding: 'utf8' }));
+  assert.match(mcp([{ tool: 'move_to_box', view: 'req', id: 'c1', box: 'b1' }]).error, /^move_to_box:/);
+  assert.match(mcp([{ tool: 'move_to_box', view: 'req', id: 'b1', box: 'tc1' }]).error, /^move_to_box:/);
+  assert.deepEqual(mcp([{ tool: 'move_to_box', view: 'req', id: 'c1', box: 'r1' }]).commands, [{ op: 'reparent', id: 'c1', parent: 'r1' }]);
 });

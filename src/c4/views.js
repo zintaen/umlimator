@@ -1,12 +1,12 @@
 import { countOf, registerDiagramType, idTable } from '../core/registry.js';
-import { copyOf, usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { copyOf, usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 import { esc, fit } from '../core/text.js';
 import { SHAPE, r2, sidePorts } from '../draw/shapes.js';
 import { layoutTyped } from '../typed/layout.js';
 import { ownersOn, readingOrder } from '../uml/owners.js';
 import { commentConnect } from '../uml/class.js';
 import { brLines } from '../typed/draw.js';
-import { c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Problems } from './c4.js';
+import { c4ImpliedProps, c4ImpliedEdges, c4Ghost, c4Gone, c4Count, c4OtherKey, c4LineLook, C4_NOTE_LINE, c4NoteBox, c4A, c4Word, C4_DEF, C4_RULES, C4_WORD, c4Index, c4PdfIdx, c4NearIn, c4Pic, c4OwnLines, c4Lines, c4Keys, c4Legend, c4NodeName, c4LineName, c4LineLabel, c4Shape, c4TagOf, c4Ext, c4Key, c4Owners, c4Blocks, c4Rename, c4Ctx, c4StaticProblems, c4Problems, c4RelProblem, c4OvGone, c4LineRemoved } from './c4.js';
 
 /* ---------- C4's dynamic and deployment views, c4.dynamic and c4.deployment (work package M2.7, notes/milestone-2.md §7.5.2,
    §7.5.3, §5.1) ----------
@@ -53,8 +53,9 @@ function dynSteps(model, view) {
   return out;
 }
 // the level a dynamic view draws at: as the static view its subject's type zooms to
-const dynLevel = (model, view) => { const t = (c4Index(model).at.get(view.subject) || {}).type;
+const dynLevelFrom = (I, view) => { const t = (I.at.get(view.subject) || {}).type;
   return view.subject == null ? 'c4.landscape' : t === 'c4.SoftwareSystem' ? 'c4.container' : t === 'c4.Container' ? 'c4.component' : null; };
+const dynLevel = (model, view) => dynLevelFrom(c4Index(model), view);
 // what a dynamic view draws: its steps between two elements it shows (not a boundary), and the comment links it lists
 function dynDrawn(model, view) {
   const pic = c4Pic(model, view), ends = new Set(pic.ids.filter(id => !pic.open.has(id))), steps = dynSteps(model, view);
@@ -100,32 +101,36 @@ function dynGeo({ model, view, pos, memo }) {
 }
 function dynProblems(model, view) {
   if (!V_OBJ(view)) return c4Problems(model, view);
-  const views = V_ARR(model && model.views), vi = views.indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'view', I = c4Index(model), lvl = dynLevel(model, view);
+  const ctx = c4Ctx(model, view), I = ctx.I, meta = ctx.meta, vi = ctx.viewIdx.get(view) ?? -1, at = vi >= 0 ? `views[${vi}]` : 'view';
+  const rawSubj = view.subject != null ? I.at.get(view.subject) : null, subjRemoved = rawSubj && isGone(rawSubj);
+  const lvl = subjRemoved ? 'c4.landscape' : dynLevelFrom(I, view);
+  const rawIds = V_ARR(view.nodeIds), liveView = !(isGone(view) || (rawIds.length > 0 && rawIds.every(id => c4OvGone(view, id) || isGone(I.at.get(id)))));
   const say = (level, rule, path, ids, msg) => ({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` }), q = id => JSON.stringify(I.at.has(id) ? vName(I.at.get(id)) : String(id));
-  // the subject's level checked as that static view would be, on a copy of the model whose view says it
-  const as = { ...view, diagram: lvl || 'c4.landscape' }, kind = { 'c4.landscape': 'landscape', 'c4.container': 'container', 'c4.component': 'component' }[as.diagram];
+  // the subject's level checked as that static view would be, honoring DYN_DEF.listedEdges when view.edges is omitted
+  const as = { ...view, diagram: lvl || 'c4.landscape', ...(subjRemoved ? { subject: undefined } : {}), edges: Array.isArray(view.edges) ? view.edges : [] };
+  const kind = { 'c4.landscape': 'landscape', 'c4.container': 'container', 'c4.component': 'component' }[as.diagram];
   const out = lvl ? [] : [say('error', 'c4-subject', `${at}.subject`, [view.subject],
     `its subject ${q(view.subject)} ${I.at.has(view.subject) ? 'is ' + c4A(c4Word(I.at.get(view.subject)).toLowerCase()) : 'names no element'}: a dynamic view zooms into a software system, a container or nothing`)];
-  out.push(...c4Problems({ ...model, views: views.map(v => (v === view ? as : v)) }, as).map(p => (p.rule === 'c4-level' ? { ...p, message: p.message.replace(`in a ${kind} view`, () => `in a dynamic view${lvl && view.subject != null ? ' of ' + q(view.subject) : ''}`) } : p)));
+  const pic = c4Pic(model, view, I, ctx.ownIdx);
+  out.push(...c4StaticProblems(ctx, model, as, vi, pic).map(p => (p.rule === 'c4-level' ? { ...p, message: p.message.replace(`in a ${kind} view`, () => `in a dynamic view${lvl && view.subject != null && !subjRemoved ? ' of ' + q(view.subject) : ''}`) } : p)));
   // its steps (§5.1): each a model relationship, each once, between elements the view shows
-  const pic = c4Pic(model, view), ends = new Set(pic.ids.filter(id => !pic.open.has(id))), rel = new Set(I.rels.map(r => r.id)), seen = new Set();
-  const firstEdge = new Map(), noteIds = new Set();
-  for (const e of I.E) {
-    if (!firstEdge.has(e.id)) firstEdge.set(e.id, e);
-    if (e.type === 'uml.CommentLink') noteIds.add(e.id);
-  }
-  const named = x => (V_OBJ(x) && typeof x.id === 'string' && typeof x.change === 'string' && (rel.has(x.id) || noteIds.has(x.id)) ? x.id : x); // diff()'s marked copy: the line it names
+  const ends = new Set(pic.ids.filter(id => !pic.open.has(id) && !c4OvGone(view, id) && !isGone(I.at.get(id)))), { relIds, firstEdge, noteIds } = meta, seen = new Set();
+  const named = x => (V_OBJ(x) && typeof x.id === 'string' && typeof x.change === 'string' && (relIds.has(x.id) || noteIds.has(x.id)) ? x.id : x); // diff()'s marked copy: the line it names
   let hasStep = false;
-  V_ARR(view.edges).forEach((raw, k) => { const x = named(raw), p = `${at}.edges[${k}]`;
+  V_ARR(view.edges).forEach((raw, k) => {
+    if (isGone(raw)) return null;
+    const x = named(raw), p = `${at}.edges[${k}]`;
     if (V_OBJ(x) && x.type === 'c4.Relationship') return out.push(say('error', 'c4-steps', p, [x.id], `step ${typeof x.id === 'string' ? x.id : `at edges[${k}]`} is written in the view: a step names a relationship of the model`));
     if (V_OBJ(x)) return out.push(say('error', 'c4-steps', p, [typeof x.id === 'string' ? x.id : null], `step ${jsonText(typeof x.id === 'string' ? x.id : null)} is written in the view and is no relationship: a step names a relationship of the model`));
-    if (typeof x !== 'string' || !(rel.has(x) || noteIds.has(x))) return out.push(say('error', 'c4-steps', p, [String(x)], `step ${jsonText(String(x))} is no relationship of the model`));
-    if (!rel.has(x)) return null;
+    if (typeof x !== 'string' || !(relIds.has(x) || noteIds.has(x))) return out.push(say('error', 'c4-steps', p, [String(x)], `step ${jsonText(String(x))} is no relationship of the model`));
+    if (!relIds.has(x)) return null;
+    const e = firstEdge.get(x);
+    if (c4LineRemoved(view, e)) return null;
     hasStep = true;
     if (seen.has(x)) return out.push(say('error', 'c4-steps', p, [x], `${x} is a step twice: each relationship is one step`));
-    seen.add(x); const e = firstEdge.get(x), gone = [e.from, e.to].filter(id => !ends.has(id));
+    seen.add(x); const gone = [e.from, e.to].filter(id => !ends.has(id));
     if (gone.length) out.push(say('warning', 'c4-steps', p, [x, ...gone], `${x}, from ${q(e.from)} to ${q(e.to)}, is not drawn: the view ${gone.map(id => (pic.open.has(id) ? `draws ${q(id)} as a boundary` : `does not show ${q(id)}`)).join(' and ')}`)); return null; });
-  if (!hasStep) out.push(say('warning', 'c4-steps', `${at}.edges`, [], `view ${jsonText(String(view.id))} lists no step: a dynamic view draws its steps alone`));
+  if (liveView && !hasStep) out.push(say('warning', 'c4-steps', `${at}.edges`, [], `view ${jsonText(String(view.id))} lists no step: a dynamic view draws its steps alone`));
   return out;
 }
 function dynDescribe(model, viewId) {
@@ -155,6 +160,7 @@ function dynConnect(model, view, from, to, at, line) {
   // a comment link: refused with no comment at either end, and drawn to a comment, added from it, listed as any step (audit 46)
   if (V_OBJ(line) && line.type === 'uml.CommentLink') { const c = commentConnect(model, view, from, to, line); if (c && !Array.isArray(c)) return c; if (c) return dynConnect(model, view, to, from, at, line) ?? c; }
   const t = V_OBJ(line) && line.type ? line.type : 'c4.Relationship', listed = V_ARR(view.edges);
+  if (t === 'c4.Relationship') { const err = c4RelProblem(model, view, from, to); if (err) return err; }
   const r = t === 'c4.Relationship' && c4Index(model).rels.find(e => e.from === from && e.to === to && !listed.includes(e.id));
   if (r) return [{ op: 'set', view: view.id, path: 'edges', value: [...listed, r.id] }];
   if (Array.isArray(view.edges)) return null;
@@ -190,7 +196,18 @@ function dynStepById(model, view) {
   DYN_PDF_MEMO.set(view, { model, nodes: ns, edges: es, views: vs, nn, en, n0, nLast, vn, vnl, ve, vel, vi, vil, vp, subj, dg, byId });
   return byId;
 }
-const dynAdd = (model, view, entry, label) => (V_OBJ(view) ? C4_DEF.edits.add(model, { ...view, diagram: dynLevel(model, view) }, entry, label) : null);
+function dynAdd(model, view, entry, label) {
+  if (!V_OBJ(view)) return null;
+  const lvl = dynLevel(model, view);
+  if (!lvl) {
+    if (V_OBJ(entry) && (entry.type === 'c4.Container' || entry.type === 'c4.Component')) {
+      const w = C4_WORD[entry.type].toLowerCase(), ow = entry.type === 'c4.Container' ? 'a software system' : 'a container';
+      return { error: `${c4A(w).replace(/^./, c => c.toUpperCase())} is owned by ${ow}: a dynamic view needs a ${entry.type === 'c4.Container' ? 'software system or container' : 'container'} subject` };
+    }
+    return null;
+  }
+  return C4_DEF.edits.add(model, { ...view, diagram: lvl }, entry, label);
+}
 const DYN_DEF = { ...C4_DEF,
   untypedLine: null, // a line of no notation is no step: not drawn, said by c4-steps (audit 30)
   title: 'C4 dynamic diagram',
@@ -205,6 +222,7 @@ const DYN_DEF = { ...C4_DEF,
   // the PDF's lines table: a step's number before its text, as drawn
   text: (model, view, id) => { const t = C4_DEF.text(model, view, id), s = dynStepById(model, view)?.get(id); return s && s.k != null ? [String(s.k), t].filter(V_HAS).join(' · ') : t; },
   edits: { ...C4_DEF.edits, add: dynAdd, connect: dynConnect, moveTo: dynMoveTo, rename: dynRename },
+  listedEdges: true, // draws only view.edges when given, none when omitted
   steps: true, // its lines are numbered by their order in view.edges: diff() says a reorder (audit 18)
 };
 
@@ -222,12 +240,12 @@ function depNodeName(I, x) {
 const V_HEAD = 15;
 // A name the author broke (a Mermaid <br>): a line each, 16 px apart, the tag under the last, the head grown for them (depPic, audit 23)
 const V_LH = 16;
-SHAPE['c4-node'] = { frame: f => { const line = (t, dy, wt, px, fill) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + dy + i * V_LH)}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, px, f.w - 24))}</text>`).join('');
+SHAPE['c4-node'] = { frame: f => { const line = (t, dy, wt, px, fill) => brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 12)}" y="${r2(f.y + dy + i * V_LH)}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, px, f.w - 24))}</text>`).join('');
   return `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="6" fill="none" stroke="var(--um-muted)" stroke-width="1.4"/>`
     + (f.kw ? line(f.name, 17, 600, 12, 'var(--um-text)') + line(f.kw, 17 + V_HEAD + (brLines(f.name).length - 1) * V_LH, 400, 11, 'var(--um-muted)') : line(f.title ?? f.label ?? f.id, 17, 600, 12, 'var(--um-text)')); } };
 const DEP_LOOK = { boxTypes: ['c4.DeploymentNode'], qualify: false, shape: () => 'c4-node', word: () => 'Deployment node' };
-function depPic(model, view) {
-  const ghost = c4Ghost(view), pic = ownersOn(model, view, { ...DEP_LOOK, ghost }), I = c4Index(model); // a removed card opens no box (c4Pic's, audit 54)
+function depPic(model, view, _I = null, _ownIdx = null) {
+  const ghost = c4Ghost(view), pic = ownersOn(model, view, { ...DEP_LOOK, ghost }, _ownIdx), I = _I || c4Index(model); // a removed card opens no box (c4Pic's, audit 54)
   const idSet = new Set(pic.ids), ids = [...pic.ids];
   Object.defineProperty(ids, 'includes', { value(x, from) { return arguments.length > 1 && from !== 0 ? Array.prototype.includes.call(this, x, from) : idSet.has(x); } });
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id), held = pic.counted(b.id).map(id => pic.at.get(id)), k = new Map(); // live ones only (audit 55)
@@ -260,31 +278,45 @@ function depGeo({ model, view, pos, memo }) {
   return { ...g, ...vLift(g), legend: depLegend(nodes, edges, pic.boxes), order: [...readingOrder(pic), ...edges.map(e => e.id)] };
 }
 function depProblems(model, view) {
-  const out = c4Problems(model, view); if (!V_OBJ(view)) return out;
-  const views = V_ARR(model && model.views), vi = views.indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'view', dp = depPic(model, view), I = dp.I;
+  if (!V_OBJ(view)) return c4Problems(model, view);
+  const ctx = c4Ctx(model, view), I = ctx.I, meta = ctx.meta, vi = ctx.viewIdx.get(view) ?? -1, at = vi >= 0 ? `views[${vi}]` : 'view';
+  const out = c4StaticProblems(ctx, model, view, vi);
+  const dp = depPic(model, view, I, ctx.ownIdx);
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` }), q = id => JSON.stringify(I.at.has(id) ? dp.nameOf(I.at.get(id)) : String(id)); // an instance as drawn
-  const kind = id => c4Word(I.at.get(id)).toLowerCase(), a = c4A, subj = I.at.get(view.subject); // a kind from another family in words (audit 24)
-  const near = c4NearIn(I, dp.idSet);
-  if (view.subject != null && (!subj || subj.type !== 'c4.SoftwareSystem')) say('error', 'c4-subject', `${at}.subject`, [view.subject], `its subject ${q(view.subject)} ${subj ? 'is ' + a(kind(view.subject)) : 'names no element'}: a deployment view is of a software system or of all`);
-  V_ARR(view.nodeIds).forEach((id, k) => { const x = I.at.get(id); if (!x || x.type === 'uml.Comment') return;
+  const kind = id => c4Word(I.at.get(id)).toLowerCase(), a = c4A, rawSubj = I.at.get(view.subject), subj = rawSubj && !isGone(rawSubj) ? rawSubj : null; // a kind from another family in words (audit 24)
+  const rawIds = V_ARR(view.nodeIds), liveView = !(isGone(view) || (rawIds.length > 0 && rawIds.every(id => c4OvGone(view, id) || isGone(I.at.get(id)))));
+  const liveIds = dp.ghost ? new Set([...dp.idSet].filter(id => !dp.ghost(id) && !isGone(I.at.get(id)) && !c4OvGone(view, id))) : dp.idSet;
+  const near = c4NearIn(I, liveIds);
+  if (liveView && view.subject != null && !(rawSubj && isGone(rawSubj)) && (!subj || subj.type !== 'c4.SoftwareSystem')) say('error', 'c4-subject', `${at}.subject`, [view.subject], `its subject ${q(view.subject)} ${subj ? 'is ' + a(kind(view.subject)) : 'names no element'}: a deployment view is of a software system or of all`);
+  rawIds.forEach((id, k) => { const x = I.at.get(id); if (!x || isGone(x) || c4OvGone(view, id) || x.type === 'uml.Comment') return;
     if (x.type !== 'c4.DeploymentNode' && x.type !== 'c4.ContainerInstance') return say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id], `${q(id)}, ${a(kind(id))}, is not drawn in a deployment view`);
     const c = x.type === 'c4.ContainerInstance' && depOf(I, x);
-    if (c && subj && subj.type === 'c4.SoftwareSystem' && !I.holds(subj.id, c.id))
+    if (c && !isGone(c) && subj && subj.type === 'c4.SoftwareSystem' && !I.holds(subj.id, c.id))
       say('error', 'c4-level', `${at}.nodeIds[${k}]`, [id, c.id], `${q(id)}, an instance of ${q(c.id)}, is not drawn in a deployment view of ${q(subj.id)}: ${q(c.id)} is not one of its containers`); });
   const idxMap = list => { const m = new Map(); list.forEach((x, i) => { if (!m.has(x)) m.set(x, i); }); return m; };
-  const mAt = idxMap(V_ARR(model.edges)), vEdges = V_ARR(view.edges);
+  const mAt = ctx.mAt, vEdges = V_ARR(view.edges);
   let vAt = null;
   const edgePath = e => mAt.has(e) ? `edges[${mAt.get(e)}]` : `${at}.edges[${(vAt ||= idxMap(vEdges)).get(e) ?? -1}]`;
-  c4Lines(model, view, dp).own.forEach(e => { if (e.type !== 'c4.Relationship' || V_HAS(e.label)) return;
+  c4OwnLines(model, view, dp).own.forEach(e => { if (c4LineRemoved(view, e) || e.type !== 'c4.Relationship' || V_HAS(e.label)) return;
     say('warning', 'c4-label', `${edgePath(e)}.label`, [e.id, e.from, e.to], `${e.id}, from ${q(e.from)} to ${q(e.to)}, has no description`); });
   // a relationship whose end is, or lies in, a node drawn as a box: a line ends on an element, so it is not drawn (§5.2 lifts onto
   // a node holding nothing shown only)
-  const relSet = new Set(I.rels);
-  [...I.rels, ...vEdges.filter(e => V_OBJ(e) && e.type === 'c4.Relationship' && !relSet.has(e))].forEach(r => { const a = near(r.from, true), b = near(r.to, true); if (a == null || b == null || a === b || I.holds(b, a) || I.holds(a, b)) return;
+  const checkBoxLine = r => {
+    if (c4LineRemoved(view, r)) return;
+    const a = near(r.from, true), b = near(r.to, true); if (a == null || b == null || a === b || I.holds(b, a) || I.holds(a, b)) return;
     const box = [a, b].filter(x => dp.open.has(x)); if (!box.length) return;
-    say('warning', 'c4-box-line', edgePath(r), [r.id, ...box], `${r.id}, from ${q(r.from)} to ${q(r.to)}, is not drawn: the view draws ${box.map(q).join(' and ')} as a box, which no line ends on`); });
-  c4NoteBox(model, view, dp, say, q);
-  if (!V_HAS(view.title)) say('warning', 'c4-title', `${at}.title`, [], `view ${jsonText(view.id)} has no title`);
+    say('warning', 'c4-box-line', edgePath(r), [r.id, ...box], `${r.id}, from ${q(r.from)} to ${q(r.to)}, is not drawn: the view draws ${box.map(q).join(' and ')} as a box, which no line ends on`);
+  };
+  if (dp.open.size) {
+    const cand = new Set();
+    for (const b of dp.boxes) if (b.parent == null) for (const idx of ctx.relsForBox(b.id)) cand.add(idx);
+    const idxs = [...cand];
+    if (idxs.length > 1) idxs.sort((a, b) => a - b);
+    for (const idx of idxs) checkBoxLine(I.rels[idx]);
+  }
+  for (const e of vEdges) if (V_OBJ(e) && e.type === 'c4.Relationship' && !meta.relSet.has(e)) checkBoxLine(e);
+  c4NoteBox(model, view, dp, say, q, ctx, vi);
+  if (liveView && !V_HAS(view.title)) say('warning', 'c4-title', `${at}.title`, [], `view ${jsonText(view.id)} has no title`);
   return out;
 }
 function depDescribe(model, viewId) {

@@ -1,5 +1,6 @@
 import { elementCount, countText, hintHTML, hinter, pieces, nWord, shortT, stepCount } from '../canvas/pieces.js';
-import { pngOf, reducedMotion, render, speedOf } from '../canvas/render.js';
+import { pageSheet, pngOf, reducedMotion, render, sheet, speedOf } from '../canvas/render.js';
+import { PAGE_STYLES, STYLES } from '../canvas/styles.js';
 import { esc, inline } from '../core/text.js';
 import { mapContext } from '../map/context.js';
 import { storyFromFlow } from '../map/stories.js';
@@ -54,8 +55,29 @@ function toggleTheme() {
 
 // whether the page is in a frame: a cross-origin parent's window throws on reading, and is one
 const framed = () => { try { return window.self !== window.top; } catch (e) { return true; } };
+// Adopt viewer shell + pieces stylesheets onto the container's document once so mountPage works without template.html CSS.
+function adoptPageStyles(doc) {
+  if (!doc) return;
+  const sheets = [pageSheet(), sheet()];
+  try {
+    const cur = doc.adoptedStyleSheets;
+    if (cur && typeof cur.includes === 'function') {
+      const add = sheets.filter(s => !cur.includes(s));
+      if (add.length) doc.adoptedStyleSheets = [...cur, ...add];
+      return;
+    }
+  } catch (_) {}
+  if (doc.head && !doc.head.querySelector('style[data-umlimator-page]')) {
+    const st = doc.createElement('style');
+    st.setAttribute('data-umlimator-page', '');
+    st.textContent = PAGE_STYLES + '\n' + STYLES;
+    doc.head.appendChild(st);
+  }
+}
+
 export function mountPage(container, model, options = {}) {
   const Q = options.params || new URLSearchParams();
+  adoptPageStyles(container.ownerDocument);
   document.body.classList.add('map-mode');
   let { D, views, nodes, N, V, rootId, nodeIn: nodeIn0, subjectOf, viewsWith, kidsOf, chain, viewEdges, planCache } = mapContext(model, { images: options.images }); // render says what it leaves out
   const nodeIn = (nid, vid = cur) => nodeIn0(nid, vid);
@@ -75,7 +97,7 @@ export function mountPage(container, model, options = {}) {
     ['+ − 0 1', 'zoom in, out, fit, 100%'],
     ['← ↑ → ↓', 'pan'],
     ['[ ]', 'previous / next details tab', ['[', ']'], e => pc.key(e)],
-    ['i', 'about this view', ['i', 'I'], () => togglePill()],
+    ['i', 'about this view', ['i', 'I'], () => togglePill(undefined, true)],
     ['O', 'views list', ['o', 'O'], e => pc.key(e)],
     ['F', 'flow on/off'],
     ['> <', 'light what a card leads to, what leads to it', ['>', '<'], e => pc.key(e)],
@@ -91,7 +113,7 @@ export function mountPage(container, model, options = {}) {
   const cleanDocs = typeof options.docs === 'string' ? options.docs.replace(/[\t\n\r]/g, '').replace(/^[\0- ]+|[\0- ]+$/g, '') : '';
   const docs = cleanDocs && !/[\0-\x1f\x7f]/.test(cleanDocs) && !/^[\\/]{2}/.test(cleanDocs)
     && (/^(?:https?:\/\/[^\s/\\?#]|mailto:|file:)/i.test(cleanDocs) || !/^[a-z][a-z0-9+.-]*:/i.test(cleanDocs)) && !framed() ? cleanDocs : null;
-  const app = container; app.className = 'mapapp';
+  const app = container; app.classList.add('mapapp');
   // the Stories menu's stories: those that name no audience first, then each audience's in a group of its own, under its name
   // (in the order the model first names it): the stories told to one reader together
   const audienceOf = s => s && typeof s.audience === 'string' && s.audience.trim() ? s.audience.trim() : null;
@@ -166,7 +188,10 @@ export function mountPage(container, model, options = {}) {
         ${seq ? `<ol>${ve.map(e => `<li title="${esc((N[e.from] || {}).label || e.from)} → ${esc((N[e.to] || {}).label || e.to)}">${esc(e.label || (N[e.to] || {}).label || e.to)}</li>`).join('')}</ol>` : ''}
         <div class="vm">${nWord(nn, 'node')} · ${nWord(geo.edges.length, 'wire')}${views.length > 1 ? ` · level ${chain(cur).length} of ${depth}` : ''}</div></div>`;
   }
-  const togglePill = force => { const b = $('m-pillbtn'), p = $('m-vpop'); if (!b) return; const on = force != null ? force : p.hidden; p.hidden = !on; b.setAttribute('aria-expanded', on); };
+  const togglePill = (force, back = false) => { const b = $('m-pillbtn'), p = $('m-vpop'); if (!b || !p) return;
+    const was = !p.hidden, on = force != null ? force : p.hidden, ae = document.activeElement, inside = p.contains(ae);
+    p.hidden = !on; b.setAttribute('aria-expanded', on);
+    if (was && !on && (inside || (back && (!ae || ae === document.body)))) b.focus(); };
   const setTree = pc.setTree;
 
   /* the link (0.14.0): one place writes it, from what the map shows: its view, card, story step and lens, and the reader
@@ -234,10 +259,11 @@ export function mountPage(container, model, options = {}) {
      button of the menu that closes (Esc) */
   let menuOn = null;
   function openMenu(name, back = false) {
-    const was = menuOn; menuOn = name && $(`m-${name}-pop`) ? name : null;
+    const was = menuOn, pop = was && $(`m-${was}-pop`), inside = !!(pop && pop.contains(document.activeElement));
+    menuOn = name && $(`m-${name}-pop`) ? name : null;
     ['export', 'stories', 'lenses'].forEach(n => { const p = $(`m-${n}-pop`); if (!p) return; p.hidden = n !== menuOn; $(`m-${n}`).setAttribute('aria-expanded', n === menuOn); });
     if (menuOn) toggleHelp(false);
-    if (back && was && !menuOn) $(`m-${was}`).focus();
+    if (was && !menuOn && (back || inside)) { const b = $(`m-${was}`); if (b && !b.closest('[hidden]')) b.focus(); }
   }
   ['export', 'stories', 'lenses'].forEach(n => { const b = $(`m-${n}`); if (b) b.addEventListener('click', () => openMenu(menuOn === n ? null : n)); });
   document.addEventListener('click', e => {
@@ -393,14 +419,15 @@ export function mountPage(container, model, options = {}) {
       res.innerHTML = ''; q.setAttribute('aria-expanded', false); none.innerHTML = `<div class="none"><div aria-hidden="true">⌕</div><h2>Nothing called “${esc(q.value.trim())}”</h2>${near && near[1] <= Math.max(2, qs.length / 3) ? `Did you mean <button data-fill="${esc(near[0].label || near[0].id)}">${esc(near[0].label || near[0].id)}</button>?` : 'Try a skill, verb, script or view name.'}</div>`;
       return;
     }
-    let html = '', last = ''; none.innerHTML = ''; q.setAttribute('aria-expanded', true);
+    let html = '', last = '', gi = 0; none.innerHTML = ''; q.setAttribute('aria-expanded', true);
     hits.forEach((h, i) => {
       const grp = !qs ? 'Views' : h.t === 'n' ? 'Nodes' : 'Views';
-      if (grp !== last) { html += `<div class="gt">${grp}</div>`; last = grp; }
+      if (grp !== last) { if (last) html += '</div>'; const gid = 'm-g' + (gi++); html += `<div role="group" aria-labelledby="${gid}"><div class="gt" id="${gid}" aria-hidden="true">${grp}</div>`; last = grp; }
       if (h.t === 'n') { const k = kindOf(h.n.kind, true), vs = viewsWith(h.n.id), here = drawnHere(h.n.id);
         html += `<button class="fr${i === hi ? ' on' : ''}" role="option" id="m-o${i}" aria-selected="${i === hi}" data-i="${i}"><i style="background:var(--um-${KIND[k][0]})"></i><b>${mark(h.n.label || h.n.id, words)}</b><span>${esc(h.n.type ? wordOf(D, vs[0], h.n.id, h.n.type) : KIND[k][1])} · ${here ? 'this view' : esc(vs.map(v => shortT(labelOr(v.title, v.id))).slice(0, 2).join(', ') || 'no view')}</span></button>`; }
       else html += `<button class="fr${i === hi ? ' on' : ''}" role="option" id="m-o${i}" aria-selected="${i === hi}" data-i="${i}"><i style="background:var(--um-accent)"></i><b>${mark(labelOr(h.v.title, h.v.id), words)}</b><span>${countText(X.ctx(), h.v, cur, geo)}${h.v.id === cur ? ' · here' : ''}</span></button>`;
     });
+    if (last) html += '</div>';
     res.innerHTML = html;
     const on = res.querySelector('.fr.on'); on && on.scrollIntoView({ block: 'nearest' });
   }
@@ -434,7 +461,7 @@ export function mountPage(container, model, options = {}) {
     if (top === 'search') closePal(true);
     else if (top === 'help') toggleHelp(false, true);
     else if (top === 'menu') openMenu(null, true);
-    else if (top === 'pill') togglePill(false);
+    else if (top === 'pill') togglePill(false, true);
     else if (top === 'recorder') closeRec(true); // asking first when it holds steps not saved
     else if (top === 'story') handle.play(null); // Backspace too
     else return !inCanvas && X.key(e); // in the canvas, the canvas takes its own
@@ -530,7 +557,7 @@ export function mountPage(container, model, options = {}) {
     },
   });
   const destroy0 = handle.destroy;
-  handle.destroy = () => { ac.abort(); clearTimeout(stillT); if (rec) { clearTimeout(rec.t); rec = null; } if (onMounted) { onMounted(); onMounted = null; } destroy0(); }; // the page's listeners go with the map
+  handle.destroy = () => { ac.abort(); clearTimeout(stillT); if (rec) { clearTimeout(rec.t); rec = null; } if (onMounted) { onMounted(); onMounted = null; } destroy0(); app.classList.remove('mapapp', 'story'); document.body.classList.remove('map-mode', 'tree-open'); }; // the page's listeners go with the map
   handle.on('select', ({ target, targets }) => { sel = target && (target.type === 'node' || target.type === 'container') ? { type: target.type, id: target.id } : null; pc.select(target, targets); if (!X.busy()) write(); recordSoon(); }); // mid-move: the view's entry, once it lands
   handle.on('viewchange', e => { pc.unlight(); recordSoon(); offerFlow();
     if (linking && linking.view === e.view) return; // a link's own move: its entry, written once the link has settled

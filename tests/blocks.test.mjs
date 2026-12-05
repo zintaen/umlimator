@@ -963,3 +963,100 @@ test('audit 88 [7]: sysml.block-definition edits.owner enforces package/profile 
   assert.match(T.edits.owner(m, v, 'st', 'b2').error, /profile/);
   assert.match(T.edits.owner(m, v, 'st', null).error, /profile/);
 });
+
+test('audit 93 [11]: BD_TYPE.edits.rename enforces SYS_CLASH and syncs SYS_ROLES across SysML BDD members', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const lib = await import('data:text/javascript;base64,' + Buffer.from(
+    readFileSync(new URL('../lib/umlimator-all.js', import.meta.url), 'utf8') + '\nexport { diagramOf, typedEditor };\n'
+  ).toString('base64'));
+
+  const atlas = JSON.parse(readFileSync(new URL('./fixtures/integration.json', import.meta.url), 'utf8'));
+  const bv = atlas.views.find(v => v.diagram === 'sysml.block-definition');
+  const step = (model, s) => JSON.parse(execFileSync(process.execPath, [resolve('umlimator_edit.mjs')], {
+    input: JSON.stringify({ model, steps: [s] }),
+    encoding: 'utf8',
+  }));
+
+  // 1) Non-clashing rename of sysml.PartProperty via BD_TYPE.edits.rename updates label + composite association role in one transaction
+  const rPack = T.edits.rename(atlas, bv, 'emoped.battery', 'pack');
+  assert.deepEqual(rPack, [
+    { op: 'set', id: 'emoped.battery', path: 'label', value: 'pack' },
+    { op: 'set', id: 'emoped-battery', path: 'props.ends.to.role', value: 'pack' },
+  ]);
+  const afterPack = apply(atlas, rPack);
+  assert.equal(afterPack.edges.find(e => e.id === 'emoped-battery').props.ends.to.role, 'pack');
+  assert.deepEqual(validate(afterPack).filter(p => p.rule === 'part-unlisted'), []);
+
+  // 2) Non-clashing rename of sysml.ConstraintProperty with composite association (including inline view.edges) syncs role
+  const withCpAssoc = structuredClone(atlas);
+  withCpAssoc.views.find(v => v.id === bv.id).edges.push({
+    id: 'emoped-eco',
+    type: 'uml.Association',
+    from: 'emoped',
+    to: 'range-equation',
+    props: { ends: { from: { aggregation: 'composite', multiplicity: '1' }, to: { role: 'eco', multiplicity: '1' } } },
+  });
+  const rEco = T.edits.rename(withCpAssoc, withCpAssoc.views.find(v => v.id === bv.id), 'emoped.eco', 'economy');
+  assert.deepEqual(rEco, [
+    { op: 'set', id: 'emoped.eco', path: 'label', value: 'economy' },
+    { op: 'set', id: 'emoped-eco', path: 'props.ends.to.role', value: 'economy' },
+  ]);
+  const afterEco = apply(withCpAssoc, rEco);
+  assert.equal(afterEco.views.find(v => v.id === bv.id).edges.find(e => e.id === 'emoped-eco').props.ends.to.role, 'economy');
+  assert.deepEqual(validate(afterEco).filter(p => p.rule === 'part-unlisted'), []);
+
+  // 3) Clashing rename across SysML member types is refused with member-names (while operation vs property of same name is allowed)
+  const mOps = apply(M17, [
+    { op: 'add', owner: 'ebike', element: { id: 'ebike.op1', type: 'uml.Operation', label: 'compute', props: { parameters: [{ name: 'x', valueType: 'Real' }] } } },
+    { op: 'add', owner: 'ebike', element: { id: 'ebike.op2', type: 'uml.Operation', label: 'solve', props: { parameters: [{ name: 'x', valueType: 'Real' }] } } },
+    { op: 'add', owner: 'battery', element: { id: 'battery.secondPort', type: 'sysml.Port', label: 'aux' } },
+    { op: 'add', owner: 'range-equation', element: { id: 'range-equation.extra', type: 'sysml.ConstraintProperty', label: 'auxProp', props: { valueType: 'RangeEquation' } } },
+    { op: 'add', owner: 'ebike', element: { id: 'ebike.val', type: 'sysml.ValueProperty', label: 'weight', props: { valueType: 'Real' } } },
+  ]);
+  const mv = mOps.views[0];
+  for (const [id, clashName] of [
+    ['ebike.battery', 'motor'], // sysml.PartProperty -> PartProperty
+    ['ebike.dock', 'battery'], // sysml.ReferenceProperty -> PartProperty
+    ['ebike.rangeEq', 'motor'], // sysml.ConstraintProperty -> PartProperty
+    ['ebike.val', 'motor'], // sysml.ValueProperty -> PartProperty
+    ['battery.charge', 'capacity'], // sysml.Port -> ValueProperty
+    ['charge-interface.dc', 'stateOfCharge'], // sysml.FlowProperty -> FlowProperty
+    ['range-equation.range', 'energy'], // sysml.ConstraintParameter -> ConstraintParameter
+    ['ebike.op2', 'compute'], // uml.Operation -> uml.Operation with same param types
+  ]) {
+    const res = T.edits.rename(mOps, mv, id, clashName);
+    assert.match(String(res && res.error), /^member-names:/, `${id} -> ${clashName}`);
+  }
+  assert.equal(T.edits.rename(mOps, mv, 'ebike.val', 'compute'), null, 'property and operation with parameters do not clash');
+  assert.equal(T.edits.rename(mOps, mv, 'ebike.battery', 'battery'), null, 'unchanged name is not a clash');
+
+  // 4) umlimator_edit.mjs CLI and built lib/umlimator-all.js match on view='blocks'
+  const cliPack = step(atlas, { tool: 'rename', view: bv.id, id: 'emoped.battery', label: 'pack' });
+  assert.equal(cliPack.error, undefined);
+  assert.equal(cliPack.model.edges.find(e => e.id === 'emoped-battery').props.ends.to.role, 'pack');
+  assert.deepEqual(cliPack.problems.filter(p => p.rule === 'part-unlisted'), []);
+
+  const cliClash = step(atlas, { tool: 'rename', view: bv.id, id: 'emoped.battery', label: 'motor' });
+  assert.match(cliClash.error, /^rename: member-names:/);
+
+  // Also drive diagramOf and typedEditor directly from built lib/umlimator-all.js
+  assert.deepEqual(lib.diagramOf(bv).edits.rename(atlas, bv, 'emoped.battery', 'pack'), rPack);
+  assert.match(lib.diagramOf(bv).edits.rename(atlas, bv, 'emoped.battery', 'motor').error, /^member-names:/);
+  const edRun = (id, text) => {
+    const got = [], status = [];
+    const ed = lib.typedEditor({
+      root: { addEventListener() {} }, stage: { addEventListener() {} },
+      can: () => true, say() {}, status: s => status.push(s), emit: cs => got.push(...cs),
+      view: () => bv.id, model: () => atlas, picked: () => [], sel: () => null,
+      geo: () => ({ byId: {}, nodes: [], edges: [] }), cam: () => null, focus() {}, touch() {},
+    });
+    const ok = ed.label({ type: 'node', id, view: bv.id }, text);
+    return { ok, got, status };
+  };
+  assert.deepEqual(edRun('emoped.battery', 'pack'), { ok: true, got: rPack, status: [] });
+  const edClash = edRun('emoped.battery', 'motor');
+  assert.equal(edClash.ok, false);
+  assert.deepEqual(edClash.got, []);
+  assert.match(edClash.status[0], /^member-names:/);
+});

@@ -32,10 +32,51 @@ const cmEdgeIdx = umlViewMemo((model, view) => {
 });
 
 /* ---- the view read: lifelines, connectors and messages, each message on the connector that carries it ---- */
-function commIndex(model, view) {
-  const N = new Map(), E = new Map();
-  CM_ARR(model && model.nodes).forEach(n => { if (CM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
-  CM_ARR(model && model.edges).forEach(e => { if (CM_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
+function cmBuild(model) {
+  const ns = CM_ARR(model && model.nodes), es = CM_ARR(model && model.edges), vs = CM_ARR(model && model.views);
+  const N = new Map(), nodePath = new Map(), E = new Map(), edgePath = new Map(), walkById = new Map(), viewIdx = new Map();
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (CM_OBJ(n) && typeof n.id === 'string') {
+      if (!N.has(n.id)) N.set(n.id, n);
+      if (!nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`);
+    }
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (CM_OBJ(e)) {
+      if (!walkById.has(e.id)) walkById.set(e.id, [e, `edges[${i}]`]);
+      if (typeof e.id === 'string') {
+        if (!E.has(e.id)) E.set(e.id, e);
+        if (!edgePath.has(e.id)) edgePath.set(e.id, `edges[${i}]`);
+      }
+    }
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  return { ns, es, vs, N, nodePath, E, edgePath, walkById, viewIdx };
+}
+const CM_CTX_SEEN = new WeakMap(), CM_NULL_VIEW = Symbol('null-view');
+function cmCtx(model, view) {
+  if (!CM_OBJ(model)) return cmBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = CM_OBJ(view) ? view : CM_NULL_VIEW, c = CM_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = cmBuild(model);
+  CM_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function commIndex(model, view, ctx = null) {
+  let N = ctx ? ctx.N : null, E = ctx ? ctx.E : null;
+  if (!N) { N = new Map(); CM_ARR(model && model.nodes).forEach(n => { if (CM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); }); }
+  if (!E) { E = new Map(); CM_ARR(model && model.edges).forEach(e => { if (CM_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); }
   const ids = [...new Set(CM_ARR(view && view.nodeIds).filter(id => N.has(id)))], shown = new Set(ids);
   const list = [...new Set(CM_ARR(view && view.edges).map(x => (typeof x === 'string' ? E.get(x) : x)))].filter(e => CM_OBJ(e) && typeof e.id === 'string'); // listed twice: once
   const pair = (a, b) => [a, b].sort().join(CM_STACK), joins = e => shown.has(e.from) && shown.has(e.to);
@@ -144,7 +185,7 @@ SHAPE['message-row'] = {
     const { x, y, w, h } = n, t = String(n.label ?? ''), ls = brLines(t), cy = y + h / 2, ty = cy - (ls.length - 1) * CM_ROW.lh / 2; // the arrow by the first line
     return `<g class="node message-row" data-id="${esc(n.id)}" data-shape="message-row" data-sort="${esc(n.sort)}" tabindex="-1" role="img" aria-label="${esc(n.aria || 'Message ' + t)}">`
       + `<rect x="${r2(x)}" y="${r2(y)}" width="${r2(w)}" height="${r2(h)}" class="mr-back" fill="var(--um-stage-bg)"/>${cmArrowOf(n.sort, x + CM_ROW.pad + 6, ty, n.dir)}`
-      + ls.map((l, i) => `<text x="${r2(x + CM_ROW.pad + CM_ROW.arrow)}" y="${r2(ty + i * CM_ROW.lh + 3.8)}" fill="var(--um-text)" style="font:500 ${CM_ROW.px}px var(--um-sans)">${esc(fit(l, CM_ROW.px, w - CM_ROW.arrow - 2 * CM_ROW.pad))}</text>`).join('') + '</g>';
+      + ls.map((l, i) => `<text x="${r2(x + CM_ROW.pad + CM_ROW.arrow)}" y="${r2(ty + i * CM_ROW.lh + 3.8)}" fill="var(--um-text)" style="font:500 ${CM_ROW.px}px var(--um-sans, sans-serif)">${esc(fit(l, CM_ROW.px, w - CM_ROW.arrow - 2 * CM_ROW.pad))}</text>`).join('') + '</g>';
   },
 };
 
@@ -385,24 +426,24 @@ const CM_RULES = {
 };
 function commProblems(model, view) {
   if (!CM_OBJ(view)) return [];
-  const I = commIndex(model, view), w = interactionWalk(model, view), out = [];
-  const vi = CM_ARR(model && model.views).indexOf(view), at = vi >= 0 ? `views[${vi}]` : 'views[0]', nodePath = new Map(), edgePath = new Map();
-  CM_ARR(model && model.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`); });
-  CM_ARR(view.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
-  CM_ARR(model && model.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `edges[${i}]`); });
-  CM_ARR(view.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !edgePath.has(e.id)) edgePath.set(e.id, `${at}.edges[${i}]`); });
+  const ctx = cmCtx(model, view), vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+  const wVi = vi >= 0 ? vi : CM_ARR(model && model.views).findIndex(v => CM_OBJ(v) && v.id === view.id);
+  const I = commIndex(model, view, ctx), w = interactionWalk(model, view, ctx.walkById, wVi), out = [];
+  const at = vi >= 0 ? `views[${vi}]` : 'views[0]', vNodePath = new Map(), vEdgePath = new Map();
+  CM_ARR(view.nodes).forEach((n, i) => { if (CM_OBJ(n) && typeof n.id === 'string' && !vNodePath.has(n.id)) vNodePath.set(n.id, `${at}.nodes[${i}]`); });
+  CM_ARR(view.edges).forEach((e, i) => { if (CM_OBJ(e) && typeof e.id === 'string' && !vEdgePath.has(e.id)) vEdgePath.set(e.id, `${at}.edges[${i}]`); });
   I.ids.forEach(id => { const n = I.N.get(id); if (!n || n.parent == null) return;
     const p = I.N.get(n.parent), okExt = p && !I.shown.has(n.parent) && ((n.type === 'uml.Comment' && CM_EXT_CMT.includes(p.type)) || (n.type === 'uml.Package' && CM_EXT_PKG.includes(p.type)));
-    if (!okExt) out.push({ level: 'error', rule: 'communication-kinds', path: (nodePath.get(id) || at) + '.parent', ids: [id, n.parent],
+    if (!okExt) out.push({ level: 'error', rule: 'communication-kinds', path: (ctx.nodePath.get(id) || vNodePath.get(id) || at) + '.parent', ids: [id, n.parent],
       message: `communication-kinds: ${cmHeadText(n) || id} has parent ${jsonText(n.parent)}: a communication diagram has no owner boxes` }); });
   [...I.connectors, ...I.messages].forEach(e => { if (e.parent != null)
-    out.push({ level: 'error', rule: 'communication-kinds', path: (edgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent],
+    out.push({ level: 'error', rule: 'communication-kinds', path: (ctx.edgePath.get(e.id) || vEdgePath.get(e.id) || at) + '.parent', ids: [e.id, e.parent],
       message: `communication-kinds: ${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` }); });
   w.occ.forEach(o => { if (!o.message || I.carrierOf(o.from, o.to) && I.shown.has(o.from) && I.shown.has(o.to)) return;
     const gone = [o.from, o.to].filter(id => !I.shown.has(id)), nm = `${o.id}${CM_HAS(o.el.label) ? ` ("${o.el.label}")` : ''}`;
     out.push({ level: 'error', rule: 'message-link', path: o.path, ids: [o.id, o.from, o.to], message: `message-link: ${nm} runs from ${o.from} to ${o.to}, `
       + (gone.length ? `and ${gone.join(' and ')} ${gone.length > 1 ? 'are' : 'is'} not a lifeline of view ${view.id}` : `and no connector of view ${view.id} joins them`) }); });
-  return [...out, ...interactionProblems(model, view)];
+  return [...out, ...interactionProblems(model, view, w)];
 }
 
 /* ---- describe(): the view in words, each lifeline with its links, then the messages by number ---- */
@@ -429,7 +470,7 @@ function commDescribe(model, viewId) {
 // an id no element of the model has: the base, else the base and the first number free ('m10', 'api-payments-2')
 function cmFreshId(model, base) {
   const used = new Set(); usedIds(model, used);
-  const b = String(base).replace(/->/g, '-') || 'el', next = k => (b === 'm' ? b + k : k === 1 ? b : `${b}-${k}`); // ids never hold "->" (M2)
+  const b = String(base).replace(/->+/g, '-') || 'el', next = k => (b === 'm' ? b + k : k === 1 ? b : `${b}-${k}`); // ids never hold "->" (M2)
   let k = 1; while (used.has(next(k))) k++;
   return next(k);
 }
@@ -517,9 +558,9 @@ function commAdd(model, view, entry, label, at) {
 }
 
 /* remove(model, view, ids, fromModel): Delete hides from this view, Shift + Delete deletes from the model. A connector takes
-   the messages it carries with it, deleted from every communication view that has no other connector for them; a hidden
-   call takes its replies in this view (a deleted one does by refs). A lifeline takes its connectors and messages (apply()
-   does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
+   the messages it carries with it when no other connector joins their lifelines in that view, deleted from every communication
+   view that has no other connector for them; a hidden call takes its replies in this view (a deleted one does by refs). A
+   lifeline takes its connectors and messages (apply() does), said on the hint line ({ commands, say }). { error } when what is left breaks a rule */
 function commRemove(model, view, ids, fromModel) {
   if (!CM_OBJ(view)) return null;
   const I = cmIx(model, view), idOf = x => (typeof x === 'string' ? x : CM_OBJ(x) ? x.id : null);
@@ -544,11 +585,11 @@ function commRemove(model, view, ids, fromModel) {
       }
     }
   };
-  const ixOf = (v, filterGone) => (!filterGone ? cmIx(model, v) : cmIx(model, {
+  const ixOf = (v, filterGone, extra) => (!filterGone ? cmIx(model, v) : cmIx(model, {
     ...v,
-    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id)),
-    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || !gone.has(n.id)) } : {}),
-    edges: CM_ARR(v.edges).filter(x => !gone.has(idOf(x))),
+    nodeIds: CM_ARR(v.nodeIds).filter(id => !gone.has(id) && !(extra && extra.has(id))),
+    ...(Array.isArray(v.nodes) ? { nodes: v.nodes.filter(n => !CM_OBJ(n) || (!gone.has(n.id) && !(extra && extra.has(n.id)))) } : {}),
+    edges: CM_ARR(v.edges).filter(x => { const xid = idOf(x); return !gone.has(xid) && !(extra && extra.has(xid)); }),
   }));
   const carried = (w, m) => { const L = ixOf(w, true); return L.messages.some(x => x.id === m.id) && !!L.carrierOf(m.from, m.to); };
   const ownIn = (v, id) => CM_ARR(v.nodes).some(x => CM_OBJ(x) && x.id === id) || CM_ARR(v.edges).some(x => CM_OBJ(x) && x.id === id);
@@ -592,26 +633,35 @@ function commRemove(model, view, ids, fromModel) {
   } else {
     expandGone();
     const hideSet = new Set(start.filter(id => !own.has(id) && !gone.has(id)));
+    const checkedCons = new Set();
     for (let more = true; more;) {
       more = false;
       const addedDel = [];
+      const mark = m => {
+        if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
+        else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+      };
+      let left;
       for (const id of [...delCmd, ...hideSet]) {
         const ce = edgeById.get(id);
-        if (!ce || ce.type !== 'uml.Connector') continue;
+        if (!ce || ce.type !== 'uml.Connector' || checkedCons.has(id)) continue;
+        checkedCons.add(id);
+        left ||= ixOf(view, true, hideSet);
         for (const m of I.on.get(id) || []) {
-          if (gone.has(m.id)) continue;
-          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
-          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+          if (!gone.has(m.id) && !left.carrierOf(m.from, m.to)) mark(m);
         }
       }
       for (const id of [...hideSet]) {
         for (const m of I.messages) {
-          if (cmPropsOf(m).replyTo !== id || gone.has(m.id)) continue;
-          if (own.has(m.id)) { if (!delCmd.has(m.id)) { delCmd.add(m.id); addedDel.push(m.id); more = true; } }
-          else if (!hideSet.has(m.id)) { hideSet.add(m.id); more = true; }
+          if (cmPropsOf(m).replyTo === id && !gone.has(m.id)) mark(m);
         }
       }
-      if (addedDel.length) { addedDel.forEach(d => gone.add(d)); expandGone(); }
+      if (addedDel.length) {
+        const g0 = gone.size;
+        addedDel.forEach(d => gone.add(d));
+        expandGone();
+        if (gone.size !== g0) checkedCons.clear();
+      }
     }
     for (const id of hideSet) if (!gone.has(id)) hides.push({ op: 'hide', id, view: view.id });
   }
@@ -673,6 +723,7 @@ const COMM_TYPE = registerDiagramType('uml.communication', {
   behaviour: true, // behaviour with no main flow, as the state machine's (validate(), audit 68)
   // the kinds of line it draws: any other a view lists is not drawn, which validate() says (src/core/model.js, audit 28)
   drawsOnly: ['uml.Connector', 'uml.Message'],
+  listedEdges: true, // draws only view.edges when given, none when omitted
   elements: [{ type: 'uml.Lifeline', label: 'Lifeline' }],
   lines: [{ type: 'uml.Connector', label: 'Connector' }, ...[['call', 'Call'], ['async', 'Async'], ['reply', 'Reply'], ['create', 'Create'], ['delete', 'Delete']]
     .map(([sort, label]) => ({ type: 'uml.Message', label, props: { sort } }))],

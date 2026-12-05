@@ -1401,3 +1401,236 @@ test('Finding [24]: typedEditor put() preserves focus across removed member rows
     globalThis.document = prevDoc;
   }
 });
+
+test('audit 91 [14, 15]: remove breaks BPMN lane cycles cleanly and set_field clears SysML IBD props.itemFlow', () => {
+  const bzCycle = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: 'p1', type: 'bpmn.Participant', label: 'Pool',
+        members: [
+          { id: 'l1', type: 'bpmn.Lane', label: 'L1', parent: 'l2' },
+          { id: 'l2', type: 'bpmn.Lane', label: 'L2', parent: 'l1' },
+        ],
+      },
+      { id: 't1', type: 'bpmn.Task', label: 'T1', parent: 'l1' },
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 't1'] }],
+  };
+  const rmOne = runEdit(bzCycle, [{ tool: 'remove', view: 'v', ids: ['l1'], from_model: false }]);
+  assert.equal(rmOne.error, undefined);
+  assert.deepEqual(rmOne.model.nodes[0].members, [{ id: 'l2', type: 'bpmn.Lane', label: 'L2' }]);
+  assert.equal(rmOne.model.nodes[1].parent, 'p1');
+  const rmAll = runEdit(bzCycle, [{ tool: 'remove', view: 'v', ids: ['l1', 'l2'], from_model: true }]);
+  assert.equal(rmAll.error, undefined);
+  assert.deepEqual(rmAll.model.nodes[0].members, []);
+
+  const ibd = fixture('sysml-internal-block.json');
+  const clrItem = runEdit(ibd, [{ tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.item', value: '' }]);
+  assert.equal(clrItem.error, undefined);
+  assert.equal(clrItem.model.edges.find(e => e.id === 'dock-charges-battery').props.itemFlow, undefined);
+  assert.deepEqual(clrItem.problems.filter(p => p.rule === 'item-flow'), []);
+
+  const clrBoth = runEdit(ibd, [
+    { tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.direction' },
+    { tool: 'set_field', view: 'inside-ebike', id: 'dock-charges-battery', path: 'props.itemFlow.item' },
+  ]);
+  assert.equal(clrBoth.error, undefined);
+  assert.equal(clrBoth.model.edges.find(e => e.id === 'dock-charges-battery').props.itemFlow, undefined);
+  assert.deepEqual(clrBoth.problems.filter(p => p.rule === 'item-flow'), []);
+});
+
+test('audit 93 [20]: pin() rejects unpinnable boxes, aside pools/lanes/groups, and host-attached BPMN boundary events', async () => {
+  const { layout } = await import('../lib/umlimator-all.js');
+
+  const boxCases = [
+    ['uml-package.json', 'packages', 'sales'],
+    ['uml-package.json', 'packages', 'payments'],
+    ['bookshop-c4.json', 'c4-containers', 'c4-bookshop'],
+    ['bookshop-c4.json', 'c4-components', 'c4-api'],
+    ['use-case-shop.json', 'shopping', 'bookshop'],
+    ['uml-component.json', 'components', 'shop-api'],
+    ['order-states.json', 'order-life', 'fulfilling'],
+    ['order-states.json', 'order-life', 'fulfilling.parcel'],
+    ['order-states.json', 'order-life', 'delivery'],
+    ['mcp-bpmn.json', 'order-to-shipment-expanded', 'pick-pack'],
+    ['bookshop-aws.json', 'aws-on-aws', 'aws-cloud'],
+    ['uml-composite-structure.json', 'inside', 'order-service'],
+    ['sysml-internal-block.json', 'inside-ebike', 'ebike'],
+  ];
+  for (const [file, viewId, id] of boxCases) {
+    const m = fixture(file);
+    for (const [col, row] of [[0, 0], [15, 15]]) {
+      const res = runEdit(m, [{ tool: 'pin', view: viewId, id, col, row }]);
+      assert.match(res.error || '', /is a box on view .* moves with its contents/, `${file} ${id} (${col},${row})`);
+      assert.equal(res.model, undefined, `${file} ${id} should not emit model`);
+    }
+  }
+
+  for (const [file, viewId, id] of [
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-bookshop'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-shopper'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-sales'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'dispatch'],
+    ['fulfil-activity.json', 'fulfil', 'lane-worker'],
+  ]) {
+    const m = fixture(file);
+    for (const [col, row] of [[0, 0], [15, 15]]) {
+      const res = runEdit(m, [{ tool: 'pin', view: viewId, id, col, row }]);
+      assert.match(res.error || '', /cannot be pinned to a cell on view/, `${file} ${id} (${col},${row})`);
+      assert.equal(res.model, undefined);
+    }
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'payment-timeout', col: 15, row: 15 }]);
+    assert.match(res.error || '', /is attached to .* and cannot be pinned to a cell/);
+    assert.equal(res.model, undefined);
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    m.nodes.push({ id: 'empty-grp', type: 'bpmn.Group', label: 'Empty group' });
+    m.views[0].nodeIds.push('empty-grp');
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'empty-grp', col: 5, row: 5 }]);
+    assert.match(res.error || '', /is not a card on view/);
+  }
+
+  {
+    const m = fixture('uml-component.json');
+    m.views[0].nodeIds.push('shop-api.orders');
+    const res = runEdit(m, [{ tool: 'pin', view: 'components', id: 'shop-api.orders', col: 1, row: 1 }]);
+    assert.match(res.error || '', /is not a card on view/);
+  }
+
+  // Regular leaf cards, detached boundary events, empty container types, collapsed subprocesses, map cards, and unpinning remain intact
+  for (const [file, viewId, id, col, row] of [
+    ['uml-package.json', 'packages', 'money', 4, 4],
+    ['bookshop-c4.json', 'c4-containers', 'c4-shopper', 4, 4],
+    ['uml-component.json', 'components', 'storefront', 4, 4],
+    ['order-states.json', 'order-life', 'created', 4, 4],
+    ['use-case-shop.json', 'shopping', 'browse', 1, 2],
+  ]) {
+    const res = runEdit(fixture(file), [{ tool: 'pin', view: viewId, id, col, row }]);
+    assert.equal(res.error, undefined, `${file} ${id}: ${res.error}`);
+    assert.deepEqual(res.model.views.find(v => v.id === viewId).layout[id], [col, row]);
+  }
+
+  {
+    const m = fixture('bookshop-order-to-shipment.json');
+    m.nodes.push({ id: 'loose-be', type: 'bpmn.BoundaryEvent', label: 'Detached' });
+    m.views[1].nodeIds.push('loose-be');
+    const res = runEdit(m, [{ tool: 'pin', view: 'pick-and-pack', id: 'loose-be', col: 2, row: 2 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[1].layout['loose-be'], [2, 2]);
+  }
+
+  for (const [file, viewId, type] of [
+    ['uml-package.json', 'packages', 'uml.Package'],
+    ['order-states.json', 'order-life', 'uml.State'],
+  ]) {
+    const m = fixture(file);
+    m.nodes.push({ id: 'empty-card', type, label: 'EmptyCard' });
+    m.views[0].nodeIds.push('empty-card');
+    const res = runEdit(m, [{ tool: 'pin', view: viewId, id: 'empty-card', col: 4, row: 4 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['empty-card'], [4, 4]);
+  }
+
+  {
+    const m = fixture('mcp-bpmn.json');
+    const g0 = layout(m, 'order-to-shipment').byId['pick-pack'];
+    const res = runEdit(m, [{ tool: 'pin', view: 'order-to-shipment', id: 'pick-pack', col: g0.col + 1, row: g0.row }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['pick-pack'], [g0.col + 1, g0.row]);
+  }
+
+  {
+    const res = runEdit(fixture('map-shop.json'), [{ tool: 'pin', view: 'shop', id: 'shoppers', col: 2, row: 2 }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.deepEqual(res.model.views[0].layout['shoppers'], [2, 2]);
+  }
+
+  for (const [file, viewId, id] of [
+    ['uml-package.json', 'packages', 'sales'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'bp-bookshop'],
+    ['bookshop-order-to-shipment.json', 'order-to-shipment', 'payment-timeout'],
+  ]) {
+    const m = fixture(file);
+    m.views.find(v => v.id === viewId).layout = { [id]: [2, 2] };
+    const res = runEdit(m, [{ tool: 'pin', view: viewId, id }]);
+    assert.equal(res.error, undefined, res.error);
+    assert.equal(Object.hasOwn(res.model.views.find(v => v.id === viewId).layout || {}, id), false);
+  }
+});
+
+test('audit 94 [20]: pin() validates keepsRank and full-delta keepsRow against post-column-move geoCol', async () => {
+  const { layout } = await import('../lib/umlimator-all.js');
+
+  // Partitioned uml.activity: cross-column target sees siblings in target column, not starting column
+  for (const [id, col, row, wantCell] of [
+    ['ship', 10, 0, [10, 1]],
+    ['stock', 12, 0, [12, 1]],
+    ['stock', 12, 2, [12, 2]],
+  ]) {
+    const res = runEdit(fixture('fulfil-activity.json'), [{ tool: 'pin', view: 'fulfil', id, col, row }]);
+    assert.equal(res.error, undefined, `${id} -> [${col},${row}]: ${res.error}`);
+    const g = layout(res.model, 'fulfil').byId[id];
+    assert.deepEqual([g.col, g.row], wantCell);
+  }
+  for (const [id, col, row, msg] of [
+    ['packed-and-paid', 0, 5, /only node of Warehouse/],
+    ['packed-and-paid', 12, 5, /last node of Warehouse/],
+    ['stock', 12, 5, /last node of Warehouse/],
+    ['stock', 0, 2, /only node of Warehouse/],
+  ]) {
+    const res = runEdit(fixture('fulfil-activity.json'), [{ tool: 'pin', view: 'fulfil', id, col, row }]);
+    assert.match(res.error || '', msg, `${id} -> [${col},${row}]`);
+    assert.equal(res.model, undefined);
+  }
+
+  // Down-directed partitioned activity keeps the same logical (col, row) validation
+  {
+    const mDown = fixture('fulfil-activity.json');
+    mDown.views[0].dir = 'down';
+    const okShip = runEdit(mDown, [{ tool: 'pin', view: 'fulfil', id: 'ship', col: 10, row: 0 }]);
+    assert.equal(okShip.error, undefined, okShip.error);
+    const badDead = runEdit(mDown, [{ tool: 'pin', view: 'fulfil', id: 'packed-and-paid', col: 0, row: 5 }]);
+    assert.match(badDead.error || '', /only node of Warehouse/);
+    assert.equal(badDead.model, undefined);
+  }
+
+  // Lane-based bpmn: cross-column and multi-cell row deltas use full deltas against geoCol
+  for (const [id, col, row, wantCell] of [
+    ['bp-take-payment', 5, 7, [5, 4]],
+    ['cancel-order', 6, 0, [6, 2]],
+    ['send-invoice', 11, 0, [11, 2]],
+    ['send-invoice', 11, 2, [11, 3]],
+  ]) {
+    const res = runEdit(fixture('bookshop-order-to-shipment.json'), [{ tool: 'pin', view: 'order-to-shipment', id, col, row }]);
+    assert.equal(res.error, undefined, `${id} -> [${col},${row}]: ${res.error}`);
+    const g = layout(res.model, 'order-to-shipment').byId[id];
+    assert.deepEqual([g.col, g.row], wantCell);
+  }
+  for (const [id, col, row] of [
+    ['cancel-order', 6, 7],
+    ['send-invoice', 11, 5],
+    ['pick-pack', 11, 5],
+    ['pick-pack', 11, 0],
+    ['bp-stock', 3, 0],
+    ['bp-stock', 11, 7],
+  ]) {
+    const res = runEdit(fixture('bookshop-order-to-shipment.json'), [{ tool: 'pin', view: 'order-to-shipment', id, col, row }]);
+    assert.match(res.error || '', /^pin: /, `${id} -> [${col},${row}]`);
+    assert.equal(res.model, undefined);
+  }
+
+  // uml.use-case keepsRank only (keepsRank runs against geo with full rank delta)
+  {
+    const res = runEdit(fixture('use-case-shop.json'), [{ tool: 'pin', view: 'shopping', id: 'shopper', col: 2, row: 0 }]);
+    assert.match(res.error || '', /actors' row/);
+    assert.equal(res.model, undefined);
+  }
+});

@@ -188,3 +188,35 @@ test("a map whose views say diagram: 'map' unfolds as one that says nothing, in 
   const { layout: typedLayout } = await import('../src/map/api.js');
   assert.deepEqual(typedLayout(m, 'shop', { expand: ['orders'] }).unfolded, ['orders']);
 });
+
+test('keepHub() invalidates unfolded hub cache and updates lane sub-boxes on lane rename, card move, lanes: false, and undo', async () => {
+  const { mapContext } = await import('../src/map/context.js');
+  const s16 = read('../bench/models/s16.json');
+  const rename = structuredClone(s16);
+  rename.views.find(v => v.id === 'job').lanes[0].title = 'Prepare';
+  const moveCard = structuredClone(s16);
+  const mv = moveCard.views.find(v => v.id === 'job');
+  mv.lanes[0].nodeIds = [];
+  mv.lanes[1].nodeIds = ['crop', 'colour', 'printer'];
+  const noLanes = structuredClone(s16);
+  noLanes.views.find(v => v.id === 'job').lanes = false;
+
+  const c0 = mapContext(s16, { expand: { site: ['job'] } });
+  const key0 = c0.viewKey('site');
+  const laneLabels = c => c.buildView('site').g.families.filter(f => f.parent === 'job').map(f => f.label);
+  assert.deepEqual(laneLabels(c0), ['Plan', 'Print', 'Check', 'Ship']);
+
+  const cRen = mapContext(rename, { expand: { site: ['job'] }, prev: c0.planCache, memos: c0.memos });
+  assert.notEqual(cRen.viewKey('site'), key0);
+  assert.deepEqual(laneLabels(cRen), ['Prepare', 'Print', 'Check', 'Ship']);
+
+  const cUndo = mapContext(s16, { expand: { site: ['job'] }, prev: cRen.planCache, memos: cRen.memos });
+  assert.deepEqual(laneLabels(cUndo), ['Plan', 'Print', 'Check', 'Ship']);
+
+  const cMove = mapContext(moveCard, { expand: { site: ['job'] }, prev: c0.planCache, memos: c0.memos });
+  assert.deepEqual(laneLabels(cMove), ['Print', 'Check', 'Ship']);
+
+  const cOff = mapContext(noLanes, { expand: { site: ['job'] }, prev: c0.planCache, memos: c0.memos });
+  assert.deepEqual(laneLabels(cOff), []);
+  assert.deepEqual(layout(noLanes, 'site', { expand: ['job'], stableFrom: s16 }).families.filter(f => f.parent === 'job'), []);
+});

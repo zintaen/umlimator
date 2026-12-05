@@ -73,7 +73,7 @@ test('drawn: a node of the shape it names, named, strokes --um-muted or --um-tex
     assert.match(s, new RegExp(`^<g class="node ${n.shape}" data-id="${n.id}" data-shape="${n.shape}" tabindex="-1" role="img" aria-label="Name of ${n.id}">`));
     for (const [, k, v] of s.matchAll(/ (stroke|fill)="([^"]*)"/g)) assert.ok(k === 'stroke' ? ['var(--um-muted)', 'var(--um-text)', 'var(--um-stage-bg)', 'transparent'].includes(v) : ['var(--um-stage-bg)', 'var(--um-text)', 'none', 'transparent'].includes(v), `${n.id}: ${k} ${v}`);
     assert.ok(n.w >= 24 && n.h >= 24, `${n.id}: 24 px or more to hit`);
-    for (const [, x, y, a, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="(\w+)" class="c-name" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans\)">([^<]*)<\/text>/g)) {
+    for (const [, x, y, a, px, t] of s.matchAll(/<text x="([\d.]+)" y="([\d.]+)" text-anchor="(\w+)" class="c-name" fill="[^"]*" style="font:\d+ ([\d.]+)px var\(--um-sans, sans-serif\)">([^<]*)<\/text>/g)) {
       const w = textW(t.replace(/&#39;/g, "'").replace(/&amp;/g, '&'), +px), x0 = a === 'middle' ? +x - w / 2 : +x, x1 = x0 + w, y0 = +y - +px, y1 = +y + 3;
       const pad = n.shape === 'bpmn-task' ? 9.9 : 0;
       assert.ok(x0 >= n.x + pad && x1 <= n.x + n.w - pad + .01 && y0 >= n.y && y1 <= n.y + n.h, `${n.id}: "${t}" inside`); }
@@ -159,7 +159,7 @@ test('labels outside (§9.2), on hand-built geometry: under the shape first, two
   assert.ok(L[0].y + L[0].h <= g.y, 'the gateway\'s, its bottom taken by its line, over it');
   // drawn: its lines centred in its box, with its node's id
   const svg = bpmnLabelSvg(L[0]);
-  assert.match(svg, /^<g class="bp-label" data-o="g" data-box="[\d. ]+"><text x="[\d.]+" y="[\d.]+" text-anchor="middle" class="c-name" fill="var\(--um-text\)" style="font:500 11px var\(--um-sans\)">/);
+  assert.match(svg, /^<g class="bp-label" data-o="g" data-box="[\d. ]+"><text x="[\d.]+" y="[\d.]+" text-anchor="middle" class="c-name" fill="var\(--um-text\)" style="font:500 11px var\(--um-sans, sans-serif\)">/);
   assert.equal(svg.match(/<text /g).length, L[0].lines.length);
   // crowded on every side close in: it steps outwards until clear
   const ring = [{ x: 150, y: 60, w: 140, h: 36 }, { x: 150, y: 144, w: 140, h: 36 }, { x: 150, y: 60, w: 46, h: 120 }, { x: 244, y: 60, w: 46, h: 120 }];

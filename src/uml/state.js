@@ -7,7 +7,7 @@ import { brLines } from '../typed/draw.js';
 import '../typed/edit.js'; // TYPED.edit, which asks edits.member for the activity rows below
 import { commentConnect, commentLinkProblems, umlModelMemo } from './class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from './flow.js'; // SHAPE.initial, final, diamond and bar too
-import { ownersOn, readingOrder } from './owners.js';
+import { ownIndex, ownersOn, readingOrder } from './owners.js';
 import { parseTransition, printTransition, transitionText } from './transition.js';
 import { copyOf, usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 import { snKindName } from './structure.js';
@@ -24,7 +24,7 @@ import { snKindName } from './structure.js';
 const ST_OBJ = x => x !== null && typeof x === 'object' && !Array.isArray(x), ST_ARR = x => (Array.isArray(x) ? x : []);
 const ST_HAS = x => x != null && String(x).trim() !== '';
 const ST_PROPS = x => (ST_OBJ(x && x.props) ? x.props : {});
-const ST_OWN = (o, k) => (o != null && Object.hasOwn(o, k) ? o[k] : undefined);
+const ST_OWN = (o, k) => { try { return o != null && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 const stName = elName;
 const stStereo = x => ST_ARR(ST_PROPS(x).stereotypes).filter(ST_HAS).map(String);
 const stPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
@@ -51,7 +51,7 @@ const stBody = (d, fill, stroke = ST.line) => `<path d="${d}" class="n-mask"/><p
 SHAPE.junction = { size: () => ({ w: 12, h: 12 }), out: stCircle, inset: stCircleIn, draw: n => stNode(n, 'junction', 'Junction', stHit(n) + stBody(stCircle(n), ST.ink, ST.ink)) };
 SHAPE.history = { size: () => ({ w: 24, h: 24 }), out: stCircle, inset: stCircleIn,
   draw: n => stNode(n, 'history', n.deep ? 'Deep history' : 'Shallow history', stBody(stCircle(n), ST.bg)
-    + `<text x="${r2(n.x + n.w / 2)}" y="${r2(n.y + n.h / 2 + 4)}" text-anchor="middle" class="c-name" fill="${ST.ink}" style="font:600 11px var(--um-sans)">${n.deep ? 'H*' : 'H'}</text>`) };
+    + `<text x="${r2(n.x + n.w / 2)}" y="${r2(n.y + n.h / 2 + 4)}" text-anchor="middle" class="c-name" fill="${ST.ink}" style="font:600 11px var(--um-sans, sans-serif)">${n.deep ? 'H*' : 'H'}</text>`) };
 SHAPE.terminate = { size: () => ({ w: 20, h: 20 }), out: (n, d = 0) => `M${r2(n.x - d)} ${r2(n.y - d)}H${r2(n.x + n.w + d)}V${r2(n.y + n.h + d)}H${r2(n.x - d)}Z`, inset: () => 0,
   draw: n => stNode(n, 'terminate', 'Terminate', stHit(n) + `<rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" class="n-mask" style="fill:transparent"/>`
     + `<path d="M${n.x} ${n.y}L${n.x + n.w} ${n.y + n.h}M${n.x + n.w} ${n.y}L${n.x} ${n.y + n.h}" class="n-body" fill="none" stroke="${ST.ink}" stroke-width="2"/>`) };
@@ -73,7 +73,7 @@ SHAPE.state = {
   size: n => { const p = stParts(n); return { w: p.w, h: p.h }; },
   out: SHAPE.box.out, inset: SHAPE.box.inset,
   draw(n) {
-    const p = stParts(n), { x, y, w, h } = n, cx = x + w / 2, max = w - 2 * ST.padX, text = (tx, ty, t, px, wt, fill, cls, more = '') => `<text x="${r2(tx)}" y="${r2(ty)}"${more} class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(fit(t, px, max))}</text>`;
+    const p = stParts(n), { x, y, w, h } = n, cx = x + w / 2, max = w - 2 * ST.padX, text = (tx, ty, t, px, wt, fill, cls, more = '') => `<text x="${r2(tx)}" y="${r2(ty)}"${more} class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(fit(t, px, max))}</text>`;
     const hh = p.comp || p.dec ? p.head : h; let ty = y + (hh - p.st.length * ST.sth - Math.max(1, p.ls.length) * ST.nlh) / 2; const hd = [];
     p.st.forEach(t => { hd.push(text(cx, ty + 11, t, ST.st, 400, ST.line, 'c-st', ' text-anchor="middle"')); ty += ST.sth; });
     p.ls.forEach(l => { hd.push(text(cx, ty + 12, l, ST.name, 600, ST.ink, 'c-name', ` text-anchor="middle" data-o="${esc(n.id)}"`)); ty += ST.nlh; });
@@ -90,7 +90,7 @@ SHAPE.state = {
   // a title the author broke (a Mermaid <br>): a line each, the header room grown by stPic's head (audit 22)
   frame: f => { const ls = brLines(f.title ?? f.label ?? f.id), hd = (ls.length - 1) * ST_TL;
     return `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" rx="10" stroke="var(--um-muted)"/>`
-      + ls.map((l, i) => `<text class="family-title" x="${r2(f.x + f.w / 2)}" y="${r2(f.y + 16 + i * ST_TL)}" text-anchor="middle" fill="var(--um-text)" style="font:600 12px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join('')
+      + ls.map((l, i) => `<text class="family-title" x="${r2(f.x + f.w / 2)}" y="${r2(f.y + 16 + i * ST_TL)}" text-anchor="middle" fill="var(--um-text)" style="font:600 12px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 12, f.w - 24))}</text>`).join('')
       + `<path d="M${f.x} ${r2(f.y + 24 + hd)}H${f.x + f.w}" class="st-head" stroke="var(--um-muted)"/>`; },
 };
 // a region: no border (its box is there to select, drop into and outline), its name at its top left in 10 px, and the
@@ -99,7 +99,7 @@ SHAPE.state = {
 SHAPE.region = { titleLh: 12,
   frame: f => `<rect class="family-box" x="${f.x}" y="${f.y}" width="${f.w}" height="${f.h}" stroke="transparent" style="fill-opacity:0"/>`
     + (f.div ? `<path d="M${r2(f.div[0])} ${r2(f.div[1])}L${r2(f.div[2])} ${r2(f.div[3])}" class="st-div" fill="none" stroke="var(--um-muted)" stroke-dasharray="6 4"/>` : '')
-    + (t => ST_HAS(t) ? brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 8)}" y="${r2(f.y + 14 + i * 12)}" fill="var(--um-muted)" style="font:400 10px var(--um-sans)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 10, f.w - 16))}</text>`).join('') : '')(f.rname ?? f.label), // rname: its «stereotypes» and name (stPic)
+    + (t => ST_HAS(t) ? brLines(t).map((l, i) => `<text class="family-title" x="${r2(f.x + 8)}" y="${r2(f.y + 14 + i * 12)}" fill="var(--um-muted)" style="font:400 10px var(--um-sans, sans-serif)" data-t="ft" data-o="${esc(f.id)}">${esc(fit(l, 10, f.w - 16))}</text>`).join('') : '')(f.rname ?? f.label), // rname: its «stereotypes» and name (stPic)
 };
 for (const k of ['junction', 'history', 'terminate', 'state']) { const S = SHAPE[k]; S.face = n => [n.y, n.y + n.h]; S.ports = (n, side, j = 1) => portsOn(S, n, side, j); }
 
@@ -110,18 +110,178 @@ function stIndex(model) {
   const N = new Map(), M = new Map();
   ST_ARR(model && model.nodes).forEach((n, i) => { if (!ST_OBJ(n) || typeof n.id !== 'string' || N.has(n.id)) return; N.set(n.id, { x: n, path: `nodes[${i}]` });
     ST_ARR(n.members).forEach((m, j) => { if (ST_OBJ(m) && typeof m.id === 'string' && !M.has(m.id)) M.set(m.id, { x: m, owner: n, path: `nodes[${i}].members[${j}]` }); }); });
-  const kids = new Map(); N.forEach(({ x }) => { if (x.parent != null && x.type !== 'uml.Comment') kids.set(x.parent, [...(kids.get(x.parent) || []), x]); });
+  const kids = new Map();
+  N.forEach(({ x }) => { if (x.parent != null && x.type !== 'uml.Comment') { let a = kids.get(x.parent); if (!a) kids.set(x.parent, a = []); a.push(x); } });
   // a state's substates in the model: those it owns, directly or through its regions
-  const subs = id => [...(kids.get(id) || []), ...stMembers((N.get(id) || {}).x, 'uml.Region').flatMap(r => kids.get(r.id) || [])];
+  const subsCache = new Map();
+  const subs = id => {
+    if (subsCache.has(id)) return subsCache.get(id);
+    const r = [...(kids.get(id) || []), ...stMembers((N.get(id) || {}).x, 'uml.Region').flatMap(rg => kids.get(rg.id) || [])];
+    subsCache.set(id, r);
+    return r;
+  };
   // place(s, r): region r's place among state s's regions, from 1, or 0; each state's read once (audit 81: an indexOf for every
   // region cost a state of n regions n * n)
   const rk = new Map(), place = (s, r) => { if (!ST_OBJ(s)) return 0; let m = rk.get(s);
     if (!m) { m = new Map(); stMembers(s, 'uml.Region').forEach((x, i) => { if (!m.has(x)) m.set(x, i + 1); }); rk.set(s, m); } return m.get(r) || 0; };
-  return { N, M, kids, subs, place };
+  // lazy cycle-safe Euler tour for O(1) stWithin(I, id, anc) queries
+  let wReady = false, cycId, tinW, toutW, cycEnt, missEnt;
+  const hasAny = id => M.has(id) || N.has(id);
+  const parOf = id => { const r = M.get(id); return r ? r.owner.id : N.has(id) ? N.get(id).x.parent : undefined; };
+  const ensureWithin = () => {
+    if (wReady) return;
+    wReady = true;
+    cycId = new Map(); tinW = new Map(); toutW = new Map(); cycEnt = new Map(); missEnt = new Map();
+    const allIds = [], stMap = new Map();
+    for (const id of M.keys()) allIds.push(id);
+    for (const id of N.keys()) if (!M.has(id)) allIds.push(id);
+    let nextCyc = 0;
+    for (let idx = 0; idx < allIds.length; idx++) {
+      const id0 = allIds[idx];
+      if (stMap.has(id0)) continue;
+      const path = [];
+      let p = id0;
+      while (p != null && hasAny(p) && !stMap.has(p)) { stMap.set(p, 1); path.push(p); p = parOf(p); }
+      if (p != null && stMap.get(p) === 1) { const cid = nextCyc++; for (let k = path.indexOf(p); k < path.length; k++) cycId.set(path[k], cid); }
+      for (let k = 0; k < path.length; k++) stMap.set(path[k], 2);
+    }
+    const kidsW = new Map(), rootsW = [];
+    for (let idx = 0; idx < allIds.length; idx++) {
+      const u = allIds[idx];
+      if (cycId.has(u)) continue;
+      const p = parOf(u);
+      if (p != null && hasAny(p) && !cycId.has(p)) { let a = kidsW.get(p); if (!a) kidsW.set(p, a = []); a.push(u); }
+      else rootsW.push(u);
+    }
+    let tW = 0;
+    const sN = [], sI = [];
+    for (let ri = 0; ri < rootsW.length; ri++) {
+      const r = rootsW[ri], p = parOf(r);
+      const cEnt = p != null && hasAny(p) && cycId.has(p) ? cycId.get(p) : -1;
+      const mEnt = p != null && !hasAny(p) ? p : null;
+      sN.push(r); sI.push(-1);
+      while (sN.length) {
+        const k = sN.length - 1, u = sN[k], i = sI[k];
+        if (i < 0) { tinW.set(u, ++tW); if (cEnt >= 0) cycEnt.set(u, cEnt); if (mEnt != null) missEnt.set(u, mEnt); sI[k] = 0; continue; }
+        const ks = kidsW.get(u);
+        if (ks && i < ks.length) { sI[k] = i + 1; sN.push(ks[i]); sI.push(-1); }
+        else { toutW.set(u, tW); sN.pop(); sI.pop(); }
+      }
+    }
+  };
+  const within = (id, anc) => {
+    if (id == null || anc == null) return false;
+    if (id === anc) return true;
+    if (!hasAny(id)) return false;
+    ensureWithin();
+    if (cycId.has(id)) return cycId.has(anc) && cycId.get(id) === cycId.get(anc);
+    if (hasAny(anc)) {
+      if (cycId.has(anc)) return cycEnt.get(id) === cycId.get(anc);
+      return tinW.get(anc) <= tinW.get(id) && toutW.get(id) <= toutW.get(anc);
+    }
+    return missEnt.get(id) === anc;
+  };
+  // lazy cycle-safe binary lifting LCA over state/region containment for region-cross & fork-join
+  let lcaReady = false, V = 0, LOG = 1, regIdx, nodeIdx, idAt, isReg, tPar, color, tinL, toutL, depthL, up2;
+  const resolveStep = p => (p == null ? -1 : regIdx.has(p) ? regIdx.get(p) : nodeIdx.has(p) ? nodeIdx.get(p) : -1);
+  const startStep = id => {
+    const x = (N.get(id) || M.get(id) || {}).x;
+    return x ? resolveStep(x.parent) : -1;
+  };
+  const ensureLca = () => {
+    if (lcaReady) return;
+    lcaReady = true;
+    regIdx = new Map(); nodeIdx = new Map();
+    const ids = [], regFlag = [];
+    for (const [id, r] of M) if (r.x.type === 'uml.Region') { regIdx.set(id, ids.length); ids.push(id); regFlag.push(1); }
+    for (const id of N.keys()) { nodeIdx.set(id, ids.length); ids.push(id); regFlag.push(0); }
+    V = ids.length; idAt = ids; isReg = Uint8Array.from(regFlag);
+    tPar = new Int32Array(V).fill(-1);
+    color = new Uint8Array(V);
+    for (const [id, u] of regIdx) {
+      tPar[u] = nodeIdx.get(M.get(id).owner.id);
+      if (nodeIdx.has(id)) { color[u] = 3; color[nodeIdx.get(id)] = 3; }
+    }
+    for (const [id, u] of nodeIdx) tPar[u] = resolveStep(N.get(id).x.parent);
+    for (let u = 0; u < V; u++) {
+      if (color[u]) continue;
+      const path = [];
+      let cur = u;
+      while (cur >= 0 && !color[cur]) { color[cur] = 1; path.push(cur); cur = tPar[cur]; }
+      const mark = cur >= 0 && (color[cur] === 1 || color[cur] === 3) ? 3 : 2;
+      for (let k = 0; k < path.length; k++) color[path[k]] = mark;
+    }
+    const kidsL = new Array(V), rootsL = [];
+    for (let u = 0; u < V; u++) {
+      if (color[u] !== 2) continue;
+      const p = tPar[u];
+      if (p >= 0) (kidsL[p] ||= []).push(u);
+      else rootsL.push(u);
+    }
+    tinL = new Int32Array(V); toutL = new Int32Array(V); depthL = new Int32Array(V);
+    let tL = 0, maxD = 0;
+    const sN = [], sI = [];
+    for (let ri = 0; ri < rootsL.length; ri++) {
+      const r = rootsL[ri];
+      depthL[r] = 0; sN.push(r); sI.push(-1);
+      while (sN.length) {
+        const k = sN.length - 1, u = sN[k], i = sI[k];
+        if (i < 0) { tinL[u] = ++tL; if (depthL[u] > maxD) maxD = depthL[u]; sI[k] = 0; continue; }
+        const ks = kidsL[u];
+        if (ks && i < ks.length) { sI[k] = i + 1; const c = ks[i]; depthL[c] = depthL[u] + 1; sN.push(c); sI.push(-1); }
+        else { toutL[u] = tL; sN.pop(); sI.pop(); }
+      }
+    }
+    LOG = Math.max(1, Math.ceil(Math.log2(maxD + 2)));
+    up2 = new Int32Array(LOG * V).fill(-1);
+    for (let u = 0; u < V; u++) if (color[u] === 2) up2[u] = tPar[u];
+    for (let k = 1; k < LOG; k++) {
+      const pOff = (k - 1) * V, cOff = k * V;
+      for (let u = 0; u < V; u++) { const m = up2[pOff + u]; if (m >= 0) up2[cOff + u] = up2[pOff + m]; }
+    }
+  };
+  const liftL = (u, d) => { for (let k = 0; d > 0 && u >= 0; k++, d >>>= 1) if (d & 1) u = up2[k * V + u]; return u; };
+  const lcaPair = (u, v) => {
+    if ((tinL[u] <= tinL[v] && toutL[v] <= toutL[u]) || (tinL[v] <= tinL[u] && toutL[u] <= toutL[v])) return null;
+    let a = u, b = v;
+    if (depthL[a] > depthL[b]) a = liftL(a, depthL[a] - depthL[b]);
+    else if (depthL[b] > depthL[a]) b = liftL(b, depthL[b] - depthL[a]);
+    for (let k = LOG - 1; k >= 0; k--) { const pa = up2[k * V + a], pb = up2[k * V + b]; if (pa !== pb) { a = pa; b = pb; } }
+    const s = up2[a];
+    return s >= 0 && isReg[a] && isReg[b] ? [s, a, b] : null;
+  };
+  const regionCross = (fromId, toId, fallback) => {
+    ensureLca();
+    const u = startStep(fromId), v = startStep(toId);
+    if (u < 0 || v < 0 || u === v) return null;
+    if (color[u] !== 2 || color[v] !== 2) return fallback(fromId, toId);
+    const r = lcaPair(u, v);
+    return r ? [idAt[r[0]], idAt[r[1]], idAt[r[2]]] : null;
+  };
+  const forkJoinOk = (farIds, fallback) => {
+    if (farIds.length < 2) return false;
+    ensureLca();
+    const us = new Array(farIds.length);
+    for (let j = 0; j < farIds.length; j++) { const u = startStep(farIds[j]); if (u < 0) return false; us[j] = u; }
+    for (let j = 0; j < us.length; j++) if (color[us[j]] !== 2) return fallback(farIds);
+    if (us[0] === us[1]) return false;
+    const r0 = lcaPair(us[0], us[1]);
+    if (!r0) return false;
+    const sIdx = r0[0], targetDep = depthL[sIdx] + 1, used = new Set([r0[1], r0[2]]);
+    for (let j = 2; j < us.length; j++) {
+      const u = us[j];
+      if (!(tinL[sIdx] < tinL[u] && toutL[u] <= toutL[sIdx])) return false;
+      const c = liftL(u, depthL[u] - targetDep);
+      if (!isReg[c] || used.has(c)) return false;
+      used.add(c);
+    }
+    return true;
+  };
+  return { N, M, kids, subs, place, within, regionCross, forkJoinOk };
 }
 // an element's owner (a region's is its state), and whether id is anc or lies under it
 const stUp = (I, id) => { const r = I.M.get(id); return r ? r.owner.id : (I.N.get(id) || { x: {} }).x.parent; };
-const stWithin = (I, id, anc) => { for (let p = id, seen = new Set(); p != null && !seen.has(p); p = stUp(I, p)) { if (p === anc) return true; seen.add(p); } return false; };
+const stWithin = (I, id, anc) => I.within(id, anc);
 // the words of an element as its accessible name says them: "Initial pseudostate", "Final state", "Placed"
 const stWord = x => (x.type === 'uml.Pseudostate' ? (ST_OWN(ST_KIND_WORD, stKind(x)) || 'Pseudostate') + (ST_HAS(x.label) ? ' ' + x.label : '') : x.type === 'uml.FinalState' ? 'Final state' + (ST_HAS(x.label) ? ' ' + x.label : '')
   // a kind outside the state machine's (a class, an element of no type) in words, as the use case view names one: "Class Order",
@@ -131,12 +291,12 @@ const ST_OWN_KINDS = ['uml.State', 'uml.Region', 'uml.Comment'];
 // a state's activities as its compartment and its name say them
 const stActs = x => ST_ACTS.filter(k => ST_HAS(ST_PROPS(x)[k])).map(k => [k, String(ST_PROPS(x)[k])]);
 const stRows = x => [...stActs(x).map(([k, t]) => `${k} / ${t}`), ...stMembers(x, 'uml.InternalTransition').map(stPartsText)];
-function stPic(model, view) {
-  const hasNestedCmt = ns => ST_ARR(ns).some(n => ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null);
-  const stripCmt = ns => (hasNestedCmt(ns) ? ns.map(n => (ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null ? { ...n, parent: undefined } : n)) : ns);
-  const picModel = ST_OBJ(model) && hasNestedCmt(model.nodes) ? { ...model, nodes: stripCmt(model.nodes) } : model;
-  const picView = ST_OBJ(view) && hasNestedCmt(view.nodes) ? { ...view, nodes: stripCmt(view.nodes) } : view;
-  const pic = ownersOn(picModel, picView, ST_LOOK), I = stIndex(model);
+const stHasNestedCmt = ns => ST_ARR(ns).some(n => ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null);
+const stStripCmt = ns => (stHasNestedCmt(ns) ? ns.map(n => (ST_OBJ(n) && n.type === 'uml.Comment' && n.parent != null ? { ...n, parent: undefined } : n)) : ns);
+function stPic(model, view, ctx = null) {
+  const picModel = ctx ? ctx.picModel : (ST_OBJ(model) && stHasNestedCmt(model.nodes) ? { ...model, nodes: stStripCmt(model.nodes) } : model);
+  const picView = ST_OBJ(view) && stHasNestedCmt(view.nodes) ? { ...view, nodes: stStripCmt(view.nodes) } : view;
+  const pic = ownersOn(picModel, picView, ST_LOOK, ctx ? ctx.getPicIdx() : null), I = ctx ? ctx.I : stIndex(model);
   const boxes = pic.boxes.map(b => { const x = pic.at.get(b.id);
     if (x.type === 'uml.Region') { const s = pic.at.get(b.parent), k = I.place(s, x); // s: none when ownersOn broke a cycle
       const st = stStereo(x); // its «stereotypes» before its name, drawn and said (audit 17)
@@ -167,11 +327,27 @@ function stNodeName(x, pic, I, open) {
 }
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two elements it shows; a
 // line between an open composite state and a state it holds is left out (composite-inner: the router refuses it)
-function stLines(model, view, pic) {
-  const E = new Map(); ST_ARR(model && model.edges).forEach(e => { if (ST_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
-  const shown = new Set(pic.ids), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()];
+function stLines(model, view, pic, edgeMap = null) {
+  let E = edgeMap;
+  if (!E) { E = new Map(); ST_ARR(model && model.edges).forEach(e => { if (ST_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); }
+  const shown = new Set(pic.ids);
+  let list;
+  if (Array.isArray(view.edges)) {
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))];
+  } else if (edgeMap && edgeMap._byEnd) {
+    const hit = [], seenIdx = new Set();
+    for (const id of shown) {
+      const ps = edgeMap._byEnd.get(id);
+      if (!ps) continue;
+      for (const p of ps) if (shown.has(p[0].from) && shown.has(p[0].to) && !seenIdx.has(p[1])) { seenIdx.add(p[1]); hit.push(p); }
+    }
+    hit.sort((a, b) => a[1] - b[1]);
+    list = hit.map(([e]) => e);
+  } else {
+    list = [...E.values()];
+  }
   return list.filter(e => ST_OBJ(e) && typeof e.id === 'string' && ST_LINES.includes(e.type) && shown.has(e.from) && shown.has(e.to)
-    && ![[e.from, e.to], [e.to, e.from]].some(([b, x]) => b !== x && pic.open.has(b) && pic.chain(x).includes(b)));
+    && ![[e.from, e.to], [e.to, e.from]].some(([b, x]) => b !== x && pic.open.has(b) && pic.under(x, b)));
 }
 const stLineLabel = e => (e.type === 'uml.Transition' ? [...stStereo(e).map(t => `«${t}»`), stPartsText(e)].filter(ST_HAS).join(' ') : stStereo(e).map(t => `«${t}»`).join(' '));
 // "Transition from Capturing payment to itself: capture failed [attempts < 3] / count the attempt"
@@ -181,8 +357,8 @@ function stLineName(e, pic) {
 }
 // reading order (§14): readingOrder (a box, then what it holds, depth first), the top initial pseudostates first; then the lines
 function stOrder(pic, lines) {
-  const ids = readingOrder(pic), first = ids.filter(id => pic.owner(id) == null && stKind(pic.at.get(id)) === 'initial');
-  return [...first, ...ids.filter(id => !first.includes(id)), ...lines.map(e => e.id)];
+  const ids = readingOrder(pic), first = ids.filter(id => pic.owner(id) == null && stKind(pic.at.get(id)) === 'initial'), firstSet = new Set(first);
+  return [...first, ...ids.filter(id => !firstSet.has(id)), ...lines.map(e => e.id)];
 }
 
 /* ---- the legend: each line kind drawn, then each glyph ---- */
@@ -195,7 +371,7 @@ const ST_LEGEND = [
   ['diamond', 'Choice', 'one exit, by the guards', '<path d="M14 2L20 8L14 14L8 8Z" fill="none" stroke="var(--um-muted)" stroke-width="1.2"/>'],
   ['junction', 'Junction', 'transitions joined or split', '<circle cx="14" cy="8" r="3.5" fill="var(--um-text)"/>'],
   ['bar', 'Fork or join', 'into or out of regions at once', '<rect x="12.5" y="1" width="3" height="14" fill="var(--um-text)"/>'],
-  ['history', 'History', 'H back to the last substate, H* at any depth', '<circle cx="14" cy="8" r="6.5" fill="none" stroke="var(--um-muted)" stroke-width="1.2"/><text x="14" y="11" text-anchor="middle" fill="var(--um-text)" style="font:600 8px var(--um-sans)">H</text>'],
+  ['history', 'History', 'H back to the last substate, H* at any depth', '<circle cx="14" cy="8" r="6.5" fill="none" stroke="var(--um-muted)" stroke-width="1.2"/><text x="14" y="11" text-anchor="middle" fill="var(--um-text)" style="font:600 8px var(--um-sans, sans-serif)">H</text>'],
   ['terminate', 'Terminate', 'the machine stops', '<path d="M9 3L19 13M19 3L9 13" stroke="var(--um-text)" stroke-width="1.6"/>'],
 ];
 const stLegend = (nodes, edges) => { const has = new Set([...edges.map(e => e.type), ...nodes.map(n => n.shape)]); return ST_LEGEND.filter(([k]) => has.has(k)).map(([, name, says, svg]) => stLegendItem(svg, name, says)); };
@@ -205,10 +381,14 @@ const stLegend = (nodes, edges) => { const has = new Set([...edges.map(e => e.ty
 // dashed divider in the gap before each but the first; regions that part on both axes (a line between them ranked one
 // before the other, region-cross) get a divider across the two only where they part on one
 function stRegions(g, pic) {
-  const by = new Map([...(g.nodes || []), ...(g.families || [])].map(f => [f.id, f])), out = new Map();
-  pic.boxes.filter(b => pic.at.get(b.id).type === 'uml.State').forEach(b => {
-    const S = by.get(b.id), rs = pic.boxes.filter(r => r.parent === b.id && pic.at.get(r.id).type === 'uml.Region').map(r => by.get(r.id)).filter(Boolean);
-    if (!S || rs.length < 2) return;
+  const by = new Map([...(g.nodes || []), ...(g.families || [])].map(f => [f.id, f])), regByParent = new Map(), out = new Map();
+  for (const r of pic.boxes) if (r.parent != null && pic.at.get(r.id).type === 'uml.Region') { let a = regByParent.get(r.parent); if (!a) regByParent.set(r.parent, a = []); a.push(r); }
+  for (const b of pic.boxes) {
+    if (pic.at.get(b.id).type !== 'uml.State') continue;
+    const S = by.get(b.id), raw = regByParent.get(b.id);
+    if (!S || !raw || raw.length < 2) continue;
+    const rs = raw.map(r => by.get(r.id)).filter(Boolean);
+    if (rs.length < 2) continue;
     const parts = (a, c, v) => (v ? c.y >= a.y + a.h : c.x >= a.x + a.w), meets = (a, c, v) => (v ? a.x < c.x + c.w && c.x < a.x + a.w : a.y < c.y + c.h && c.y < a.y + a.h);
     const along = v => { const s = rs.slice().sort((a, c) => (v ? a.y - c.y || a.x - c.x : a.x - c.x || a.y - c.y)); return s.slice(1).every((c, i) => parts(s[i], c, v) && meets(s[i], c, v)) ? s : null; };
     // a substate the state holds directly (region-mixed) stays beside its regions: none is stretched over it
@@ -220,14 +400,14 @@ function stRegions(g, pic) {
       const v = parts(p, r, true) && meets(p, r, true), h = parts(p, r, false) && meets(p, r, false); if (!v && !h) return;
       const m = v ? (p.y + p.h + r.y) / 2 : (p.x + p.w + r.x) / 2;
       out.set(r.id, { ...r, div: v ? [Math.min(p.x, r.x), m, Math.max(p.x + p.w, r.x + r.w), m] : [m, Math.min(p.y, r.y), m, Math.max(p.y + p.h, r.y + r.h)] }); });
-  });
+  }
   return out.size ? (g.families || []).map(f => out.get(f.id) || f) : g.families;
 }
 function stGeo({ model, view, pos, memo }) {
   const pic = stPic(model, view), I = pic.I, lines = stLines(model, view, pic), down = view.direction === 'down', present = ST_OBJ(view.present) ? view.present : {};
   const P = id => (ST_OWN(pos, id) || [0, 0]), bars = new Set(), busy = new Map();
   lines.forEach(e => { if (e.type !== 'uml.Transition') return; [['out', e.from], ['in', e.to]].forEach(([w, id]) => { const b = busy.get(id) || { in: 0, out: 0 }; b[w]++; busy.set(id, b); }); });
-  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const x = pic.at.get(id), st = stStereo(x), pr = ST_OBJ(ST_OWN(present, id)) ? present[id] : {};
+  const nodes = pic.ids.filter(id => !pic.open.has(id)).map(id => { const x = pic.at.get(id), st = stStereo(x), pv = ST_OWN(present, id), pr = ST_OBJ(pv) ? pv : {};
     let look;
     if (x.type === 'uml.State') look = { shape: 'state', label: stName(x), stereotypes: st, acts: stRows(x), collapsed: ST_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { cap: pr.rows } : {}), composite: I.subs(id).length > 0 || stMembers(x, 'uml.Region').length > 0 };
     else if (x.type === 'uml.Pseudostate') { const k = stKind(x); look = { shape: k ? ST_KIND_SHAPE[k] : 'junction', label: '' };
@@ -288,42 +468,31 @@ const ST_RULES = {
   'label-syntax': 'a transition\'s trigger, guard and effect print as text that reads back as them',
   'comment-link': 'a comment link has a comment at one end',
 };
-function stProblems(model, view) {
-  const out = [], I = stIndex(ST_OBJ(model) ? model : {}), { N, M } = I, say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  // an element as a message names it: a state by its name; a region as region "Parcel" (by its id with no name); a pseudostate or a
-  // final state of no name by its kind and id, "Initial pseudostate i"; anything else by its words. The id only where no name
-  // tells it apart (audit 31: "Parcel fulfilling.parcel", a named region's name and id quoted as one name)
-  const el = id => (N.get(id) || M.get(id) || {}).x, q = id => { const x = el(id); if (!x) return JSON.stringify(String(id)); if (x.type === 'uml.Region') return `region ${ST_HAS(x.label) ? JSON.stringify(String(x.label)) : x.id}`;
-    return JSON.stringify(x.type === 'uml.State' ? stName(x) : (x.type === 'uml.Pseudostate' || x.type === 'uml.FinalState') && !ST_HAS(x.label) ? `${stWord(x)} ${id}`.trim() : stWord(x)); };
-  const ty = id => (el(id) || {}).type, vertex = id => N.has(id) && ST_VERTEX.includes(ty(id)), kind = id => (N.has(id) && ty(id) === 'uml.Pseudostate' ? stKind(el(id)) : null);
-  // where an element sits, up through regions and states: [[state, region or null], …], nearest first
-  const ups = id => { const out2 = [], seen = new Set(); let p = (el(id) || {}).parent;
-    while (p != null && !seen.has(p)) { seen.add(p); const r = M.get(p);
-      if (r && r.x.type === 'uml.Region') { out2.push([r.owner.id, p]); p = r.owner.parent; } else if (N.has(p)) { out2.push([p, null]); p = N.get(p).x.parent; } else break; }
-    return out2; };
-  const ts = ST_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]).filter(([e]) => ST_OBJ(e) && e.type === 'uml.Transition');
-  // and the view's own transitions (view.edges objects), which it draws as it draws the model's; one a model transition's id
-  // takes is that one (audit 20, as flowProblems since audit 19). That view's alone: validate() asks once a view, so two views'
-  // own lines are never weighed together (audit 21)
-  const tids = new Set(ts.map(([e]) => e.id)), vs = ST_ARR(model && model.views), vi = vs.indexOf(view);
-  if (vi >= 0 && view.diagram === 'uml.state-machine') ST_ARR(view.edges).forEach((e, j) => { if (ST_OBJ(e) && e.type === 'uml.Transition' && !tids.has(e.id)) { tids.add(e.id); ts.push([e, `views[${vi}].edges[${j}]`]); } });
-  const ins = new Map(), outs = new Map(), add = (m, id, x) => m.set(id, [...(m.get(id) || []), x]);
+function stValidateParts(I, helpers, ts) {
+  const { N, M } = I, { el, q, ty, vertex, kind, ups } = helpers;
+  const baseProbs = [], flexComments = [], flexCommentsById = new Map();
+  const say = (level, rule, path, ids, msg) => baseProbs.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const ins = new Map(), outs = new Map(), add = (m, id, x) => { let a = m.get(id); if (!a) m.set(id, a = []); a.push(x); };
   ts.forEach(([e, path]) => { add(outs, e.from, [e, path]); add(ins, e.to, [e, path]);
     const bad = [e.from, e.to].filter(id => !vertex(id));
     if (bad.length) say('error', 'transition-ends', path, [e.id, ...bad], `${e.id} ends on ${bad.map(id => `${q(id)}${el(id) ? `, ${aKind(ST_TYPE, el(id))}` : ', which is no element'}`).join(' and ')}: a transition joins states, pseudostates or final states`);
     if (printTransition(ST_PROPS(e)) == null) say('warning', 'label-syntax', `${path}.props`, [e.id], `${e.id}'s parts do not read back as "${transitionText(ST_PROPS(e))}": edit them in the properties panel`); });
   const has = (e, k) => ST_HAS(ST_PROPS(e)[k]), list = es => es.map(([e]) => e.id).join(', ');
-  // nodes: owners, kinds, and the pseudostates' and final states' lines; a member's path by its place (one with no id is in no index)
   const inits = new Map(), hist = new Map();
-  const shown = ST_OBJ(view) ? new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)]) : null;
   N.forEach(({ x, path }, id) => {
     if (ST_VERTEX.includes(x.type) && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
       if (!(r && r.x.type === 'uml.Region' && r.owner.type === 'uml.State') && !(p && p.x.type === 'uml.State')) say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is owned by ${q(x.parent)}, which is not a state or a region of one`); }
     if (x.type === 'uml.Comment' && x.parent != null) { const r = M.get(x.parent), p = N.get(x.parent);
-      const okExt = !r && p && (!shown || !shown.has(x.parent)) && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.x.type);
-      if (!okExt && (!shown || shown.has(id) || (r && r.x.type === 'uml.Region') || (p && ST_VERTEX.includes(p.x.type))))
-        say('error', 'owner-kinds', `${path}.parent`, [id, x.parent], `${q(id)} is a comment and has no owner: a comment is not nested in a state or region`); }
-    stMembers(x, 'uml.Region').forEach(m => { if (x.type !== 'uml.State') say('error', 'owner-kinds', `${path}.members[${x.members.indexOf(m)}]`, [id, m.id], `region ${m.id} is a member of ${q(id)}, which is not a state`); });
+      const prob = { level: 'error', rule: 'owner-kinds', path: `${path}.parent`, ids: [id, x.parent].filter(v => v != null), message: `owner-kinds: ${q(id)} is a comment and has no owner: a comment is not nested in a state or region` };
+      if ((r && r.x.type === 'uml.Region') || (p && ST_VERTEX.includes(p.x.type))) baseProbs.push(prob);
+      else {
+        const isExtPkg = !r && !!p && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.x.type);
+        const item = { id, pid: x.parent, isExtPkg, prob };
+        flexComments.push(item);
+        flexCommentsById.set(id, item);
+      }
+    }
+    ST_ARR(x.members).forEach((m, j) => { if (ST_OBJ(m) && m.type === 'uml.Region' && x.type !== 'uml.State') say('error', 'owner-kinds', `${path}.members[${j}]`, [id, m.id], `region ${m.id} is a member of ${q(id)}, which is not a state`); });
     const i = ins.get(id) || [], o = outs.get(id) || [], ids = es => [id, ...es.map(([e]) => e.id)];
     if (x.type === 'uml.FinalState') {
       if (o.length) say('error', 'final-out', path, ids(o), `${q(id)} has ${stPlural(o.length, 'outgoing transition')} (${list(o)}); a final state has none`);
@@ -331,7 +500,7 @@ function stProblems(model, view) {
       if (bad.length || acts.length) say('error', 'final-kind', path, [id, ...bad.map(m => m.id)], `${q(id)} has ${[...(bad.length ? [stPlural(bad.length, 'region or internal transition')] : []), ...acts].join(', ')}; a final state has none`); }
     if (x.type === 'uml.State') { const rs = stMembers(x, 'uml.Region'), direct = I.kids.get(id) || [];
       if (rs.length && direct.length) say('warning', 'region-mixed', path, [id, ...direct.map(d => d.id)], `${q(id)} holds regions and also ${direct.map(d => q(d.id)).join(', ')} directly`);
-      stMembers(x, 'uml.InternalTransition').forEach(m => { const t = ST_PROPS(m).trigger, mp = `${path}.members[${x.members.indexOf(m)}]`;
+      ST_ARR(x.members).forEach((m, j) => { if (!ST_OBJ(m) || m.type !== 'uml.InternalTransition') return; const t = ST_PROPS(m).trigger, mp = `${path}.members[${j}]`;
         if (ST_ACTS.includes(String(t ?? '').trim())) say('error', 'reserved-trigger', `${mp}.props.trigger`, [id, m.id], `internal transition ${m.id} of ${q(id)} has the trigger "${String(t).trim()}", which names the state's ${String(t).trim()} activity`);
         else if (!ST_HAS(t)) say('warning', 'internal-trigger', mp, [id, m.id], `internal transition ${m.id} of ${q(id)} has no trigger`);
         if (printTransition(ST_PROPS(m)) == null) say('warning', 'label-syntax', `${mp}.props`, [m.id], `internal transition ${m.id}'s parts do not read back as "${transitionText(ST_PROPS(m))}"`); }); }
@@ -352,9 +521,12 @@ function stProblems(model, view) {
       if (one.length > 1) say('error', 'fork-join', path, ids(one), `${q(id)} has ${one.length} ${w1} transitions (${list(one)}); it may have one`);
       if (guarded(many).length) say('error', 'fork-join', path, ids(guarded(many)), `the transitions ${k === 'fork' ? 'out of' : 'into'} ${q(id)} (${list(guarded(many))}) have a trigger or a guard`);
       if (many.length < 2) say('warning', 'fork-join', path, ids(many), `${q(id)} has ${stPlural(many.length, w2 + ' transition')}; it wants two or more`);
-      else { // each end in a different region of one orthogonal state, at any depth inside those regions
-        const far = many.map(([e]) => (k === 'fork' ? e.to : e.from)), maps = far.map(f => new Map(ups(f).filter(([, r]) => r).map(([s, r]) => [s, r])));
-        const ok = [...maps[0].keys()].some(s => maps.every(m => m.has(s)) && new Set(maps.map(m => m.get(s))).size === far.length);
+      else {
+        const far = many.map(([e]) => (k === 'fork' ? e.to : e.from));
+        const ok = I.forkJoinOk(far, fs => {
+          const maps = fs.map(f => new Map(ups(f).filter(([, r]) => r).map(([s, r]) => [s, r])));
+          return [...maps[0].keys()].some(s => maps.every(m => m.has(s)) && new Set(maps.map(m => m.get(s))).size === fs.length);
+        });
         if (!ok) say('error', 'fork-join', path, [id, ...far], `the ${k === 'fork' ? 'targets' : 'sources'} of ${q(id)} (${far.map(q).join(', ')}) do not lie in different regions of one state`); } }
     if (k === 'shallowHistory' || k === 'deepHistory') { add(hist, JSON.stringify([where, k]), id);
       if (where == null) say('error', 'history-owner', path, [id], `${q(id)} is at the top; a history is owned by a state or a region`);
@@ -363,22 +535,144 @@ function stProblems(model, view) {
   inits.forEach((ids, where) => { if (ids.length > 1) say('error', 'initial-one', N.has(ids[1]) ? N.get(ids[1]).path : 'nodes', [...ids, where], `${where == null ? 'the top' : q(where)} has ${ids.length} initial pseudostates (${ids.join(', ')})`); });
   hist.forEach((ids, k) => { if (ids.length > 1) { const [where, kind] = JSON.parse(k);
     say('error', 'history-one', N.get(ids[1]).path, [...ids, where], `${where == null ? 'the top' : q(where)} has ${ids.length} ${ST_KIND_WORD[kind].toLowerCase()} pseudostates (${ids.join(', ')})`); } });
+  const noneMemo = new Map(), noneIn = (toId, toX) => {
+    if (noneMemo.has(toId)) return noneMemo.get(toId);
+    const rs = stMembers(toX, 'uml.Region'), places = rs.length ? rs.map(r => r.id) : [toId];
+    const res = [rs.length > 0, places.filter(p => !(I.kids.get(p) || []).some(c => kind(c.id) === 'initial'))];
+    noneMemo.set(toId, res);
+    return res;
+  };
+  const crossFallback = (fromId, toId) => {
+    const a = new Map(ups(fromId).filter(([, r]) => r)), b = new Map(ups(toId).filter(([, r]) => r)), s = [...a.keys()].find(k => b.has(k) && a.get(k) !== b.get(k));
+    return s != null ? [s, a.get(s), b.get(s)] : null;
+  };
   ts.forEach(([e, path]) => {
-    // onto a composite's border: an initial pseudostate in each region (or in the state, with none)
     const to = N.get(e.to); if (to && to.x.type === 'uml.State' && I.subs(e.to).length) {
-      const rs = stMembers(to.x, 'uml.Region'), places = rs.length ? rs.map(r => r.id) : [e.to], none = places.filter(p => !(I.kids.get(p) || []).some(c => kind(c.id) === 'initial'));
-      if (none.length) say('warning', 'composite-entry', path, [e.id, e.to, ...(rs.length ? none : [])], `${e.id} ends on ${q(e.to)}'s border, and ${rs.length ? `${none.map(q).join(', ')} ${none.length === 1 ? 'has' : 'have'}` : 'it has'} no initial pseudostate`); }
-    // between two regions of one state
-    const a = new Map(ups(e.from).filter(([, r]) => r)), b = new Map(ups(e.to).filter(([, r]) => r)), s = [...a.keys()].find(k => b.has(k) && a.get(k) !== b.get(k));
+      const [hasRs, none] = noneIn(e.to, to.x);
+      if (none.length) say('warning', 'composite-entry', path, [e.id, e.to, ...(hasRs ? none : [])], `${e.id} ends on ${q(e.to)}'s border, and ${hasRs ? `${none.map(q).join(', ')} ${none.length === 1 ? 'has' : 'have'}` : 'it has'} no initial pseudostate`); }
+    const cross = I.regionCross(e.from, e.to, crossFallback);
     if (e.from !== e.to && (stWithin(I, e.from, e.to) || stWithin(I, e.to, e.from))) say('warning', 'composite-inner', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and ${q(e.to)}, which one holds: it is not drawn`);
-    if (s != null) say('warning', 'region-cross', path, [e.id, a.get(s), b.get(s)], `${e.id} joins ${q(e.from)} in ${q(a.get(s))} and ${q(e.to)} in ${q(b.get(s))}, two regions of ${q(s)}`);
+    if (cross) say('warning', 'region-cross', path, [e.id, cross[1], cross[2]], `${e.id} joins ${q(e.from)} in ${q(cross[1])} and ${q(e.to)} in ${q(cross[2])}, two regions of ${q(cross[0])}`);
   });
-  // a comment link with no comment at either end, the model's and the view's own (audit 46)
-  const cls = ST_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]), cids = new Set(cls.map(([e]) => ST_OBJ(e) && e.id));
-  if (vi >= 0 && view.diagram === 'uml.state-machine') ST_ARR(view.edges).forEach((e, j) => { if (ST_OBJ(e) && !cids.has(e.id)) cls.push([e, `views[${vi}].edges[${j}]`]); });
-  // of the lines this view draws: one another view draws is that view's to judge (audit 47)
-  const drawn = ST_OBJ(view) ? new Set(stLines(model, view, stPic(model, view)).map(e => e.id)) : null;
-  out.push(...commentLinkProblems(drawn ? cls.filter(([e]) => ST_OBJ(e) && drawn.has(e.id)) : cls, ty, q));
+  return { baseProbs, flexComments, flexCommentsById };
+}
+function stBuild(model) {
+  const mObj = ST_OBJ(model) ? model : {}, I = stIndex(mObj), { N, M } = I;
+  const el = id => (N.get(id) || M.get(id) || {}).x, q = id => { const x = el(id); if (!x) return JSON.stringify(String(id)); if (x.type === 'uml.Region') return `region ${ST_HAS(x.label) ? JSON.stringify(String(x.label)) : x.id}`;
+    return JSON.stringify(x.type === 'uml.State' ? stName(x) : (x.type === 'uml.Pseudostate' || x.type === 'uml.FinalState') && !ST_HAS(x.label) ? `${stWord(x)} ${id}`.trim() : stWord(x)); };
+  const ty = id => (el(id) || {}).type, vertex = id => N.has(id) && ST_VERTEX.includes(ty(id)), kind = id => (N.has(id) && ty(id) === 'uml.Pseudostate' ? stKind(el(id)) : null);
+  const ups = id => { const out2 = [], seen = new Set(); let p = (el(id) || {}).parent;
+    while (p != null && !seen.has(p)) { seen.add(p); const r = M.get(p);
+      if (r && r.x.type === 'uml.Region') { out2.push([r.owner.id, p]); p = r.owner.parent; } else if (N.has(p)) { out2.push([p, null]); p = N.get(p).x.parent; } else break; }
+    return out2; };
+  const helpers = { el, q, ty, vertex, kind, ups };
+  const es = ST_ARR(model && model.edges), vs = ST_ARR(model && model.views);
+  const modelTs = [], tids = new Set(), cids = new Set(), E = new Map(), stByEnd = new Map(), clByEnd = new Map(), modelCommentLinks = [], viewIdx = new Map();
+  const addEnd = (m, id, pair) => { let a = m.get(id); if (!a) m.set(id, a = []); a.push(pair); };
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i], isO = ST_OBJ(e);
+    if (isO) cids.add(e.id); else cids.add(false);
+    if (isO && typeof e.id === 'string' && !E.has(e.id)) {
+      E.set(e.id, e);
+      if (ST_LINES.includes(e.type)) {
+        const pair = [e, i];
+        addEnd(stByEnd, e.from, pair);
+        if (e.to !== e.from) addEnd(stByEnd, e.to, pair);
+      }
+    }
+    if (isO && e.type === 'uml.Transition') { tids.add(e.id); modelTs.push([e, `edges[${i}]`]); }
+    if (isO && e.type === 'uml.CommentLink') {
+      const pair = [e, `edges[${i}]`, i];
+      modelCommentLinks.push([e, `edges[${i}]`]);
+      addEnd(clByEnd, e.from, pair);
+      if (e.to !== e.from) addEnd(clByEnd, e.to, pair);
+    }
+  }
+  E._byEnd = stByEnd;
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  const { baseProbs, flexComments, flexCommentsById } = stValidateParts(I, helpers, modelTs);
+  const picModel = ST_OBJ(model) && stHasNestedCmt(model.nodes) ? { ...model, nodes: stStripCmt(model.nodes) } : model;
+  let picIdx = null;
+  const getPicIdx = () => (picIdx ||= ownIndex(picModel, ['uml.Region']));
+  return { I, helpers, baseProbs, flexComments, flexCommentsById, modelTs, tids, cids, E, clByEnd, modelCommentLinks, viewIdx, picModel, getPicIdx };
+}
+const ST_CTX_SEEN = new WeakMap(), ST_NULL_VIEW = Symbol('null-view');
+function stCtx(model, view) {
+  if (!ST_OBJ(model)) return stBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = ST_OBJ(view) ? view : ST_NULL_VIEW, c = ST_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = stBuild(model);
+  ST_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function stProblems(model, view) {
+  const ctx = stCtx(model, view), { ty, q } = ctx.helpers;
+  const vi = ctx.viewIdx.get(view) ?? -1, isSM = vi >= 0 && view.diagram === 'uml.state-machine';
+  const vEdges = ST_OBJ(view) ? ST_ARR(view.edges) : null;
+  let inlineTs = null, inlineCLs = null;
+  if (isSM && vEdges) {
+    const seenT = new Set();
+    for (let j = 0; j < vEdges.length; j++) {
+      const e = vEdges[j];
+      if (!ST_OBJ(e)) continue;
+      if (e.type === 'uml.Transition' && !ctx.tids.has(e.id) && !seenT.has(e.id)) {
+        seenT.add(e.id);
+        (inlineTs ||= []).push([e, `views[${vi}].edges[${j}]`]);
+      }
+      if (!ctx.cids.has(e.id) && e.type === 'uml.CommentLink') (inlineCLs ||= []).push([e, `views[${vi}].edges[${j}]`]);
+    }
+  }
+  const parts = inlineTs ? stValidateParts(ctx.I, ctx.helpers, [...ctx.modelTs, ...inlineTs]) : ctx;
+  const out = [...parts.baseProbs];
+  const shown = ST_OBJ(view) ? new Set([...ST_ARR(view.nodeIds), ...ST_ARR(view.nodes).filter(ST_OBJ).map(n => n.id)]) : null;
+  if (!shown) {
+    for (const f of parts.flexComments) if (!f.isExtPkg) out.push(f.prob);
+  } else if (parts.flexCommentsById.size) {
+    for (const id of shown) {
+      const f = parts.flexCommentsById.get(id);
+      if (f && (!f.isExtPkg || shown.has(f.pid))) out.push(f.prob);
+    }
+  }
+  if (!ST_OBJ(view)) {
+    if (ctx.modelCommentLinks.length) out.push(...commentLinkProblems(ctx.modelCommentLinks, ty, q));
+    return out;
+  }
+  let hasCL = false;
+  if (Array.isArray(view.edges)) {
+    for (let j = 0; j < view.edges.length; j++) {
+      const x = view.edges[j], e = typeof x === 'string' ? ctx.E.get(x) : x;
+      if (ST_OBJ(e) && e.type === 'uml.CommentLink' && shown.has(e.from) && shown.has(e.to)) { hasCL = true; break; }
+    }
+  } else if (ctx.clByEnd.size) {
+    for (const id of shown) {
+      const ps = ctx.clByEnd.get(id);
+      if (!ps) continue;
+      for (const [e] of ps) if (shown.has(e.from) && shown.has(e.to)) { hasCL = true; break; }
+      if (hasCL) break;
+    }
+  }
+  if (hasCL) {
+    const drawn = new Set(stLines(model, view, stPic(model, view, ctx), ctx.E).map(e => e.id));
+    const clLines = [], seenCl = new Set();
+    for (const id of shown) {
+      const ps = ctx.clByEnd.get(id);
+      if (!ps) continue;
+      for (const p of ps) if (drawn.has(p[0].id) && !seenCl.has(p[2])) { seenCl.add(p[2]); clLines.push(p); }
+    }
+    clLines.sort((a, b) => a[2] - b[2]);
+    const checkList = clLines.map(([e, path]) => [e, path]);
+    if (inlineCLs) for (const p of inlineCLs) if (drawn.has(p[0].id)) checkList.push(p);
+    if (checkList.length) out.push(...commentLinkProblems(checkList, ty, q));
+  }
   return out;
 }
 
@@ -507,7 +801,18 @@ function stOwners(model, x, view) {
   const I = stIndex(model), k = x.type === 'uml.Pseudostate' && stKind(x);
   // an owner that holds another initial, or history of x's kind, is no choice: x there would be a second (initial-one, history-one)
   const taken = ['initial', 'shallowHistory', 'deepHistory'].includes(k) ? new Set([...I.N.values()].filter(({ x: y }) => y !== x && y.type === 'uml.Pseudostate' && stKind(y) === k).map(({ x: y }) => y.parent)) : new Set();
-  const full = id => { const out = [], seen = new Set(); for (let p = id; (I.N.has(p) || I.M.has(p)) && !seen.has(p); p = stUp(I, p)) { seen.add(p); const e = (I.N.get(p) || I.M.get(p)).x; out.unshift(ST_HAS(e.label) ? e.label : p); } return out.join(' / '); };
+  const fullMemo = new Map(), full = id => {
+    if (fullMemo.has(id)) return fullMemo.get(id);
+    const chain = [], seen = new Set(); let p = id, base = '';
+    while ((I.N.has(p) || I.M.has(p)) && !seen.has(p)) {
+      if (fullMemo.has(p)) { base = fullMemo.get(p); break; }
+      seen.add(p); const e = (I.N.get(p) || I.M.get(p)).x; chain.push([p, ST_HAS(e.label) ? e.label : p]); p = stUp(I, p);
+    }
+    const hitCyc = (I.N.has(p) || I.M.has(p)) && seen.has(p);
+    let cur = base;
+    for (let i = chain.length - 1; i >= 0; i--) { cur = cur ? `${cur} / ${chain[i][1]}` : chain[i][1]; if (!hitCyc) fullMemo.set(chain[i][0], cur); }
+    return cur;
+  };
   // and none that stOwner refuses (audit 77), as the view the field is on sees the rules, or else the first state machine view showing x
   const v = ST_OBJ(view) && view.diagram === 'uml.state-machine' ? view : ST_ARR(model.views).find(w => ST_OBJ(w) && w.diagram === 'uml.state-machine' && ST_ARR(w.nodeIds).includes(x.id)), ok = typeof x.id === 'string' && I.N.has(x.id) ? stBlocks(model, v, x.id) : () => null;
   // a state with regions is no owner but where x already is (region-mixed): its regions are
@@ -526,8 +831,24 @@ function stRemove(model, view, ids, fromModel) {
   const I = stIndex(ST_OBJ(view) ? everyOwn(model, view).model : model), rs = fromModel || ids.every(id => own.has(id)) ? ids.filter(id => I.M.has(id) && I.M.get(id).x.type === 'uml.Region') : [];
   if (!rs.length) return fromModel || !ST_OBJ(view) ? null : stHide(model, view, ids, I, own);
   // a model element under what the view alone holds is lifted out by apply(), not deleted: not counted (audit 47, as cloud's)
-  const goes = (n, r) => { for (let c = n, p = stUp(I, n), seen = new Set([n]); p != null && !seen.has(p); c = p, p = stUp(I, p)) { if (owns.has(p) && !owns.has(c)) return false; if (p === r) return true; seen.add(p); } return false; };
-  const held = [...I.N.keys()].filter(n => rs.some(r => goes(n, r))).length, x = I.M.get(rs[0]).x;
+  const rsSet = new Set(rs), m0 = new Map(), m1 = new Map();
+  const goes = n => {
+    const k0 = owns.has(n) ? m1 : m0;
+    if (k0.has(n)) return k0.get(n);
+    const path = [], seen = new Set([n]);
+    let c = n, p = stUp(I, n), res = false, hitCyc = false;
+    for (; p != null; c = p, p = stUp(I, p)) {
+      if (seen.has(p)) { hitCyc = true; break; }
+      if (owns.has(p) && !owns.has(c)) { res = false; break; }
+      if (rsSet.has(p)) { res = true; break; }
+      const pm = owns.has(p) ? m1 : m0;
+      if (pm.has(p)) { res = pm.get(p); break; }
+      seen.add(p); path.push(c);
+    }
+    if (!hitCyc) for (let i = 0; i < path.length; i++) (owns.has(path[i]) ? m1 : m0).set(path[i], res);
+    return res;
+  };
+  const held = [...I.N.keys()].filter(goes).length, x = I.M.get(rs[0]).x;
   return { commands: ids.map(id => ({ op: 'delete', id })), say: `Deleted ${rs.length === 1 ? 'region ' + (ST_HAS(x.label) ? x.label : x.id) : stPlural(rs.length, 'region')} and the ${stPlural(held, 'element')} ${rs.length === 1 ? 'it' : 'they'} held` };
 }
 
@@ -551,8 +872,21 @@ function stHide(model, view, ids, I, own) {
     return false;
   };
   const subjKept = [], keepSubj = id => { if (!subjKept.includes(id)) subjKept.push(id); };
-  const tops = ids.filter(id => (I.N.has(id) || isModelReg(id)) && (!holdsSubj(id) || (keepSubj(id), false)));
-  const underRaw = shown.filter(n => !ids.includes(n) && I.N.has(n) && tops.some(t => n !== t && stWithin(I, n, t)));
+  const idSet = new Set(ids), tops = ids.filter(id => (I.N.has(id) || isModelReg(id)) && (!holdsSubj(id) || (keepSubj(id), false))), topSet = new Set(tops);
+  const topMemo = new Map();
+  const firstTop = p0 => {
+    const path = [], seen = new Set();
+    let p = p0, res = null;
+    for (; p != null; p = stUp(I, p)) {
+      if (topSet.has(p)) { res = p; break; }
+      if (topMemo.has(p)) { res = topMemo.get(p); break; }
+      if (seen.has(p)) { res = null; break; }
+      seen.add(p); path.push(p);
+    }
+    for (let i = 0; i < path.length; i++) topMemo.set(path[i], res);
+    return res;
+  };
+  const underRaw = shown.filter(n => !idSet.has(n) && I.N.has(n) && firstTop(stUp(I, n)) != null);
   const under = underRaw.filter(n => !holdsSubj(n) || (keepSubj(n), false));
   const badMems = ids.filter(id => I.M.has(id) && !own.has(id));
   if (!under.length && !underRaw.length && !badMems.length && !subjKept.length) return null;
@@ -560,11 +894,19 @@ function stHide(model, view, ids, I, own) {
   const all = [...new Set([...ids.filter(id => (!I.M.has(id) || own.has(id)) && (!holdsSubj(id) || (keepSubj(id), false))), ...under])];
   const delSet = new Set(all.filter(id => own.has(id)));
   const allEdges = [...ST_ARR(model.edges), ...ST_ARR(view.edges)].filter(ST_OBJ);
-  for (let more = true; more;) {
-    more = false;
-    for (const [id, r] of I.M) if (!delSet.has(id) && r.owner && delSet.has(r.owner.id)) { delSet.add(id); more = true; }
-    for (const [id, r] of I.N) if (!delSet.has(id) && own.has(id) && delSet.has(r.x.parent)) { delSet.add(id); more = true; }
-    for (const e of allEdges) if (typeof e.id === 'string' && !delSet.has(e.id) && (delSet.has(e.from) || delSet.has(e.to))) { delSet.add(e.id); more = true; }
+  const regByOwner = new Map(), ownKids = new Map(), edgeByEnd = new Map();
+  for (const [id, r] of I.M) if (r.owner) { let a = regByOwner.get(r.owner.id); if (!a) regByOwner.set(r.owner.id, a = []); a.push(id); }
+  for (const [id, r] of I.N) if (own.has(id) && r.x.parent != null) { let a = ownKids.get(r.x.parent); if (!a) ownKids.set(r.x.parent, a = []); a.push(id); }
+  for (const e of allEdges) if (typeof e.id === 'string') {
+    if (e.from != null) { let a = edgeByEnd.get(e.from); if (!a) edgeByEnd.set(e.from, a = []); a.push(e.id); }
+    if (e.to != null) { let a = edgeByEnd.get(e.to); if (!a) edgeByEnd.set(e.to, a = []); a.push(e.id); }
+  }
+  const dq = [...delSet];
+  for (let i = 0; i < dq.length; i++) {
+    const d = dq[i];
+    for (const rId of regByOwner.get(d) || []) if (!delSet.has(rId)) { delSet.add(rId); dq.push(rId); }
+    for (const kId of ownKids.get(d) || []) if (!delSet.has(kId)) { delSet.add(kId); dq.push(kId); }
+    for (const eId of edgeByEnd.get(d) || []) if (!delSet.has(eId)) { delSet.add(eId); dq.push(eId); }
   }
   // a model line on a view with no edges list is not hidden (apply() refuses it): skipped, said, as the canvas's Delete does
   const kept = !Array.isArray(view.edges) && all.some(id => E.has(id) && !own.has(id) && !delSet.has(id));
@@ -588,11 +930,56 @@ function stHide(model, view, ids, I, own) {
     return { commands: [], say: keptSay.join('; ').replace(/^[a-z]/, c => c.toUpperCase()) };
   }
   const hostName = t => (isModelReg(t) ? 'region ' + labelOf(t) : stName(I.N.get(t).x));
-  const hosts = tops.filter(t => !tops.some(o => o !== t && stWithin(I, t, o)) && under.some(n => stWithin(I, n, t))).map(hostName);
-  const shownLeft = all.filter(id => I.N.has(id) && !under.includes(id));
-  const head = hosts.length ? `Removed ${hosts.join(', ')} from the view with the ${stPlural(under.length, 'element')} ${hosts.length === 1 ? 'it holds' : 'they hold'}`
-    : shownLeft.length ? `Removed ${shownLeft.map(id => stName(I.N.get(id).x)).join(', ')} from the view`
-    : `Removed ${stPlural(commands.length, 'element')} from the view`;
+  const hasUnderDesc = new Set();
+  for (const n of under) for (let p = n, seen = new Set(); p != null && !seen.has(p) && !hasUnderDesc.has(p); p = stUp(I, p)) { seen.add(p); hasUnderDesc.add(p); }
+  const hostIds = tops.filter(t => { const f = firstTop(stUp(I, t)); return (f == null || f === t) && hasUnderDesc.has(t); });
+  const hostSet = new Set(hostIds), underSet = new Set(under), shownLeft = all.filter(id => I.N.has(id) && !underSet.has(id));
+  const parts = [], addNodes = (delList, hidList) => {
+    const names = list => list.map(id => stName(I.N.get(id).x)).join(', ');
+    if (delList.length) parts.push(`deleted ${names(delList)}`);
+    if (hidList.length) parts.push(`removed ${names(hidList)} from the view`);
+  };
+  if (hostIds.length) {
+    const counts = new Map(hostIds.map(t => [t, [0, 0]])), rootMemo = new Map();
+    const rootHost = t0 => {
+      if (hostSet.has(t0)) return t0;
+      if (rootMemo.has(t0)) return rootMemo.get(t0);
+      const path = [], seen = new Set();
+      let t = t0, res = null;
+      while (t != null && !seen.has(t)) {
+        if (hostSet.has(t)) { res = t; break; }
+        if (rootMemo.has(t)) { res = rootMemo.get(t); break; }
+        seen.add(t); path.push(t); t = firstTop(stUp(I, t));
+      }
+      for (let i = 0; i < path.length; i++) rootMemo.set(path[i], res);
+      return res;
+    };
+    for (const n of under) {
+      const t = rootHost(firstTop(stUp(I, n)));
+      if (t != null) counts.get(t)[delSet.has(n) ? 0 : 1]++;
+    }
+    const delH = [], hidH = [], regDelH = [];
+    for (const t of hostIds) (own.has(t) ? delH : isModelReg(t) && counts.get(t)[1] === 0 ? regDelH : hidH).push(t);
+    const sayGroup = (gs, fn) => {
+      if (!gs.length) return;
+      const [d, h] = gs.reduce(([a, b], t) => { const [td, th] = counts.get(t); return [a + td, b + th]; }, [0, 0]);
+      fn(d, h, gs.map(hostName).join(', '), gs.length === 1 ? 'it' : 'they', gs.length === 1 ? 'holds' : 'hold');
+    };
+    sayGroup(delH, (d, h, names, it, holds) => parts.push(!h ? `deleted ${names} and the ${stPlural(d, 'element')} ${it} ${holds}`
+      : !d ? `deleted ${names} and removed the ${stPlural(h, 'element')} ${it} ${holds} from the view`
+      : `deleted ${names} and the ${stPlural(d, 'element')} ${it} ${holds}, and removed the ${stPlural(h, 'element')} ${it} held from the view`));
+    sayGroup(hidH, (d, h, names, it, holds) => parts.push(!d ? `removed ${names} from the view with the ${stPlural(h, 'element')} ${it} ${holds}`
+      : !h ? `removed ${names} from the view and deleted the ${stPlural(d, 'element')} ${it} ${holds}`
+      : `removed ${names} from the view with the ${stPlural(h, 'element')} ${it} ${holds} and deleted the ${stPlural(d, 'element')} that lived in this view only`));
+    sayGroup(regDelH, (d, _h, names, _it, holds) => parts.push(`deleted the ${stPlural(d, 'element')} ${names} ${holds}`));
+    addNodes(shownLeft.filter(id => !hostSet.has(id) && delSet.has(id)), shownLeft.filter(id => !hostSet.has(id) && !delSet.has(id) && firstTop(stUp(I, id)) == null));
+  } else if (shownLeft.length) {
+    addNodes(shownLeft.filter(id => delSet.has(id)), shownLeft.filter(id => !delSet.has(id)));
+  } else {
+    if (deletes.length) parts.push(`deleted ${stPlural(deletes.length, 'element')}`);
+    if (hides.length) parts.push(`removed ${stPlural(hides.length, 'element')} from the view`);
+  }
+  const head = parts.join('; ').replace(/^[a-z]/, c => c.toUpperCase());
   return { commands, say: [head, ...(kept ? ['this view shows every line between its cards: Shift + Delete deletes the line'] : []), ...keptSay].join('; ') };
 }
 

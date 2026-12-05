@@ -1,11 +1,11 @@
-import { registerDiagramType } from '../core/registry.js';
+import { ownNodes, registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { ENDS, brLines } from '../typed/draw.js';
 import { layoutTyped, typedLines } from '../typed/layout.js';
 import { commentConnect, multBounds, umlModelMemo } from '../uml/class.js'; // SHAPE.note too, a comment's look
 import { snKindName, snLineName } from '../uml/structure.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
 /* ---------- the entity-relationship diagram, er (work package M2.2, notes/milestone-2.md §4, §7.1) ----------
    Entities (tables) with their columns as rows, the key columns first under a divider; relationships from the referenced
@@ -27,10 +27,10 @@ const erTable = n => ER_OBJ(n) && (n.type == null || n.type === '' || n.type ===
 // the model read once: nodes by id, every entity's columns by id ({ c, e }), the lines. Each column remembers the model it
 // was last read in, which print (the panel's rows, given a column alone) needs to name what it references
 const ER_SEEN = new WeakMap();
-function erIndex(model) {
+function erIndex(model, remember = true) {
   const at = new Map(), col = new Map();
   ER_ARR(model && model.nodes).forEach(n => { if (!ER_OBJ(n) || typeof n.id !== 'string' || at.has(n.id)) return; at.set(n.id, n);
-    if (erTable(n)) erCols(n).forEach(c => { ER_SEEN.set(c, model); if (typeof c.id === 'string' && !col.has(c.id)) col.set(c.id, { c, e: n }); }); });
+    if (erTable(n)) erCols(n).forEach(c => { if (remember) ER_SEEN.set(c, model); if (typeof c.id === 'string' && !col.has(c.id)) col.set(c.id, { c, e: n }); }); });
   return { at, col, R: ER_ARR(model && model.edges).filter(e => ER_OBJ(e) && typeof e.id === 'string') };
 }
 
@@ -70,7 +70,7 @@ function erRefIdx(col) {
   return c;
 }
 function erRef(t, I, was) {
-  if (t === was && I.col.has(t)) return t; // the id the row printed for its current target: kept, whatever labels it reads as
+  if (was != null && t === was && (I.col.has(t) || t === I.kept)) return t; // the id the row printed for its current target: kept, whatever labels it reads as
   const q = /^("(?:[^"\\]|\\.)*")\.(.+)$/s.exec(t), { pairs, flat } = erRefIdx(I.col);
   let hit = q ? pairs.get(erUnq(q[1]))?.get(erUnq(q[2])) : flat.get(t);
   if (hit == null && !q) { const q2 = /^([^"]+)\.("(?:[^"\\]|\\.)*")$/s.exec(t); if (q2) hit = pairs.get(q2[1])?.get(erUnq(q2[2])); }
@@ -126,9 +126,9 @@ function erParts(n) {
 function erSvg(n, c, f) {
   const P = erParts(n), { x, y, w, h } = n, avail = w - 2 * ER.pad - P.lead, nx = x + ER.pad + P.lead, tx = nx + (P.tw ? Math.min(P.nw + ER.sep, Math.max(avail * 0.6, avail - P.tw)) : avail);
   const rx = n.dep ? ` rx="${ER.round}"` : '', box = `x="${x}" y="${y}" width="${w}" height="${h}"${rx}`;
-  const txt = (X, Y, t, px, wt, fill, cls, max) => `<text x="${r2(X)}" y="${r2(Y)}" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans)">${esc(fit(t, px, max))}</text>`;
+  const txt = (X, Y, t, px, wt, fill, cls, max) => `<text x="${r2(X)}" y="${r2(Y)}" class="${cls}" fill="${fill}" style="font:${wt} ${px}px var(--um-sans, sans-serif)">${esc(fit(t, px, max))}</text>`;
   const out = [`<rect ${box} class="n-mask"/><rect ${box} class="n-body" fill="${f}" stroke="${c}"/>`,
-    `<g class="c-head" data-band="${r2(y)} ${r2(y + P.head)}">${P.name.map((l, i) => `<text x="${r2(x + w / 2)}" y="${r2(y + 16.5 + i * ER.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${ER.name}px var(--um-sans)" data-o="${esc(n.id)}">${esc(fit(l, ER.name, w - 2 * ER.pad))}</text>`).join('')}</g>`];
+    `<g class="c-head" data-band="${r2(y)} ${r2(y + P.head)}">${P.name.map((l, i) => `<text x="${r2(x + w / 2)}" y="${r2(y + 16.5 + i * ER.nlh)}" text-anchor="middle" class="c-name" fill="var(--um-text)" style="font:600 ${ER.name}px var(--um-sans, sans-serif)" data-o="${esc(n.id)}">${esc(fit(l, ER.name, w - 2 * ER.pad))}</text>`).join('')}</g>`];
   let top = y + P.head;
   P.secs.forEach(S => { const from = S.rows.reduce((a, r) => [...a, a.at(-1) + P.lines(r)], [0]), at = j => top + ER.gap - 1 + from[j] * ER.rl + 11.5; // each row's first line
     const rows = S.rows.map((r, j) => (r.marks ? txt(x + ER.pad, at(j), r.marks, ER.fpx, 600, 'var(--um-muted)', 'er-mark', P.fw) : '')
@@ -219,7 +219,7 @@ function erLegend(edges, dep) {
 
 /* ---- the view laid out: one geometry for both notations (§4.3): the notation picks the ends and IDEF1X's rounded corners,
    neither in the geometry key, so a switch repaints ---- */
-const erPick = (o, k) => (ER_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined);
+const erPick = (o, k) => { try { return ER_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
 function erSections(n) {
   const row = c => { const p = erProps(c); return { name: erName(c), type: ER_HAS(p.dataType) ? String(p.dataType) : '', marks: ER_MARK.filter(([k]) => p[k] === true).map(m => m[1]).join(' ') }; };
   const cs = erCols(n), keys = cs.filter(c => erProps(c).primaryKey === true), rest = cs.filter(c => erProps(c).primaryKey !== true);
@@ -250,7 +250,7 @@ function erGeo({ model, view, pos, memo }) {
     if (typeof e.id === 'string') b.list.push([e, vid]);
   }
   const modelIds = idef ? new Set(I.R.map(e => e.id)) : null;
-  const nodes = ids.map(id => { const n = I.at.get(id), pr = ER_OBJ(erPick(view.present, id)) ? view.present[id] : {};
+  const nodes = ids.map(id => { const n = I.at.get(id), pv = erPick(view.present, id), pr = ER_OBJ(pv) ? pv : {};
     const to = idef ? byTo.get(id) : null, dep = !!(to && to.dep);
     const d = n.type === 'uml.Comment' ? { shape: 'note' } : !erTable(n) ? { shape: 'classifier', compartments: [] } : { shape: 'entity', sections: erSections(n), collapsed: ER_ARR(pr.collapsed), ...(Number.isFinite(pr.rows) ? { rows: pr.rows } : {}), ...(dep ? { dep: true } : {}) };
     // IDEF1X: it reads the relationships to it, which make it dependent or not (audit 46), the ones the view draws too (audit 47:
@@ -273,7 +273,7 @@ function erGeo({ model, view, pos, memo }) {
 const ER_RULES = {
   'pk-exists': 'an entity has a primary key column',
   'column-names': 'column names are unique within an entity',
-  'fk-target': 'a column\'s references names a column of an entity (an error), one that is a key or unique (a warning)',
+  'fk-target': 'a column\'s references names a column of an entity (an error), in its scope and a key or unique (a warning)',
   'fk-flag': 'a column with references is a foreign key, and a foreign key has references',
   'relationship-fk': 'a relationship from A to B has a column of B that references a column of A',
   'identifying-key': 'an identifying relationship\'s foreign key columns are part of the child\'s primary key',
@@ -289,9 +289,11 @@ function erFkMap(I) {
   if (byB) return byB;
   byB = new Map();
   I.at.forEach((ent, b) => {
+    if (isGone(ent)) return;
     const byA = new Map();
     for (const c of erCols(ent)) {
-      const r = I.col.get(erProps(c).references); if (!r) continue;
+      if (isGone(c)) continue;
+      const r = I.col.get(erProps(c).references); if (!r || isGone(r.e) || isGone(r.c)) continue;
       let rec = byA.get(r.e.id); if (!rec) byA.set(r.e.id, rec = { fks: [], nonPk: [] });
       rec.fks.push(c);
       if (erProps(c).primaryKey !== true) rec.nonPk.push(c);
@@ -303,31 +305,109 @@ function erFkMap(I) {
 }
 const erFks = (I, a, b) => (erFkMap(I).get(b)?.get(a)?.fks) || [];
 function erProblems(model) {
-  const out = [], I = erIndex(model), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const out = [], views = ER_ARR(model && model.views), viewOfObj = new Map(), entries = [];
+  views.forEach((v, vi) => {
+    if (!ER_OBJ(v) || v.diagram == null || v.diagram === 'map') return;
+    ER_ARR(v.nodes).forEach((n, j) => {
+      if (ER_OBJ(n) && !viewOfObj.has(n)) viewOfObj.set(n, { vi, path: `views[${vi}].nodes[${j}]` });
+    });
+  });
+  const at = new Map(), col = new Map(), scope = new Map();
+  const addEnt = (n, path, vi) => {
+    if (!ER_OBJ(n) || typeof n.id !== 'string' || at.has(n.id)) return;
+    at.set(n.id, n);
+    scope.set(n, vi);
+    if (erTable(n)) erCols(n).forEach(c => { if (typeof c.id === 'string' && !col.has(c.id)) col.set(c.id, { c, e: n }); });
+    entries.push([n, path, vi]);
+  };
+  ER_ARR(model && model.nodes).forEach((n, i) => {
+    const own = viewOfObj.get(n);
+    addEnt(n, own ? own.path : `nodes[${i}]`, own ? own.vi : null);
+  });
+  views.forEach((v, vi) => {
+    if (!ER_OBJ(v) || v.diagram == null || v.diagram === 'map') return;
+    ER_ARR(v.nodes).forEach((n, j) => addEnt(n, `views[${vi}].nodes[${j}]`, vi));
+  });
+  const I = { at, col, R: ER_ARR(model && model.edges).filter(e => ER_OBJ(e) && typeof e.id === 'string') };
+  const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   const q = id => JSON.stringify(I.at.has(id) ? erName(I.at.get(id)) : String(id)), qc = r => JSON.stringify(`${erName(r.e)}.${erName(r.c)}`);
   // a node with no type is a table here when it holds a column or an er view shows it: one only other views show is theirs
-  const onEr = new Set(ER_ARR(model && model.views).filter(v => ER_OBJ(v) && v.diagram === 'er').flatMap(v => ER_ARR(v.nodeIds)));
-  ER_ARR(model && model.nodes).forEach((n, i) => { if (!erTable(n) || I.at.get(n.id) !== n || (!n.type && !erCols(n).length && !onEr.has(n.id))) return;
+  const onEr = new Set(views.filter(v => ER_OBJ(v) && v.diagram === 'er').flatMap(v => ER_ARR(v.nodeIds)));
+  entries.forEach(([n, entPath, srcScope]) => { if (isGone(n) || !erTable(n) || (!n.type && !erCols(n).length && !onEr.has(n.id))) return;
     const seen = new Map();
-    if (!erCols(n).some(c => erProps(c).primaryKey === true)) say('warning', 'pk-exists', `nodes[${i}]`, [n.id], `${q(n.id)} has no primary key column`);
-    ER_ARR(n.members).forEach((c, j) => { if (!ER_OBJ(c) || c.type !== 'er.Column') return;
-      const path = `nodes[${i}].members[${j}]`, p = erProps(c), me = qc({ e: n, c }), was = seen.get(erName(c));
+    if (!erCols(n).some(c => !isGone(c) && erProps(c).primaryKey === true)) say('warning', 'pk-exists', entPath, [n.id], `${q(n.id)} has no primary key column`);
+    ER_ARR(n.members).forEach((c, j) => { if (!ER_OBJ(c) || isGone(c) || c.type !== 'er.Column') return;
+      const path = `${entPath}.members[${j}]`, p = erProps(c), me = qc({ e: n, c }), was = seen.get(erName(c));
       if (was) say('error', 'column-names', path, [n.id, was, c.id], `${q(n.id)} has two columns named ${jsonText(erName(c))} (${was}, ${c.id})`); else seen.set(erName(c), c.id);
       if (ER_HAS(p.references)) { const r = I.col.get(p.references);
-        if (!r) say('error', 'fk-target', `${path}.props.references`, [c.id], `${me} references ${jsonText(String(p.references))}, which is no column of an entity`);
-        else if (erProps(r.c).primaryKey !== true && erProps(r.c).unique !== true) say('warning', 'fk-target', `${path}.props.references`, [c.id, r.c.id], `${me} references ${qc(r)}, which is neither a key nor unique`); }
+        if (!r || isGone(r.e) || isGone(r.c)) say('error', 'fk-target', `${path}.props.references`, [c.id], `${me} references ${jsonText(String(p.references))}, which is no column of an entity`);
+        else {
+          const dst = scope.get(r.e);
+          if (dst != null && dst !== srcScope) {
+            const vId = ER_OBJ(views[dst]) ? views[dst].id : undefined;
+            const vName = vId != null ? jsonText(vId) : String(dst);
+            say('warning', 'fk-target', `${path}.props.references`, [c.id, r.c.id], `${me} references ${qc(r)}, which lives in view ${vName} only: ${srcScope == null ? "a model table's column references a model column" : 'a column of another view cannot reference it'}`);
+          } else if (erProps(r.c).primaryKey !== true && erProps(r.c).unique !== true) {
+            say('warning', 'fk-target', `${path}.props.references`, [c.id, r.c.id], `${me} references ${qc(r)}, which is neither a key nor unique`);
+          }
+        }
+      }
       if (ER_HAS(p.references) && p.foreignKey !== true) say('warning', 'fk-flag', path, [c.id], `${me} references a column but is not marked FK`);
       if (p.foreignKey === true && !ER_HAS(p.references)) say('warning', 'fk-flag', path, [c.id], `${me} is a foreign key that references no column`); }); });
   // the pairs a non-identifying relationship runs between, found once (audit 81: R.some for every identifying one cost n * n)
   const R = erRels(model), loose = new Map();
-  R.forEach(x => { if (!erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
-  typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || e.type !== 'er.Relationship') return;
-    const A = e.from, B = e.to, ent = id => erTable(I.at.get(id));
+  R.forEach(x => { if (!isGone(x) && !erIdentifying(x)) { if (!loose.has(x.from)) loose.set(x.from, new Set()); loose.get(x.from).add(x.to); } });
+  let extra = null;
+  const known = () => {
+    if (extra) return extra;
+    const mem = new Map(), other = new Map(), allBoxes = new Map(), viewBoxes = new Map(), seen = new Set();
+    const walk = (x0, owner) => {
+      for (const s = [[x0, owner]]; s.length;) {
+        const [x, up] = s.pop();
+        if (!ER_OBJ(x) || seen.has(x)) continue;
+        seen.add(x);
+        if (typeof x.id === 'string') {
+          if (up) { if (!mem.has(x.id) && !I.at.has(x.id) && !I.col.has(x.id)) mem.set(x.id, { c: x, e: up }); }
+          else if (!I.at.has(x.id) && !other.has(x.id)) other.set(x.id, x);
+        }
+        const ms = ER_ARR(x.members);
+        for (let j = ms.length - 1; j >= 0; j--) if (j in ms) s.push([ms[j], x]);
+      }
+    };
+    ER_ARR(model && model.nodes).forEach(n => walk(n, null));
+    ER_ARR(model && model.edges).forEach(e => { if (ER_OBJ(e) && e.type != null) walk(e, null); });
+    ER_ARR(model && model.views).forEach((v, vi) => {
+      if (!ER_OBJ(v)) return;
+      const vb = new Map();
+      ER_ARR(v.containers).forEach(c => {
+        if (ER_OBJ(c) && typeof c.id === 'string') {
+          if (!allBoxes.has(c.id)) allBoxes.set(c.id, c);
+          if (!vb.has(c.id)) vb.set(c.id, c);
+        }
+      });
+      viewBoxes.set(vi, vb);
+      if (v.diagram == null || v.diagram === 'map') return;
+      ER_ARR(v.nodes).forEach(n => {
+        if (ER_OBJ(n) && erTable(n)) ER_ARR(n.members).forEach(m => walk(m, n));
+        else walk(n, null);
+      });
+      ER_ARR(v.edges).forEach(e => walk(e, null));
+      ER_ARR(v.fragments).forEach(f => walk(f, null));
+      if (ER_OBJ(v.timeline)) ['changes', 'constraints'].forEach(k => ER_ARR(v.timeline[k]).forEach(c => walk(c, null)));
+    });
+    return (extra = { mem, other, allBoxes, viewBoxes });
+  };
+  typedLines(model, v => v.diagram === 'er').forEach(([e, path]) => { if (!ER_OBJ(e) || isGone(e) || e.type !== 'er.Relationship') return;
+    const A = e.from, B = e.to, ent = id => { const n = I.at.get(id); return !isGone(n) && erTable(n); };
     ['from', 'to'].forEach(w => { const t = erMult(e, w), b = erBounds(t);
       if (!b) say('error', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has ${ER_HAS(t) ? `multiplicity ${jsonText(String(t))}, which is not readable` : 'no multiplicity'}`);
       else if (!erForm(b)) say('warning', 'relationship-ends', `${path}.props.ends.${w}.multiplicity`, [e.id], `the ${w} end of ${e.id} has multiplicity ${jsonText(String(t))}, none of 1, 0..1, 1..* and 0..*: drawn as the nearest, with its text`); });
-    if (!ent(A) || !ent(B)) { const not = [A, B].filter(id => I.at.has(id) && !ent(id)); // a missing end is the core's to say
-      if (not.length) say('error', 'relationship-tables', path, [e.id, ...not], `${e.id} joins ${erAnd(not.map(q))}, which ${not.length === 1 ? 'is not a table' : 'are not tables'}`);
+    if (!ent(A) || !ent(B)) {
+      const K = known(), vm = /^views\[(\d+)\]\./.exec(path), boxes = vm ? (K.viewBoxes.get(+vm[1]) || new Map()) : K.allBoxes;
+      const hasEnd = id => I.at.has(id) || I.col.has(id) || K.mem.has(id) || K.other.has(id) || boxes.has(id);
+      const nameEnd = id => I.col.has(id) ? qc(I.col.get(id)) : K.mem.has(id) ? qc(K.mem.get(id)) : I.at.has(id) ? q(id) : (K.other.get(id) || boxes.get(id)) ? JSON.stringify(erName(K.other.get(id) || boxes.get(id))) : q(id);
+      const not = [A, B].filter(id => hasEnd(id) && !ent(id)); // a missing end is the core's to say
+      if (not.length) say('error', 'relationship-tables', path, [e.id, ...not], `${e.id} joins ${erAnd(not.map(nameEnd))}, which ${not.length === 1 ? 'is not a table' : 'are not tables'}`);
       return; }
     const rec = erFkMap(I).get(B)?.get(A), fks = rec ? rec.fks : [];
     if (!fks.length) say('warning', 'relationship-fk', path, [e.id, A, B], `${e.id} runs from ${q(A)} to ${q(B)}, and no column of ${q(B)} references a column of ${q(A)}`);
@@ -356,14 +436,46 @@ function erDescribe(model, viewId) {
 const erNewId = (model, base) => { const used = new Set(); usedIds(model, used);
   base = base.replace(/->+/g, '-'); let k = 2, id = base; while (used.has(id)) id = `${base}-${k++}`; return id; }; // never "->" (model.md rule 5)
 // a row of the panel's Members, read as S9's: a new column, or a column's name and syntax props set (its other props kept)
+function erOwners(model, x, view) {
+  const views = ER_ARR(model && model.views), viewOfObj = new Map();
+  const putV = v => {
+    if (!ER_OBJ(v) || v.diagram == null || v.diagram === 'map') return;
+    ER_ARR(v.nodes).forEach(n => { if (ER_OBJ(n) && !viewOfObj.has(n)) viewOfObj.set(n, v); });
+  };
+  views.forEach(putV);
+  const V = ER_OBJ(view) ? view : views.find(v => ER_OBJ(v) && v.id === view);
+  if (ER_OBJ(V)) ER_ARR(V.nodes).forEach(n => { if (ER_OBJ(n) && !viewOfObj.has(n)) viewOfObj.set(n, V); });
+  const seen = new Set(), baseNodes = [], byView = new Map();
+  ER_ARR(model && model.nodes).forEach(n => {
+    if (!ER_OBJ(n) || typeof n.id !== 'string' || seen.has(n.id)) return;
+    seen.add(n.id);
+    const ov = viewOfObj.get(n);
+    if (ov) { let list = byView.get(ov); if (!list) byView.set(ov, list = []); list.push(n); }
+    else baseNodes.push(n);
+  });
+  const baseModel = byView.size ? { ...model, nodes: baseNodes } : model;
+  baseNodes.forEach(n => { if (erTable(n)) erCols(n).forEach(c => ER_SEEN.set(c, baseModel)); });
+  byView.forEach((vNodes, v) => {
+    const vm = { ...model, nodes: [...baseNodes, ...vNodes] };
+    vNodes.forEach(n => { if (erTable(n)) erCols(n).forEach(c => ER_SEEN.set(c, vm)); });
+  });
+  if (ER_OBJ(x) && erTable(x) && !seen.has(x.id)) {
+    const ov = viewOfObj.get(x), vm = ov ? { ...model, nodes: [...baseNodes, ...(byView.get(ov) || ER_ARR(ov.nodes))] } : baseModel;
+    erCols(x).forEach(c => ER_SEEN.set(c, vm));
+  }
+  return null;
+}
 function erMember(model, view, owner, id, text) {
-  const all = erIndex(model); if (!erTable(all.at.get(owner))) return null;
+  const V = ER_OBJ(view) ? view : ER_ARR(model && model.views).find(v => ER_OBJ(v) && v.id === view);
+  const M = V ? ownNodes(model, V).model : model;
+  const all = erIndex(M, false); if (!erTable(all.at.get(owner))) return null;
   // a model table's column references no column of a table this view alone holds (view.nodes, read as the model's), which
   // another view would print by its id (audit 26)
-  const V = ER_OBJ(view) ? view : ER_ARR(model && model.views).find(v => ER_OBJ(v) && v.id === view);
   const own = new Set(ER_ARR(V && V.nodes).filter(n => ER_OBJ(n) && all.at.get(n.id) === n).map(n => n.id));
   const I = own.has(owner) ? all : { ...all, col: new Map([...all.col].filter(([, { e }]) => !own.has(e.id))) }, was = erProps((all.col.get(id) || {}).c || {}).references;
-  const r = parseColumn(text, I, was);
+  const hasInView = colId => ER_ARR(model && model.views).some(v => ER_OBJ(v) && v.diagram != null && v.diagram !== 'map' && ER_ARR(v.nodes).some(n => ER_OBJ(n) && erTable(n) && (!all.at.has(n.id) || all.at.get(n.id) === n) && erCols(n).some(c => c.id === colId)));
+  const I2 = id != null && ER_HAS(was) && !I.col.has(was) && (all.col.has(was) || hasInView(was)) ? { ...I, kept: was } : I;
+  const r = parseColumn(text, I2, was);
   if (r.error && I !== all && !parseColumn(text, all, was).error) return { error: `"${String(text ?? '').trim()}" is not a column: its FK names a column of a table this view alone holds, and a model table's column references a model column` };
   if (r.error) return r;
   if (id == null) return [{ op: 'add', element: { id: erNewId(model, `${owner}.${r.label}`), type: 'er.Column', label: r.label, ...(Object.keys(r.props).length ? { props: r.props } : {}) }, owner }];
@@ -398,7 +510,7 @@ const ER_TYPE = registerDiagramType('er', {
   layout: erGeo,
   // ponytail: the panel's member.print is given a column alone; the panel asks owners, with the live model, just before it,
   // so that model is read here and print names a referenced column by labels. No Owner field (null). A hook given the model ends this
-  owners: model => (erIndex(model), null),
+  owners: erOwners,
   member: { print: c => printColumn(c), holds: erTable }, // rows are read by edits.member, which has the model
   validate: erProblems,
   // IDEF1X draws a shown entity dependent (rounded corners) by an identifying relationship whose parent it need not show (audit 40)

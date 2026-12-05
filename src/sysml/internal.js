@@ -3,7 +3,8 @@ import { registerDiagramType, idTable } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { r2 } from '../draw/shapes.js';
 import { SN_SAY } from '../uml/structure.js';
-import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
+import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csPartPort, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
+import { PROFILE_OWNED } from '../uml/owners.js';
 import { bdField, bdTypeGuard } from './blocks.js';
 import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE, SYS_OWNERS, SYS_OWNER } from './sysml.js';
 
@@ -26,6 +27,7 @@ const SYS_IB_FLOWS = ['from-to', 'to-from'];
 
 /* ---- the model read: elements and members by id (the first of an id), the subject, a port's type and its flow ---- */
 function SYS_IB_INDEX(model, view) {
+  const V = SYS_IB_OBJ(view) ? view : typeof view === 'string' ? SYS_IB_ARR(model && model.views).find(v => SYS_IB_OBJ(v) && v.id === view) || null : null;
   const at = new Map(), mem = new Map(), ifaces = new Map(), ifaceInfo = new Map();
   SYS_IB_ARR(model && model.nodes).forEach(n => {
     if (SYS_IB_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) {
@@ -39,8 +41,8 @@ function SYS_IB_INDEX(model, view) {
     }
   });
   at.forEach(n => SYS_IB_ARR(n.members).forEach(m => { if (SYS_IB_OBJ(m) && typeof m.id === 'string' && !at.has(m.id) && !mem.has(m.id)) mem.set(m.id, { m, owner: n }); }));
-  const E = new Map(); SYS_LINES(model, view).forEach(([e]) => { if (SYS_IB_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); // the view's own lines too (audit 23)
-  const S = view && at.has(view.subject) ? at.get(view.subject) : null;
+  const E = new Map(); SYS_LINES(model, V).forEach(([e]) => { if (SYS_IB_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); // the view's own lines too (audit 23)
+  const S = V && at.has(V.subject) ? at.get(V.subject) : null;
   return { at, mem, E, S, ifaces, ifaceInfo, el: id => at.get(id) || (mem.get(id) || {}).m || null };
 }
 // a port's type: its name, and whether ~ conjugates it (§8.2)
@@ -89,8 +91,8 @@ function SYS_IB_LINE_SAY(I, e) {
 }
 function SYS_IB_SAY(I, g, id, gone = () => false, portCounts = null) {
   const n = I.at.get(id); if (n && n.type === 'sysml.Block') { const c = g.byId && Object.hasOwn(g.byId, id) && g.byId[id]; return c && c.aria ? String(c.aria).replace(/^Class\b/, 'Block') : null; } // a block's card: not "Class"
-  const k = String(id).indexOf('->'), m = I.mem.get(k < 0 ? id : String(id).slice(k + 2));
-  if (m && m.m.type === 'sysml.Port') return SYS_IB_PORT_SAY(I, m.m, k < 0 ? m.owner : I.el(String(id).slice(0, k)));
+  const j = I.at.has(id) || I.mem.has(id) || I.E.has(id) ? -1 : String(id).lastIndexOf('->'), s = j >= 0 ? [String(id).slice(0, j), String(id).slice(j + 2)] : null, m = I.mem.get(s ? s[1] : id);
+  if (m && m.m.type === 'sysml.Port' && (!s || I.mem.has(s[0]))) return SYS_IB_PORT_SAY(I, m.m, s ? I.el(s[0]) : m.owner);
   if (m && I.S && m.owner === I.S && Object.hasOwn(SYS_IB_PROP, m.m.type)) {
     const ps = portCounts ? (portCounts.get(id) || []) : SYS_IB_ARR(g.nodes).filter(n => n.owner === id && n.shape === 'port');
     let ports = 0; for (let i = 0; i < ps.length; i++) if (isGone(m.m) || !gone(ps[i].id)) ports++; // the model after's count on the diff page (audit 56)
@@ -136,13 +138,14 @@ const SYS_IB_LEGEND = [
    layout measures, and what an edit to it compares with), and a connector's item flow is its label only when whole (an item
    and a direction: item-flow), else its own label ---- */
 function SYS_IB_PROJ(model, view, I) {
-  const P = SYS_AS_UML(model, view), es = SYS_IB_ARR(model.edges);
+  const src = SYS_IB_OBJ(view) ? view : typeof view === 'string' ? SYS_IB_ARR(model && model.views).find(v => SYS_IB_OBJ(v) && v.id === view) || {} : {};
+  const P = SYS_AS_UML(model, src), es = SYS_IB_ARR(model.edges);
   const tilde = m => { const o = SYS_IB_OBJ(m) && m.type === 'uml.Port' ? I.mem.get(m.id) : null; return o && SYS_IB_TYPE(o.m).conj ? { ...m, props: { ...SYS_IB_PROPS(m), valueType: '~' + SYS_IB_TYPE(o.m).name } } : m; };
   const nodes = P.model.nodes.map(n => (SYS_IB_OBJ(n) && SYS_IB_ARR(n.members).some(m => tilde(m) !== m) ? { ...n, members: n.members.map(tilde) } : n));
   const own = (e, x) => { if (!SYS_IB_OBJ(e) || !SYS_IB_OBJ(x) || x.type !== 'sysml.Connector' || SYS_IB_IF(x) || e.label === x.label) return e;
     const { label, ...rest } = e; return x.label === undefined ? rest : { ...rest, label: x.label }; };
   const edges = P.model.edges.map((e, i) => own(e, es[i])); // the view's own lines likewise (audit 23)
-  const V = Array.isArray(view.edges) ? { ...P.view, edges: P.view.edges.map((e, j) => own(e, view.edges[j])) } : P.view;
+  const V = Array.isArray(src.edges) ? { ...P.view, edges: P.view.edges.map((e, j) => own(e, src.edges[j])) } : P.view;
   return { model: { ...P.model, nodes, edges, views: P.model.views.map(v => (v === P.view ? V : v)) }, view: V };
 }
 
@@ -195,18 +198,21 @@ function SYS_IB_PROBLEMS(model, view) {
   out.push(...SYS_CS_PROBLEMS(model, view));
   if (!S) return out;
   const part = (e, k) => { const p = (SYS_IB_PROPS(e).ends || {})[k]; return SYS_IB_OBJ(p) && p.part != null ? p.part : null; };
-  const inS = id => id != null && (I.mem.get(id) || {}).owner === S;
-  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_IB_OBJ(e) || e.type !== 'sysml.Connector' || !['from', 'to'].some(k => inS(part(e, k)) || inS(e[k]))) return;
+  const inS = id => { const x = id != null ? I.mem.get(id) : null; return !!x && x.owner === S && !isGone(x.m); };
+  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_IB_OBJ(e) || isGone(e) || e.type !== 'sysml.Connector' || !['from', 'to'].some(k => inS(part(e, k)) || inS(e[k]))) return;
     const f = SYS_IB_PROPS(e).itemFlow;
     if (f !== undefined && !SYS_IB_IF(e)) say('warning', 'item-flow', path + '.props.itemFlow', [e.id], `${e.id}'s item flow ${jsonText(f)} is not { item, direction }: its item is text and its direction from-to or to-from`);
-    const ends = ['from', 'to'].map(k => ({ k, part: part(e, k), m: (I.mem.get(e[k]) || {}).m })).filter(x => x.m && x.m.type === 'sysml.Port');
+    const ends = ['from', 'to'].map(k => ({ k, part: part(e, k), m: (I.mem.get(e[k]) || {}).m })).filter(x => x.m && !isGone(x.m) && x.m.type === 'sysml.Port');
     if (ends.length < 2) return;
     const [a, b] = ends, [ta, tb] = [a, b].map(x => SYS_IB_TYPE(x.m)), raw = x => String(SYS_IB_PROPS(x.m).valueType).trim();
     if (a.part != null && b.part != null) { // assembly: two parts' proxy ports of one interface block meet conjugate, or flowing opposite ways (inout both ways)
-      const B = ta.name && ta.name === tb.name ? SYS_IB_IFACE(I, ta.name) : null;
+      const B = ta.name && ta.name === tb.name ? oneNamed(SYS_IB_IFACES(I, ta.name).filter(n => !isGone(n))) : null;
       if (![a, b].every(x => SYS_IB_PROPS(x.m).kind === 'proxy') || !B) return;
+      const ds = new Set();
+      SYS_IB_ARR(B.members).forEach(m => { if (SYS_IB_OBJ(m) && !isGone(m) && m.type === 'sysml.FlowProperty') ds.add(SYS_IB_PROPS(m).direction); });
+      const allInout = ds.size === 1 && ds.has('inout');
       // conjugated alike, each flow property flows the same way at both ends: opposite only when every one is inout (SysML 1.7)
-      if (ta.conj === tb.conj && !SYS_IB_IFACE_INFO(I, B).allInout)
+      if (ta.conj === tb.conj && !allInout)
         say('warning', 'port-compatible', path, [e.id, a.m.id, b.m.id], `${e.id} joins ${q(a.m.id)} of ${q(a.part)} and ${q(b.m.id)} of ${q(b.part)}, proxy ports typed ${ta.name} ${ta.conj ? 'both conjugated' : 'neither conjugated'}: one end is conjugated (~), so what flows out of one flows into the other`);
     } else if ((a.part == null) !== (b.part == null)) { // delegation: the frame's port to a part's port
       const [fr, pt] = a.part == null ? [a, b] : [b, a];
@@ -247,8 +253,8 @@ function SYS_IB_DESCRIBE(model, viewId) {
   const addPort = (pid, q, owner) => {
     if (seen.has(pid)) return;
     seen.add(pid);
-    const k = String(pid).indexOf('->'), m = I.mem.get(k < 0 ? pid : String(pid).slice(k + 2));
-    if (m && m.m.type === 'sysml.Port') { said.set(pid, SYS_IB_PORT_SAY(I, m.m, k < 0 ? m.owner : I.el(String(pid).slice(0, k)))); return; }
+    const k = I.at.has(pid) || I.mem.has(pid) ? -1 : String(pid).lastIndexOf('->'), m = I.mem.get(k < 0 ? pid : String(pid).slice(k + 2));
+    if (m && m.m.type === 'sysml.Port' && (k < 0 || I.mem.has(String(pid).slice(0, k)))) { said.set(pid, SYS_IB_PORT_SAY(I, m.m, k < 0 ? m.owner : I.el(String(pid).slice(0, k)))); return; }
     const st = SYS_IB_ARR(SYS_IB_PROPS(q).stereotypes).filter(SYS_IB_HAS).map(String), o = C.el(owner);
     said.set(pid, SN_SAY.port(elName(q), o ? csName(o) : '', { valueType: SYS_IB_PROPS(q).valueType, stereotypes: st }));
   };
@@ -279,10 +285,11 @@ const SYS_IB_ON = hook => (model, view, ...a) => { const I = SYS_IB_INDEX(model,
 // F2's text may start «proxy» or «full», as the projection names a port: it sets the port's kind; one that would break port-kind is
 // refused, as the row and the field are (edits.rename wraps it in bdTypeGuard, audit 45)
 function SYS_IB_RENAME(model, view, id, text) {
+  const I = SYS_IB_INDEX(model, view);
   // a connector with an item flow draws its item (§8.1): F2 renames the item, not a label never drawn
-  const c = [SYS_IB_INDEX(model, view).E.get(id)].find(e => e && e.type === 'sysml.Connector' && SYS_IB_IF(e)), t = String(text ?? '').trim();
+  const c = [I.E.get(id)].find(e => e && e.type === 'sysml.Connector' && SYS_IB_IF(e)), t = String(text ?? '').trim();
   if (c) return !t ? { error: 'An item flow names its item: type a name' } : t === SYS_IB_IF(c).item ? [] : [{ op: 'set', id, path: 'props.itemFlow.item', value: t }];
-  const k = /^\s*«(proxy|full)»/.exec(String(text)), x = SYS_IB_INDEX(model, view).el(String(id).split('->').pop());
+  const P = SYS_AS_UML(model, view), s = I.E.has(id) ? null : csPartPort(csPic(P.model, P.view), id), k = /^\s*«(proxy|full)»/.exec(String(text)), x = I.el(s ? s[1] : id);
   // the keyword alone sets the kind and keeps the name, never names the port «full» (audit 26)
   if (k && x && x.type === 'sysml.Port' && !String(text).slice(k[0].length).trim()) return { commands: SYS_IB_PROPS(x).kind === k[1] ? [] : [{ op: 'set', id: x.id, path: 'props.kind', value: k[1] }] };
   const hook = (m, v, ...a) => { const r = csRename(m, v, ...a); return k && x && x.type === 'sysml.Port' && SYS_IB_PROPS(x).kind !== k[1] ? SYS_IB_MAP(r, cs => [...cs, { op: 'set', id: x.id, path: 'props.kind', value: k[1] }]) : r; };
@@ -357,6 +364,29 @@ const SYS_IB_OWNER = (model, view, id, parent) => SYS_OWNER(model, view, id, par
   viewCopy: 'an internal block diagram only nests properties inside its subject',
 });
 
+// clearing props.itemFlow.item (or props.itemFlow.direction with no non-empty item left) removes props.itemFlow whole so no partial item-flow warning stays
+function SYS_IB_FIELD(model, view, id, path, value) {
+  const P = typeof path === 'string' ? path.split('.') : SYS_IB_ARR(path).map(String);
+  if (P[0] === 'props' && P[1] === 'itemFlow' && (P.length === 2 || (P.length === 3 && (P[2] === 'item' || P[2] === 'direction')))) {
+    const vs = SYS_IB_ARR(model && model.views).filter(SYS_IB_OBJ);
+    const V = SYS_IB_OBJ(view) ? view : typeof view === 'string' ? vs.find(v => v.id === view) || null : null;
+    const I = SYS_IB_INDEX(model, V), hasIn = xs => { for (const s = [...SYS_IB_ARR(xs)], seen = new Set(); s.length;) { const x = s.pop(); if (SYS_IB_OBJ(x) && !seen.has(x)) { seen.add(x); if (x.id === id) return true; s.push(...SYS_IB_ARR(x.members)); } } return false; };
+    const e = !I.at.has(id) && !I.mem.has(id) ? (SYS_IB_ARR(model && model.edges).find(x => SYS_IB_OBJ(x) && x.id === id)
+      || (V ? (!hasIn(V.nodes) ? SYS_IB_ARR(V.edges).find(x => SYS_IB_OBJ(x) && x.id === id) : null)
+        : vs.flatMap(w => (hasIn(w.nodes) ? [] : SYS_IB_ARR(w.edges))).find(x => SYS_IB_OBJ(x) && x.id === id))) : null;
+    if (e && e.type === 'sysml.Connector') {
+      const blank = value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+      if (blank) {
+        const f = SYS_IB_PROPS(e).itemFlow;
+        const hasItem = SYS_IB_OBJ(f) && typeof f.item === 'string' && f.item.trim() !== '';
+        if (P.length === 2 || P[2] === 'item' || !hasItem) return [{ op: 'set', id, path: ['props', 'itemFlow'], value: undefined }];
+        return [{ op: 'set', id, path: ['props', 'itemFlow', 'direction'], value: undefined }];
+      }
+    }
+  }
+  return bdField(model, view, id, path, value);
+}
+
 const SYS_IB_STEREO = { key: 'stereotypes', label: 'Stereotypes', kind: 'list' };
 const SYS_IB_PART = [{ key: 'valueType', label: 'Type', kind: 'text' }, { key: 'multiplicity', label: 'Multiplicity', kind: 'text' }, SYS_IB_STEREO];
 const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
@@ -373,6 +403,7 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   layout: Object.assign(SYS_IB_GEO, { rank: false }), // the composite type ranks the parts itself: the host passes the pins alone
   boxIds: (model, view) => { const I = SYS_IB_INDEX(model, view), P = SYS_IB_PROJ(model, view, I), C = csPic(P.model, P.view); return [...new Set([...(C.S ? [C.sid] : []), ...C.boxed])]; },
   owners: SYS_OWNERS,
+  ownerRequired: PROFILE_OWNED,
   draw: SYS_IB_DRAW,
   member: SYS_IB_MEMBERS,
   validate: (model, view) => [...SYS_IB_PROBLEMS(model, view), ...SYS_TEXT_PROBLEMS(model)], // and the props drawn as text (audit 40)
@@ -382,7 +413,7 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   rows: SYS_IB_ROWS,
   text: SYS_IB_LINE_TEXT,
   edits: { connect: (model, view, from, to, at, line) => SYS_IB_ON(csConnect)(model, view, from, to, at, SYS_IB_ENTRY(line)), moveTo: SYS_IB_ON(csMoveTo), add: SYS_IB_ADD,
-    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: bdField, owner: SYS_IB_OWNER },
+    remove: SYS_IB_ON(csRemove), rename: (model, view, id, text) => bdTypeGuard(model, SYS_IB_RENAME(model, view, id, text)), member: SYS_IB_MEMBER, field: SYS_IB_FIELD, owner: SYS_IB_OWNER },
 });
 
 export { SYS_IB_TYPE_DEF, SYS_IB_GEO, SYS_IB_PROBLEMS, SYS_IB_FLOW, SYS_IB_SPOT };

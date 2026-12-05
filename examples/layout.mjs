@@ -2,7 +2,7 @@
 // longest line against its direct route. A host can run the same on the maps it generates, in CI.
 //   node examples/layout.mjs [--max 3] [model.json ...]     exits 1 when a line runs more than --max times its direct route, 2 when --max is not a number of at least 1
 import { readFileSync } from 'node:fs';
-import { layout } from '../lib/umlimator.js';
+import { layout } from '../lib/umlimator-all.js';
 
 const args = process.argv.slice(2), at = args.findIndex(a => a === '--max' || a.startsWith('--max='));
 const given = at < 0 ? '3' : args[at] === '--max' ? args.splice(at, 2)[1] : args.splice(at, 1)[0].slice(6), max = Number(given);
@@ -18,6 +18,7 @@ for (const file of files) {
     const g = layout(model, view.id);   // in Node, text widths are a font-independent estimate
     let top = { ratio: 1 };
     for (const e of g.edges) {
+      if (e.from === e.to || !Array.isArray(e.pts) || e.pts.length < 2) continue;
       const [a, b] = [e.pts[0], e.pts.at(-1)], ratio = length(e.pts) / Math.max(Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]), 1);
       if (ratio > top.ratio) top = { ratio, line: `${e.from} -> ${e.to}` };
     }

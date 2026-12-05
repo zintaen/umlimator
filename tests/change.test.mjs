@@ -2426,3 +2426,47 @@ test('audit 90 [10]: cross-view ER inline view.edges changes mark IDEF1X depende
   assert.equal(all.layout(dp.model, 'v1').byId.ln.change, 'changed');
   assert.deepEqual(storySrc(p0, p1, 'v1').steps.map(x => x.caption), ['1. Changed: ln.']);
 });
+
+test('audit 92 [3]: diff() handles non-array views[].nodes on removed and kept views without throwing', () => {
+  const beforeRemoved = {
+    nodes: [{ id: 'a', label: 'A' }],
+    views: [{ id: 'v1', nodeIds: ['a'] }, { id: 'v2', nodeIds: ['a'], nodes: { id: 'x', label: 'X' } }],
+  };
+  const afterRemoved = {
+    nodes: [{ id: 'a', label: 'A' }],
+    views: [{ id: 'v1', nodeIds: ['a'] }],
+  };
+  for (const bad of [true, 42, 'x', { id: 'x', label: 'X' }]) {
+    const b = structuredClone(beforeRemoved);
+    b.views[1].nodes = bad;
+    const d = diff(b, afterRemoved);
+    assert.ok(d.views.includes('v2'));
+    assert.deepEqual(layout(d.model, 'v2').nodes.map(n => n.id), ['a']);
+    assert.ok(validate(d.model).some(p => p.level === 'warning' && p.path === 'views[1].nodes'));
+  }
+
+  const keptBad = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v1', nodeIds: ['a'], nodes: { id: 'x', label: 'X' } }] };
+  const dKept = diff(afterRemoved, keptBad);
+  assert.equal(dKept.model.views[0].nodes.id, 'x');
+  assert.deepEqual(layout(dKept.model, 'v1').nodes.map(n => n.id), ['a']);
+});
+
+test('audit 94 [16]: diff() and canon() handle sparse Proxy arrays and toJSON() returning oversized sparse arrays without throwing TypeError', async () => {
+  const { diff: diffSrc } = await import('../src/map/diff.js');
+  const { canon, canonDeep } = await import('../src/core/model.js');
+  const sparseTarget = [];
+  sparseTarget.length = 1_000_000;
+  const sparseProxy = new Proxy(sparseTarget, {});
+  const toJsonSparse = { toJSON() { return sparseProxy; } };
+
+  for (const [label, extra] of [['sparseProxy', sparseProxy], ['toJsonSparse', toJsonSparse]]) {
+    const m0 = { schemaVersion: 2, nodes: [{ id: 'a', type: 'uml.Class', label: 'A', extra }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a'] }] };
+    const m1 = { schemaVersion: 2, nodes: [{ id: 'a', type: 'uml.Class', label: 'A2', extra }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a'] }] };
+    for (const [tag, fn] of [['src', diffSrc], ['core', diff], ['all', diffAll]]) {
+      const res = fn(m0, m1);
+      assert.deepEqual(res.summary, ['renames A to A2'], `${tag} ${label}`);
+    }
+  }
+  assert.equal(canon(sparseProxy), canonDeep(sparseProxy));
+  assert.equal(canon(toJsonSparse), canonDeep(toJsonSparse));
+});

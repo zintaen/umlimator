@@ -18,8 +18,9 @@ import { throughIssues } from '../src/layout/audit.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
 import { svgOf } from '../src/draw/svg.js';
+import { diff } from '../src/map/diff.js';
 import { tablesOf } from '../src/page/print.js';
-import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe } from '../src/c4/c4.js';
+import { C4_SHAPES, c4Zoom, c4Owners, c4Problems, c4Add, c4Describe, c4ImpliedProps } from '../src/c4/c4.js';
 import '../src/dfd/dfd.js';
 import '../src/uml/deployment.js';
 
@@ -316,6 +317,35 @@ test('validators: 23-c4.json breaks no rule; each rule fails on a model that bre
   // §6.5: a view of another notation opened is not checked
   const er = structuredClone(C4); er.nodes.find(n => n.id === 'c4-db').opensView = 'schema'; er.views.push({ id: 'schema', diagram: 'er', nodeIds: [] });
   assert.deepEqual(ours(er), []);
+});
+
+test('c4ImpliedProps falls back to first non-empty relationship label across layout, svg, and PDF tables', () => {
+  assert.equal(c4ImpliedProps([{ label: undefined }, { label: 'Uses' }]).label, 'Uses [+1]');
+  assert.equal(c4ImpliedProps([{ label: '' }, { label: '   ' }, { label: 'Reads' }]).label, 'Reads [+2]');
+  assert.equal(c4ImpliedProps([{ label: undefined }, { label: '' }]).label, '[+1]');
+  assert.equal(c4ImpliedProps([{ label: undefined }]).label, undefined);
+
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('p', 'Person', 'User'),
+      El('s', 'SoftwareSystem', 'Shop'),
+      El('c1', 'Container', 'Web', { technology: 'HTML' }, 's'),
+      El('c2', 'Container', 'API', { technology: 'Node' }, 's'),
+    ],
+    edges: [
+      Rel('r1', 'p', 'c1'),
+      Rel('r2', 'p', 'c2', 'Uses'),
+    ],
+    views: [{ id: 'ctx', title: 'Ctx', diagram: 'c4.context', subject: 's', nodeIds: ['p', 's'] }],
+  };
+  const g = layout(m, 'ctx');
+  assert.equal(g.edges[0].label, 'Uses [+1]');
+  assert.match(svgOf(g), />Uses \[\+1\]</);
+  assert.match(describe(m, 'ctx'), /Implied relationship from User to Shop, standing for 2 relationships: User to Web; User to API, Uses/);
+  const tb = tablesOf(mapContext(m), m.views[0], g);
+  assert.equal(tb.lineIds.length, 1);
+  assert.match(tb[1].rows[0], /Uses \[\+1\]/);
 });
 
 test('c4-subject on a context view: none or not shown a warning; a subject of the wrong kind or naming no element an error, as on a container view (audit 35)', () => {
@@ -1206,4 +1236,280 @@ test('audit 89 [13]: a comment is owned by no C4 element: c4-owner says so, the 
   assert.deepEqual(errs(apply(m, [{ op: 'reparent', id: 'n1', parent: 'pk' }])).filter(p => p.rule === 'c4-owner'), []);
   // the drawing is unchanged by the refusal: r1 still drawn on the container view
   assert.deepEqual(layout(m, 'vc').edges.map(e => e.id), ['r1']);
+});
+
+test('audit 92 [10]: c4LineName ignores raw edge.of values while keeping synthetic implied relationships intact across C4 views', async () => {
+  await import('../src/c4/views.js');
+  const stealthOf = (edge, valFn) => new Proxy(edge, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k, r) => (k === 'of' ? valFn() : Reflect.get(t, k, r)),
+  });
+  const baseNodes = [
+    El('u', 'Person', 'User'),
+    El('s1', 'SoftwareSystem', 'Shop'),
+    El('s2', 'SoftwareSystem', 'Billing'),
+    El('c1', 'Container', 'API', { technology: 'Node' }, 's1'),
+    El('c2', 'Container', 'Ledger', { technology: 'Go' }, 's2'),
+    El('k1', 'Component', 'Ctrl', { technology: 'TS' }, 'c1'),
+    El('k2', 'Component', 'Repo', { technology: 'TS' }, 'c1'),
+    El('dn1', 'DeploymentNode', 'AWS', { technology: 'Cloud' }),
+    El('dn2', 'DeploymentNode', 'GCP', { technology: 'Cloud' }),
+    { id: 'ci1', type: 'c4.ContainerInstance', label: 'API1', parent: 'dn1', props: { container: 'c1' } },
+    { id: 'ci2', type: 'c4.ContainerInstance', label: 'Ledger1', parent: 'dn2', props: { container: 'c2' } },
+  ];
+  for (const [tag, mkEdge] of [
+    ['primitive of: 42', e => ({ ...e, of: 42 })],
+    ['array spoof of: [...]', e => ({ ...e, of: [{ from: 'u', to: 's1', label: 'spoof' }] })],
+    ['stealth throwing Proxy of', e => stealthOf(e, () => { throw new Error('BOOM_OF'); })],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      nodes: baseNodes,
+      edges: [
+        mkEdge(Rel('r_ctx', 'u', 's1', 'visits')),
+        Rel('r_imp', 'c1', 'c2', 'bills'), // lifted into a real implied relationship in v_ctx (s1 -> s2)
+        mkEdge(Rel('r_con', 'c1', 'c2', 'calls')),
+        mkEdge(Rel('r_cmp', 'k1', 'k2', 'uses')),
+        mkEdge(Rel('r_dep', 'ci1', 'ci2', 'talks')),
+      ],
+      views: [
+        { id: 'v_ctx', diagram: 'c4.context', title: 'Context', subject: 's1', nodeIds: ['u', 's1', 's2'] },
+        { id: 'v_con', diagram: 'c4.container', title: 'Container', subject: 's1', nodeIds: ['c1', 'c2'] },
+        { id: 'v_cmp', diagram: 'c4.component', title: 'Component', subject: 'c1', nodeIds: ['k1', 'k2'] },
+        { id: 'v_dyn', diagram: 'c4.dynamic', title: 'Dynamic', subject: 's1', nodeIds: ['c1', 'c2'], edges: ['r_con'] },
+        { id: 'v_dep', diagram: 'c4.deployment', title: 'Deploy', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2'] },
+      ],
+    };
+    const ctxText = describe(m, 'v_ctx');
+    assert.match(ctxText, /Relationship from User to Shop: visits\./, `${tag}: ${ctxText}`);
+    assert.match(ctxText, /Implied relationship from Shop to Billing, standing for 2 relationships: API to Ledger, bills; API to Ledger, calls\./, `${tag}: ${ctxText}`);
+    for (const v of m.views) {
+      assert.doesNotThrow(() => describe(m, v.id), `${tag} describe ${v.id}`);
+      assert.doesNotThrow(() => layout(m, v.id), `${tag} layout ${v.id}`);
+    }
+    assert.match(describe(m, 'v_con'), /Relationship from API to Ledger: calls\./, tag);
+    assert.match(describe(m, 'v_cmp'), /Relationship from Ctrl to Repo: uses\./, tag);
+    assert.match(describe(m, 'v_dyn'), /Step 1: Relationship from API to Ledger: calls\./, tag);
+    assert.match(describe(m, 'v_dep'), /Relationship from API to Ledger: talks\./, tag);
+  }
+});
+
+test('audit 92 [11]: c4Connect refuses invalid relationship endpoints across static and deployment C4 views while allowing valid pairs and CommentLink', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('u', 'Person', 'User'),
+      El('sys1', 'SoftwareSystem', 'Shop'),
+      El('sys2', 'SoftwareSystem', 'Billing'),
+      El('con1', 'Container', 'API', {}, 'sys1'),
+      El('cmp1', 'Component', 'Ctrl', {}, 'con1'),
+      El('con2', 'Container', 'Ledger', {}, 'sys2'),
+      El('dn1', 'DeploymentNode', 'Region'),
+      El('dn2', 'DeploymentNode', 'VM', {}, 'dn1'),
+      El('ci1', 'ContainerInstance', 'API 1', { container: 'con1' }, 'dn2'),
+      El('ci2', 'ContainerInstance', 'Ledger 1', { container: 'con2' }),
+      { id: 'note', type: 'uml.Comment', label: 'Note' },
+      { id: 'cls', type: 'uml.Class', label: 'Order' },
+      { id: 'raw', label: 'Untyped' },
+      { id: 'tbl', type: 'er.Table', label: 'T', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      El('cyc1', 'SoftwareSystem', 'C1', {}, 'cyc2'),
+      El('cyc2', 'SoftwareSystem', 'C2', {}, 'cyc1'),
+    ],
+    edges: [],
+    views: [
+      { id: 'v-land', diagram: 'c4.landscape', title: 'Land', nodeIds: ['u', 'sys1', 'sys2', 'note'] },
+      { id: 'v-ctx', diagram: 'c4.context', title: 'Ctx', subject: 'sys1', nodeIds: ['u', 'sys1', 'sys2', 'note'] },
+      {
+        id: 'v-con', diagram: 'c4.container', title: 'Con', subject: 'sys1',
+        nodeIds: ['u', 'sys1', 'con1', 'con2', 'note'],
+        nodes: [{ id: 'note_own', type: 'uml.Comment', label: 'Local note' }],
+        containers: [{ id: 'box1', label: 'Zone', nodeIds: ['u'] }],
+      },
+      { id: 'v-cmp', diagram: 'c4.component', title: 'Cmp', subject: 'con1', nodeIds: ['u', 'con1', 'cmp1', 'con2', 'note'] },
+      { id: 'v-dep', diagram: 'c4.deployment', title: 'Dep', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2', 'note'] },
+    ],
+  };
+  for (const v of m.views) {
+    const D = diagramOf(v);
+    for (const line of [null, {}, { type: 'c4.Relationship' }]) {
+      for (const [from, to, why] of [
+        ['note', 'u', 'comment from'],
+        ['u', 'note', 'comment to'],
+        ['note', 'note', 'comment both'],
+        ['note_own', 'con1', 'view-owned comment'],
+        ['cls', 'u', 'foreign UML class'],
+        ['raw', 'u', 'untyped element'],
+        ['col_pk', 'u', 'nested member'],
+        ['box1', 'u', 'container box'],
+        ['u', 'missing_id', 'missing target'],
+        ['u', 'dn1', 'static to deployment'],
+        ['dn2', 'con1', 'deployment to static'],
+        ['con1', 'ci1', 'container to instance'],
+        ['sys1', 'con1', 'parent to child'],
+        ['con1', 'sys1', 'child to parent'],
+        ['sys1', 'cmp1', 'grandparent to grandchild'],
+        ['dn1', 'ci1', 'deployment ancestor to instance'],
+        ['cyc1', 'cyc2', 'cyclic ancestor pair'],
+      ]) {
+        const res = D.edits.connect(m, v, from, to, null, line);
+        assert.ok(res && typeof res.error === 'string' && res.error.length > 0, `${v.diagram} (${why}) expected error for ${from}->${to}`);
+      }
+      assert.equal(D.edits.connect(m, v, 'u', 'sys2', null, line), null, `${v.diagram} allows static->static`);
+      assert.equal(D.edits.connect(m, v, 'u', 'u', null, line), null, `${v.diagram} allows self-loop`);
+      assert.equal(D.edits.connect(m, v, 'ci1', 'ci2', null, line), null, `${v.diagram} allows deploy->deploy`);
+    }
+    assert.equal(D.edits.connect(m, v, 'note', 'u', null, { type: 'uml.CommentLink' }), null);
+    assert.ok(Array.isArray(D.edits.connect(m, v, 'u', 'note', null, { type: 'uml.CommentLink' })));
+    assert.ok(D.edits.connect(m, v, 'u', 'sys2', null, { type: 'uml.CommentLink' }).error);
+  }
+});
+
+test('audit 92 [13]: c4Problems flags c4-relationship on nested member, edge, fragment, and container box ends without duplicating missing-id errors', () => {
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      El('u', 'Person', 'User'),
+      El('sys', 'SoftwareSystem', 'Shop'),
+      El('c1', 'Container', 'API', {}, 'sys'),
+      { id: 't1', type: 'er.Table', label: 'Orders', members: [{ id: 'col_pk', type: 'er.Column', label: 'id' }] },
+      { id: 'k1', type: 'uml.Class', label: 'Cart', members: [{ id: 'prop1', type: 'uml.Property', label: 'items' }] },
+    ],
+    edges: [
+      Rel('r_mem', 'c1', 'col_pk', 'reads'),
+      Rel('r_mem_both', 'col_pk', 'prop1', 'maps'),
+      Rel('r_box', 'c1', 'box1', 'targets'),
+      Rel('r_edge', 'c1', 'e_dep', 'tracks'),
+      Rel('r_frag', 'c1', 'frag1', 'calls'),
+      Rel('r_v2mem', 'c1', 'v2_col', 'reads'),
+      Rel('r_miss', 'c1', 'no_such_id', 'broken'),
+      { id: 'e_dep', type: 'uml.Dependency', from: 'k1', to: 't1', label: 'uses' },
+    ],
+    views: [
+      {
+        id: 'vc4', diagram: 'c4.container', title: 'C4', subject: 'sys', nodeIds: ['u', 'sys', 'c1'],
+        containers: [{ id: 'box1', label: 'Group', nodeIds: ['u'] }],
+        edges: [Rel('r_in_mem', 'u', 'col_pk', 'writes'), Rel('r_in_box', 'u', 'box1', 'writes')],
+      },
+      {
+        id: 'vseq', diagram: 'uml.sequence', nodeIds: ['k1'],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', label: 'opt', props: { operator: 'opt' }, members: [{ id: 'op1', type: 'uml.InteractionOperand', label: 'ok' }] }],
+      },
+      {
+        id: 'ver', diagram: 'er', nodeIds: ['t2'],
+        nodes: [{ id: 't2', type: 'er.Table', label: 'Local', members: [{ id: 'v2_col', type: 'er.Column', label: 'local_id' }] }],
+      },
+    ],
+  };
+  const msgs = new Map();
+  for (const p of validate(m)) if (p.rule === 'c4-relationship') msgs.set(p.ids[0], p.message);
+  for (const id of ['r_mem', 'r_mem_both', 'r_box', 'r_edge', 'r_frag', 'r_v2mem', 'r_in_mem', 'r_in_box']) {
+    assert.ok(msgs.has(id), `expected c4-relationship error for ${id}, got ${JSON.stringify([...msgs])}`);
+  }
+  assert.ok(!msgs.has('r_miss'), 'missing id is core error, not duplicated by c4-relationship');
+  const direct = c4Problems(m, m.views[0]).filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
+  assert.ok(direct.includes('r_mem') && direct.includes('r_in_mem') && direct.includes('r_in_box'));
+});
+
+test('audit 95 [7]: self-loop c4.Relationship and uml.CommentLink keep drawing, validating, describing, printing and diffing when view.edges is omitted and degF > degT', () => {
+  for (const [diagram, nodes, rels] of [
+    [
+      'c4.landscape',
+      [
+        El('p', 'Person', 'User'),
+        El('sys', 'SoftwareSystem', 'Core'),
+        El('s2', 'SoftwareSystem', 'Audit'),
+        El('c', 'Comment', 'Note'),
+      ],
+      [
+        Rel('r_out', 'sys', 's2', 'Sends events', 'HTTPS'),
+        Rel('r_out2', 'sys', 'p', 'Notifies', 'Email'),
+        Rel('r_loop', 'sys', 'sys', 'Reconciles state', 'Worker'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'p', to: 'p' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 's2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.context',
+      [
+        El('u', 'Person', 'Buyer'),
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('ext', 'SoftwareSystem', 'Pay'),
+        El('c', 'Comment', 'Retry rule'),
+      ],
+      [
+        Rel('r_u', 'u', 'sys', 'Browses', 'HTTPS'),
+        Rel('r_ext', 'sys', 'ext', 'Charges', 'REST'),
+        Rel('r_ext2', 'sys', 'u', 'Emails', 'SMTP'),
+        Rel('r_loop', 'sys', 'sys', 'Compacts ledger', 'Cron'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'ext', to: 'ext' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'ext' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.container',
+      [
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('api', 'Container', 'API', { technology: 'Go' }, 'sys'),
+        El('db1', 'Container', 'DB1', { technology: 'PG' }, 'sys'),
+        El('db2', 'Container', 'DB2', { technology: 'Redis' }, 'sys'),
+        { id: 'c', type: 'uml.Comment', label: 'Self note' },
+      ],
+      [
+        Rel('r1', 'api', 'db1', 'Reads', 'SQL'),
+        Rel('r2', 'api', 'db2', 'Caches', 'RESP'),
+        Rel('r_loop', 'api', 'api', 'Refreshes cache', 'In-proc'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'db1', to: 'db1' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'db2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+    [
+      'c4.component',
+      [
+        El('sys', 'SoftwareSystem', 'Shop'),
+        El('api', 'Container', 'API', { technology: 'Go' }, 'sys'),
+        El('ctrl', 'Component', 'Controller', { technology: 'HTTP' }, 'api'),
+        El('svc1', 'Component', 'AuthSvc', { technology: 'Go' }, 'api'),
+        El('svc2', 'Component', 'OrderSvc', { technology: 'Go' }, 'api'),
+        { id: 'c', type: 'uml.Comment', label: 'Self note' },
+      ],
+      [
+        Rel('r1', 'ctrl', 'svc1', 'Checks', 'Call'),
+        Rel('r2', 'ctrl', 'svc2', 'Places', 'Call'),
+        Rel('r_loop', 'ctrl', 'ctrl', 'Retries internally', 'Loop'),
+        { id: 'r_unlabelled', type: 'c4.Relationship', from: 'svc1', to: 'svc1' },
+        { id: 'cl_out', type: 'uml.CommentLink', from: 'c', to: 'svc2' },
+        { id: 'cl_loop', type: 'uml.CommentLink', from: 'c', to: 'c' },
+      ],
+    ],
+  ]) {
+    const view = {
+      id: 'v',
+      diagram,
+      ...(diagram === 'c4.context' || diagram === 'c4.container' ? { subject: 'sys' } : diagram === 'c4.component' ? { subject: 'api' } : {}),
+      nodeIds: nodes.map(n => n.id),
+    };
+    const m = { schemaVersion: 2, nodes, edges: rels, views: [view] };
+    const ctx = mapContext(m);
+    const g = layout(m, 'v');
+    const edgeIds = new Set(g.edges.map(e => e.id));
+    assert.ok(edgeIds.has('r_loop'), `${diagram}: self-loop c4.Relationship laid out`);
+    assert.ok(edgeIds.has('r_unlabelled'), `${diagram}: lone self-loop laid out`);
+    assert.ok(edgeIds.has('cl_loop'), `${diagram}: self-loop uml.CommentLink (degF > degT) laid out`);
+    const loopEdge = rels.find(e => e.id === 'r_loop');
+    const markup = ctx.buildView('v').markup;
+    assert.match(markup, new RegExp(loopEdge.label), `${diagram}: svg markup draws self-loop`);
+    assert.match(svgOf(g), new RegExp(loopEdge.label), `${diagram}: svgOf draws self-loop`);
+    const linesTable = tablesOf(ctx, ctx.V.v, g).find(t => t.cls === 'lines');
+    assert.ok(linesTable && linesTable.rows.some(r => r.includes(loopEdge.label)), `${diagram}: PDF table includes self-loop`);
+    assert.match(describe(m, 'v'), new RegExp(loopEdge.label), `${diagram}: describe() mentions self-loop`);
+    const labelErrs = mine(m, 'c4-label').flatMap(p => p.ids);
+    assert.ok(labelErrs.includes('r_unlabelled'), `${diagram}: validate() checks c4-label on lone self-loop`);
+    const m2 = structuredClone(m);
+    m2.edges.find(e => e.id === 'r_loop').label = 'Changed loop';
+    assert.deepEqual(diff(m, m2).views, ['v'], `${diagram}: diff() lists view when omitted self-loop changes`);
+  }
 });

@@ -11,6 +11,7 @@ import { performance } from 'node:perf_hooks';
 import { routeAudit } from '../src/layout/audit.js';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
+import { diff } from '../src/map/diff.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import '../src/map/typed.js';
@@ -796,4 +797,70 @@ test('audit 88 [6]: dpOwner refuses artifacts in non-targets and non-target/non-
   assert.equal(dpOwner(m, v, 'st', 'prof'), null);
   assert.match(dpOwner(m, v, 'st', 'n1').error, /profile/);
   assert.match(dpOwner(m, v, 'st', null).error, /profile/);
+});
+
+test('audit 92 [5]: deployment diff aria, describe, and rows preserve deployed count on removed target and drop deleted deploy/manifest on staying artifact', () => {
+  const mk = () => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'srv', type: 'uml.Device', label: 'App server' },
+      { id: 'ee', type: 'uml.ExecutionEnvironment', label: 'Java 21', parent: 'srv' },
+      { id: 'jar', type: 'uml.Artifact', label: 'app.jar' },
+      { id: 'cfg', type: 'uml.Artifact', label: 'routes.conf', parent: 'ee' },
+      { id: 'api', type: 'uml.Component', label: 'Shop API' },
+    ],
+    edges: [
+      { id: 'dep', type: 'uml.Deployment', from: 'jar', to: 'ee' },
+      { id: 'man', type: 'uml.Manifestation', from: 'jar', to: 'api' },
+    ],
+    views: [{ id: 'vd', diagram: 'uml.deployment', nodeIds: ['srv', 'ee', 'jar', 'cfg', 'api'] }],
+  });
+  const aria = (m, id) => { const g = layout(m, 'vd'); return (g.byId[id] || g.families.find(f => f.id === id))?.aria; };
+
+  // 1) Deleted Deployment & Manifestation: staying artifact & execution env match after
+  const afterEdges = apply(mk(), [{ op: 'delete', id: 'dep' }, { op: 'delete', id: 'man' }]);
+  const dEdges = diff(mk(), afterEdges).model;
+  assert.equal(aria(dEdges, 'jar'), aria(afterEdges, 'jar'));
+  assert.equal(aria(dEdges, 'ee'), aria(afterEdges, 'ee'));
+  assert.deepEqual(T.rows(dEdges, dEdges.views[0], 'jar'), T.rows(afterEdges, afterEdges.views[0], 'jar'));
+  assert.deepEqual(T.rows(dEdges, dEdges.views[0], 'ee'), T.rows(afterEdges, afterEdges.views[0], 'ee'));
+  assert.ok(!describe(dEdges, 'vd').includes('app.jar, on Java 21'));
+
+  // 2) Deleted ExecutionEnvironment target (with nested cfg + deploy edge to jar): removed ee retains 2 artifacts deployed & rows
+  const base = mk();
+  const afterTarget = apply(base, [{ op: 'delete', id: 'ee' }]);
+  const dTarget = diff(base, afterTarget).model;
+  assert.equal(aria(dTarget, 'ee'), aria(base, 'ee'));
+  assert.ok(aria(dTarget, 'ee').includes('2 artifacts deployed'));
+  assert.deepEqual(T.rows(dTarget, dTarget.views[0], 'ee'), ['routes.conf', 'app.jar, by «deploy»']);
+  assert.equal(aria(dTarget, 'jar'), aria(afterTarget, 'jar'));
+});
+
+test('audit 95 [3]: uml.deployment validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `dp${i}`, type: 'uml.Node', label: `N${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.deployment', nodeIds: [`dp${i}`, `dp${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# deployment multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear deployment validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.edges.push({ id: 'bad', type: 'uml.CommunicationPath', from: 'dp0', to: 'dp0' });
+  assert.equal(validate(mut).filter(p => p.rule === 'path-ends').length, 1);
 });

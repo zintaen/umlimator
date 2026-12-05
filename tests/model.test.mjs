@@ -1790,3 +1790,670 @@ test('audit 90 [11]: validate() checks view.parent and view.browserOrder on sche
     }
   }
 });
+
+test('audit 91 [0]: views[].lanes rejects non-object entries in validate() and ignores them in deriveLanes(), layout(), check(), describe()', async () => {
+  const { layout: layoutAll, check: checkAll, describe: describeAll } = await import('../lib/umlimator-all.js');
+  const hubBase = {
+    title: 'Hub with invalid lane entries',
+    nodes: [
+      { id: 'a', label: 'Entry', kind: 'verb' },
+      { id: 'b', label: 'Step 1' },
+      { id: 'c', label: 'Step 2' },
+      { id: 'd', label: 'Step 3' },
+    ],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b', label: '1' },
+      { id: 'e2', from: 'a', to: 'c', label: '2' },
+      { id: 'e3', from: 'a', to: 'd', label: '3' },
+    ],
+  };
+  const badValues = [null, undefined, 42, 'bad', ['not-an-object']];
+  for (const badVal of badValues) {
+    const mOnlyBad = {
+      ...hubBase,
+      views: [{ id: 'v1', title: 'Flow', render: 'sequence', lanes: [badVal], nodeIds: ['a', 'b', 'c', 'd'] }],
+    };
+    for (const [tag, fn] of [['core', validate], ['all', validateAll]]) {
+      const errs = fn(mOnlyBad).filter(p => p.level === 'error');
+      assert.deepEqual(errs.map(p => [p.path, p.message]), [['views[0].lanes[0]', 'a lane is an object: left out']], `${tag} bad=${JSON.stringify(badVal)}`);
+    }
+    for (const [tag, fn] of [['core-layout', m => layout(m, 'v1')], ['all-layout', m => layoutAll(m, 'v1')], ['core-check', m => check(m, 'v1')], ['all-check', m => checkAll(m, 'v1')], ['describe', m => describe(m, 'v1')], ['describe-all', m => describeAll(m, 'v1')]]) {
+      assert.doesNotThrow(() => fn(mOnlyBad), `${tag} only-bad=${JSON.stringify(badVal)}`);
+    }
+  }
+
+  // Mixed array: keeps valid lane alongside invalid entries + checks non-array l.nodeIds + explicit lane validation warnings
+  const mMixed = {
+    ...hubBase,
+    views: [{
+      id: 'v1',
+      title: 'Mixed Flow',
+      render: 'sequence',
+      nodeIds: ['a', 'b', 'c', 'd'],
+      lanes: [null, 'bad', ['arr'], { title: 'Phase 1', nodeIds: ['b', 'c', 'missing'] }, { title: 'BadIds', nodeIds: 'b' }],
+    }],
+  };
+  const mixedProbs = validate(mMixed);
+  assert.deepEqual(
+    mixedProbs.filter(p => p.path.startsWith('views[0].lanes')).map(p => [p.level, p.path]),
+    [
+      ['error', 'views[0].lanes[0]'],
+      ['error', 'views[0].lanes[1]'],
+      ['error', 'views[0].lanes[2]'],
+      ['warning', 'views[0].lanes[3].nodeIds[2]'],
+    ],
+  );
+  const gMixed = layout(mMixed, 'v1');
+  assert.ok(gMixed.lanes.some(l => l.title === 'Phase 1'), 'keeps valid Phase 1 lane after filtering non-object entries');
+  assert.doesNotThrow(() => mapContext(structuredClone(mMixed)).buildView('v1'));
+
+  // Non-hub view with malformed lanes + explicit v.lanes = false must stay valid
+  const mNonHub = {
+    title: 'Plain seq',
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }],
+    views: [
+      { id: 'v1', render: 'sequence', nodeIds: ['a', 'b'], lanes: [null, { label: 'Run', nodeIds: ['a', 'b'] }] },
+      { id: 'v2', render: 'sequence', nodeIds: ['a', 'b'], lanes: false },
+    ],
+  };
+  assert.deepEqual(validate(mNonHub).map(p => p.path), ['views[0].lanes[0]']);
+  assert.doesNotThrow(() => layout(mNonHub, 'v1'));
+  const mHubFalse = { ...hubBase, views: [{ id: 'v1', render: 'sequence', nodeIds: ['a', 'b', 'c', 'd'], lanes: false }] };
+  assert.deepEqual(validate(mHubFalse), []);
+  assert.ok(/^Steps?\b/.test(layout(mHubFalse, 'v1').lanes[0]?.title || ''), 'lanes: false falls back from explicit lanes to step groups');
+});
+
+test('audit 91 [1]: views[].intake ignores non-object entries across layoutGraph(), layout(), check(), describe() and storyFromFlow()', async () => {
+  const { layout: layoutAll, check: checkAll, describe: describeAll, storyFromFlow } = await import('../lib/umlimator-all.js');
+  const { layoutGraph } = await import('../src/layout/layered.js');
+  const nodes = [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }];
+  const edges = [{ id: 'e1', from: 'a', to: 'b', label: 'calls' }];
+
+  for (const badVal of [null, undefined, 42, 'bad', ['arr']]) {
+    const mBad = { title: 'Bad intake', nodes, edges, views: [{ id: 'v1', nodeIds: ['a', 'b'], intake: [badVal] }] };
+    assert.ok(validate(mBad).some(p => p.level === 'error' && p.path === 'views[0].intake[0].to'));
+    const g = layout(mBad, 'v1');
+    assert.equal(g.intake.length, 0, `bad=${JSON.stringify(badVal)} produces 0 intake badges`);
+    assert.doesNotThrow(() => layoutAll(mBad, 'v1'));
+    assert.doesNotThrow(() => check(mBad, 'v1'));
+    assert.doesNotThrow(() => checkAll(mBad, 'v1'));
+    assert.doesNotThrow(() => describe(mBad, 'v1'));
+    assert.doesNotThrow(() => describeAll(mBad, 'v1'));
+    assert.doesNotThrow(() => storyFromFlow(mBad, 'v1'));
+    assert.doesNotThrow(() => mapContext(structuredClone(mBad)).buildView('v1'));
+  }
+
+  const mMixed = {
+    title: 'Mixed intake',
+    nodes,
+    edges,
+    views: [{ id: 'v1', nodeIds: ['a', 'b'], intake: [null, undefined, 7, 'x', [], { to: 'a', label: 'Webhook' }, { to: 'ghost', label: 'Ghost' }] }],
+  };
+  const gMixed = layout(mMixed, 'v1');
+  assert.deepEqual(gMixed.intake.map(i => [i.to, i.label]), [['a', 'Webhook']]);
+  assert.doesNotThrow(() => storyFromFlow(mMixed, 'v1'));
+
+  const direct = layoutGraph({ nodes, edges, intake: [null, 'bad', [], { to: 'a', label: 'Direct' }] }, true);
+  assert.deepEqual(direct.intake.map(i => [i.to, i.label]), [['a', 'Direct']]);
+});
+
+test('audit 91 [3]: svgOf() emits unique avatar clipPath IDs when distinct node IDs sanitize identically or repeat', async () => {
+  const { svgOf } = await import('../src/draw/svg.js');
+  const redPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+  const bluePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVQI12NgYPgPAAEDAQAIicDTAAAAAElFTkSuQmCC';
+  const m = {
+    title: 'Colliding avatar IDs',
+    authors: {
+      u1: { name: 'Ada', avatar: redPng },
+      u2: { name: 'Bob', avatar: bluePng },
+    },
+    nodes: [
+      { id: 'a.b', label: 'Dot', author: 'u1' },
+      { id: 'a_b', label: 'Under', author: 'u2' },
+      { id: 'a:b', label: 'Colon', author: 'u1' },
+      { id: 'a/b', label: 'Slash', author: 'u2' },
+      { id: 'a b', label: 'Space', author: 'u1' },
+    ],
+    edges: [],
+    views: [{ id: 'v1', nodeIds: ['a.b', 'a_b', 'a:b', 'a/b', 'a b'] }],
+  };
+  assert.deepEqual(validate(m), []);
+  const g = layout(m, 'v1');
+  const s1 = svgOf(g), s2 = svgOf(g);
+  const clipIds1 = [...s1.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  const usedIds1 = [...s1.matchAll(/clip-path="url\(#([^)]+)\)"/g)].map(x => x[1]);
+  const clipIds2 = [...s2.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  assert.equal(clipIds1.length, 5);
+  assert.equal(new Set(clipIds1).size, 5, `duplicate clipPath ids in single SVG: ${clipIds1.join(', ')}`);
+  assert.deepEqual(usedIds1, clipIds1, 'every avatar image binds its own clipPath id');
+  assert.ok(clipIds1.every(cid => !clipIds2.includes(cid)), 'consecutive svgOf() calls do not collide');
+
+  // Same node ID listed twice in a view's nodeIds also gets distinct clipPath IDs
+  const mDup = { ...m, views: [{ id: 'v1', nodeIds: ['a.b', 'a.b', 'a_b'] }] };
+  const sDup = svgOf(layout(mDup, 'v1'));
+  const dupClipIds = [...sDup.matchAll(/<clipPath id="([^"]+)"/g)].map(x => x[1]);
+  assert.equal(new Set(dupClipIds).size, dupClipIds.length);
+  assert.ok(dupClipIds.length >= 2);
+});
+
+test('audit 92 [10]: unreadable() probes edge.of behind stealth Proxy across C4 views so validate() and describe() never crash', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { describe: describeAll, layout: layoutAll } = await import('../lib/umlimator-all.js');
+  const stealthOf = (edge, valFn) => new Proxy(edge, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+    get: (t, k, r) => (k === 'of' ? valFn() : Reflect.get(t, k, r)),
+  });
+  const vals = [
+    ['throw', () => { throw new Error('BOOM_OF'); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('of-s')],
+    ['nestedBad', () => [{ from: 'u1', to: 'sys', label: { toString: 1 } }]],
+  ];
+  for (const [vn, vf] of vals) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'u1', type: 'c4.Person', label: 'User', props: { description: 'u' } },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 's' } },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { description: 'a', technology: 'Node' } },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys', props: { description: 'd', technology: 'PG' } },
+        { id: 'ctrl', type: 'c4.Component', label: 'Ctrl', parent: 'api', props: { description: 'c', technology: 'TS' } },
+        { id: 'svc', type: 'c4.Component', label: 'Svc', parent: 'api', props: { description: 'v', technology: 'TS' } },
+        { id: 'dn1', type: 'c4.DeploymentNode', label: 'AWS', props: { technology: 'Cloud' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'RDS', props: { technology: 'Cloud' } },
+        { id: 'ci1', type: 'c4.ContainerInstance', label: 'API1', parent: 'dn1', props: { container: 'api' } },
+        { id: 'ci2', type: 'c4.ContainerInstance', label: 'DB1', parent: 'dn2', props: { container: 'db' } },
+      ],
+      edges: [
+        stealthOf({ id: 'r_ctx', type: 'c4.Relationship', from: 'u1', to: 'sys', label: 'visits' }, vf),
+        stealthOf({ id: 'r_con', type: 'c4.Relationship', from: 'api', to: 'db', label: 'reads' }, vf),
+        stealthOf({ id: 'r_cmp', type: 'c4.Relationship', from: 'ctrl', to: 'svc', label: 'calls' }, vf),
+        stealthOf({ id: 'r_dep', type: 'c4.Relationship', from: 'ci1', to: 'ci2', label: 'queries' }, vf),
+      ],
+      views: [
+        { id: 'v_land', diagram: 'c4.landscape', title: 'Land', nodeIds: ['u1', 'sys'] },
+        { id: 'v_ctx', diagram: 'c4.context', title: 'Context', subject: 'sys', nodeIds: ['u1', 'sys'] },
+        { id: 'v_con', diagram: 'c4.container', title: 'Container', subject: 'sys', nodeIds: ['api', 'db'] },
+        { id: 'v_cmp', diagram: 'c4.component', title: 'Component', subject: 'api', nodeIds: ['ctrl', 'svc'] },
+        { id: 'v_dyn', diagram: 'c4.dynamic', title: 'Dynamic', subject: 'sys', nodeIds: ['api', 'db'], edges: ['r_con'] },
+        { id: 'v_dep', diagram: 'c4.deployment', title: 'Deploy', nodeIds: ['dn1', 'dn2', 'ci1', 'ci2'] },
+      ],
+    };
+    const u = unreadable(m);
+    assert.equal(u.paths.length, 4, `${vn}: ${u.paths}`);
+    assert.ok(u.paths.every(p => /\.of/.test(p)), `${vn}: ${u.paths}`);
+    const ps = validateAll(m);
+    assert.ok(!ps.some(p => p.path === ''), `${vn}: no catch-all: ${JSON.stringify(ps)}`);
+    assert.ok(ps.some(p => /\.of/.test(p.path)), `${vn}: reports .of path`);
+    for (const v of m.views) {
+      let text;
+      assert.doesNotThrow(() => { text = describeAll(m, v.id); }, `${vn} describe ${v.id}`);
+      assert.equal(typeof text, 'string');
+      assert.doesNotThrow(() => layoutAll(m, v.id), `${vn} layout ${v.id}`);
+    }
+  }
+});
+
+test('audit 92 [19]: unreadable() and copyOf() probe and copy Proxy arrays past index 7 across validate(), describe(), and Mermaid writers', async () => {
+  const { unreadable, copyOf } = await import('../src/core/model.js');
+  const { describe: describeAll } = await import('../lib/umlimator-all.js');
+  const hideFrom = (items, hideAt, extra = []) => {
+    const arr = [...items, ...extra];
+    const hidden = new Set(hideAt.map(String));
+    const keys = [];
+    for (let i = 0; i < arr.length; i++) if (!hidden.has(String(i))) keys.push(String(i));
+    keys.push('length');
+    return new Proxy(arr, {
+      ownKeys: () => keys,
+      getOwnPropertyDescriptor: (t, k) => (hidden.has(k) ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+      get: (t, k, r) => (typeof k === 'string' && typeof t[k] === 'function' && /^\d+$/.test(k) ? t[k]() : Reflect.get(t, k, r)),
+    });
+  };
+  const ok8 = Array.from({ length: 8 }, (_, i) => ({ id: `N${i}`, type: 'uml.Class', label: `N${i}` }));
+  for (const [vn, badFn] of [
+    ['throw', () => () => { throw new Error('ARRAY[8] BOOM'); }],
+    ['toString1', () => ({ toString: 1 })],
+    ['sym', () => Symbol('arr8')],
+  ]) {
+    const nodes = hideFrom(ok8, [8, 9], [badFn(), { id: 'N9', type: 'uml.Class', label: { bad: 1 } }]);
+    const m = { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: [...ok8.map(n => n.id), 'N9'] }] };
+    const u = unreadable(m);
+    assert.deepEqual(u.paths, ['nodes[8]'], `${vn} paths`);
+    assert.equal(u.model.nodes.length, 9, `${vn} keeps N0..N7 and N9`);
+    assert.equal(u.back('nodes[8].label'), 'nodes[9].label', `${vn} back maps shifted index`);
+    const ps = validateAll(m);
+    assert.ok(ps.some(p => p.path === 'nodes[8]'), `${vn} isolated nodes[8]: ${JSON.stringify(ps)}`);
+    assert.ok(ps.some(p => p.path === 'nodes[9].label'), `${vn} preserves shifted path: ${JSON.stringify(ps)}`);
+    assert.ok(!ps.some(p => p.path === ''), `${vn} no catch-all`);
+    assert.match(describeAll(m, 'v'), /\bN0\b/, `${vn} describe keeps N0`);
+  }
+
+  // Index 15 hidden in nested member array + hidden valid elements 0..7 in copyOf()
+  const hiddenValid = hideFrom(ok8, [0, 1, 2, 3, 4, 5, 6, 7], [{ toString: 1 }]);
+  assert.equal(copyOf(hiddenValid).length, 9);
+  const mHid = { schemaVersion: 2, nodes: hiddenValid, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ok8.map(n => n.id) }] };
+  const uHid = unreadable(mHid);
+  assert.deepEqual(uHid.paths, ['nodes[8]']);
+  assert.equal(uHid.model.nodes.length, 8);
+  assert.deepEqual(validateAll(mHid).map(p => p.path), ['nodes[8]']);
+
+  // All 7 Mermaid writers preserve N0..N7 when index >= 8 is a throwing hidden Proxy element
+  const writers = [
+    ['mermaid-class', 'uml.class', 'uml.Class', {}, /class N0/],
+    ['mermaid-sequence', 'uml.sequence', 'uml.Lifeline', {}, /participant N0/],
+    ['mermaid-state', 'uml.state-machine', 'uml.State', {}, /\bN0\b/],
+    ['mermaid-er', 'er', 'er.Entity', {}, /\bN0\b/],
+    ['mermaid-flowchart', 'flowchart', 'flow.Process', {}, /\bN0\b/],
+    ['mermaid-requirement', 'sysml.requirement', 'sysml.Requirement', { props: { reqId: 'R1', text: 'need' } }, /requirement N0/],
+  ];
+  for (const [file, diagram, nodeType, extra, wantOk] of writers) {
+    const mod = await import(`../src/readers/${file}.js`);
+    const write = Object.values(mod).find(fn => typeof fn === 'function' && /^write/.test(fn.name));
+    const ok = Array.from({ length: 8 }, (_, i) => ({ id: `N${i}`, type: nodeType, label: `N${i}`, ...extra }));
+    const m = { schemaVersion: 2, nodes: hideFrom(ok, [8], [() => { throw new Error('ARRAY[8] BOOM'); }]), edges: [], views: [{ id: 'v', diagram, nodeIds: ok.map(n => n.id) }] };
+    const out = write(m);
+    assert.match(out, wantOk, `${file}:\n${out}`);
+    assert.doesNotMatch(out, /%% not written: the model/, `${file}:\n${out}`);
+  }
+  const { writeMermaidMindmap } = await import('../src/readers/mermaid-mindmap.js');
+  const mmOk = [{ id: 'N0', type: 'mindmap.Topic', label: 'N0' }, ...Array.from({ length: 7 }, (_, i) => ({ id: `N${i + 1}`, type: 'mindmap.Topic', label: `N${i + 1}`, parent: 'N0' }))];
+  const mmOut = writeMermaidMindmap({ schemaVersion: 2, nodes: hideFrom(mmOk, [8], [() => { throw new Error('ARRAY[8] BOOM'); }]), edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: mmOk.map(n => n.id) }] });
+  assert.match(mmOut, /\bN0\b/);
+  assert.doesNotMatch(mmOut, /%% not written: the model/);
+
+  // Guard absurdly huge Proxy array length without hanging
+  const hugeProxy = new Proxy([], { get: (t, k, r) => (k === 'length' ? 0xffffffff : Reflect.get(t, k, r)) });
+  const mHuge = { nodes: hugeProxy, views: [{ id: 'v', nodeIds: [] }] };
+  assert.ok(unreadable(mHuge).paths.includes('nodes'));
+  assert.doesNotThrow(() => validate(mHuge));
+});
+
+test('audit 92 [20]: unreadable() probes stealth Proxy BY_ID maps (present, layout, nodeOverrides, authors, icons, tags) and preserves siblings', async () => {
+  const { unreadable } = await import('../src/core/model.js');
+  const { describe: describeAll } = await import('../lib/umlimator-all.js');
+  const stealthMap = (base, hiddenKey, valFn, throwDesc = true) => new Proxy(base, {
+    ownKeys: t => Reflect.ownKeys(t),
+    getOwnPropertyDescriptor: (t, k) => (k === hiddenKey ? (throwDesc ? (() => { throw new Error(`DESC_${k}`); })() : undefined) : Reflect.getOwnPropertyDescriptor(t, k)),
+    get: (t, k, r) => (k === hiddenKey ? valFn() : Reflect.get(t, k, r)),
+  });
+  for (const [vn, vf] of [
+    ['throw', () => { throw new Error('STEALTH_MAP_BOOM'); }],
+    ['sym', () => Symbol('map-sym')],
+  ]) {
+    const m = {
+      schemaVersion: 2,
+      authors: stealthMap({}, 'alice', vf, false),
+      icons: stealthMap({}, 'aws/lambda', vf, false),
+      nodes: [
+        { id: 'root', type: 'mindmap.Topic', label: 'Root', author: 'alice', props: { icon: 'lambda', stereotypes: ['Entity'], tags: stealthMap({}, 'Entity', vf, false) } },
+        { id: 'child1', type: 'mindmap.Topic', label: 'Child 1', parent: 'root' },
+        { id: 'child2', type: 'mindmap.Topic', label: 'Child 2', parent: 'root' },
+      ],
+      edges: [{ id: 'e1', type: 'uml.Dependency', from: 'root', to: 'child1' }],
+      views: [{
+        id: 'v',
+        diagram: 'mindmap',
+        nodeIds: ['root', 'child1', 'child2'],
+        present: stealthMap({ child2: { side: 'right' } }, 'child1', vf, vn === 'throw'),
+        layout: stealthMap({}, 'root', vf, false),
+        nodeOverrides: stealthMap({}, 'child1', vf, false),
+        diffMarks: { marks: stealthMap({}, 'root->child1', vf, false) },
+      }],
+    };
+    const u = unreadable(m);
+    assert.deepEqual(u.paths.sort(), [
+      'authors.alice',
+      'icons.aws/lambda',
+      'nodes[0].props.tags.Entity',
+      'views[0].diffMarks.marks.root->child1',
+      'views[0].layout.root',
+      'views[0].nodeOverrides.child1',
+      'views[0].present.child1',
+    ], `${vn}: ${u.paths}`);
+    assert.deepEqual(u.model.views[0].present, { child2: { side: 'right' } }, `${vn} keeps enumerable present entry`);
+    const ps = validateAll(m);
+    assert.ok(!ps.some(p => p.path === ''), `${vn} no catch-all: ${JSON.stringify(ps)}`);
+    assert.match(describeAll(m, 'v'), /Child 1/, `${vn} describe succeeds`);
+  }
+});
+
+test('audit 92 [3]: validate() warns and mapContext()/layout() ignore non-array views[].nodes', async () => {
+  const { layout: layoutAll } = await import('../lib/umlimator-all.js');
+
+  for (const bad of [true, false, 42, 'x', {}, { id: 'x', label: 'X' }]) {
+    const m = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v1', nodeIds: ['a'], nodes: bad }] };
+    assert.deepEqual(
+      validate(m).map(p => [p.level, p.path, p.message]),
+      [['warning', 'views[0].nodes', 'nodes is a list: ignored']],
+      `validate map nodes=${JSON.stringify(bad)}`
+    );
+    assert.deepEqual(layout(m, 'v1').nodes.map(n => n.id), ['a'], `layout nodes=${JSON.stringify(bad)}`);
+    assert.deepEqual(Object.keys(mapContext(m).N), ['a'], `mapContext.N nodes=${JSON.stringify(bad)}`);
+  }
+
+  // When nodeIds references an id only inside a non-array views[0].nodes object, validate() and layout() agree ('x' is ignored, not drawn)
+  const mObj = {
+    nodes: [{ id: 'a', label: 'A' }],
+    views: [{ id: 'v1', nodeIds: ['a', 'x'], nodes: { id: 'x', label: 'X' } }],
+  };
+  assert.deepEqual(
+    validate(mObj).map(p => [p.level, p.path, p.message]),
+    [
+      ['warning', 'views[0].nodes', 'nodes is a list: ignored'],
+      ['error', 'views[0].nodeIds[1]', '"x" is not a card'],
+    ]
+  );
+  assert.deepEqual(layout(mObj, 'v1').nodes.map(n => n.id), ['a']);
+  assert.deepEqual(Object.keys(mapContext(mObj).N), ['a']);
+
+  // Typed view behaves consistently
+  const mTyped = {
+    schemaVersion: 2,
+    nodes: [{ id: 'a', type: 'uml.Class', label: 'A' }],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['a', 'x'], nodes: { id: 'x', type: 'uml.Class', label: 'X' } }],
+  };
+  const typedProblems = validateAll(mTyped).map(p => [p.level, p.path, p.message]);
+  assert.ok(typedProblems.some(([lvl, path, msg]) => lvl === 'warning' && path === 'views[0].nodes' && msg === 'nodes is a list: ignored'), JSON.stringify(typedProblems));
+  assert.ok(typedProblems.some(([lvl, path]) => lvl === 'error' && path === 'views[0].nodeIds[1]'), JSON.stringify(typedProblems));
+  assert.deepEqual(layoutAll(mTyped, 'v1').nodes.map(n => n.id), ['a']);
+
+  // null / omitted views[].nodes produces no warning
+  for (const ok of [undefined, null]) {
+    const mOk = { nodes: [{ id: 'a', label: 'A' }], views: [{ id: 'v1', nodeIds: ['a'], ...(ok !== undefined ? { nodes: ok } : {}) }] };
+    assert.deepEqual(validate(mOk), []);
+  }
+});
+
+test('sparse huge arrays and huge Array Proxies fail closed fast without hanging across core, map, and Mermaid writers (audit 93)', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const child = `
+    import assert from 'node:assert/strict';
+    const root = process.argv[1];
+    const [bundle, bundleAll, core, applyMod, insight, ctx, stories, convert, mf, mSeq, mCls, mSt, mEr, mFl, mRq, mMm] = await Promise.all([
+      import(new URL('lib/umlimator.js', root).href),
+      import(new URL('lib/umlimator-all.js', root).href),
+      import(new URL('src/core/model.js', root).href),
+      import(new URL('src/core/apply.js', root).href),
+      import(new URL('src/map/insight.js', root).href),
+      import(new URL('src/map/context.js', root).href),
+      import(new URL('src/map/stories.js', root).href),
+      import(new URL('src/uml/convert.js', root).href),
+      import(new URL('src/readers/mermaid-front.js', root).href),
+      import(new URL('src/readers/mermaid-sequence.js', root).href),
+      import(new URL('src/readers/mermaid-class.js', root).href),
+      import(new URL('src/readers/mermaid-state.js', root).href),
+      import(new URL('src/readers/mermaid-er.js', root).href),
+      import(new URL('src/readers/mermaid-flowchart.js', root).href),
+      import(new URL('src/readers/mermaid-requirement.js', root).href),
+      import(new URL('src/readers/mermaid-mindmap.js', root).href),
+    ]);
+
+    const mkSparse = (n, first, tail) => {
+      const a = [];
+      a.length = n;
+      if (first !== undefined) a[0] = first;
+      if (tail !== undefined) a[n - 2] = tail;
+      return a;
+    };
+    const mkProxy = (n, first) => new Proxy(first !== undefined ? [first] : [], {
+      get(t, k, r) { return k === 'length' ? n : Reflect.get(t, k, r); },
+      getOwnPropertyDescriptor(t, k) {
+        return k === 'length'
+          ? { value: n, writable: true, enumerable: false, configurable: false }
+          : Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      ownKeys: () => first !== undefined ? ['0', 'length'] : ['length'],
+    });
+
+    const cardA = { id: 'a', type: 'map.Card', label: 'A' };
+    const cardB = { id: 'b', type: 'map.Card', label: 'B' };
+    const edgeA = { id: 'e', from: 'a', to: 'b', kind: 'calls' };
+
+    // unreadable() and copyOf() drop sparse arrays (including bad[0], tail entry, 1e7, 1e6 empty, Proxy, getter TOCTOU)
+    for (const [label, badArr] of [
+      ['0xffffffff', mkSparse(0xffffffff, cardA)],
+      ['1e7', mkSparse(1e7, cardA)],
+      ['1e6-empty', mkSparse(1e6)],
+      ['bad0', mkSparse(0xffffffff, mkSparse(0xffffffff, cardA))],
+      ['tail', mkSparse(0xffffffff, undefined, cardA)],
+      ['hugeProxy', mkProxy(1e9, cardA)],
+    ]) {
+      const u = core.unreadable({ schemaVersion: 2, nodes: badArr, views: [] });
+      assert.ok(u.paths.includes('nodes'), label + ' unreadable path');
+      assert.equal('nodes' in u.model, false, label + ' dropped from model');
+      const cp = core.copyOf({ schemaVersion: 2, nodes: badArr, views: [] });
+      assert.equal('nodes' in cp, false, label + ' dropped from copyOf');
+    }
+
+    // Helpers reject huge/sparse/invalid arrays but allow small holey arrays
+    assert.equal(core.tooBigList(mkSparse(0xffffffff, cardA)), true);
+    assert.equal(core.tooBigList(mkSparse(1e7, cardA)), true);
+    assert.equal(core.tooBigList(mkSparse(1e6)), true);
+    assert.equal(core.tooBigList(mkProxy(1e9, cardA), true), true);
+    assert.equal(core.tooBigList(mkProxy(-1, cardA), true), true);
+    assert.equal(core.tooBigList(mkProxy(Number.NaN, cardA), true), true);
+    assert.equal(core.tooBigList([cardA, , cardB]), false);
+    const smallLen = [cardA]; smallLen.length = 100;
+    assert.equal(core.tooBigList(smallLen), false);
+    assert.equal(core.hasBadList({ nodes: [cardA, , cardB], views: [] }), false);
+    assert.equal(core.hasBadList({ nodes: mkSparse(0xffffffff, cardA), views: [] }), true);
+
+    let getterReads = 0;
+    const toctou = {
+      schemaVersion: 2,
+      get nodes() { return getterReads++ ? mkSparse(0xffffffff, cardA) : [cardA]; },
+      views: [],
+    };
+    assert.equal('nodes' in core.copyOf(toctou), false, 'post-clone check catches TOCTOU getter');
+
+    assert.equal(typeof core.jsonText({ nodes: mkSparse(0xffffffff, cardA), views: [] }), 'string');
+    assert.equal(typeof core.textOf(mkSparse(0xffffffff, cardA)), 'string');
+
+    // Bundle + bundleAll APIs handle sparse & huge Proxy arrays without hanging or throwing unexpectedly
+    const flowEdge = { id: 'e', from: 'a', to: 'b', kind: 'flow' };
+    const baseValid = { schemaVersion: 2, nodes: [cardA, cardB], edges: [flowEdge], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    for (const badNodes of [
+      mkSparse(0xffffffff, cardA),
+      mkSparse(1e7, cardA),
+      mkSparse(1e6),
+      mkSparse(0xffffffff, undefined, cardA),
+      mkProxy(1e9, cardA),
+    ]) {
+      const mBad = { schemaVersion: 2, nodes: badNodes, edges: mkSparse(0xffffffff, edgeA), views: [{ id: 'v', nodeIds: ['a'] }] };
+      const mFlowWithSparseExtra = { ...baseValid, extra: badNodes };
+      for (const api of [bundle, bundleAll]) {
+        assert.ok(Array.isArray(api.validate(mBad)));
+        assert.ok(Array.isArray(api.rules(mBad)));
+        assert.equal(typeof api.describe(mBad, 'v'), 'string');
+        assert.equal(typeof api.diff(mBad, baseValid), 'object');
+        assert.equal(typeof api.drift(mBad, baseValid), 'object');
+        assert.equal(typeof api.layout(mBad, 'v'), 'object');
+        assert.ok(Array.isArray(api.check(mBad, 'v')));
+        assert.equal(typeof api.paths(mBad, 'v', 'a', 'b'), 'object');
+        assert.equal(typeof api.reach(mBad, 'v', 'a'), 'object');
+        assert.equal(typeof api.critical(mBad, 'v'), 'object');
+        assert.equal(typeof api.whatIf(mBad, 'v', { remove: ['a'] }), 'object');
+        assert.throws(() => api.apply(mBad, [{ op: 'delete', id: 'a' }]), /is not an element/);
+        assert.equal(typeof api.apply(mBad, [{ op: 'add', element: { id: 'x', type: 'map.Card', label: 'X' } }]), 'object');
+        assert.ok(Array.isArray(api.references(mBad, 'a')));
+        assert.throws(() => api.storyFromFlow(mBad, 'v'), /has no main flow/);
+        assert.equal(typeof api.storyFromFlow(mFlowWithSparseExtra, 'v'), 'object');
+        assert.equal(typeof api.storyFromDiff(mBad, baseValid, 'v'), 'object');
+      }
+    }
+
+    // Sibling entrypoints guarding args before arrayification / copying
+    assert.throws(() => applyMod.apply(baseValid, mkSparse(0xffffffff, { op: 'delete', id: 'a' })), /list of commands/);
+    assert.equal(typeof applyMod.apply(baseValid, [{ op: 'add', element: { id: 'g', type: 'map.Group', label: 'G', members: mkSparse(0xffffffff, 'a') } }]), 'object');
+    assert.equal(typeof insight.whatIf(baseValid, 'v', { remove: mkProxy(1e9, 'a') }), 'object');
+    assert.equal(typeof insight.sequenceFromTrace(baseValid, mkProxy(1e9, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.equal(typeof insight.sequenceFromTrace(baseValid, mkSparse(0xffffffff, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.equal(typeof convert.sequenceFromSpans(mkProxy(1e9, { traceId: 't', spanId: 's', name: 'op' })), 'object');
+    assert.throws(() => stories.storyFromFlow({ schemaVersion: 2, nodes: mkSparse(0xffffffff, cardA), edges: [], views: [{ id: 'v', nodeIds: ['a'] }] }, 'v'), /has no main flow/);
+    assert.equal(typeof ctx.mapContext({ schemaVersion: 2, nodes: [cardA], edges: [], views: [] }, { expand: mkProxy(1e9, 'a') }), 'object');
+
+    // Mermaid helpers and all 7 Mermaid writers handle huge sparse arrays cleanly
+    assert.equal(typeof mf.mermaidTxt(mkSparse(0xffffffff, 'hello')), 'string');
+    for (const [writer, diagram] of [
+      [mSeq.writeMermaidSequence, 'uml.sequence'],
+      [mCls.writeMermaidClass, 'uml.class'],
+      [mSt.writeMermaidState, 'uml.state-machine'],
+      [mEr.writeMermaidEr, 'er'],
+      [mFl.writeMermaidFlowchart, 'flowchart'],
+      [mRq.writeMermaidRequirement, null],
+      [mMm.writeMermaidMindmap, 'mindmap'],
+    ]) {
+      const mMer = {
+        schemaVersion: 2,
+        nodes: mkSparse(0xffffffff, cardA),
+        edges: mkSparse(1e7, edgeA),
+        views: diagram ? [{ id: 'v', diagram, nodeIds: [] }] : mkSparse(0xffffffff, { id: 'v', nodeIds: [] }),
+      };
+      const out = writer(mMer, diagram ? 'v' : undefined);
+      assert.equal(typeof out, 'string');
+    }
+
+    // Normal small holey sparse arrays still validate cleanly
+    const holeyOk = { schemaVersion: 2, nodes: [cardA, , cardB], edges: [], views: [{ id: 'v', nodeIds: ['a', 'b'] }] };
+    assert.equal(core.unreadable(holeyOk).paths.length, 0);
+    assert.deepEqual(bundle.validate(holeyOk), []);
+  `;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
+  assert.equal(run.status, 0, `sparse guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});
+
+test('sparse Proxy arrays > 65,536 holes are rejected across core helpers, diff/canon, validate, and Mermaid writers (audit 94 [16])', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const rootUrl = new URL('..', import.meta.url).href;
+  const child = `
+    import assert from 'node:assert/strict';
+    const root = process.argv[1];
+    const [bundle, bundleAll, core, diffMod, mf, mSeq, mCls, mSt, mEr, mFl, mRq, mMm] = await Promise.all([
+      import(new URL('lib/umlimator.js', root).href),
+      import(new URL('lib/umlimator-all.js', root).href),
+      import(new URL('src/core/model.js', root).href),
+      import(new URL('src/map/diff.js', root).href),
+      import(new URL('src/readers/mermaid-front.js', root).href),
+      import(new URL('src/readers/mermaid-sequence.js', root).href),
+      import(new URL('src/readers/mermaid-class.js', root).href),
+      import(new URL('src/readers/mermaid-state.js', root).href),
+      import(new URL('src/readers/mermaid-er.js', root).href),
+      import(new URL('src/readers/mermaid-flowchart.js', root).href),
+      import(new URL('src/readers/mermaid-requirement.js', root).href),
+      import(new URL('src/readers/mermaid-mindmap.js', root).href),
+    ]);
+
+    const mkSparse = (n, ...at) => {
+      const a = [];
+      a.length = n;
+      for (const [i, v] of at) a[i] = v;
+      return a;
+    };
+    const mkProxy = (n, keys = ['length'], ...at) => new Proxy(mkSparse(n, ...at), { ownKeys: () => keys });
+
+    const sp = mkProxy(1_000_000);
+    const spWith0 = mkProxy(1_000_000, ['0', 'length'], [0, { id: 'x' }]);
+    const spTail = mkProxy(1_000_000, ['999999', 'length'], [999999, { id: 'x' }]);
+
+    // 1) Boundary parity (65,536 holes allowed, 65,537 holes rejected) + non-index string keys + dense hidden Proxy
+    assert.equal(core.tooBigList(mkProxy(65536)), false);
+    assert.equal(core.tooBigList(mkProxy(65537)), true);
+    assert.equal(core.tooBigList(mkProxy(65537, ['0', 'length'], [0, 'x'])), false);
+    const denseTransparent = new Proxy(Array.from({ length: 70_000 }, (_, i) => i), {});
+    assert.equal(core.tooBigList(denseTransparent), false);
+    assert.equal(core.tooBigList(mkProxy(65537, ['length'], [0, 'x'])), true);
+    assert.equal(core.tooBigList(mkProxy(65538, ['0', 'length'], [0, 'x'])), true);
+    assert.equal(core.tooBigList(sp), true);
+    assert.equal(core.tooBigList(spWith0), true);
+    assert.equal(core.tooBigList(spTail), true);
+
+    const strKeys = mkSparse(100_000);
+    for (let i = 0; i < 40_000; i++) strKeys['k' + i] = 1;
+    assert.equal(core.tooBigList(strKeys), true);
+    assert.equal(core.tooBigList(new Proxy(strKeys, {})), true);
+
+    // 2) hasBadList, unreadable, copyOf, jsonText, textOf, canon
+    assert.equal(core.hasBadList({ a: sp }), true);
+    const hiddenWrap = new Proxy([sp], {
+      ownKeys: () => ['length'],
+      getOwnPropertyDescriptor: (t, k) => (k === '0' ? undefined : Reflect.getOwnPropertyDescriptor(t, k)),
+    });
+    assert.equal(core.hasBadList({ a: hiddenWrap }), true);
+    const stealthNode = new Proxy({ id: 'a', type: 'uml.Class' }, {
+      ownKeys: () => ['id', 'type'],
+      getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+      get: (t, k, r) => (k === 'label' ? sp : Reflect.get(t, k, r)),
+    });
+    assert.equal(core.hasBadList({ nodes: [stealthNode] }), true);
+
+    const mTwoBad = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'uml.Class', label: 'A', extra: sp }, { id: 'b', type: 'uml.Class', label: { toString: 1 } }],
+      views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['a', 'b'] }],
+    };
+    const uTwo = core.unreadable(mTwoBad);
+    assert.deepEqual(uTwo.paths, ['nodes[0].extra', 'nodes[1].label']);
+    assert.equal(core.hasBadList(uTwo.model), false);
+    assert.equal(core.hasBadList(core.copyOf(mTwoBad)), false);
+
+    assert.equal(core.jsonText(sp), '[unreadable]');
+    assert.equal(core.jsonText({ a: sp }), '[unreadable]');
+    assert.equal(core.textOf(sp), 'undefined');
+
+    const amp = new Proxy([], {
+      get: (t, k, r) => (k === 'length' ? 1_000_000 : /^\\d+$/.test(String(k)) ? 0 : Reflect.get(t, k, r)),
+      has: (t, k) => (/^\\d+$/.test(String(k)) ? true : Reflect.has(t, k)),
+      ownKeys: () => ['length'],
+    });
+    assert.equal(core.jsonText(amp), '[unreadable]');
+    assert.equal(mf.mermaidTxt(amp), '[object Array]');
+    assert.equal(mf.mermaidSaid(amp), '[unreadable]');
+
+    const toJsonHost = { toJSON() { return sp; } };
+    assert.equal(core.canon(toJsonHost), core.canonDeep(toJsonHost));
+    assert.equal(core.jsonText(toJsonHost), '[unreadable]');
+
+    // 3) k=200 shared references to sparseProxy do not amplify or OOM in validate, diff, apply, or Mermaid writers
+    const nodes200 = Array.from({ length: 200 }, (_, i) => ({ id: 'c' + i, type: 'uml.Class', label: sp, extra: sp }));
+    const m200 = { schemaVersion: 2, nodes: nodes200, edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: nodes200.map(n => n.id) }] };
+    const mOther = { schemaVersion: 2, nodes: [{ id: 'c0', type: 'uml.Class', label: 'C0' }], edges: [], views: [{ id: 'v', diagram: 'uml.class', nodeIds: ['c0'] }] };
+
+    for (const api of [bundle, bundleAll]) {
+      const ps = api.validate(m200);
+      assert.ok(ps.some(p => p.path === 'nodes[0].label'));
+      assert.ok(JSON.stringify(ps).length < 10000);
+      const d = api.diff(m200, mOther);
+      assert.ok(Array.isArray(d.summary));
+      const ap = api.apply(m200, [{ op: 'add', element: { id: 'x', type: 'uml.Class', label: 'X', extra: sp } }]);
+      assert.equal(core.hasBadList(ap), false);
+      assert.ok(Array.isArray(api.references(m200, 'c0')));
+      assert.equal(typeof api.describe(m200, 'v'), 'string');
+      assert.equal(typeof api.layout(m200, 'v'), 'object');
+      assert.ok(Array.isArray(api.check(m200, 'v')));
+    }
+    assert.deepEqual(diffMod.diff(
+      { schemaVersion: 2, nodes: [{ id: 'a', label: 'A', extra: sp }], views: [{ id: 'v', nodeIds: ['a'] }] },
+      { schemaVersion: 2, nodes: [{ id: 'a', label: 'A2', extra: sp }], views: [{ id: 'v', nodeIds: ['a'] }] }
+    ).summary, ['renames A to A2']);
+
+    for (const [writer, diagram, type] of [
+      [mCls.writeMermaidClass, 'uml.class', 'uml.Class'],
+      [mSeq.writeMermaidSequence, 'uml.sequence', 'uml.Lifeline'],
+      [mSt.writeMermaidState, 'uml.state-machine', 'uml.State'],
+      [mEr.writeMermaidEr, 'er', 'er.Entity'],
+      [mFl.writeMermaidFlowchart, 'flowchart', 'flow.Process'],
+      [mRq.writeMermaidRequirement, 'sysml.requirement', 'sysml.Requirement'],
+      [mMm.writeMermaidMindmap, 'mindmap', 'mindmap.Topic'],
+    ]) {
+      const mm = { schemaVersion: 2, nodes: nodes200.map(n => ({ ...n, type })), edges: [], views: [{ id: 'v', diagram, nodeIds: nodes200.map(n => n.id) }] };
+      const out = writer(mm, 'v');
+      assert.equal(typeof out, 'string');
+      assert.ok(out.length < 50000, diagram + ' amplified len=' + out.length);
+    }
+  `;
+  const run = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', child, rootUrl], { timeout: 6000, encoding: 'utf8' });
+  assert.equal(run.status, 0, `sparse proxy guard failed (status=${run.status}, signal=${run.signal}, err=${run.error?.message}):\n${run.stderr}`);
+});

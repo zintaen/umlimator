@@ -83,8 +83,8 @@ const bxOdd = x => x != null && typeof x !== 'string';
 // a label, a view's title or the model's title as the writer gives it to moddle: text as it is, any other value as the picture
 // draws it (String(), as labelOr's callers do; validate() warns of one that is not a number). moddle escapes a body's text
 // with String.prototype.search, so a number or true as an annotation's text threw and the whole export was lost (audit 45)
-const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { return String(x); } catch { return ''; } };
-const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
+const bxText = x => { if (x == null || typeof x === 'string') return x ?? undefined; try { if (Array.isArray(x) && bxTooBig(x, false)) return Object.prototype.toString.call(x); return String(x); } catch { return ''; } };
+const bxTxt = x => { if (typeof x === 'string') return x; if (x == null) return ''; try { if (Array.isArray(x) && bxTooBig(x, false)) return Object.prototype.toString.call(x); return String(x); } catch { try { return Object.prototype.toString.call(x); } catch { return '(unreadable)'; } } };
 const bxMsg = e => { try { return String(e && e.message || e).split('\n')[0]; } catch { return 'an error'; } };
 // moddle's warning or error with its cause: the first line, and the "nested error:" line it ends with when that says more than
 // the first (audit 31: a duplicate id was said only as "unparsable content <bpmn:task> detected")
@@ -157,8 +157,8 @@ function bxRefs(xml, say) {
 
 async function readBpmnXml(xml, moddle) {
   const report = [], nodes = [], edges = [], views = [], skipped = [], byId = new Map();
-  let title = null, more = 0;
-  const say = (line, status, message) => { if (report.length < BX_MAX) report.push({ line: bxTxt(line), status, message }); else more++; };
+  let title = null, more = 0, droppedReport = 0;
+  const say = (line, status, message) => { if (report.length - droppedReport < BX_MAX) report.push({ line: bxTxt(line), status, message }); else more++; };
   const result = () => {
     if (more) report.push({ line: '', status: 'skipped', message: `${more} more items like these: not listed` });
     return { model: { schemaVersion: 2, ...(title ? { title } : {}), ...(views.length ? { root: views[0].id } : {}), nodes, edges, views,
@@ -377,18 +377,35 @@ async function readBpmnXml(xml, moddle) {
     // a boundary event's host is an activity read; else the event is kept whole under ext.bpmn, as a line to an end not read
     // is, and its lines go the same way: a boundary event on nothing is no model validate() takes (audit 63)
     const dropped = new Set(hosts.filter(([n, h]) => { const a = h && elOf.get(h); return !(a && BX_ACTIVITY.has(a.type)); }).map(x => x[2]));
-    for (const [n, h, el, at, lines, kept, links] of hosts) {
-      if (!dropped.has(el)) { n.props.attachedTo = elOf.get(h).id; continue; }
-      nodes.splice(nodes.indexOf(n), 1); byId.delete(n.id); elOf.delete(el); // what was said of it as read goes too
-      for (const x of lines) { const i = report.indexOf(x); if (i < 0) continue;
-        // an attribute said once for the file: said at the next element read with it, in the same place (audit 64)
-        const k = onceOf.get(x), next = k && (later.get(k) || []).find(([e]) => !dropped.has(e));
-        if (next) { const y = { line: next[1], status: 'skipped', message: once(`${k}="${next[2]}"`) }; onceOf.set(y, k); report.splice(i, 1, y); continue; }
-        report.splice(i, 1); if (firstLost && i < firstLost.at) firstLost.at--; }
-      for (const x of kept) skipped.splice(skipped.indexOf(x), 1);
-      for (const x of links) pending.splice(pending.indexOf(x), 1);
-      for (let i = tagged.length; i--;) if (tagged[i][1] === n) tagged.splice(i, 1);
-      skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
+    if (dropped.size) {
+      const dropNodes = new Set(), dropSkipped = new Set(), dropPending = new Set(), dropReport = new Set();
+      const reportAt = new Map(report.map((x, i) => [x, i])), firstAt = firstLost ? firstLost.at : -1;
+      const compact = (arr, drop, key = x => x) => {
+        if (!drop.size) return;
+        let w = 0;
+        for (let i = 0; i < arr.length; i++) if (!drop.has(key(arr[i]))) arr[w++] = arr[i];
+        arr.length = w;
+      };
+      for (const [n, h, el, at, lines, kept, links] of hosts) {
+        if (!dropped.has(el)) { n.props.attachedTo = elOf.get(h).id; continue; }
+        dropNodes.add(n); byId.delete(n.id); elOf.delete(el); // what was said of it as read goes too
+        for (const x of lines) { const i = reportAt.get(x); if (i === undefined) continue;
+          // an attribute said once for the file: said at the next element read with it, in the same place (audit 64)
+          const k = onceOf.get(x), next = k && (later.get(k) || []).find(([e]) => !dropped.has(e));
+          if (next) { const y = { line: next[1], status: 'skipped', message: once(`${k}="${next[2]}"`) }; onceOf.set(y, k); report[i] = y; reportAt.delete(x); reportAt.set(y, i); continue; }
+          dropReport.add(x); droppedReport++; reportAt.delete(x); if (firstLost && i < firstAt) firstLost.at--; }
+        for (const x of kept) dropSkipped.add(x);
+        for (const x of links) dropPending.add(x);
+        skip(el, at, h ? `whose host ${idOf(h) || '(no id)'} is not read` : 'on no host');
+      }
+      compact(nodes, dropNodes);
+      compact(report, dropReport);
+      droppedReport = 0;
+      compact(skipped, dropSkipped);
+      compact(pending, dropPending);
+      compact(tagged, dropNodes, t => t[1]);
+    } else {
+      for (const [n, h] of hosts) n.props.attachedTo = elOf.get(h).id;
     }
     // a lane holds the lanes read after it up to its count, as they are read depth first (no walk up a chain per node)
     const laneCount = new Map(); for (let i = lanesRead.length; i--;) { const l = lanesRead[i], u = laneUp.get(l), k = (laneCount.get(l) || 0) + 1;
@@ -511,23 +528,39 @@ async function readBpmnXml(xml, moddle) {
       // say, nor the id of the process in no pool, which the writer then gives back to it (audit 48)
       let id = BX_VIEW;
       for (let k = 2; kept.has(id) || (firstLost && firstLost.id === id); k++) id = `${BX_VIEW}-${k}`;
-      views.push({ id, diagram: 'bpmn', parent: null, nodeIds: [] });
+      views.push({ id, diagram: 'bpmn', parent: null, nodeIds: [] }); seen.add(id);
       if (nodes.length) say('', 'skipped', `no diagram interchange: every element is in one view, ${id}`);
     }
     for (const n of nodes) if (!shown.has(n.id)) views[0].nodeIds.push(n.id);
     if (firstLost) { // the id the writer gives the process in no pool (writeBpmnXml's free('process')): taken by an id the model keeps?
-      const taken = id => kept.has(id) || views.some(v => v.id === id);
+      const taken = id => kept.has(id) || seen.has(id);
       const { at, id, nm, lost } = firstLost, remade = (() => { let r = 'process', k = 1; while (taken(r)) r = `process-${++k}`; return r; })(), idLost = id !== remade;
       if (idLost || lost.length) { const line = { line: id, status: 'skipped', message: `process ${id || '(no id)'}${nm}, in no pool: its elements are read in no pool, its ${both([...(idLost ? ['id'] : []), ...lost])} not kept` };
         if (report.length < BX_MAX) report.splice(at, 0, line); else more++; } }
   } catch (e) { // moddle's parser or handlers, or a getter, threw (a RangeError at depth among them): nothing is kept
-    nodes.length = edges.length = views.length = skipped.length = 0;
+    droppedReport = 0; nodes.length = edges.length = views.length = skipped.length = 0;
     say('', 'skipped', `the file could not be read (${bxWhy(e)}): nothing read`);
   }
   return result();
 }
 
 const BX_PROTOS = new Set([Object.prototype, Array.prototype, Function.prototype, Date.prototype, Map.prototype, Set.prototype, RegExp.prototype, Error.prototype]);
+const BX_IS_PROXY = (() => { try { const p = globalThis['process'], u = p && typeof p.getBuiltinModule === 'function' ? p.getBuiltinModule('node:util') : null; return u && u.types && typeof u.types.isProxy === 'function' ? u.types.isProxy : null; } catch { return null; } })();
+const BX_MAX_ARR = 1e6;
+const BX_INDEX = /^(?:0|[1-9]\d*)$/;
+const bxTooBig = (x, proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x)), keys = null, len = null) => {
+  try {
+    const n = len ?? x.length;
+    if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) return true;
+    if (n <= 65536) return false;
+    const ks = keys ?? Object.keys(x), minIdx = n - 65536;
+    if (ks.length < minIdx) return true;
+    if (!proxy && BX_INDEX.test(ks[minIdx - 1]) && +ks[minIdx - 1] < n) return false;
+    let idx = 0;
+    for (let i = 0; i < ks.length; i++) { const k = ks[i]; if (BX_INDEX.test(k) && +k < n) idx++; }
+    return idx < minIdx;
+  } catch { return true; }
+};
 const BX_PROBE = ['id', 'type', 'label', 'parent', 'props', 'members', 'opensView', 'ext', 'from', 'to', 'diagram', 'title', 'subject', 'nodeIds', 'nodes', 'edges', 'views', 'root', 'documentation', 'taskType', 'default', 'processRef', 'calledElement', 'direction', 'definition', 'attachedTo', 'cancelActivity', 'dataStoreRef', 'categoryValueRef', 'pts', 'x', 'y', 'w', 'h', 'bpmn'];
 const BX_COLL = new Set(['nodes', 'members', 'edges', 'views']);
 const bxOwnKey = (o, k, value) => Object.defineProperty(o, k, { value, writable: true, enumerable: true, configurable: true });
@@ -537,9 +570,13 @@ function bxNeedsCopy(root) {
   while (todo.length) {
     const o = todo.pop();
     if (seen.has(o)) continue; seen.add(o);
-    let list, keys, names, proto, len = 0;
-    try { list = Array.isArray(o); keys = Object.keys(o); names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o); if (list) { len = o.length; void o[Symbol.iterator]; } } catch { return true; }
-    if (list && (!Number.isInteger(len) || len < 0 || len > 0xffffffff)) return true;
+    let list, keys, names, proto, len = 0, proxy = false;
+    try { list = Array.isArray(o);
+      if (list) { len = o.length; void o[Symbol.iterator]; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(o)); if (!Number.isInteger(len) || len < 0 || len > BX_MAX_ARR) return true; }
+      keys = Object.keys(o);
+      if (list && bxTooBig(o, proxy, keys, len)) return true;
+      names = Object.getOwnPropertyNames(o); proto = Object.getPrototypeOf(o);
+    } catch { return true; }
     const keySet = keys.length > 12 ? new Set(keys) : null;
     const hasKey = k => (keySet ? keySet.has(k) : keys.includes(k));
     if (names.length > keys.length + (list ? 1 : 0)) {
@@ -570,8 +607,15 @@ function bxNeedsCopy(root) {
         let v; try { v = o[k]; } catch { return true; }
         if (v && typeof v === 'object') return true;
       }
-    } else if (len > 0 && keys.length === 0) {
-      try { void o[0]; } catch { return true; }
+    } else if (len > 0 && (proxy || names.length > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && (len > keys.length || !hasKey('0'))))) {
+      const lim = proxy ? len : Math.min(len, 65536);
+      for (let i = 0; i < lim; i++) {
+        const k = String(i);
+        if (hasKey(k)) continue;
+        let v; try { v = o[i]; } catch { return true; }
+        if (v !== undefined) return true;
+        try { if (k in o) return true; } catch { return true; }
+      }
     }
     for (let i = keys.length - 1; i >= 0; i--) {
       let x; try { x = o[keys[i]]; } catch { return true; }
@@ -586,7 +630,7 @@ function bxSnap(root, say, isModel) {
     Array.isArray(root); Object.keys(root); Object.getPrototypeOf(root);
     void root.nodes; void root.edges; void root.views;
   }
-  const obj = x => x !== null && typeof x === 'object', made = new Map(), todo = [], DROP = {}, index = /^(?:0|[1-9]\d*)$/;
+  const obj = x => x !== null && typeof x === 'object', made = new Map(), badArr = new Set(), todo = [], DROP = {};
   const badElem = (x, coll) => {
     try {
       if (Array.isArray(x)) return null;
@@ -598,12 +642,21 @@ function bxSnap(root, say, isModel) {
   const take = (x, elId, path) => {
     if (!obj(x)) return x;
     if (made.has(x)) return made.get(x);
-    let list, keys, proto, n;
-    try { list = Array.isArray(x); proto = Object.getPrototypeOf(x); keys = Object.keys(x); n = list ? x.length : 0; } catch (e) {
+    if (badArr.has(x)) { if (path) say(elId, `${path} (array too large)`); return DROP; }
+    let list, keys, proto, n = 0, scan = false, proxy = false;
+    try { list = Array.isArray(x);
+      if (list) { n = x.length; proxy = !!(BX_IS_PROXY && BX_IS_PROXY(x));
+        if (!Number.isInteger(n) || n < 0 || n > BX_MAX_ARR) { badArr.add(x); if (path) say(elId, `${path} (array too large)`); return DROP; } }
+      proto = Object.getPrototypeOf(x); keys = Object.keys(x);
+      if (list && bxTooBig(x, proxy, keys, n)) { badArr.add(x); if (path) say(elId, `${path} (array too large)`); return DROP; }
+      if (list && n > 0) {
+        const namesLen = proxy ? keys.length + 1 : Object.getOwnPropertyNames(x).length;
+        scan = proxy || namesLen > keys.length + 1 || (proto !== null && !BX_PROTOS.has(proto)) || (!BX_IS_PROXY && n <= 65536 && (n > keys.length || !keys.includes('0')));
+      }
+    } catch (e) {
       if (path) say(elId, `${path} (${bxMsg(e)})`);
       return DROP;
     }
-    if (list && (!Number.isInteger(n) || n < 0 || n > 0xffffffff)) return DROP;
     if (!list) {
       const extra = [], keySet = keys.length > 12 ? new Set(keys) : null;
       for (const k of BX_PROBE) {
@@ -613,35 +666,42 @@ function bxSnap(root, say, isModel) {
       if (extra.length) keys = [...keys, ...extra];
     }
     const y = list ? new Array(n) : {};
-    made.set(x, y); todo.push([x, y, keys, list, elId, path]);
+    made.set(x, y); todo.push([x, y, keys, list, elId, path, scan ? n : -1]);
     return y;
   };
   const out = take(root, '', '');
   if (out === DROP) { if (isModel) throw new Error('the model cannot be read'); return null; }
   while (todo.length) {
-    const [x, y, keys, list, elId, path] = todo.pop();
+    const [x, y, keys, list, elId, path, sn] = todo.pop();
     let off = 0;
     const isColl = list && BX_COLL.has(path);
-    for (const k of keys) {
-      const at = list && index.test(k);
+    const step = (k, at, i) => {
       if (isColl && at) {
-        let el; try { el = x[k]; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); continue; }
+        let el, has = false; try { el = i != null ? x[i] : x[k]; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); return; }
+        if (i != null && el === undefined) { try { has = k in x; } catch (e) { off++; say('', `an element that throws when read (${bxMsg(e)})`); return; } if (!has) return; }
         if (obj(el)) {
           const err = badElem(el, path);
-          if (err) { off++; say('', `an element that throws when read (${bxMsg(err)})`); continue; }
+          if (err) { off++; say('', `an element that throws when read (${bxMsg(err)})`); return; }
         }
         let eid = ''; try { eid = obj(el) && typeof el.id === 'string' ? el.id : ''; } catch {}
         const v = take(el, eid, '');
-        if (v === DROP) { off++; continue; }
+        if (v === DROP) { off++; if (Array.isArray(el)) say('', `${path}[${k}] (array too large)`); return; }
         bxOwnKey(y, off ? String(+k - off) : k, v);
-        continue;
+        return;
       }
       const nextPath = list ? path : path ? `${path}.${k}` : k;
-      let val; try { val = x[k]; } catch (e) { if (at) off++; else say(elId, `${nextPath} (${bxMsg(e)})`); continue; }
+      let val, has = false; try { val = i != null ? x[i] : x[k]; } catch (e) { if (at) off++; else say(elId, `${nextPath} (${bxMsg(e)})`); return; }
+      if (i != null && val === undefined) { try { has = k in x; } catch { if (at) off++; else say(elId, `${nextPath} (cannot read)`); return; } if (!has) return; }
       const nextId = !list && path === '' && k === 'id' ? '' : elId;
       const v = take(val, nextId, list ? k : nextPath);
-      if (v === DROP) { if (at) off++; continue; }
+      if (v === DROP) { if (at) off++; return; }
       bxOwnKey(y, at && off ? String(+k - off) : k, v);
+    };
+    if (sn >= 0) {
+      for (let i = 0; i < sn; i++) step(String(i), true, i);
+      for (const k of keys) if (!(BX_INDEX.test(k) && +k < sn)) step(k, BX_INDEX.test(k), null);
+    } else {
+      for (const k of keys) step(k, list && BX_INDEX.test(k), null);
     }
     if (off) y.length -= off;
   }
@@ -941,9 +1001,11 @@ async function writeBpmnXml(model, viewId, geo, moddle) {
         hit.sort((a, b) => a[2] - b[2]);
         viewLines = hit;
       }
+      const bxPts = pts => { if (!Array.isArray(pts) || pts.length <= 1) return false;
+        for (let i = 0; i < pts.length; i++) { const p = pts[i]; if (!Array.isArray(p) || p.length < 2) return false; } return true; };
       for (const [e, x] of viewLines) {
         const a = box.get(e.from), b = box.get(e.to), g = mine && GE.get(e.id); if (!a || !b) continue;
-        const pts = g && Array.isArray(g.pts) && g.pts.length > 1 && g.pts.every(p => Array.isArray(p) && p.length >= 2) ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
+        const pts = g && bxPts(g.pts) ? g.pts : [[a.x + a.w / 2, a.y + a.h / 2], [b.x + b.w / 2, b.y + b.h / 2]];
         planeElement.push(M('bpmndi:BPMNEdge', { id: free(`${x.id}_di`), bpmnElement: x, waypoint: pts.map(([px, py]) => M('dc:Point', { x: px, y: py })) }));
       }
       const subject = v.subject && byId.get(v.subject), d = M('bpmndi:BPMNDiagram', { id: xid.get(v), name: bxText(v.title) });

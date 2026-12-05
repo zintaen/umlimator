@@ -91,7 +91,7 @@ test('the picture: branches as curves in the under layer, 2.5 px from the root a
   assert.ok(a.indexOf('class="mm-under"') < a.indexOf('class="nodes"'), 'under the topics');
   assert.match(a, /<g class="node mm-topic" data-id="mm-checkout"[^>]*aria-label="Topic Checkout, under Website, 2 subtopics"><title>Checkout<\/title><rect[^>]*class="n-mask"\/><rect[^>]*class="n-body" fill="transparent" stroke="var\(--um-k-lane\)"/);
   assert.match(a, /<g class="node mm-topic mm-root" data-id="mm-opening"[^>]*><title>[^<]*<\/title><rect[^>]*\/><rect[^>]*stroke="var\(--um-text\)" stroke-width="2"/);
-  assert.match(a, /class="n-label mm-text" fill="var\(--um-text\)" style="font:600 15px var\(--um-sans\)"[^>]*><tspan[^>]*>Opening the bookshop<\/tspan>/);
+  assert.match(a, /class="n-label mm-text" fill="var\(--um-text\)" style="font:600 15px var\(--um-sans, sans-serif\)"[^>]*><tspan[^>]*>Opening the bookshop<\/tspan>/);
   // a long topic wraps to two lines of 200 px at most, each its own tspan
   assert.match(a, /data-id="mm-first-titles"[^]*?<tspan[^>]*>Choose the first 500<\/tspan><tspan[^>]*>titles<\/tspan>/);
 });
@@ -1126,4 +1126,190 @@ test('audit 90 [16]: mmRemove(fromModel=true) preserves cycle representatives ac
   const afterMixKid = apply(mMixKid, rMixKid.commands);
   assert.deepEqual(afterMixKid.nodes.map(n => n.id), ['root', 'p1', 'p2']);
   assert.deepEqual(V(afterMixKid).nodes, []);
+});
+
+test('audit 92 [20]: mindmap validate(), describe(), rows(), and edit hooks survive stealth Proxy view.present', () => {
+  for (const [tag, throwDesc] of [['throwDesc', true], ['nonEnumDesc', false]]) {
+    const presentProxy = new Proxy({ child2: { side: 'right' } }, {
+      ownKeys: () => ['child2'],
+      getOwnPropertyDescriptor(t, k) {
+        if (k === 'child1') {
+          if (throwDesc) throw new Error('PRESENT STEALTH DESC');
+          return { configurable: true, enumerable: false, value: { side: 'left' } };
+        }
+        return Reflect.getOwnPropertyDescriptor(t, k);
+      },
+      get(t, k, r) {
+        if (k === 'child1' || k === 'dir' || k === 'root') throw new Error(`PRESENT STEALTH GET ${String(k)}`);
+        return Reflect.get(t, k, r);
+      },
+    });
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'root', type: T, label: 'Root' },
+        { id: 'child1', type: T, label: 'Child 1', parent: 'root' },
+        { id: 'child2', type: T, label: 'Child 2', parent: 'root' },
+      ],
+      edges: [],
+      views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['root', 'child1', 'child2'], present: presentProxy }],
+    };
+    const ps = validate(m);
+    assert.ok(ps.some(p => p.path === 'views[0].present.child1' && /throws/.test(p.message)), `${tag}: ${JSON.stringify(ps)}`);
+    assert.ok(!ps.some(p => p.path === ''), `${tag} no catch-all`);
+    assert.match(describe(m, 'v'), /Child 1/, `${tag} describe`);
+    assert.deepEqual(mmProblems(m, m.views[0]), [], `${tag} direct mmProblems`);
+    assert.deepEqual(mmRows(m, m.views[0], 'child1'), ['Depth 1', 'Under Root'], `${tag} direct mmRows`);
+    assert.doesNotThrow(() => MM_TYPE.edits.rename(m, m.views[0], 'child1', 'Updated'), `${tag} rename`);
+    assert.doesNotThrow(() => MM_TYPE.edits.remove(m, m.views[0], ['child1'], false), `${tag} remove`);
+    assert.doesNotThrow(() => MM_TYPE.edits.owner(m, m.views[0], 'child1', 'child2'), `${tag} owner`);
+  }
+});
+
+test('audit 92 [15] sibling: mmRemove() lifts model topics out of view-own topic cycles without self-parenting reparent commands', () => {
+  const topic = (id, label, parent) => ({ id, type: T, label, ...(parent != null ? { parent } : {}) });
+  // 1) 2-node mixed cycle o1 (view-own) <-> m2 (model): Delete o1 lifts m2 to null cleanly
+  const m2 = {
+    schemaVersion: 2,
+    nodes: [topic('m2', 'M2', 'o1')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['o1', 'm2'], nodes: [topic('o1', 'O1', 'm2')] }],
+  };
+  const r2 = mmRemove(m2, V(m2), ['o1'], false);
+  assert.deepEqual(r2.commands, [{ op: 'reparent', id: 'm2', parent: null }, { op: 'hide', id: 'm2', view: 'v' }, { op: 'delete', id: 'o1' }]);
+  const a2 = apply(m2, r2.commands);
+  assert.deepEqual(a2.nodes.map(n => [n.id, n.parent ?? null]), [['m2', null]]);
+  assert.deepEqual(V(a2).nodes, []);
+  assert.deepEqual(errors(a2), []);
+
+  // 2) 3-node mixed cycle o1 (view-own) -> m3 -> m2 -> o1: Delete o1 lifts m2 to null cleanly
+  const m3 = {
+    schemaVersion: 2,
+    nodes: [topic('m2', 'M2', 'o1'), topic('m3', 'M3', 'm2')],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['o1', 'm2', 'm3'], nodes: [topic('o1', 'O1', 'm3')] }],
+  };
+  const r3 = mmRemove(m3, V(m3), ['o1'], false);
+  const a3 = apply(m3, r3.commands);
+  assert.deepEqual(a3.nodes.map(n => [n.id, n.parent ?? null]), [['m2', null], ['m3', 'm2']]);
+  assert.deepEqual(V(a3).nodes, []);
+  assert.deepEqual(errors(a3), []);
+});
+
+test('audit 95 [14]: mmRemove handles mixed topic and non-topic selections without falling back to null', () => {
+  const topic = (id, label, parent = null) => ({ id, type: T, label, ...(parent != null ? { parent } : {}) });
+  // 1) fromModel=false with model topic + child, unpinned first-level sibling, side preservation, view-own topic lifting child, and model Comment
+  const m1 = {
+    schemaVersion: 2,
+    nodes: [
+      topic('r', 'Root', null),
+      topic('t1', 'RightTopic', 'r'),
+      topic('t1a', 'SubTopic', 't1'),
+      topic('t2', 'SiblingTopic', 'r'),
+      topic('m_under_o1', 'ModelUnderOwn', 'o1'),
+      { id: 'c1', type: 'uml.Comment', label: 'Note 1' },
+    ],
+    edges: [],
+    views: [{
+      id: 'v',
+      diagram: 'mindmap',
+      nodeIds: ['r', 't1', 't1a', 't2', 'o1', 'm_under_o1', 'c1'],
+      nodes: [topic('o1', 'OwnTopic', 'r')],
+      present: { t1: { side: 'right' } },
+    }],
+  };
+  const r1 = mmRemove(m1, V(m1), ['t1', 'c1', 'o1'], false);
+  assert.ok(r1 && Array.isArray(r1.commands), 'mixed selection must not return null');
+  assert.ok(r1.commands.some(c => c.op === 'hide' && c.id === 't1'));
+  assert.ok(r1.commands.some(c => c.op === 'hide' && c.id === 't1a'), 'subtopic cascades');
+  assert.ok(r1.commands.some(c => c.op === 'hide' && c.id === 'c1'), 'non-topic hides');
+  assert.ok(r1.commands.some(c => c.op === 'delete' && c.id === 'o1'), 'view-own topic deletes');
+  assert.ok(r1.commands.some(c => c.op === 'set' && c.path[1] === 't2' && c.path[2] === 'side'), 'remaining sibling gets pinned');
+  assert.ok(r1.commands.some(c => c.op === 'set' && c.path[1] === 't1' && c.path[2] === 'side' && c.value === 'right'), 't1 side restored');
+  const a1 = apply(m1, r1.commands);
+  assert.equal(a1.nodes.find(n => n.id === 'm_under_o1').parent, 'r', 'model child under view-own topic lifted to r');
+  assert.deepEqual(errors(a1), []);
+
+  // 2) Mixed selection where topic is view.subject and non-topic is also view.subject refuses both cleanly
+  const mSubj = {
+    schemaVersion: 2,
+    nodes: [topic('r', 'Root', null), { id: 'c1', type: 'uml.Comment', label: 'Note' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', subject: 'c1', nodeIds: ['r', 'c1'], present: {} }],
+  };
+  const rSubj = mmRemove(mSubj, V(mSubj), ['r', 'c1'], false);
+  assert.ok(rSubj.commands.some(c => c.op === 'hide' && c.id === 'r'));
+  assert.ok(!rSubj.commands.some(c => c.op === 'hide' && c.id === 'c1'));
+  assert.match(rSubj.say, /kept Note/);
+
+  // 3) Mixed selection where topic is already hidden still hides shown non-topic
+  const mHiddenT = {
+    schemaVersion: 2,
+    nodes: [topic('r', 'Root', null), topic('th', 'Hidden', 'r'), { id: 'c1', type: 'uml.Comment', label: 'Note' }],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 'c1'], present: {} }],
+  };
+  const rHT = mmRemove(mHiddenT, V(mHiddenT), ['th', 'c1'], false);
+  assert.deepEqual(rHT.commands, [{ op: 'hide', id: 'c1', view: 'v' }]);
+
+  // 4) fromModel=true with mixed selection deletes topics, independent non-topic, and skips already-cascaded edge/member
+  const mDel = {
+    schemaVersion: 2,
+    nodes: [
+      topic('r', 'Root', null),
+      topic('t1', 'One', 'r'),
+      topic('t1a', 'Child', 't1'),
+      { id: 'c1', type: 'uml.Comment', label: 'Note 1' },
+      { id: 'c2', type: 'uml.Comment', label: 'UnderT1', parent: 't1' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.CommentLink', from: 'c1', to: 't1' }],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 't1', 't1a', 'c1', 'c2'], present: {} }],
+  };
+  const rDel = mmRemove(mDel, V(mDel), ['t1', 'c1', 'c2', 'e1'], true);
+  assert.ok(rDel && Array.isArray(rDel.commands));
+  const afterDel = apply(mDel, rDel.commands);
+  assert.deepEqual(afterDel.nodes.map(n => n.id), ['r']);
+  assert.deepEqual(afterDel.edges, []);
+
+  // 5) Non-topic-only selection falls back to null for canvas base handler
+  assert.equal(mmRemove(m1, V(m1), ['c1'], false), null);
+  assert.equal(mmRemove(m1, V(m1), ['c1'], true), null);
+});
+
+test('audit 95 [15]: mmRemove(fromModel=false) computes top topics in linear O(N) time across wide siblings and deep chains (timed)', () => {
+  const topic = (id, label, parent = null) => ({ id, type: T, label, ...(parent != null ? { parent } : {}) });
+  // Correctness check with hidden intermediate topic & cycle
+  const mEq = {
+    schemaVersion: 2,
+    nodes: [
+      topic('r', 'Root', null),
+      topic('h', 'HiddenMid', 'r'),
+      topic('s1', 'ShownTop', 'h'),
+      topic('s2', 'ShownChild', 's1'),
+      topic('cA', 'CycA', 'cB'),
+      topic('cB', 'CycB', 'cA'),
+    ],
+    edges: [],
+    views: [{ id: 'v', diagram: 'mindmap', nodeIds: ['r', 's1', 's2', 'cA', 'cB'], present: {} }],
+  };
+  const rEq = mmRemove(mEq, V(mEq), ['h', 's1', 's2', 'cA', 'cB'], false);
+  assert.deepEqual(rEq.commands.filter(c => c.op === 'hide').map(c => c.id), ['s1', 's2', 'cA', 'cB']);
+
+  // Scaling check: wide sibling selection (Q=2500 -> F=10000, 4x input size)
+  const mkWide = n => {
+    const nodes = [topic('r', 'Root', null)];
+    for (let i = 0; i < n; i++) nodes.push(topic('t' + i, 'T' + i, 'r'));
+    return { m: { schemaVersion: 2, nodes, edges: [], views: [{ id: 'v', diagram: 'mindmap', nodeIds: nodes.map(x => x.id), present: {} }] }, sel: nodes.slice(1).map(x => x.id) };
+  };
+  const qIn = mkWide(2500), fIn = mkWide(10000);
+  for (let w = 0; w < 2; w++) { mmRemove(qIn.m, V(qIn.m), qIn.sel, false); mmRemove(fIn.m, V(fIn.m), fIn.sel, false); }
+  let bq = Infinity, bf = Infinity;
+  for (let i = 0; i < 4; i++) {
+    let t = performance.now(); const rq = mmRemove(qIn.m, V(qIn.m), qIn.sel, false); bq = Math.min(bq, performance.now() - t);
+    t = performance.now(); const rf = mmRemove(fIn.m, V(fIn.m), fIn.sel, false); bf = Math.min(bf, performance.now() - t);
+    assert.equal(rq.commands.filter(c => c.op === 'hide').length, 2500);
+    assert.equal(rf.commands.filter(c => c.op === 'hide').length, 10000);
+  }
+  const ratio = bf / Math.max(bq, 1);
+  assert.ok(ratio < 8, `mmRemove 4x wide sibling scaling: Q=2500=${bq.toFixed(2)}ms, F=10000=${bf.toFixed(2)}ms, ratio=${ratio.toFixed(2)}x`);
 });

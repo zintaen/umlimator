@@ -6,12 +6,16 @@
 // it in a browser and edits it by pointer and keyboard. Imports src/ to reach the internals; lib/umlimator-all.js holds the same code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
 import { SHAPE } from '../src/draw/shapes.js';
 import { textW } from '../src/core/text.js';
+import { typedEditor } from '../src/canvas/edit.js';
+import '../src/typed/edit.js';
 import '../src/map/typed.js';
 import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
@@ -637,4 +641,288 @@ test('audit 85 #15: IF_TYPE.rows, IF_TYPE.text, and tablesOf resolve cross-view 
   const g1 = layout(m, 'v1');
   assert.deepEqual(g1.nodes.map(n => n.id), ['r1', 'r2', 'iRoot']);
   assert.equal(g1.byId.r1.label, 'RootSender');
+});
+
+test('audit 91 [10]: ifRename parses multi-colon/comma inputs linearly without surrogate corruption (timed)', async () => {
+  const { performance } = await import('node:perf_hooks');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      N('a', 'Class', 'A'),
+      N('b', 'Class', 'B'),
+      N('i1', 'InformationItem', 'Order'),
+      N('i2', 'InformationItem', 'Order'),
+      N('i3', 'InformationItem', 'a: b, c'),
+    ],
+    edges: [F('f', 'a', 'b', ['i1'])],
+    views: [{ id: 'v', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'i1', 'i2', 'i3'] }],
+  };
+  const v = m.views[0];
+  // Correctness across surrogate pairs, duplicate names, and multi-comma colon names
+  assert.deepEqual(T.edits.rename(m, v, 'f', '😀: Order'), [{ op: 'set', id: 'f', path: 'label', value: '😀' }]);
+  assert.deepEqual(T.edits.rename(m, v, 'f', 'step: a: b, c, Order, Order'), [
+    { op: 'set', id: 'f', path: 'props.conveyed', value: ['i3', 'i1', 'i2'] },
+    { op: 'set', id: 'f', path: 'label', value: 'step' },
+  ]);
+
+  const best = (fn, k) => {
+    let b = Infinity, out;
+    for (let i = 0; i < k; i++) { const t = performance.now(); out = fn(); b = Math.min(b, performance.now() - t); }
+    return [b, out];
+  };
+  // >= 2 warmups before measuring
+  T.edits.rename(m, v, 'f', 'x:,'.repeat(400));
+  T.edits.rename(m, v, 'f', 'x:'.repeat(400) + ', Order, '.repeat(100));
+
+  for (const [label, q, mk, expectOk] of [
+    ['invalid colon+comma', 12800, n => 'x:,'.repeat(n), false],
+    ['valid colon+comma', 8000, n => 'x:'.repeat(n) + ', ' + 'Order, '.repeat(n), true],
+  ]) {
+    const sq = mk(q), sf = mk(4 * q);
+    const [tq] = best(() => T.edits.rename(m, v, 'f', sq), 3);
+    const [tf, res] = best(() => T.edits.rename(m, v, 'f', sf), 2);
+    if (expectOk) assert.ok(Array.isArray(res), `${label}: expected commands`);
+    else assert.deepEqual(res, { error: 'No information item or classifier is named x:' }, label);
+    const ratio = tf / Math.max(tq, 1);
+    assert.ok(ratio <= 8 && tf < 1000, `${label}: expected <= 8x and < 1s, got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+  }
+});
+
+test('audit 91 [13]: ifRemove includes view.nodes endpoints and resolves local item names in cascade commands and say hints', () => {
+  // 1. Flow endpoint lives in view.nodes while conveyed item is in model.nodes
+  const mLocalEnd = {
+    schemaVersion: 2,
+    nodes: [N('b', 'Class', 'B'), N('it', 'InformationItem', 'Item')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+      nodes: [N('a', 'Class', 'A')],
+      edges: [F('f', 'a', 'b', ['it'])],
+    }],
+  };
+  assert.deepEqual(T.edits.remove(mLocalEnd, mLocalEnd.views[0], ['it'], true), {
+    commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f' }],
+    say: 'Deleted "Item" and the 1 flow that conveyed nothing else: A → B',
+  });
+  assert.deepEqual(T.edits.remove(mLocalEnd, mLocalEnd.views[0], ['a'], true), null, 'endpoint deleted: flow goes with its end');
+
+  // 2. Conveyed item lives in view.nodes (both Shift+Delete and Delete)
+  const mLocalItem = {
+    schemaVersion: 2,
+    nodes: [N('a', 'Class', 'A'), N('b', 'Class', 'B')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+      nodes: [N('it', 'InformationItem', 'LocalItem')],
+      edges: [F('f', 'a', 'b', ['it'])],
+    }],
+  };
+  for (const fromModel of [true, false]) {
+    assert.deepEqual(T.edits.remove(mLocalItem, mLocalItem.views[0], ['it'], fromModel), {
+      commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f' }],
+      say: 'Deleted "LocalItem" and the 1 flow that conveyed nothing else: A → B',
+    });
+  }
+
+  // 3. Flow endpoint lives in another view's view.nodes
+  const mMulti = {
+    schemaVersion: 2,
+    nodes: [N('b', 'Class', 'B'), N('it', 'InformationItem', 'Item')],
+    edges: [],
+    views: [
+      { id: 'v1', title: 'IF1', diagram: 'uml.information-flow', nodeIds: ['b', 'it'] },
+      {
+        id: 'v2', title: 'IF2', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'it'],
+        nodes: [N('a', 'Class', 'A2')],
+        edges: [F('f2', 'a', 'b', ['it'])],
+      },
+    ],
+  };
+  assert.deepEqual(T.edits.remove(mMulti, mMulti.views[0], ['it'], true), {
+    commands: [{ op: 'delete', id: 'it' }, { op: 'delete', id: 'f2' }],
+    say: 'Deleted "Item" and the 1 flow that conveyed nothing else: A2 → B',
+  });
+});
+
+test('audit 92 [12]: ifRemove handles mixed plain-Delete selections of view-owned items and model elements without dropping cascades', () => {
+  const mk = (extraEdges = [], viewMore = {}) => ({
+    schemaVersion: 2,
+    nodes: [N('c1', 'Class', 'C1'), N('c2', 'Class', 'C2'), N('c3', 'Class', 'C3'), N('itKeep', 'InformationItem', 'Keep')],
+    edges: [F('f1', 'c1', 'c2', ['itOwn']), ...extraEdges],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow',
+      nodeIds: ['c1', 'c2', 'c3', 'itKeep', 'itOwn'],
+      nodes: [N('itOwn', 'InformationItem', 'OwnItem')],
+      ...viewMore,
+    }],
+  });
+
+  // A: [itOwn, c3] hides c3, deletes itOwn + emptied f1; typedEditor and CLI apply cleanly
+  const mA = mk();
+  const rA = T.edits.remove(mA, mA.views[0], ['itOwn', 'c3'], false);
+  assert.deepEqual(rA, {
+    commands: [{ op: 'hide', id: 'c3', view: 'v' }, { op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }],
+    say: 'Deleted "OwnItem" and the 1 flow that conveyed nothing else: C1 → C2; hid "C3"',
+  });
+  const afterA = apply(mA, rA.commands);
+  assert.ok(afterA.nodes.some(n => n.id === 'c3'), 'c3 stays in model.nodes');
+  assert.deepEqual(afterA.views[0].nodeIds, ['c1', 'c2', 'itKeep']);
+  assert.equal(afterA.edges.length, 0);
+
+  let emitted = null, statusMsg = '';
+  const ed = typedEditor({
+    root: { addEventListener() {} }, stage: { addEventListener() {} }, can: () => true,
+    say() {}, status: s => { statusMsg = s; }, emit: c => { emitted = c; return true; },
+    view: () => 'v', model: () => mA, picked: () => [], sel: () => null,
+    geo: () => layout(mA, 'v'), cam: () => null, focus() {}, touch() {},
+  });
+  assert.equal(ed.remove(false, ['itOwn', 'c3']), true);
+  assert.deepEqual(emitted, rA.commands);
+  assert.equal(statusMsg, rA.say);
+
+  const cli = JSON.parse(execFileSync('node', [fileURLToPath(new URL('../umlimator_edit.mjs', import.meta.url))], {
+    input: JSON.stringify({ model: mA, steps: [{ tool: 'remove', view: 'v', ids: ['itOwn', 'c3'], fromModel: false }] }),
+    encoding: 'utf8',
+  }));
+  assert.equal(cli.error, undefined, `CLI remove failed: ${cli.error}`);
+  assert.equal(cli.model.edges.length, 0);
+  assert.ok(cli.model.nodes.some(n => n.id === 'c3'));
+  assert.ok(!cli.model.views[0].nodeIds.includes('c3'));
+
+  // B: mixed selection with kept conveyed model item [itOwn, itKeep] does NOT cascade f2 (which still conveys itKeep)
+  const mB = mk([F('f2', 'c1', 'c3', ['itOwn', 'itKeep'])]);
+  const rB = T.edits.remove(mB, mB.views[0], ['itOwn', 'itKeep'], false);
+  assert.deepEqual(rB.commands, [{ op: 'hide', id: 'itKeep', view: 'v' }, { op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }]);
+  const afterB = apply(mB, rB.commands);
+  assert.deepEqual(afterB.edges.map(e => [e.id, e.props.conveyed]), [['f2', ['itKeep']]]);
+
+  // C: inline edge on view.edges connected to c3 [itOwn, c3] applies hide before delete cleanly
+  const mC = {
+    schemaVersion: 2,
+    nodes: [N('c1', 'Class', 'C1'), N('c3', 'Class', 'C3')],
+    edges: [],
+    views: [{
+      id: 'v', title: 'IF', diagram: 'uml.information-flow',
+      nodeIds: ['c1', 'c3', 'itOwn'],
+      nodes: [N('itOwn', 'InformationItem', 'OwnItem')],
+      edges: [F('f_in', 'c1', 'c3', ['itOwn'])],
+    }],
+  };
+  const rC = T.edits.remove(mC, mC.views[0], ['itOwn', 'c3'], false);
+  assert.equal(rC.commands[0].op, 'hide');
+  const afterC = apply(mC, rC.commands);
+  assert.deepEqual(afterC.views[0].edges, []);
+  assert.ok(afterC.nodes.some(n => n.id === 'c3'));
+
+  // D: un-hideable model edge when !Array.isArray(view.edges) does not throw, and view.subject is kept
+  const mD = mk([F('f_keep', 'c1', 'c3', ['itKeep'])], { subject: 'c3' });
+  const rD = T.edits.remove(mD, mD.views[0], ['itOwn', 'f_keep', 'c3'], false);
+  assert.deepEqual(rD.commands, [{ op: 'delete', id: 'itOwn' }, { op: 'delete', id: 'f1' }]);
+  const afterD = apply(mD, rD.commands);
+  assert.deepEqual(afterD.edges.map(e => e.id), ['f_keep']);
+  assert.match(rD.say, /kept "C3"/);
+});
+
+test('audit 94 [8]: ifProblems avoids duplicate missing-ID flow-ends errors and resolves non-node endpoints via extraEnds', async () => {
+  const { ifProblems } = await import('../src/uml/information.js');
+  const m = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'c1', type: 'uml.Component', label: 'API' },
+      { id: 'c2', type: 'uml.Component', label: 'Billing' },
+      { id: 'tbl', type: 'er.Entity', label: 'Orders' },
+      { id: 'col', type: 'er.Column', parent: 'tbl', label: 'total' },
+      { id: 'cls', type: 'uml.Class', label: 'Order', members: [{ id: 'mem1', type: 'uml.Property', label: 'amount' }] },
+      { id: 'prop', type: 'uml.Property', parent: 'cls', label: 'status' },
+      { id: 'assoc', type: 'uml.Association', from: 'cls', to: 'c1' },
+      { id: 'item', type: 'uml.InformationItem', label: 'OrderPlaced' },
+      { id: 'note', type: 'uml.Comment', label: 'Audit' },
+    ],
+    edges: [
+      { id: 'f_ok', type: 'uml.InformationFlow', from: 'c1', to: 'c2', props: { conveyed: ['item'] } },
+      { id: 'f_both_miss', type: 'uml.InformationFlow', from: 'ghost_a', to: 'ghost_b', props: { conveyed: ['item'] } },
+      { id: 'f_half_miss', type: 'uml.InformationFlow', from: 'c1', to: 'ghost_c', props: { conveyed: ['item'] } },
+      { id: 'f_col_prop', type: 'uml.InformationFlow', from: 'col', to: 'prop', props: { conveyed: ['item'] } },
+      { id: 'f_mem', type: 'uml.InformationFlow', from: 'mem1', to: 'c2', props: { conveyed: ['item'] } },
+      { id: 'f_other_box', type: 'uml.InformationFlow', from: 'box_shared', to: 'c2', props: { conveyed: ['item'] } },
+    ],
+    views: [
+      {
+        id: 'if1',
+        title: 'IF 1',
+        diagram: 'uml.information-flow',
+        nodeIds: ['c1', 'c2', 'item', 'tbl', 'col', 'cls', 'prop'],
+        edges: [
+          'f_ok', 'f_both_miss', 'f_half_miss', 'f_col_prop', 'f_mem', 'f_other_box',
+          { id: 'f_inline_miss', type: 'uml.InformationFlow', from: 'ghost_inline', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_frag', type: 'uml.InformationFlow', from: 'frag1', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_edge', type: 'uml.InformationFlow', from: 'e_seq', to: 'c2', props: { conveyed: ['item'] } },
+          { id: 'f_inline_box', type: 'uml.InformationFlow', from: 'box_shared', to: 'c1', props: { conveyed: ['item'] } },
+          { id: 'f_bad_node', type: 'uml.InformationFlow', from: 'note', to: 'c1', props: { conveyed: ['item'] } },
+        ],
+        containers: [{ id: 'box_shared', title: 'Zone IF1', nodeIds: ['c1'] }],
+      },
+      {
+        id: 'seq1',
+        title: 'Seq',
+        diagram: 'uml.sequence',
+        nodeIds: ['c1', 'c2'],
+        edges: [{ id: 'e_seq', type: 'uml.Message', from: 'c1', to: 'c2', label: 'send' }],
+        fragments: [{ id: 'frag1', type: 'uml.CombinedFragment', operator: 'opt' }],
+        containers: [{ id: 'box_shared', title: 'Zone Seq', nodeIds: ['c2'] }],
+      },
+      {
+        id: 'if2',
+        title: 'IF 2',
+        diagram: 'uml.information-flow',
+        nodeIds: ['c1', 'c2', 'item'],
+        edges: [{ id: 'f_if2_miss', type: 'uml.InformationFlow', from: 'e_info_miss', to: 'c1', props: { conveyed: ['item'] } }],
+        nodes: [{ id: 'local_cls', type: 'uml.Class', label: 'LocalClass', members: [{ id: 'local_mem', label: 'lm' }] }],
+        containers: [{ id: 'box_shared', title: 'Zone IF2', nodeIds: ['c2'] }],
+      },
+    ],
+  };
+
+  // Validate both full validate(m) and direct ifProblems(m)
+  const vp = validate(m);
+  const dp = ifProblems(m);
+
+  // 1) Missing IDs never produce duplicate flow-ends errors with "(nothing)"
+  assert.deepEqual(dp.filter(p => p.message.includes('(nothing)')), []);
+  assert.deepEqual(vp.filter(p => p.rule === 'flow-ends' && p.message.includes('(nothing)')), []);
+  for (const missId of ['f_both_miss', 'f_half_miss', 'f_inline_miss', 'f_if2_miss']) {
+    assert.equal(vp.filter(p => p.rule === 'flow-ends' && p.ids.includes(missId)).length, 0, `${missId} must not duplicate missing-ID error`);
+  }
+  assert.ok(vp.some(p => /ghost_a/.test(p.message)), 'core missing-ID check still reports missing endpoints');
+  assert.ok(vp.some(p => /e_info_miss/.test(p.message)), 'core missing-ID check still reports e_info_miss');
+
+  // 2) Non-node endpoints resolve via extraEnds with real labels & kinds
+  const colMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_col_prop'))?.message;
+  assert.match(colMsg, /^flow-ends: f_col_prop runs from "total" \(column\) to "status" \(property\):/);
+  const memMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_mem'))?.message;
+  assert.match(memMsg, /^flow-ends: f_mem runs from "amount" \(property\) to "Billing" \(component\):/);
+  const fragMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_frag'))?.message;
+  assert.match(fragMsg, /\(combined fragment\)/);
+  const edgeMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_edge'))?.message;
+  assert.match(edgeMsg, /"send" \(message\)/);
+  // Inline edge uses its own view's container box title ("Zone IF1"), not seq1's or if2's
+  const boxInlineMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_inline_box'))?.message;
+  assert.match(boxInlineMsg, /^flow-ends: f_inline_box runs from "Zone IF1" \(box\) to "API" \(component\):/);
+  // Invalid top-level node & valid flow still behave cleanly
+  const badNodeMsg = dp.find(p => p.rule === 'flow-ends' && p.ids.includes('f_bad_node'))?.message;
+  assert.match(badNodeMsg, /^flow-ends: f_bad_node runs from "Audit" \(comment\) to "API" \(component\):/);
+  assert.equal(dp.filter(p => p.ids.includes('f_ok')).length, 0);
+
+  // 3) Model flow referencing a member inside view.nodes still resolves under validate(m)
+  const mViewMem = {
+    schemaVersion: 2,
+    nodes: [{ id: 'c1', type: 'uml.Component', label: 'API' }, { id: 'item', type: 'uml.InformationItem', label: 'Payload' }],
+    edges: [{ id: 'f_vm', type: 'uml.InformationFlow', from: 'local_mem', to: 'c1', props: { conveyed: ['item'] } }],
+    views: [
+      { id: 'if1', title: 'IF', diagram: 'uml.information-flow', nodeIds: ['c1', 'item'], edges: ['f_vm'] },
+      { id: 'cview', title: 'Cls', diagram: 'uml.class', nodeIds: ['local_cls'], nodes: [{ id: 'local_cls', type: 'uml.Class', label: 'Local', members: [{ id: 'local_mem', label: 'lm' }] }] },
+    ],
+  };
+  const vmMsg = validate(mViewMem).find(p => p.rule === 'flow-ends' && p.ids.includes('f_vm'))?.message;
+  assert.match(vmMsg, /^flow-ends: f_vm runs from "lm" \(member\) to "API" \(component\):/);
 });
