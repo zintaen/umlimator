@@ -2483,3 +2483,253 @@ test('audit 94 [12]: bzMoveTo() and typedEditor.drop() reparent nodes out of and
     [{ op: 'reparent', id: 'loose-sales', parent: 'pick-pack' }]
   );
 });
+
+test('audit 95 [12]: validate(diff(m0, m1).model) ignores removed (isGone / ovGone) BPMN edges, nodes, and lanes while preserving live checks', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const checkDiff = (label, m0, m1OrOps) => {
+    const m1 = Array.isArray(m1OrOps) ? apply(m0, m1OrOps) : m1OrOps;
+    assert.deepEqual(validate(m0), [], `${label} m0`);
+    assert.deepEqual(validate(m1), [], `${label} m1`);
+    const d = diff(m0, m1);
+    assert.deepEqual(validate(d.model), [], `${label} src validate`);
+    assert.deepEqual(lib.validate(d.model), [], `${label} lib validate`);
+    assert.deepEqual(bzProblems(d.model, d.model.views[0]), [], `${label} bzProblems(v0)`);
+    return d;
+  };
+
+  // 1. Cross-pool task move after deleting obsolete SequenceFlow/MessageFlow (sequence-scope, message-scope)
+  checkDiff('sequence-scope + message-scope', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('p2', 'Participant', 'P2'),
+      N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'p2' }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's2', 't2'), F('f4', 't2', 'e2'), F('mf', 't1', 't2', 'MessageFlow')]
+  ), [
+    { op: 'delete', id: 'f3' }, { op: 'delete', id: 'f4' }, { op: 'delete', id: 'mf' },
+    { op: 'reparent', id: 't2', parent: 'p1' },
+    { op: 'add', element: F('f5', 's2', 'e2'), view: 'v' },
+    { op: 'delete', id: 'f2' },
+    { op: 'add', element: F('f2a', 't1', 't2'), view: 'v' },
+    { op: 'add', element: F('f2b', 't2', 'e1'), view: 'v' },
+  ]);
+
+  // 2. Deleted BoundaryEvent (model & view-owned) when host moves lane/pool or retypes (boundary-host, boundary-out)
+  checkDiff('boundary-host warning on lane move', one(
+    [
+      N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2' }] }),
+      N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'l1', props: { definition: 'timer', attachedTo: 't1' } }),
+      N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('fbe', 'be', 'e1'), F('f3', 's1', 't2'), F('f4', 't2', 'e1')]
+  ), [{ op: 'delete', id: 'be' }, { op: 'reparent', id: 't1', parent: 'l2' }]);
+
+  checkDiff('boundary-host error on host retype to ExclusiveGateway', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('be', 'BoundaryEvent', 'BE', { parent: 'p1', props: { definition: 'timer', attachedTo: 't1' } }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p1', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 'e1', 'SequenceFlow', { label: 'a' }), F('f3', 't1', 'e2', 'SequenceFlow', { label: 'b' }), F('fbe', 'be', 'e1')]
+  ), [{ op: 'delete', id: 'be' }, { op: 'set', id: 't1', path: 'type', value: 'bpmn.ExclusiveGateway' }]);
+
+  checkDiff('view-owned BoundaryEvent deleted + host moved lane', {
+    schemaVersion: 2,
+    nodes: [
+      N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2' }] }),
+      N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'l1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } }),
+      N('t2', 'Task', 'T2', { parent: 'l2' }),
+    ],
+    edges: [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's1', 't2'), F('f4', 't2', 'e1')],
+    views: [{
+      id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'be', 'e1', 't2'],
+      nodes: [N('be', 'BoundaryEvent', 'BE', { parent: 'l1', props: { definition: 'timer', attachedTo: 't1' } })],
+      edges: ['f1', 'f2', 'f3', 'f4', F('fbe', 'be', 'e1')],
+    }],
+  }, [{ op: 'delete', id: 'be' }, { op: 'delete', id: 'fbe' }, { op: 'reparent', id: 't1', parent: 'l2' }]);
+
+  // 3. sequence-ends, data-ends, message-ends, and gateway-flows on deleted flows
+  checkDiff('sequence-ends, data-ends, message-ends', one(
+    [
+      N('p1', 'Participant', 'P1'),
+      N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+      N('t1', 'Task', 'T1', { parent: 'p1' }),
+      N('t2', 'Task', 'T2', { parent: 'p1' }),
+      N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      N('d1', 'DataObject', 'D1', { parent: 'p1' }),
+      N('n1', 'TextAnnotation', 'N1'),
+      N('p2', 'Participant', 'P2'),
+      N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'message' } }),
+      N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } }),
+    ],
+    [F('f1', 's1', 't1'), F('f2', 't1', 't2'), F('f3', 't2', 'e1'), F('f1b', 's1', 'e1'), F('da1', 'd1', 't1', 'DataAssociation'), F('as1', 'n1', 't1', 'Association'), F('mf1', 't1', 's2', 'MessageFlow'), F('f4', 's2', 'e2')]
+  ), [
+    { op: 'delete', id: 'f2' }, { op: 'delete', id: 'f3' }, { op: 'set', id: 't2', path: 'type', value: 'bpmn.DataObject' },
+    { op: 'delete', id: 'da1' }, { op: 'reparent', id: 'd1', parent: 'p2' },
+    { op: 'delete', id: 'as1' }, { op: 'set', id: 'n1', path: 'type', value: 'bpmn.DataObject' },
+    { op: 'delete', id: 'mf1' }, { op: 'set', id: 's2', path: 'props.definition', value: 'none' },
+  ]);
+
+  checkDiff('gateway-flows on deleted unlabelled flow', one(
+    [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('g', 'Task', 'G', { parent: 'p1' }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+    [F('f1', 's1', 'g'), F('f2', 'g', 't1', 'SequenceFlow', { label: 'yes' }), F('f3', 'g', 't2'), F('f4', 't1', 'e1'), F('f5', 't2', 'e1')]
+  ), [{ op: 'delete', id: 'f3' }, { op: 'set', id: 'g', path: 'type', value: 'bpmn.ExclusiveGateway' }, { op: 'add', element: F('f3b', 'g', 't2', 'SequenceFlow', { label: 'no' }), view: 'v' }]);
+
+  // 4. default-flow: deleted gateway + deleted default flow restored on changed gateway
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('g', 'ExclusiveGateway', 'G', { parent: 'p1', props: { default: 'f2' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('t2', 'Task', 'T2', { parent: 'p1' }), N('t3', 'Task', 'T3', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      [F('f1', 's1', 'g'), F('f2', 'g', 't1', 'SequenceFlow', { label: 'd' }), F('f3', 'g', 't2', 'SequenceFlow', { label: 'a' }), F('f4', 'g', 't3', 'SequenceFlow', { label: 'b' }), F('f5', 't1', 'e1'), F('f6', 't2', 'e1'), F('f7', 't3', 'e1')]
+    );
+    const dDefault = checkDiff('default-flow restored on changed gateway', m0, [{ op: 'delete', id: 'f2' }, { op: 'delete', id: 't1' }]);
+    assert.equal(dDefault.model.nodes.find(n => n.id === 'g').props.default, 'f2');
+    const mDelGw = structuredClone(m0);
+    mDelGw.nodes = mDelGw.nodes.filter(n => n.id !== 'g');
+    mDelGw.edges = mDelGw.edges.filter(e => e.id !== 'f1' && e.id !== 'f3' && e.id !== 'f4');
+    mDelGw.edges.find(e => e.id === 'f2').from = 's1';
+    mDelGw.edges.push(F('f8', 's1', 't2'), F('f9', 's1', 't3'));
+    mDelGw.views[0].nodeIds = mDelGw.views[0].nodeIds.filter(id => id !== 'g');
+    checkDiff('default-flow on deleted gateway with re-pointed flow', m0, mDelGw);
+  }
+
+  // 5. group-ref: deleted Group restored in categoryValueRef, plus deleted Task with retyped Group
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('g1', 'Group', 'G1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1', props: { categoryValueRef: ['g1'] } }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1')]
+    );
+    const dGrp = checkDiff('group-ref restored on changed Task', m0, [{ op: 'delete', id: 'g1' }]);
+    assert.deepEqual(dGrp.model.nodes.find(n => n.id === 't1').props.categoryValueRef, ['g1']);
+    checkDiff('group-ref on deleted Task when Group retyped', m0, [{ op: 'delete', id: 't1' }, { op: 'set', id: 'g1', path: 'type', value: 'bpmn.DataObject' }, { op: 'add', element: F('f3', 's1', 'e1'), view: 'v' }]);
+  }
+
+  // 6. in-lane & lane-owner: sole lane deleted (restored in members) and nested lane moved with deleted parent lane
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }] }), N('s1', 'StartEvent', 'S1', { parent: 'l1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'l1' }), N('e1', 'EndEvent', 'E1', { parent: 'l1', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1')]
+    );
+    const dLane = checkDiff('sole lane deleted (in-lane)', m0, [{ op: 'reparent', id: 's1', parent: 'p1' }, { op: 'reparent', id: 't1', parent: 'p1' }, { op: 'reparent', id: 'e1', parent: 'p1' }, { op: 'delete', id: 'l1' }]);
+    assert.ok(dLane.model.nodes[0].members.some(m => m.id === 'l1' && m.change === 'removed'));
+
+    const m0Nest = one(
+      [N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1' }, { id: 'l2', type: 'bpmn.Lane', label: 'L2', parent: 'l1' }] }), N('p2', 'Participant', 'P2')],
+      []
+    );
+    m0Nest.views[0].nodeIds = ['p1'];
+    checkDiff('moved nested lane with deleted parent lane', m0Nest, [{ op: 'delete', id: 'l2' }, { op: 'delete', id: 'l1' }, { op: 'add', element: { id: 'l2', type: 'bpmn.Lane', label: 'L2' }, owner: 'p2' }]);
+  }
+
+  // 7. opens-view, flow-start, and nodeOverrides hidden node across views
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        N('p1', 'Participant', 'P1'),
+        N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+        N('sp', 'SubProcess', 'SP', { parent: 'p1', opensView: 'vsub' }),
+        N('si', 'StartEvent', 'SI', { parent: 'sp', props: { definition: 'none' } }),
+        N('ei', 'EndEvent', 'EI', { parent: 'sp', props: { definition: 'none' } }),
+        N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      ],
+      edges: [F('f1', 's1', 'sp'), F('f2', 'sp', 'e1'), F('fi', 'si', 'ei')],
+      views: [
+        { id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 'sp', 'e1'] },
+        { id: 'vsub', diagram: 'bpmn', subject: 'sp', nodeIds: ['si', 'ei'] },
+      ],
+    };
+    const m1 = apply(m0, [{ op: 'delete', id: 'si' }, { op: 'delete', id: 'ei' }, { op: 'set', id: 'sp', path: 'opensView', value: undefined }]);
+    m1.views = m1.views.filter(v => v.id !== 'vsub');
+    checkDiff('emptied SubProcess + deleted vsub (opens-view)', m0, m1);
+
+    const m0Hide = {
+      schemaVersion: 2,
+      nodes: [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } })],
+      edges: [F('f1', 's1', 't1'), F('f2', 't1', 'e1')],
+      views: [
+        { id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'e1'] },
+        { id: 'v2', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 'e1'] },
+      ],
+    };
+    checkDiff('nodeOverrides removed hides task in v while live in v2', m0Hide, [
+      { op: 'hide', id: 't1', view: 'v' },
+      { op: 'delete', id: 'f1' }, { op: 'delete', id: 'f2' },
+      { op: 'add', element: F('f3', 's1', 'e1'), view: 'v', in: 'view' },
+      { op: 'add', element: F('f1v', 's1', 't1'), view: 'v2', in: 'view' },
+      { op: 'add', element: F('f2v', 't1', 'e1'), view: 'v2', in: 'view' },
+    ]);
+  }
+
+  // 8. Re-pointed ~old edge in view.edges + emptied pool (flow-start)
+  {
+    const m0 = one(
+      [N('p1', 'Participant', 'P1'), N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }), N('t1', 'Task', 'T1', { parent: 'p1' }), N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+        N('p2', 'Participant', 'P2'), N('s2', 'StartEvent', 'S2', { parent: 'p2', props: { definition: 'none' } }), N('t2', 'Task', 'T2', { parent: 'p2' }), N('e2', 'EndEvent', 'E2', { parent: 'p2', props: { definition: 'none' } })],
+      [F('f1', 's1', 't1'), F('f2', 't1', 'e1'), F('f3', 's2', 't2'), F('f4', 't2', 'e2')],
+      { edges: ['f1', 'f2', 'f3', 'f4'] }
+    );
+    const m1 = structuredClone(m0);
+    m1.edges.find(e => e.id === 'f3').to = 'e2';
+    m1.edges = m1.edges.filter(e => e.id !== 'f4' && e.id !== 'f2');
+    m1.nodes.find(n => n.id === 't2').parent = 'p1';
+    m1.edges.push(F('f2b', 't1', 't2'), F('f2c', 't2', 'e1'));
+    m1.views[0].edges = ['f1', 'f2b', 'f2c'];
+    const dRep = checkDiff('re-pointed f3~old in view.edges', m0, m1);
+    assert.ok(dRep.model.views[0].edges.some(e => e.id === 'f3~old' && e.change === 'removed'));
+
+    const m1EmptyPool = apply(m0, [
+      { op: 'delete', id: 'f3' }, { op: 'delete', id: 'f4' },
+      { op: 'delete', id: 's2' }, { op: 'delete', id: 't2' },
+      { op: 'reparent', id: 'e2', parent: 'p1' },
+      { op: 'add', element: F('f5', 't1', 'e2'), view: 'v' },
+    ]);
+    checkDiff('emptied pool (s2/t2 removed, e2 moved)', m0, m1EmptyPool);
+  }
+
+  // 9. Negative checks: live elements/edges pointing to removed targets still fail; removed documentation skipped
+  {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [
+        N('p1', 'Participant', 'P1', { members: [{ id: 'l1', type: 'bpmn.Lane', label: 'L1', change: 'removed' }] }),
+        N('s1', 'StartEvent', 'S1', { parent: 'p1', props: { definition: 'none' } }),
+        N('t1', 'Task', 'T1', { parent: 'l1', props: { categoryValueRef: ['g1'], documentation: { bad: 1 } } }),
+        N('t2', 'Task', 'T2', { parent: 'p1', change: 'removed', props: { documentation: { bad: 2 } } }),
+        N('be', 'BoundaryEvent', 'BE', { parent: 'p1', props: { definition: 'timer', attachedTo: 't2' } }),
+        N('g1', 'Group', 'G1', { change: 'removed' }),
+        N('gw', 'ExclusiveGateway', 'GW', { parent: 'p1', props: { default: 'f_gone' } }),
+        N('e1', 'EndEvent', 'E1', { parent: 'p1', props: { definition: 'none' } }),
+      ],
+      edges: [
+        F('f1', 's1', 't2'),
+        F('f2', 'gw', 'e1', 'SequenceFlow', { label: 'a' }),
+        F('f3', 'be', 'e1'),
+        F('f4', 's1', 'gw'),
+        F('f5', 'gw', 't1', 'SequenceFlow', { label: 'b' }),
+        F('f6', 't1', 'e1'),
+        { id: 'f_gone', type: 'bpmn.SequenceFlow', from: 'gw', to: 'e1', change: 'removed' },
+      ],
+      views: [{ id: 'v', diagram: 'bpmn', nodeIds: ['p1', 's1', 't1', 't2', 'be', 'g1', 'gw', 'e1'] }],
+    };
+    const probs = validate(bad);
+    const rules = new Set(probs.map(p => p.rule).filter(Boolean));
+    for (const r of ['sequence-ends', 'boundary-host', 'lane-owner', 'default-flow', 'group-ref']) {
+      assert.ok(rules.has(r), `expected ${r} in ${[...rules]}`);
+    }
+    const docPaths = bzProblems(bad, bad.views[0]).filter(p => p.path.endsWith('.props.documentation')).map(p => p.path);
+    assert.deepEqual(docPaths, ['nodes[2].props.documentation']);
+  }
+});

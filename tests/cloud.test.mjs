@@ -18,6 +18,7 @@ import { layout, check } from '../src/map/api.js';
 import { mapContext } from '../src/map/context.js';
 import { validate } from '../src/map/validate.js';
 import { describe } from '../src/map/insight.js';
+import { diff } from '../src/map/diff.js';
 import { svgOf } from '../src/draw/svg.js';
 import { tablesOf } from '../src/page/print.js';
 import { CL_NAMES, CLOUD_AWS, CLOUD_DEFS, GCP_LEGAL, AWS_LEGAL } from '../src/cloud/cloud.js';
@@ -1150,5 +1151,171 @@ test('audit 94 [14]: cloud owners() excludes blocked group subtrees and cycles a
     }
     const rN = bfn / Math.max(bqn, 1);
     assert.ok(rN < 8, `${diagram} owners() nested 4x scaling: n=400=${bqn.toFixed(2)}ms, n=1600=${bfn.toFixed(2)}ms, ratio=${rN.toFixed(2)}x`);
+  }
+});
+
+test('audit 95 [11]: validate(diff(m0, m1).model) ignores removed (isGone) Cloud edges and nodes across AWS, GCP, and Azure', async () => {
+  const lib = await import('../lib/umlimator-all.js');
+  const iconTable = (diag, ids) => Object.fromEntries(ids.map(id => [`${diag}/${id}`, { src: SQ, dark: false, name: id }]));
+  const checkDiff = (label, m0, m1) => {
+    assert.deepEqual(validate(m0), [], `${label} m0`);
+    assert.deepEqual(validate(m1), [], `${label} m1`);
+    const d = diff(m0, m1);
+    assert.deepEqual(validate(d.model), [], `${label} src validate`);
+    assert.deepEqual(lib.validate(d.model), [], `${label} lib validate`);
+    return d;
+  };
+
+  for (const [diag, grp, svc, key, gOuter, gInner, lineType, icon] of [
+    ['aws', 'aws.Group', 'aws.Service', 'groupType', 'vpc', 'private-subnet', 'aws.Connection', 'ec2'],
+    ['gcp', 'gcp.Zone', 'gcp.Product', 'zoneType', 'network', 'subnetwork', 'gcp.Path', 'compute-engine'],
+    ['azure', 'azure.Group', 'azure.Service', 'groupType', 'virtual-network', 'subnet', 'azure.Connector', 'virtual-machines'],
+  ]) {
+    const icons = iconTable(diag, [icon]);
+    // 1. Deleted model edge + reparent service inside group (line-inside)
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [{ id: 'v', type: grp, label: 'Net', props: { [key]: gOuter } }, { id: 's', type: svc, label: 'App', props: { icon } }],
+      edges: [{ id: 'e1', type: lineType, from: 'v', to: 's', label: 'uses' }],
+      views: [{ id: 'v1', title: diag, diagram: diag, nodeIds: ['v', 's'] }],
+      icons,
+    };
+    checkDiff(`${diag} model edge line-inside`, m0, apply(m0, [{ op: 'delete', id: 'e1' }, { op: 'reparent', id: 's', parent: 'v' }]));
+
+    // 2. Deleted inline view.edges object + reparent service inside group
+    const m0Inline = { ...m0, edges: [], views: [{ id: 'v1', title: diag, diagram: diag, nodeIds: ['v', 's'], edges: m0.edges }] };
+    const m1Inline = apply(m0Inline, [{ op: 'delete', id: 'e1' }, { op: 'reparent', id: 's', parent: 'v' }]);
+    checkDiff(`${diag} inline view.edges line-inside`, m0Inline, m1Inline);
+
+    // 3. Re-pointed model edge leaving ~old copy in view.edges when moving service inside group
+    const m0Repoint = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'v', type: grp, label: 'Net', props: { [key]: gOuter } },
+        { id: 'api', type: svc, label: 'API', props: { icon } },
+        { id: 's', type: svc, label: 'App', props: { icon } },
+      ],
+      edges: [{ id: 'e1', type: lineType, from: 'v', to: 's' }],
+      views: [{ id: 'v1', title: diag, diagram: diag, nodeIds: ['v', 'api', 's'], edges: ['e1'] }],
+      icons,
+    };
+    const m1Repoint = structuredClone(m0Repoint);
+    m1Repoint.edges[0].from = 'api';
+    m1Repoint.nodes[2].parent = 'v';
+    m1Repoint.views[0].edges = [];
+    const dRepoint = checkDiff(`${diag} repointed ~old line-inside`, m0Repoint, m1Repoint);
+    assert.ok(dRepoint.model.views[0].edges.some(e => e.id === 'e1~old' && e.change === 'removed'));
+
+    // 4. Deleted child group while outer group changes kind (group-nesting)
+    const m0g = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p', type: grp, label: 'Outer', props: { [key]: gOuter } },
+        { id: 'c', type: grp, label: 'Inner', parent: 'p', props: { [key]: gInner } },
+        { id: 's', type: svc, label: 'App', parent: 'c', props: { icon } },
+      ],
+      edges: [],
+      views: [{ id: 'v1', title: diag, diagram: diag, nodeIds: ['p', 'c', 's'] }],
+      icons,
+    };
+    checkDiff(`${diag} removed child group group-nesting`, m0g, apply(m0g, [
+      { op: 'reparent', id: 's', parent: 'p' },
+      { op: 'delete', id: 'c' },
+      { op: 'set', id: 'p', path: `props.${key}`, value: gInner },
+    ]));
+  }
+
+  // 5. Deleted service whose parent group became non-group (group-nesting)
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [{ id: 'p', type: 'aws.Group', label: 'Top', props: { groupType: 'vpc' } }, { id: 's', type: 'aws.Service', label: 'S', parent: 'p', props: { icon: 'ec2' } }],
+      edges: [],
+      views: [{ id: 'v', diagram: 'aws', nodeIds: ['p', 's'] }],
+      icons: iconTable('aws', ['ec2']),
+    };
+    checkDiff('aws removed child when parent retyped to Service', m0, apply(m0, [
+      { op: 'delete', id: 's' },
+      { op: 'set', id: 'p', path: 'type', value: 'aws.Service' },
+      { op: 'set', id: 'p', path: 'props', value: { icon: 'ec2' } },
+    ]));
+  }
+
+  // 6. Deleted service with icon missing from newly added icons pack (icon-missing)
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [{ id: 'a', type: 'aws.Service', label: 'A', props: { icon: 'ec2' } }, { id: 'b', type: 'aws.Service', label: 'B', props: { icon: 'rds' } }],
+      edges: [],
+      views: [{ id: 'v1', title: 'AWS', diagram: 'aws', nodeIds: ['a', 'b'] }],
+    };
+    const m1 = {
+      schemaVersion: 2,
+      nodes: [{ id: 'b', type: 'aws.Service', label: 'B', props: { icon: 'rds' } }],
+      edges: [],
+      views: [{ id: 'v1', title: 'AWS', diagram: 'aws', nodeIds: ['b'] }],
+      icons: iconTable('aws', ['rds']),
+    };
+    checkDiff('aws icon-missing on removed node', m0, m1);
+  }
+
+  // 7. View-owned nodes/edges & deleted Cloud view
+  {
+    const icons = iconTable('aws', ['rds']);
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [],
+      edges: [],
+      views: [
+        {
+          id: 'v1', title: 'AWS 1', diagram: 'aws',
+          nodes: [
+            { id: 'vpc', type: 'aws.Group', label: 'VPC', props: { groupType: 'vpc' } },
+            { id: 'c', type: 'aws.Group', label: 'Sub', parent: 'vpc', props: { groupType: 'private-subnet' } },
+            { id: 'db', type: 'aws.Service', label: 'DB', props: { icon: 'rds' } },
+          ],
+          edges: [{ id: 'e1', type: 'aws.Connection', from: 'vpc', to: 'db' }],
+          nodeIds: ['vpc', 'c', 'db'],
+        },
+        { id: 'v2', title: 'AWS 2', diagram: 'aws', nodes: [{ id: 's2', type: 'aws.Service', label: 'S2', props: { icon: 'rds' } }], edges: [], nodeIds: ['s2'] },
+      ],
+      icons,
+    };
+    const m1 = {
+      schemaVersion: 2,
+      nodes: [],
+      edges: [],
+      views: [{
+        id: 'v1', title: 'AWS 1', diagram: 'aws',
+        nodes: [{ id: 'vpc', type: 'aws.Group', label: 'VPC', props: { groupType: 'private-subnet' } }, { id: 'db', type: 'aws.Service', label: 'DB', parent: 'vpc', props: { icon: 'rds' } }],
+        edges: [],
+        nodeIds: ['vpc', 'db'],
+      }],
+      icons,
+    };
+    checkDiff('aws view-owned removed node/edge and removed view', m0, m1);
+  }
+
+  // 8. Negative check: live violations in a diff model are still reported
+  {
+    const bad = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'vpc', type: 'aws.Group', label: 'VPC', props: { groupType: 'vpc' } },
+        { id: 'db', type: 'aws.Service', label: 'DB', parent: 'vpc', props: { icon: 'rds' } },
+        { id: 'badGrp', type: 'aws.Group', label: 'BadGrp' },
+        { id: 'goneSvc', type: 'aws.Service', label: 'Gone', change: 'removed' },
+      ],
+      edges: [
+        { id: 'e_gone', type: 'aws.Connection', from: 'vpc', to: 'goneSvc', change: 'removed' },
+        { id: 'e_live', type: 'aws.Connection', from: 'vpc', to: 'db' },
+      ],
+      views: [{ id: 'v', diagram: 'aws', nodeIds: ['vpc', 'db', 'badGrp', 'goneSvc'] }],
+      icons: iconTable('aws', ['rds']),
+    };
+    assert.deepEqual(validate(bad).map(p => [p.rule, p.ids]), [
+      ['group-kind', ['badGrp']],
+      ['line-inside', ['e_live', 'vpc', 'db']],
+    ]);
   }
 });
