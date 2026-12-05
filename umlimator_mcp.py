@@ -227,6 +227,8 @@ def stop(p):
 
 def cancel(rid):
     """notifications/cancelled: the request rid, waiting or running, is not answered, and its Node run is stopped."""
+    if not valid_id(rid):
+        return
     with calls_lock:
         call = calls.get(json.dumps(rid))
         if call is not None:
@@ -1870,6 +1872,11 @@ def finite(v):
     return True
 
 
+def valid_id(v):
+    """Whether v is a JSON-RPC 2.0 request id: a string, null, or a finite non-boolean number."""
+    return v is None or isinstance(v, str) or (isinstance(v, (int, float)) and not isinstance(v, bool) and finite(v))
+
+
 def refused(a, props):
     """Why each argument in a is refused: not of the type its inputSchema gives, or holding a number JSON has not."""
     return [f"{k} is not {json.dumps({x: y for x, y in props[k].items() if x != 'description'})}" if not fits(a[k], props[k])
@@ -1962,7 +1969,7 @@ def reply(msg):
     """The reply to one message: None for a notification, or for a response (this server sends no requests)."""
     if isinstance(msg, dict) and "method" not in msg and ("result" in msg or "error" in msg):
         return None
-    if isinstance(msg, dict) and not finite(msg.get("id")):  # an id of NaN went back as a bare NaN, which is not JSON (audit 67)
+    if isinstance(msg, dict) and "id" in msg and not valid_id(msg["id"]):  # NaN/Infinity/1e400 or boolean/object/array (audit 67, 95)
         return failure(None, -32600, "Invalid Request")
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0" or not isinstance(msg.get("method"), str):
         return failure(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid Request")
@@ -2000,7 +2007,7 @@ def wire(said):
             return json.dumps(r, allow_nan=False)
         except ValueError:
             rid = r.get("id") if isinstance(r, dict) else None
-            return json.dumps(failure(rid if finite(rid) else None, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range"))
+            return json.dumps(failure(rid if valid_id(rid) else None, -32603, "Internal error: the reply holds NaN, Infinity or a number out of range"))
     return ("[" + ", ".join(map(one, said)) + "]" if isinstance(said, list) else one(said)).encode() + b"\n"
 
 
@@ -2066,5 +2073,5 @@ def tool_calls(line):
     except (ValueError, RecursionError):
         return None
     ids = [json.dumps(x["id"]) for x in (msg if isinstance(msg, list) else [msg]) if isinstance(x, dict) and x.get("method") == "tools/call"
-           and x.get("jsonrpc") == "2.0" and "id" in x and finite(x["id"])]
+           and x.get("jsonrpc") == "2.0" and "id" in x and valid_id(x["id"])]
     return ids or None

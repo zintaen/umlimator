@@ -660,7 +660,7 @@ def read_model(path):
     return m
 
 
-def page_model(model_path, out, source=None):
+def page_model(model_path, out, source=None, view_sources=None):
     """The model as rendered: with an `icons` table of every icon its nodes name (`icon`): a Lucide line icon as its
     inner markup, drawn in the card's kind colour; a brand mark as a data URI on a white tile, never recoloured.
     Returns the path of a temporary copy next to the model, so relative paths still resolve. The copy's name is its
@@ -674,7 +674,7 @@ def page_model(model_path, out, source=None):
     vs = [v for v in m.get("views") or [] if isinstance(v, dict)]
     if "title" not in m and not next((v for v in vs if not v.get("parent")), vs[0] if vs else {}).get("title"):  # as visual.py's load_map
         m["title"] = Path(source or model_path).stem  # the model file's name, never the copy's the engine reads (.name.1a2b3c4d.icons, audit 31)
-    own_media(m, Path(model_path).resolve().parent, source or model_path)  # ENGINE_ONLY keys dropped there too
+    own_media(m, Path(model_path).resolve().parent, source or model_path, view_sources=view_sources)  # ENGINE_ONLY keys dropped there too
     # visual.py records the checkout's root relative to the page; for a page outside the checkout that path climbs
     # through the folders above it (a home folder, a user name) into a page that gets shared
     # bytes, as the file system names the folder: a locale's code page (Latin-1) read a checkout path's letters as mojibake (audit 74)
@@ -760,7 +760,7 @@ def fetched(url):
     return bool(re.match(r"[a-z][a-z0-9+.-]*:|[\\/]{2}", u, re.I))
 
 
-def own_media(m, folder, said):
+def own_media(m, folder, said, view_sources=None):
     """The model with nothing a page, its stills or the diff Action's browser would fetch from an address the model names
     (risks.md S1, S2): intake logos embedded as own_logos does; an author's avatar kept only as a data: image (the engine
     inlines the author's GitHub picture in its place, or the page draws initials); an example's thumbnail or full image
@@ -772,7 +772,7 @@ def own_media(m, folder, said):
     on each version, which kept the keys while only page_model dropped them, audit 33)."""
     for k in ENGINE_ONLY:
         m.pop(k, None)
-    own_logos(m, folder, said)
+    own_logos(m, folder, said, view_sources=view_sources)
     if m.pop("icons", None):
         print(f"{said}: icons is built by render from the icon manifest and fetched packs; the model's own table is left out", file=sys.stderr)
     image = lambda x: DATA_IMAGE.match(x) is not None
@@ -798,14 +798,16 @@ def own_media(m, folder, said):
                     print(f"{said}: {at}.examples[{j}].{k} names an address the page would fetch; it is left out (a path beside the page, or a data: image)", file=sys.stderr)
 
 
-def own_logos(m, folder, said):
+def own_logos(m, folder, said, view_sources=None):
     """Each view's intake `logo` embedded here, before the engine (which reads any path it is given, risks.md S1): an SVG
     file inside the model's own folder, a symbolic link's target included, as a data URI. A path that leaves the folder,
     an absolute path, a file that is not an SVG, and a data URI that is not an image are dropped, each said in one line,
-    so a page never carries an unrelated local file (a key, a token in .git/config) (audit 18)."""
+    so a page never carries an unrelated local file (a key, a token in .git/config) (audit 18). `view_sources`: optional
+    mapping `{view_index: (folder, said)}` for views carried from another model (removed views in a cross-directory diff)."""
     folder = folder.resolve()
     lst = lambda x: x if isinstance(x, list) else []  # timelapse reads old versions, which render's not_objects never saw
     for i, v in enumerate(lst(m.get("views"))):
+        vfolder, vsaid = (Path(view_sources[i][0]).resolve(), view_sources[i][1]) if view_sources and i in view_sources else (folder, said)
         for j, src in enumerate(lst(v.get("intake")) if isinstance(v, dict) else []):
             logo = src.get("logo") if isinstance(src, dict) else None
             if not isinstance(logo, str) or not logo:
@@ -816,8 +818,8 @@ def own_logos(m, folder, said):
                 why = "a data URI that is not an image"
             else:
                 try:
-                    f, b = (folder / logo).resolve(), b""
-                    if Path(logo).is_absolute() or not f.is_relative_to(folder):
+                    f, b = (vfolder / logo).resolve(), b""
+                    if Path(logo).is_absolute() or not f.is_relative_to(vfolder):
                         why = "a path outside the model's folder"
                     elif f.suffix.lower() != ".svg" or not f.is_file():
                         why = "no SVG file in the model's folder"
@@ -831,7 +833,7 @@ def own_logos(m, folder, said):
                     src["logo"] = "data:image/svg+xml;base64," + base64.b64encode(b).decode()
                     continue
             del src["logo"]
-            print(f"{said}: views[{i}].intake[{j}].logo is {why}; it is left out", file=sys.stderr)
+            print(f"{vsaid}: views[{i}].intake[{j}].logo is {why}; it is left out", file=sys.stderr)
 
 
 _temps = set()  # temp_json's copies still on disk: removed however the process ends, SIGTERM (exit 143) included
@@ -1034,7 +1036,7 @@ def quiet(*a, **k):
     pass
 
 
-def render_model(m, near, out, base=None, base_near=None, **bound):
+def render_model(m, near, out, base=None, base_near=None, view_sources=None, **bound):
     """A model made here (a diff, a drift) as a page, without its layout check: a copy sits next to the file `near` for
     the render, so it is drawn as that file would be. base: the model before an edit, which the page draws it against
     (stableFrom): the cards the edit left alone keep their cells (docs/diagrams/notes/layout-flow.md section 8). base_near:
@@ -1042,7 +1044,7 @@ def render_model(m, near, out, base=None, base_near=None, **bound):
     run()'s timeout and started, for the engine's run (the MCP server stops a render that runs too long, or is cancelled)."""
     tmp = temp_json(m, near, ".change.json")
     try:
-        model = page_model(tmp, out, source=near)
+        model = page_model(tmp, out, source=near, view_sources=view_sources)
         try:
             rep = render(argparse.Namespace(out=str(out), no_check=True, bound=bound), model, show=quiet)
         finally:
@@ -1136,7 +1138,22 @@ def diff_page(before, after, near, out, stills=None, unchanged=True, stable=True
         if told:
             m["stories"] = [*(m.get("stories") if isinstance(m.get("stories"), list) else []), *told]
     m["title"] = f"{title_of(m, near)}: what changed"
-    rep = render_model(m, near, out, d.get("stableFrom") if stable else None, before_near)
+    view_sources = None
+    if before_near is not None:
+        lst = lambda x: x if isinstance(x, list) else []
+        def vkey(v):
+            vid = v.get("id") if isinstance(v, dict) else None
+            return None if vid is None else (type(vid), vid) if isinstance(vid, (str, int, float, bool)) else json.dumps(vid, sort_keys=True)
+        before_ids = {k for v in (lst(before.get("views")) if isinstance(before, dict) else []) if (k := vkey(v)) is not None}
+        after_ids = {k for v in (lst(after.get("views")) if isinstance(after, dict) else []) if (k := vkey(v)) is not None}
+        gone_ids = before_ids - after_ids
+        bfolder = Path(before_near).resolve().parent
+        view_sources = {
+            i: (bfolder, before_near)
+            for i, v in enumerate(lst(m.get("views")))
+            if (k := vkey(v)) is not None and k in gone_ids
+        } or None
+    rep = render_model(m, near, out, d.get("stableFrom") if stable else None, before_near, view_sources=view_sources)
     pngs, failed = shots(out, stills, d["views"])
     return {"out": rep["out"], "summary": d["summary"], "views": d["views"], **({"stories": [s["id"] for s in told]} if story else {}),
             "stills": pngs, **({"stillsFailed": failed} if failed else {}), "model": m}
