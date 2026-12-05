@@ -1,11 +1,11 @@
-import { jsonText, labelOr, elName, labelProblem, propTextProblems, usedIds } from '../core/model.js';
+import { isGone, jsonText, labelOr, elName, labelProblem, propTextProblems, usedIds } from '../core/model.js';
 import { aKind, aWord, diagramOf, drawnKind, kindWord, registerDiagramType } from '../core/registry.js';
 import { brLines, esc, fit, textW, widest, wrapLines } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
 import '../typed/draw.js'; // SHAPE.classifier, which the note's outline and ports take
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
-import { OWN_BOXES, OWNER_RULES, defOwner, holdsLine, ownerChoices, ownerProblems, ownersOn, placeTabs, readingOrder } from './owners.js';
+import { OWN_BOXES, OWNER_RULES, PROFILE_OWNED, defOwner, holdsLine, ownerChoices, ownerProblems, ownersOn, placeTabs, readingOrder } from './owners.js';
 import { snKindWord } from './structure.js';
 
 /* ---------- the class diagram, uml.class (work package 1.9) ----------
@@ -589,6 +589,7 @@ function classProblems(model, view) {
     if (was) say('classifier-names', path, [was, x.id], `${q(x.id)} is named twice in ${x.parent != null ? q(x.parent) : 'the model'} (${was}, ${x.id})`); else byOwner.set(k, x.id); });
   const parents = new Map();
   lines.forEach(({ x: e, path }) => {
+    if (isGone(e)) return;
     const E = endsOf(e), ends = [e.from, e.to];
     if (e.type === 'uml.Association') ['from', 'to'].forEach(w => { const at2 = UML_OBJ(E[w]) ? E[w] : {}, who = e[w];
       const role = labelProblem(at2, `${path}.props.ends.${w}`, 'role'); if (role) out.push(role); // drawn at its end as text (audit 43)
@@ -624,13 +625,13 @@ const ASSOC_RULE = { 'association-class': 'an association class names one associ
 function assocClassProblems(model, view) {
   const out = [], at = classIndex(UML_OBJ(model) ? model : {}), q = id => JSON.stringify(nameOfEl((at.get(id) || { x: { id } }).x)), first = new Map();
   const say = (level, path, ids, msg) => out.push({ level, rule: 'association-class', path, ids: ids.filter(x => x != null), message: `association-class: ${msg}` });
-  const named = [...at.values()].filter(r => r.kind === 'node' && UML_OBJ(r.x.props) && r.x.props.associationClass != null);
+  const named = [...at.values()].filter(r => r.kind === 'node' && !isGone(r.x) && UML_OBJ(r.x.props) && r.x.props.associationClass != null);
   // a view's own line (an object in its edges), which the view draws and ties a class to, is in the model too (audit 65)
   const own = new Map(); UML_ARR(UML_OBJ(model) && model.views).forEach(v => UML_ARR(UML_OBJ(v) && v.edges).forEach(e => { if (UML_OBJ(e) && typeof e.id === 'string' && !at.has(e.id) && !own.has(e.id)) own.set(e.id, { x: e, kind: 'edge' }); }));
   named.forEach(({ x, path }) => { const a = x.props.associationClass, p = `${path}.props.associationClass`, e = typeof a === 'string' && (at.get(a) || own.get(a));
     if (typeof a !== 'string' || !a) return say('error', p, [x.id], `${q(x.id)} names ${jsonText(a)}, which is not an association's id`);
     if ((x.type || 'uml.Class') !== 'uml.Class') return say('error', p, [x.id], `${q(x.id)} is ${aWord(typeWord(x.type).toLowerCase())}: only a class is an association class`);
-    if (!e || e.kind !== 'edge' || e.x.type !== 'uml.Association') return say('error', p, [x.id, a], `${q(x.id)} names ${q(a)}, which is ${!e ? 'not in the model' : `${aWord(typeWord(e.x.type).toLowerCase())}, not an association`}`);
+    if (!e || e.kind !== 'edge' || isGone(e.x) || e.x.type !== 'uml.Association') return say('error', p, [x.id, a], `${q(x.id)} names ${q(a)}, which is ${!e || isGone(e.x) ? 'not in the model' : `${aWord(typeWord(e.x.type).toLowerCase())}, not an association`}`);
     if (ownerTop(at, e.x.from) === x.id || ownerTop(at, e.x.to) === x.id) return say('error', p, [x.id, a], `${q(x.id)} is an end of its own association ${a}`);
     if (first.has(a)) return say('error', p, [x.id, first.get(a), a], `${q(x.id)} and ${q(first.get(a))} both name association ${a}, which has one class`);
     first.set(a, x.id); });
@@ -672,7 +673,7 @@ function classField(model, view, id, path, value) {
    ucProblems weigh them). A walk on a stack from `to`, each element once. The words: { error } naming every element on the
    cycle, as generalization-cycle says it ("CargoBike" → "DeliveryVehicle" → "CargoBike" is its own ancestor); null when none closes ---- */
 function closesCycle(model, view, type, from, to, word = 'a generalization', said = 'be its own ancestor') {
-  const at = classIndex(UML_OBJ(model) ? model : {}), next = new Map(), add = e => { if (UML_OBJ(e) && e.type === type) { if (!next.has(e.from)) next.set(e.from, []); next.get(e.from).push(e.to); } };
+  const at = classIndex(UML_OBJ(model) ? model : {}), next = new Map(), add = e => { if (UML_OBJ(e) && !isGone(e) && e.type === type) { if (!next.has(e.from)) next.set(e.from, []); next.get(e.from).push(e.to); } };
   at.forEach(r => { if (r.kind === 'edge') add(r.x); });
   const taken = new Set(at.keys()); if (UML_OBJ(view)) UML_ARR(view.edges).forEach(e => { if (UML_OBJ(e) && typeof e.id === 'string' && !taken.has(e.id)) { taken.add(e.id); add(e); } });
   let path = from === to ? [to] : null;
@@ -822,6 +823,7 @@ const CLASS_TYPE = registerDiagramType('uml.class', {
   // the view's open packages, the boxes the layout draws (notes/stage-2.md §4), and the Owner field's packages (§8)
   boxes: (model, view) => ownersOn(model, view).boxes,
   owners: classOwners,
+  ownerRequired: PROFILE_OWNED,
   member: { print: printMember, edit: memberEdit, add: memberAdd, holds: n => compartmentsOf(n).length > 0 }, // holds: the panel offers members (not on a comment or a package)
   validate: (model, view) => [...classProblems(model, view), ...assocClassProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, CLASS_LINES).lines)],
   rules: { ...RULES, ...ASSOC_RULE, ...OWNER_RULES },

@@ -4,7 +4,7 @@ import { SHAPE, r2 } from '../draw/shapes.js';
 import { brLines } from '../typed/draw.js';
 import { layoutTyped } from '../typed/layout.js';
 import { commentConnect, commentLinkProblems, lineItem, lineRename, treeHolds, umlModelMemo, umlViewMemo } from './class.js'; // SHAPE.note, a comment's look too
-import { defOwner, lineInside, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
+import { defOwner, lineInside, lineRemoved, modelLines, ownersOn, readingOrder, viewLines } from './owners.js';
 import { SN_SAY, STRUCT_RULES, snKindName, snKindWord, structProblems } from './structure.js'; // SHAPE.artifact and SHAPE.component too
 import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 
@@ -204,7 +204,7 @@ function dpProblems(model, view) {
     const p = I.at.get(n.parent);
     if (!DP_TARGETS.includes(p.type)) say('error', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is owned by ${q(p.id)}, ${a(p.id)}: its owner is a node, a device or an execution environment`);
     else if (!DP_USUAL[n.type].includes(p.type)) say('warning', 'nest-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)}, ${a(n.id)}, is in ${q(p.id)}, ${a(p.id)}: an unusual pair`); });
-  viewLines(model, view).forEach(([e, path]) => { if (!DP_OBJ(e)) return; const ends = [e.id, e.from, e.to];
+  viewLines(model, view).forEach(([e, path]) => { if (!DP_OBJ(e) || isGone(e)) return; const ends = [e.id, e.from, e.to];
     if (e.type === 'uml.Deployment') {
       if (!DP_ARTIFACTS.includes(ty(e.from)) || !DP_TARGETS.includes(ty(e.to))) say('error', 'deploy-ends', path, ends, `${e.id} runs from ${q(e.from)} (${kind(e.from)}) to ${q(e.to)} (${kind(e.to)}): from an artifact or deployment specification to a node, device or execution environment`);
       else { const a = I.at.get(e.from); if (a.parent != null && DP_TARGETS.includes(ty(a.parent)) && a.parent !== e.to)
@@ -215,9 +215,9 @@ function dpProblems(model, view) {
       if (!kinds) say('error', 'path-ends', path, ends, `${e.id} joins ${q(e.from)} (${kind(e.from)}) and ${q(e.to)} (${kind(e.to)}): a communication path joins two nodes, devices or execution environments`);
       else if (a != null) say('error', 'path-ends', path, ends, `${e.id} joins ${q(a)} and ${q(b)}, which it holds: a communication path joins two nodes, devices or execution environments, neither holding the other`); } });
   if (view) { const vi = DP_ARR(model.views).indexOf(view), pic = dpPic(model, view); // a deployment and a communication path: their own rules
-    dpListed(view, pic).forEach(e => { if (!['uml.Deployment', 'uml.CommunicationPath'].includes(e.type) && dpInside(pic, e)) out.push(lineInside(view, vi, e, e.from, e.to, q)); });
+    dpListed(view, pic).forEach(e => { if (!lineRemoved(view, e) && !['uml.Deployment', 'uml.CommunicationPath'].includes(e.type) && dpInside(pic, e)) out.push(lineInside(view, vi, e, e.from, e.to, q)); });
     // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-    const drawn = new Set(dpLines(model, view, pic)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => drawn.has(e)), ty, q)); }
+    const drawn = new Set(dpLines(model, view, pic)); out.push(...commentLinkProblems(viewLines(model, view).filter(([e]) => !lineRemoved(view, e) && drawn.has(e)), ty, q)); }
   return [...out, ...structProblems(model, view).filter(p => p.rule === 'manifest-ends' || p.rule === 'own-boxes')];
 }
 

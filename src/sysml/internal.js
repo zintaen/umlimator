@@ -4,6 +4,7 @@ import { esc } from '../core/text.js';
 import { r2 } from '../draw/shapes.js';
 import { SN_SAY } from '../uml/structure.js';
 import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csPartPort, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
+import { PROFILE_OWNED } from '../uml/owners.js';
 import { bdField, bdTypeGuard } from './blocks.js';
 import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE, SYS_OWNERS, SYS_OWNER } from './sysml.js';
 
@@ -198,7 +199,7 @@ function SYS_IB_PROBLEMS(model, view) {
   if (!S) return out;
   const part = (e, k) => { const p = (SYS_IB_PROPS(e).ends || {})[k]; return SYS_IB_OBJ(p) && p.part != null ? p.part : null; };
   const inS = id => id != null && (I.mem.get(id) || {}).owner === S;
-  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_IB_OBJ(e) || e.type !== 'sysml.Connector' || !['from', 'to'].some(k => inS(part(e, k)) || inS(e[k]))) return;
+  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_IB_OBJ(e) || isGone(e) || e.type !== 'sysml.Connector' || !['from', 'to'].some(k => inS(part(e, k)) || inS(e[k]))) return;
     const f = SYS_IB_PROPS(e).itemFlow;
     if (f !== undefined && !SYS_IB_IF(e)) say('warning', 'item-flow', path + '.props.itemFlow', [e.id], `${e.id}'s item flow ${jsonText(f)} is not { item, direction }: its item is text and its direction from-to or to-from`);
     const ends = ['from', 'to'].map(k => ({ k, part: part(e, k), m: (I.mem.get(e[k]) || {}).m })).filter(x => x.m && x.m.type === 'sysml.Port');
@@ -399,6 +400,7 @@ const SYS_IB_TYPE_DEF = registerDiagramType('sysml.internal-block', {
   layout: Object.assign(SYS_IB_GEO, { rank: false }), // the composite type ranks the parts itself: the host passes the pins alone
   boxIds: (model, view) => { const I = SYS_IB_INDEX(model, view), P = SYS_IB_PROJ(model, view, I), C = csPic(P.model, P.view); return [...new Set([...(C.S ? [C.sid] : []), ...C.boxed])]; },
   owners: SYS_OWNERS,
+  ownerRequired: PROFILE_OWNED,
   draw: SYS_IB_DRAW,
   member: SYS_IB_MEMBERS,
   validate: (model, view) => [...SYS_IB_PROBLEMS(model, view), ...SYS_TEXT_PROBLEMS(model)], // and the props drawn as text (audit 40)

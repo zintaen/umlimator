@@ -1587,3 +1587,120 @@ test('audit 93 [2]: csRemove, csRename, csDescribe, csConnect, and csOwnerOf onl
   ed.label({ type: 'node', id: 'ghost->pp1', view: 'vcs' }, 'Updated');
   assert.deepEqual(emitted, [{ op: 'set', id: 'ghost->pp1', path: 'label', value: 'Updated' }]);
 });
+
+test('audit 94 [2]: csAdd, csOwner, and csOwners accept uml.CollaborationUse inside a uml.Collaboration subject', () => {
+  const mk = (parentCu = 'col') => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'actor', type: 'uml.Class', label: 'Actor' },
+      { id: 'other', type: 'uml.Class', label: 'Other' },
+      { id: 'pay', type: 'uml.Collaboration', label: 'Payment', members: [{ id: 'pay.payer', type: 'uml.Property', label: 'payer' }] },
+      { id: 'col', type: 'uml.Collaboration', label: 'Purchase', members: [{ id: 'col.buyer', type: 'uml.Property', label: 'buyer', props: { valueType: 'Actor' } }] },
+      { id: 'cu', type: 'uml.CollaborationUse', label: 'pay', ...(parentCu != null ? { parent: parentCu } : {}), props: { collaboration: 'Payment' } },
+    ],
+    edges: [{ id: 'rb1', type: 'uml.RoleBinding', from: 'col.buyer', to: 'cu', label: 'payer' }],
+    views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 'col', nodeIds: ['col', 'cu'] }],
+  });
+
+  // 1) csAdd CollaborationUse works with box omitted or box === subject (col), rejects non-subject box and bad syntax
+  const m = mk('col'), v = m.views[0];
+  const added = T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping');
+  assert.deepEqual(added, [{
+    op: 'add',
+    element: { id: 'ship', type: 'uml.CollaborationUse', label: 'ship', parent: 'col', props: { collaboration: 'Shipping' } },
+    view: 'v',
+  }]);
+  assert.deepEqual(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping', { box: 'col' }), added);
+  assert.match(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'ship : Shipping', { box: 'other' }).error || '', /goes in Purchase/);
+  assert.match(T.edits.add(m, v, { type: 'uml.CollaborationUse', label: 'Collaboration use' }, 'bad[1]').error || '', /name : Collaboration/);
+  const mAdded = apply(m, added);
+  assert.deepEqual(validate(mAdded).filter(p => p.level === 'error'), []);
+  assert.ok(layout(mAdded, 'v').families.find(f => f.id === 'col')?.nodeIds.includes('ship'));
+  assert.deepEqual(check(mAdded, 'v'), []);
+
+  // 2) csOwners and csOwner allow moving unowned or misparented CollaborationUse into the Collaboration subject
+  const mUnowned = mk(null);
+  assert.deepEqual(csOwners(mUnowned, mUnowned.nodes[4], mUnowned.views[0]), [{ id: 'col', label: 'Purchase' }]);
+  assert.equal(csOwner(mUnowned, mUnowned.views[0], 'cu', 'col'), null);
+  assert.match(csOwner(mUnowned, mUnowned.views[0], 'cu', 'other').error || '', /goes in the subject, "Purchase", or in nothing/);
+
+  const mMisparented = mk('other');
+  assert.deepEqual(csOwners(mMisparented, mMisparented.nodes[4], mMisparented.views[0]), [{ id: 'col', label: 'Purchase' }]);
+  assert.equal(csOwner(mMisparented, mMisparented.views[0], 'cu', 'col'), null);
+
+  // Moving a bound CollaborationUse OUT of its Collaboration subject stays blocked by binding-ends
+  assert.deepEqual(csOwners(m, m.nodes[4], v), [{ id: 'col', label: 'Purchase' }]);
+  assert.match(csOwner(m, v, 'cu', null).error || '', /binding-ends:/);
+
+  // Removing role binding lets csOwner clear to null while still offering col as choice
+  m.edges = [];
+  assert.equal(csOwner(m, v, 'cu', null), null);
+});
+
+test('audit 94 [4]: csProblems reports connector-part when non-port end goes through untyped or unresolved-type part', async () => {
+  const { SYS_CS_PROBLEMS } = await import('../src/sysml/sysml.js');
+  await import('../src/sysml/internal.js');
+
+  const mk = (partProps, endKey, endId, inViewEdges = false) => {
+    const edge = {
+      id: 'k1', type: 'uml.Connector',
+      from: endKey === 'from' ? endId : 's.pt',
+      to: endKey === 'to' ? endId : 's.pt',
+      props: { ends: { [endKey]: { part: 's.p1' } } },
+    };
+    return {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: 's', type: 'uml.Class', label: 'S',
+          members: [
+            { id: 's.p1', type: 'uml.Property', label: 'p1', ...(partProps ? { props: partProps } : {}) },
+            { id: 's.p2', type: 'uml.Property', label: 'p2' },
+            { id: 's.op', type: 'uml.Operation', label: 'op' },
+            { id: 's.pt', type: 'uml.Port', label: 'pt' },
+          ],
+        },
+        { id: 'ext', type: 'uml.Class', label: 'Ext', members: [{ id: 'ext.port', type: 'uml.Port', label: 'out' }] },
+      ],
+      edges: inViewEdges ? [] : [edge],
+      views: [{ id: 'v', diagram: 'uml.composite-structure', subject: 's', nodeIds: ['s', 'ext'], ...(inViewEdges ? { edges: [edge] } : {}) }],
+    };
+  };
+
+  for (const [label, partProps, endKey, endId, inViewEdges, expectText] of [
+    ['missing type -> part itself (from)', { valueType: 'MissingType' }, 'from', 's.p1', false, /not a port of "MissingType"/],
+    ['untyped part -> sibling part (to)', null, 'to', 's.p2', false, /not a port of "p1", which has no type/],
+    ['untyped part -> subject node itself', null, 'from', 's', false, /not a port of "p1", which has no type/],
+    ['untyped part -> operation', null, 'from', 's.op', false, /not a port of "p1", which has no type/],
+    ['missing type -> missing member id in view.edges', { valueType: 'MissingType' }, 'to', 'missing', true, /not a port of "MissingType"/],
+  ]) {
+    const m = mk(partProps, endKey, endId, inViewEdges);
+    const cp = validate(m).filter(p => p.rule === 'connector-part');
+    assert.equal(cp.length, 1, label);
+    assert.equal(cp[0].level, 'error', label);
+    assert.equal(cp[0].path, `${inViewEdges ? 'views[0].' : ''}edges[0].${endKey}`, label);
+    assert.deepEqual(cp[0].ids, ['k1', endId, 's.p1'], label);
+    assert.match(cp[0].message, expectText, label);
+  }
+
+  // An actual uml.Port through an untyped part remains valid (drawn through the port's part)
+  const okUntypedPort = mk(null, 'from', 'ext.port', false);
+  assert.deepEqual(validate(okUntypedPort).filter(p => p.rule === 'connector-part'), []);
+  assert.ok(layout(okUntypedPort, 'v').edges.some(e => e.id === 'k1'));
+
+  // Sibling SysML IBD: untyped sysml.PartProperty connecting through a non-port triggers connector-part
+  const ibd = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'sys', type: 'sysml.Block', label: 'Sys', members: [
+        { id: 'sys.loose', type: 'sysml.PartProperty', label: 'loose' },
+        { id: 'sys.plug', type: 'sysml.Port', label: 'plug' },
+      ] },
+    ],
+    edges: [{ id: 'c1', type: 'sysml.Connector', from: 'sys.loose', to: 'sys.plug', props: { ends: { from: { part: 'sys.loose' } } } }],
+    views: [{ id: 'v', diagram: 'sysml.internal-block', subject: 'sys', nodeIds: ['sys'] }],
+  };
+  const sysProbs = SYS_CS_PROBLEMS(ibd, ibd.views[0]).filter(p => p.rule === 'connector-part');
+  assert.equal(sysProbs.length, 1);
+  assert.equal(sysProbs[0].level, 'error');
+});

@@ -1,11 +1,11 @@
-import { jsonText, labelOr, elName, labelProblem, propTextProblems } from '../core/model.js';
+import { isGone, jsonText, labelOr, elName, labelProblem, propTextProblems } from '../core/model.js';
 import { aKind, aWord, kindWord, registerDiagramType } from '../core/registry.js';
 import { esc } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
 import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, RULES, classIndex, classNameField, classOwner, classOwners, classRename, commentConnect, commentLinkProblems, drawnLines, lineIn, lineItem, lineVerb, memberClash, memberKey, multProblem, paramTextProblems, printMember, rowMember, umlModelMemo, umlPicBox, umlViewMemo } from './class.js';
-import { OWN_BOXES, OWNED, OWNER_RULES, holdsLine, lineInside, modelLines, ownIndex, ownersOn, placeTabs, readingOrder } from './owners.js';
+import { OWN_BOXES, OWNED, OWNER_RULES, PROFILE_OWNED, holdsLine, lineInside, lineRemoved, modelLines, ownIndex, ownersOn, placeTabs, readingOrder } from './owners.js';
 
 /* ---------- the object diagram, uml.object (work package 2.3, notes/stage-2.md §9) ----------
    Instance specifications drawn with the classifier shape, the head underlined, `name : Classifier` (or `: Classifier`
@@ -287,11 +287,11 @@ function obBuildModel(model) {
     const path = `edges[${i}]`;
     modelEdgePath.set(e, path);
     modelEdgeOrder.set(e, i);
-    if (typeof e.id === 'string' && OBJECT_LINES.includes(e.type)) {
+    if (!isGone(e) && typeof e.id === 'string' && OBJECT_LINES.includes(e.type)) {
       const from = topOf(e.from), to = topOf(e.to);
       if (!(from === to && e.from !== e.to)) obPush(objEdgesByFrom, from, { e, from, to, i });
     }
-    if (e.type === 'uml.Link' && !(isInst(e.from) && isInst(e.to))) {
+    if (!isGone(e) && e.type === 'uml.Link' && !(isInst(e.from) && isInst(e.to))) {
       linkEndsModel.push(sayErr('error', 'link-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${qAt(e.from)} to ${qAt(e.to)}: a link joins two instance specifications`));
     }
   }
@@ -306,7 +306,7 @@ function obBuildModel(model) {
   });
   const up = new Map(), ends = new Map();
   for (const e of modelLines(model)) {
-    if (!OB_OBJ(e)) continue;
+    if (!OB_OBJ(e) || isGone(e)) continue;
     if (e.type === 'uml.Generalization') obPush(up, e.from, e.to);
     else if (e.type === 'uml.Association') {
       const E = OB_OBJ(OB_PROPS(e).ends) ? OB_PROPS(e).ends : {};
@@ -439,7 +439,7 @@ function obViewData(ctx, model, view) {
           viewOwnEdges.push(rec); viewOwnMap.set(raw, rec);
         }
         const e = typeof raw === 'string' ? (ctx.classAt.get(raw) || {}).x : raw;
-        if (!OB_OBJ(e) || typeof e.id !== 'string' || seenE.has(e)) continue;
+        if (!OB_OBJ(e) || isGone(e) || typeof e.id !== 'string' || seenE.has(e)) continue;
         seenE.add(e);
         const from = ctx.topOf(e.from), to = ctx.topOf(e.to);
         if (shown.has(from) && shown.has(to) && !(from === to && e.from !== e.to)) lines.push({ e, from, to });
@@ -447,7 +447,7 @@ function obViewData(ctx, model, view) {
     }
   }
   const drawn = lines.filter(({ from, to }) => !holdsLine(pic, from, to));
-  return { isView, vi, inView, pic, shown, lines, drawn, viewOwnEdges, viewOwnMap };
+  return { view, isView, vi, inView, pic, shown, lines, drawn, viewOwnEdges, viewOwnMap };
 }
 function obMemberNamesCtx(ctx, vd) {
   if (!ctx.untypedMemberChecks.length) return ctx.memberProbsFixed;
@@ -492,7 +492,7 @@ function obProblemsCtx(ctx, vd) {
   let linkProbs = ctx.linkEndsModel;
   if (vd.viewOwnEdges && vd.viewOwnEdges.length) {
     const extra = [];
-    for (const [e, path] of vd.viewOwnEdges) if (e.type === 'uml.Link' && !(ctx.isInst(e.from) && ctx.isInst(e.to))) {
+    for (const [e, path] of vd.viewOwnEdges) if (!isGone(e) && e.type === 'uml.Link' && !(ctx.isInst(e.from) && ctx.isInst(e.to))) {
       extra.push(ctx.sayErr('error', 'link-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${ctx.qAt(e.from)} to ${ctx.qAt(e.to)}: a link joins two instance specifications`));
     }
     if (extra.length) linkProbs = [...ctx.linkEndsModel, ...extra];
@@ -501,7 +501,7 @@ function obProblemsCtx(ctx, vd) {
   if (vd.isView) {
     const clLines = [], seenC = new Set();
     for (const { e } of vd.drawn) {
-      if (e.type !== 'uml.CommentLink' || seenC.has(e)) continue;
+      if (e.type !== 'uml.CommentLink' || seenC.has(e) || lineRemoved(vd.view, e)) continue;
       seenC.add(e);
       const mp = ctx.modelEdgePath.get(e);
       if (mp !== undefined) clLines.push([e, mp, ctx.modelEdgeOrder.get(e)]);
@@ -523,7 +523,7 @@ function obOwnerProblemsCtx(ctx, vd, view) {
   }
   if (!vd.isView) return out;
   const lineProbs = [];
-  for (const { e, from, to } of vd.lines) if (holdsLine(vd.pic, from, to)) lineProbs.push(lineInside(view, vd.vi, e, from, to, ctx.qAll));
+  for (const { e, from, to } of vd.lines) if (!lineRemoved(view, e) && holdsLine(vd.pic, from, to)) lineProbs.push(lineInside(view, vd.vi, e, from, to, ctx.qAll));
   const boxProbs = OB_ARR(view.containers).length ? [ctx.sayErr('warning', 'own-boxes', `views[${vd.vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its packages as boxes; its own containers are ignored`)] : [];
   return [...out, ...lineProbs, ...boxProbs];
 }
@@ -621,6 +621,7 @@ const OBJECT_TYPE = registerDiagramType('uml.object', {
   layout: objectGeo,
   boxes: (model, view) => ownersOn(model, view).boxes,
   owners: classOwners, // the class view's: no package holding a classifier or package of its name (audit 77)
+  ownerRequired: PROFILE_OWNED,
   // a slot is a member row, `feature = value` (§9.2); a comment and a package hold none
   member: { print: m => (m.type === 'uml.Slot' ? printSlot(m) : printMember(m)), edit: slotEdit, add: (text, owner) => { const r = parseSlot(text); return r.error ? r : memberClash(owner, {}, r, OB_SLOTS_ONCE) || r; }, holds: n => isInstance(n) }, // and an element of no UML kind, drawn as an instance (audit 29)
   validate: obValidate,

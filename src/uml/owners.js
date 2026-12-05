@@ -1,4 +1,4 @@
-import { jsonText, labelOr } from '../core/model.js';
+import { isGone, jsonText, labelOr } from '../core/model.js';
 import { TYPED, aKind, diagramOf } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, r2 } from '../draw/shapes.js';
@@ -190,8 +190,10 @@ const holdsLine = (pic, a, b) => (a === b && pic.open.has(a)) || [[a, b], [b, a]
 
 // the Owner field (registry.js owners): every package and profile of the model by its name from the top, for an element a
 // package may own; a stereotype's and a metaclass's: every profile (notes/stage-6.md §4.2)
+const PROFILE_OWNED = ['uml.Stereotype', 'uml.MetaclassReference'];
+const isProfileOwned = x => OWN_OBJ(x) && PROFILE_OWNED.includes(x.type);
 function ownerChoices(model, x) {
-  const def = OWN_OBJ(x) && (x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference');
+  const def = isProfileOwned(x);
   if (!OWN_OBJ(x) || !(OWNED.includes(x.type) || x.type === 'uml.Comment' || def) || x.from != null) return null;
   const { at, chain } = ownIndex(model), full = id => [...chain(id).reverse(), id].map(k => ownName(at.get(k))).join('::');
   return [...at.values()].filter(n => (def ? n.type === 'uml.Profile' : OWN_BOXES.includes(n.type))).map(n => ({ id: n.id, label: full(n.id) }));
@@ -201,7 +203,7 @@ function ownerChoices(model, x) {
 // field offers (profile-owns), else refused; anything else, null, the default (audit 44)
 function defOwner(model, view, id, parent) {
   const { at } = ownIndex(model), x = at.get(id), p = parent != null ? at.get(parent) : null;
-  if (!x || !(x.type === 'uml.Stereotype' || x.type === 'uml.MetaclassReference') || (p && p.type === 'uml.Profile')) return null;
+  if (!isProfileOwned(x) || (p && p.type === 'uml.Profile')) return null;
   return { error: `A ${x.type === 'uml.Stereotype' ? 'stereotype' : 'metaclass'} is owned by a profile` };
 }
 // the rule for every typed view, not only the class, package and profile views that wire defOwner: a stereotype or a metaclass
@@ -220,6 +222,7 @@ const lineInside = (view, vi, e, from, to, q) => ({ level: 'warning', rule: 'lin
   message: `line-inside: ${e.id}, ${from === to ? `from ${q(from)} to itself, a box,` : `between ${q(from)} and ${q(to)}, which one holds,`} is not drawn in view ${jsonText(view.id)}` });
 // model: the owner-kinds rule; view (the type's view): line-inside and own-boxes for it, lines as `drawn(model, view)` gives
 // them ({ e, from, to }, the ends as nodes, before a line between a package and what it holds is left out)
+const lineRemoved = (view, e) => isGone(e) || (OWN_OBJ(e) && typeof e.id === 'string' && OWN_OBJ(view) && OWN_OBJ(view.diffMarks) && OWN_OBJ(view.diffMarks.marks) && Object.hasOwn(view.diffMarks.marks, e.id) && view.diffMarks.marks[e.id] === 'removed');
 function ownerProblems(model, view, lines) {
   const out = [], say = (rule, path, ids, msg) => out.push({ level: 'warning', rule, path, ids, message: `${rule}: ${msg}` });
   const all = new Map(), put = (x0, kind0) => { for (const s = [[x0, kind0]]; s.length;) { const [x, kind] = s.pop(); // a stack: thousands deep (audit 35)
@@ -232,7 +235,7 @@ function ownerProblems(model, view, lines) {
     const p = all.get(n.parent).x; if (!OWN_BOXES.includes(p.type)) say('owner-kinds', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(diagramOf(view), p)}, not a package`); });
   if (!view) return out;
   const vi = OWN_ARR(model.views).indexOf(view), pic = ownersOn(model, view);
-  lines.forEach(({ e, from, to }) => { if (holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, q)); });
+  lines.forEach(({ e, from, to }) => { if (!lineRemoved(view, e) && holdsLine(pic, from, to)) out.push(lineInside(view, vi, e, from, to, q)); });
   if (OWN_ARR(view.containers).length) say('own-boxes', `views[${vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its packages as boxes; its own containers are ignored`);
   return out;
 }
@@ -298,4 +301,4 @@ function placeTabs(g) {
   return g;
 }
 
-export { viewLines, modelLines, boxHead, OWN_BOXES, OWNED, OWNER_RULES, ownIndex, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };
+export { viewLines, modelLines, boxHead, OWN_BOXES, OWNED, OWNER_RULES, PROFILE_OWNED, lineRemoved, ownIndex, ownersOn, readingOrder, holdsLine, lineInside, ownerChoices, defOwner, ownerProblems, placeTabs };

@@ -7,7 +7,7 @@ import { SN_SAY } from '../uml/structure.js';
 import { csAdd, csConnect, csGeo, csMember, csMoveTo, csRemove, csRename, csPic, csOrder, csNodeName, csLineName, csName, csModelMemo, csViewMemo } from '../uml/composite.js';
 import { SYS_AS_UML, SYS_HEAD, SYS_BACK, SYS_CS_PROBLEMS, SYS_TEXT_PROBLEMS, SYS_DRESS, SYS_LINES, SYS_OTHER_KEYS, SYS_PORT_GONE, SYS_OWNERS, SYS_OWNER } from './sysml.js';
 import { bdField, bdProblems, bdTypeGuard } from './blocks.js';
-import { modelLines } from '../uml/owners.js';
+import { PROFILE_OWNED, modelLines } from '../uml/owners.js';
 
 /* ---------- SysML's parametric diagram, sysml.parametric (work package M3.5, notes/milestone-3.md §9, §13) ----------
    The view's subject, a block or a constraint block, is drawn as the composite structure type draws a class
@@ -212,14 +212,14 @@ function SYS_PAR_PROBLEMS(model, view) {
   // a generalization this view draws, or the model's, or one another view (a block definition view) draws as its own (audit 30)
   const genOut = new Map();
   [...I.E.values(), ...modelLines(model)].forEach(e => {
-    if (SYS_PAR_OBJ(e) && e.type === 'uml.Generalization' && I.at.has(e.to)) {
+    if (SYS_PAR_OBJ(e) && !isGone(e) && e.type === 'uml.Generalization' && I.at.has(e.to)) {
       let a = genOut.get(e.from); if (!a) genOut.set(e.from, a = []); a.push(I.at.get(e.to));
     }
   });
   const ups = n => { const seen = new Set(), go = [n]; while (go.length) { const x = go.pop(); if (seen.has(x)) continue; seen.add(x);
     (genOut.get(x.id) || []).forEach(to => go.push(to)); } return seen; };
   const bound = new Set();
-  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_PAR_OBJ(e) || e.type !== 'sysml.BindingConnector' || !['from', 'to'].some(k => ofS(SYS_PAR_PART(e, k) ?? e[k]))) return; // a binding is the view's whose end lies in the subject: through its property, else itself; its own too (audit 23)
+  SYS_LINES(model, view).forEach(([e, path]) => { if (!SYS_PAR_OBJ(e) || isGone(e) || e.type !== 'sysml.BindingConnector' || !['from', 'to'].some(k => ofS(SYS_PAR_PART(e, k) ?? e[k]))) return; // a binding is the view's whose end lies in the subject: through its property, else itself; its own too (audit 23)
     let ok = true;
     ['from', 'to'].forEach(k => { const x = e[k], p = SYS_PAR_PART(e, k);
       bound.add(`${p ?? ''}|${x}`);
@@ -413,6 +413,7 @@ const SYS_PAR_TYPE = registerDiagramType('sysml.parametric', {
   layout: Object.assign(SYS_PAR_GEO, { rank: false }), // the composite type ranks the properties itself: the host passes the pins alone
   boxIds: (model, view) => { const P = SYS_AS_UML(model, view), C = csPic(P.model, P.view); return [...new Set([...(C.S ? [C.sid] : []), ...C.boxed])]; },
   owners: SYS_OWNERS,
+  ownerRequired: PROFILE_OWNED,
   member: SYS_PAR_MEMBERS,
   validate: (model, view) => [...SYS_PAR_PROBLEMS(model, view), ...SYS_TEXT_PROBLEMS(model)], // and the props drawn as text (audit 40)
   rules: SYS_PAR_RULES,

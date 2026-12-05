@@ -1,7 +1,7 @@
-import { elName } from '../core/model.js';
+import { elName, isGone } from '../core/model.js';
 import { registerDiagramType } from '../core/registry.js';
 import { CLASS_DEF, RULES, classAdd, classNameField, classOwner, classOwners, classProblems, classRename, commentConnect, describeAs, drawnLines, typeGeo } from './class.js';
-import { OWNER_RULES, OWN_BOXES, ownerProblems, ownersOn, viewLines } from './owners.js';
+import { OWNER_RULES, OWN_BOXES, PROFILE_OWNED, ownerProblems, ownersOn, viewLines } from './owners.js';
 
 /* ---------- the package diagram, uml.package (work package 2.2, notes/stage-2.md §10.2, §10.3) ----------
    Packages and the classifiers of the class diagram, drawn by the class view's code with their names only: a package holding
@@ -22,7 +22,7 @@ function packageProblems(model, view) {
   const out = [], nodes = (Array.isArray(model.nodes) ? model.nodes : []).filter(n => n && typeof n === 'object' && typeof n.id === 'string');
   const at = new Map(nodes.map(n => [n.id, n])), q = id => JSON.stringify(elName(at.get(id) || { id }));
   const say = (rule, path, ids, msg) => out.push({ level: 'error', rule, path, ids, message: `${rule}: ${msg}` });
-  viewLines(model, view).forEach(([e, path]) => { if (!e || typeof e !== 'object' || (e.type !== 'uml.PackageImport' && e.type !== 'uml.PackageMerge')) return;
+  viewLines(model, view).forEach(([e, path]) => { if (!e || typeof e !== 'object' || isGone(e) || (e.type !== 'uml.PackageImport' && e.type !== 'uml.PackageMerge')) return;
     const pk = id => OWN_BOXES.includes((at.get(id) || {}).type); // a profile is a package
     if (!pk(e.from) || !pk(e.to) || e.from === e.to) say('import-ends', path, [e.id, e.from, e.to].filter(x => x != null), `${e.id} runs from ${q(e.from)} to ${q(e.to)}: from a package to another package`); });
   const seen = new Map(); // a profile is a package too; two profiles alone are the profile type's stereotype-names
@@ -50,6 +50,7 @@ const PACKAGE_TYPE = registerDiagramType('uml.package', {
   layout: typeGeo(PACKAGE_LOOK),
   boxes: (model, view) => ownersOn(model, view).boxes,
   owners: classOwners,
+  ownerRequired: PROFILE_OWNED,
   member: { holds: () => false }, // a classifier is drawn by its name here; its members are edited in a class view
   rows: () => [], // so the PDF lists no members
   validate: (model, view) => [...classProblems(model, view), ...packageProblems(model, view), ...ownerProblems(model, view, drawnLines(model, view, PACKAGE_LINES).lines)],

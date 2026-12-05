@@ -206,16 +206,16 @@ function styDefs(I, st) {
     gs.forEach(g => I.defsOf.get(g).forEach((e, n) => { const was = out.get(n);
       if (!was || styGenerals(I, e.st).includes(was.st)) return out.set(n, e); // e redefines it
       if (was.def !== e.def && !styGenerals(I, was.st).includes(e.st) && t(was.def) !== t(e.def)) clash.set(n, [was, e]); }));
-    STY_ARR(s.members).forEach(d => { if (!STY_OBJ(d) || d.type !== 'uml.Property' || (I.liveOnly && isGone(d))) return; const n = styName(d), was = out.get(n); clash.delete(n);
-      if (was && t(was.def) !== t(d)) I.probs.push(stySay('tag-defined', 'warning', styPath(I, d), [d.id, was.def.id], `«${styName(s)}» redefines tag "${n}" of «${styName(was.st)}» as ${t(d)}, not ${t(was.def)}`));
+    STY_ARR(s.members).forEach((d, j) => { if (!STY_OBJ(d) || d.type !== 'uml.Property' || (I.liveOnly && isGone(d))) return; const n = styName(d), was = out.get(n); clash.delete(n);
+      if (was && t(was.def) !== t(d)) I.probs.push(stySay('tag-defined', 'warning', styPath(I, d, `${styPath(I, s)}.members[${j}]`), [d.id, was.def.id], `«${styName(s)}» redefines tag "${n}" of «${styName(was.st)}» as ${t(d)}, not ${t(was.def)}`));
       out.set(n, { def: d, st: s }); });
     clash.forEach(([a, b], n) => I.probs.push(stySay('tag-defined', 'warning', styPath(I, s), [s.id, a.def.id, b.def.id], `«${styName(s)}» inherits tag "${n}" from «${styName(a.st)}» as ${t(a.def)} and from «${styName(b.st)}» as ${t(b.def)}: redefine it`)));
   }
   return I.defsOf.get(st.id);
 }
 const styFits = (I, st, meta) => [st, ...styGenerals(I, st)].some(s => STY_ARR(I.ext.get(s.id)).some(m => metaUp(meta).has(m)));
-const stySay = (rule, level, path, ids, msg) => ({ level, rule, path, ids, message: `${rule}: ${msg}` });
-const styPath = (I, x) => I.rec.get(x.id).path;
+const stySay = (rule, level, path, ids, msg) => ({ level, rule, path, ids: ids.filter(x => typeof x === 'string'), message: `${rule}: ${msg}` });
+const styPath = (I, x, fallback) => { const r = I.rec.get(x.id); return r && r.x === x ? r.path : fallback; };
 
 // a tag's value against its type (§5.6): Boolean, Integer, Real, UnlimitedNatural, an enumeration of the profile, else any text
 function styTagFits(I, def, prof, v) {
