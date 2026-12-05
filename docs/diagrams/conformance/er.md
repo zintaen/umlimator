@@ -24,7 +24,7 @@ default or `idef1x`; a switch repaints and lays nothing out (§4.3).
 
 Rules (`src/er/er.js`): errors `column-names`, `fk-target` (a reference to no column), `identifying-key`,
 `identifying-parent`, `relationship-ends` (an unreadable multiplicity), `relationship-tables`; warnings `pk-exists`,
-`fk-target` (a reference to a column neither key nor unique), `fk-flag`, `relationship-fk`, `relationship-ends` (a
+`fk-target` (a reference to a column neither key nor unique, or held only by another view), `fk-flag`, `relationship-fk`, `relationship-ends` (a
 readable multiplicity none of the four forms, drawn as the nearest with its text), `notation`.
 
 **Departures:** no claim of IDEF1X conformance (`proposal.md` §3.4): its ends are drawn, its key-based and fully
