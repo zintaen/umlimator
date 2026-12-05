@@ -647,8 +647,8 @@ try {
     });
     const avUses = [...avDoc.querySelectorAll('image')].map(im => (im.getAttribute('clip-path') || '').replace(/^url\(#|\)$/g, ''));
     const vbMatch = avSvg.match(/viewBox="([\d.-]+) ([\d.-]+) ([\d.]+) ([\d.]+)"/);
-    const blob = await hAv.toPNG();
-    const bmp = await createImageBitmap(blob);
+    const blob = await real(() => hAv.toPNG());
+    const bmp = await real(() => createImageBitmap(blob));
     const cv = Object.assign(document.createElement('canvas'), { width: bmp.width, height: bmp.height });
     const ctx2 = cv.getContext('2d');
     ctx2.drawImage(bmp, 0, 0);
@@ -678,8 +678,6 @@ try {
     hNull.destroy(); dNull.remove();
   }
   { // audit 95 [0]: font shorthands keep valid sizes, weights and fallbacks when --um-mono or both --um-sans/--um-mono are unset
-    const libAllHref = new URL('../lib/umlimator-all.js', location.href).href;
-    const libCoreHref = new URL('../lib/umlimator.js', location.href).href;
     const mapM = {
       schemaVersion: 2,
       title: 'Font Fallback Check',
@@ -700,34 +698,38 @@ try {
       edges: [],
       views: [{ id: 'v', title: 'Classes', diagram: 'uml.class', nodeIds: ['c1'] }],
     };
-    const f = document.createElement('iframe');
-    f.style.cssText = 'width:1000px;height:600px;border:0;position:absolute;left:-9999px';
-    f.srcdoc = `<!doctype html><meta charset="utf-8"><body style="margin:0">`
-      + `<div id="sans" style="width:900px;height:400px;--um-sans:Helvetica,Arial,sans-serif"></div>`
-      + `<div id="raw" style="width:900px;height:400px;font-family:Times"></div>`
-      + `<div id="cls" style="width:900px;height:400px;font-family:Times"></div>`
-      + `<script type="module">`
-      + `import { render as rCore } from '${libCoreHref}';`
-      + `import { render as rAll } from '${libAllHref}';`
-      + `const M = ${JSON.stringify(mapM).replace(/</g, '\\u003c')};`
-      + `const C = ${JSON.stringify(clsM).replace(/</g, '\\u003c')};`
-      + `const out = {};`
-      + `for (const [id, key] of [['sans', 'onlyUmSans'], ['raw', 'neitherSet']]) {`
-      + `  const el = document.getElementById(id), h = rCore(el, M, { view: 'top', instant: true });`
-      + `  const sr = el.querySelector('.umlimator').shadowRoot;`
-      + `  const pick = sel => { const e = sr.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return { fs: parseFloat(cs.fontSize), fw: +cs.fontWeight, ff: cs.fontFamily, w: e.getBBox ? +e.getBBox().width.toFixed(1) : null }; };`
-      + `  const tabBg = sr.querySelector('.pub-tab rect').getBBox(), badgeTx = sr.querySelector('.badge-tx'), badgeBg = badgeTx.previousElementSibling.getBBox(), verbBg = sr.querySelector('.verb-chip').getBBox();`
-      + `  out[key] = { tab: pick('.pub-tab .tab-tx'), tabBgW: +tabBg.width.toFixed(1), badge: pick('.badge-tx'), badgeBgW: +badgeBg.width.toFixed(1), verb: pick('.verb-tx'), verbBgW: +verbBg.width.toFixed(1), sub: pick('.n-sub'), label: pick('.n-label'), edge: pick('.e-label'), ft: pick('.family-title'), depth: pick('.ctl .depth'), svg: h.toSVG() };`
-      + `  h.destroy();`
-      + `}`
-      + `const clsEl = document.getElementById('cls'), hc = rAll(clsEl, C, { view: 'v', instant: true });`
-      + `const csr = clsEl.querySelector('.umlimator').shadowRoot, cn = csr.querySelector('.c-name'), cnCs = getComputedStyle(cn);`
-      + `out.umlClass = { fs: parseFloat(cnCs.fontSize), fw: +cnCs.fontWeight, ff: cnCs.fontFamily, w: +cn.getBBox().width.toFixed(1), boxW: +csr.querySelector('.n-body').getAttribute('width'), svg: hc.toSVG() };`
-      + `hc.destroy(); window.__fontRes = out;`
-      + `<\/script>`;
-    document.body.appendChild(f);
-    await until(() => !!f.contentWindow?.__fontRes, 8000);
-    const fr = f.contentWindow.__fontRes;
+    const prevSheets = [...document.adoptedStyleSheets];
+    document.adoptedStyleSheets = [];
+    const fontHost = document.createElement('div');
+    fontHost.style.cssText = 'position:absolute;left:-9999px;top:0';
+    document.body.appendChild(fontHost);
+    let varsUnset = false;
+    const fr = {};
+    try {
+      const makeDiv = css => { const d = document.createElement('div'); d.style.cssText = css; fontHost.appendChild(d); return d; };
+      const sansEl = makeDiv('width:900px;height:400px;--um-sans:Helvetica,Arial,sans-serif');
+      const rawEl = makeDiv('width:900px;height:400px;font-family:Times');
+      const clsEl = makeDiv('width:900px;height:400px;font-family:Times');
+      varsUnset = getComputedStyle(sansEl).getPropertyValue('--um-mono').trim() === ''
+        && getComputedStyle(rawEl).getPropertyValue('--um-sans').trim() === ''
+        && getComputedStyle(rawEl).getPropertyValue('--um-mono').trim() === '';
+      const pick = sr => sel => { const e = sr.querySelector(sel); if (!e) return null; const cs = getComputedStyle(e); return { fs: parseFloat(cs.fontSize), fw: +cs.fontWeight, ff: cs.fontFamily, w: e.getBBox ? +e.getBBox().width.toFixed(1) : null }; };
+      for (const [el, key] of [[sansEl, 'onlyUmSans'], [rawEl, 'neitherSet']]) {
+        const h = render(el, mapM, { view: 'top', instant: true });
+        const sr = el.querySelector('.umlimator').shadowRoot, p = pick(sr);
+        const tabBg = sr.querySelector('.pub-tab rect').getBBox(), badgeTx = sr.querySelector('.badge-tx'), badgeBg = badgeTx.previousElementSibling.getBBox(), verbBg = sr.querySelector('.verb-chip').getBBox();
+        fr[key] = { tab: p('.pub-tab .tab-tx'), tabBgW: +tabBg.width.toFixed(1), badge: p('.badge-tx'), badgeBgW: +badgeBg.width.toFixed(1), verb: p('.verb-tx'), verbBgW: +verbBg.width.toFixed(1), sub: p('.n-sub'), label: p('.n-label'), edge: p('.e-label'), ft: p('.family-title'), depth: p('.ctl .depth'), svg: h.toSVG() };
+        h.destroy();
+      }
+      const { render: rAll } = await real(() => import('../lib/umlimator-all.js'));
+      const hc = rAll(clsEl, clsM, { view: 'v', instant: true });
+      const csr = clsEl.querySelector('.umlimator').shadowRoot, cn = csr.querySelector('.c-name'), cnCs = getComputedStyle(cn);
+      fr.umlClass = { fs: parseFloat(cnCs.fontSize), fw: +cnCs.fontWeight, ff: cnCs.fontFamily, w: +cn.getBBox().width.toFixed(1), boxW: +csr.querySelector('.n-body').getAttribute('width'), svg: hc.toSVG() };
+      hc.destroy();
+    } finally {
+      fontHost.remove();
+      document.adoptedStyleSheets = prevSheets;
+    }
     const isMono = s => /\bmonospace\b/i.test(s);
     const isSans = (s, wantHost) => wantHost ? /Helvetica/i.test(s) : /\bsans-serif\b/i.test(s) && !/\bTimes\b/i.test(s);
     const okCase = (c, wantHost) => c
@@ -742,8 +744,7 @@ try {
       && !/font:[^;]*var\(--um-(?:sans|mono)/.test(c.svg);
     const clsOk = fr.umlClass && fr.umlClass.fs <= 13.5 && fr.umlClass.fw === 600 && isSans(fr.umlClass.ff, false) && fr.umlClass.w <= fr.umlClass.boxW + 0.5 && !/font:[^;]*var\(--um-(?:sans|mono)/.test(fr.umlClass.svg);
     check('audit 95 [0]: render() and uml.class keep font sizes, weights and fallbacks when --um-mono or both font vars are unset',
-      okCase(fr.onlyUmSans, true) && okCase(fr.neitherSet, false) && clsOk, fr);
-    f.remove();
+      varsUnset && okCase(fr.onlyUmSans, true) && okCase(fr.neitherSet, false) && clsOk, { varsUnset, ...fr });
   }
 } catch (e) { out.fail.push('threw: ' + (e && e.stack || e)); }
 const pre = document.createElement('pre'); pre.id = 'result'; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
