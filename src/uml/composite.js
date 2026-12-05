@@ -7,7 +7,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { CLASSIFIERS, commentConnect, commentLinkProblems, LINE_WORDS, legendOf, lineIn, lineLabel, lineLook, lineRename, memberClash, memberEdit, multBounds, printMember } from './class.js'; // a subject's other members, as the class type's; SHAPE.note, a comment's look
 import './usecase.js'; // SHAPE.ellipse, a collaboration use's; SHAPE.subject, a class subject's frame
 import { SN_SAY, STRUCT_RULES, sideProblem, snKindName, snKindWord, portFit, portSides, portsHeld, structProblems } from './structure.js';
-import { defOwner, lineRemoved, ownerChoices, PROFILE_OWNED, viewLines } from './owners.js';
+import { defOwner, lineRemoved, ovGone, ownerChoices, PROFILE_OWNED, umlPassMemo, viewLines } from './owners.js';
 import { usedIds, jsonText, labelOr, elName, oneNamed, propTextProblems, isGone } from '../core/model.js';
 
 /* ---------- the composite structure diagram, uml.composite-structure (work package 5.6, notes/stage-5.md §6, §10.2) ----------
@@ -111,11 +111,59 @@ SHAPE.collaboration = {
 };
 
 /* ---- the view read: its subject, parts, ports, collaboration uses, open collaborations, the rest, and its lines ---- */
-function csPic(model, view) {
-  const at = new Map(), mem = new Map(), nodeIdx = new Map(); // nodes by id; members by id, with their owner (the first of an id)
-  CS_ARR(model && model.nodes).forEach((n, i) => { if (CS_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) { at.set(n.id, n); nodeIdx.set(n, i); } });
+const csCtx = umlPassMemo(model => {
+  const safeM = CS_OBJ(model) ? model : {}, nodes = CS_ARR(safeM.nodes), edges = CS_ARR(safeM.edges), views = CS_ARR(safeM.views);
+  const at = new Map(), mem = new Map(), nodeIdx = new Map(), edgeTaken = new Set(), viewIdx = new Map();
+  nodes.forEach((n, i) => { if (CS_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) { at.set(n.id, n); nodeIdx.set(n, i); } });
   at.forEach(n => CS_ARR(n.members).forEach((m, j) => { if (CS_OBJ(m) && typeof m.id === 'string' && !at.has(m.id) && !mem.has(m.id)) mem.set(m.id, { m, owner: n, j }); }));
   const kids = (x, t) => CS_ARR(x.members).filter(m => CS_OBJ(m) && m.type === t && mem.has(m.id) && mem.get(m.id).m === m);
+  const classByName = new Map(), liveClassByName = new Map(), collabByName = new Map(), liveCollabByName = new Map();
+  at.forEach(n => {
+    if (CS_TYPED.includes(n.type)) {
+      const k = elName(n);
+      let a = classByName.get(k); if (!a) classByName.set(k, a = []); a.push(n);
+      if (!isGone(n)) { let b = liveClassByName.get(k); if (!b) liveClassByName.set(k, b = []); b.push(n); }
+    }
+    if (n.type === 'uml.Collaboration') {
+      const k = elName(n);
+      if (CS_HAS(k)) {
+        const prev = collabByName.get(k);
+        if (!prev || (isGone(prev) && !isGone(n))) collabByName.set(k, n);
+        if (!isGone(n) && !liveCollabByName.has(k)) liveCollabByName.set(k, n);
+      }
+    }
+  });
+  const E = new Map(), modelEdges = [], modelEdgeById = new Map(), modelEdgePath = new Map(), modelEdgeOrd = new Map(), edgesByKey = new Map();
+  const addKey = (k, rec) => { if (k == null) return; let a = edgesByKey.get(k); if (!a) edgesByKey.set(k, a = []); a.push(rec); };
+  edges.forEach((e, i) => {
+    if (!CS_OBJ(e)) return;
+    edgeTaken.add(e.id);
+    const path = `edges[${i}]`, rec = { e, path, ord: i };
+    modelEdges.push(rec);
+    if (!modelEdgePath.has(e)) { modelEdgePath.set(e, path); modelEdgeOrd.set(e, i); }
+    if (typeof e.id === 'string') {
+      if (!E.has(e.id)) E.set(e.id, e);
+      if (!modelEdgeById.has(e.id)) modelEdgeById.set(e.id, rec);
+    }
+    addKey(e.from, rec); addKey(e.to, rec);
+    const ends = CS_OBJ(CS_PROPS(e).ends) ? CS_PROPS(e).ends : null;
+    if (ends) {
+      for (const k of ['from', 'to']) {
+        const p = CS_OBJ(ends[k]) ? ends[k].part : null;
+        if (p != null) { addKey(p, rec); const po = (mem.get(p) || {}).owner; if (po) addKey(po.id, rec); }
+      }
+    }
+    if (e.type === 'uml.Connector' || e.type === 'uml.RoleBinding') {
+      const fo = (mem.get(e.from) || {}).owner, to = (mem.get(e.to) || {}).owner;
+      if (fo) addKey(fo.id, rec);
+      if (to && to !== fo) addKey(to.id, rec);
+    }
+  });
+  views.forEach((v, i) => { if (CS_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  return { at, mem, nodeIdx, kids, classByName, liveClassByName, collabByName, liveCollabByName, edgeTaken, viewIdx, E, modelEdges, modelEdgeById, modelEdgePath, modelEdgeOrd, edgesByKey };
+});
+function csPic(model, view, _ctx = null) {
+  const ctx = _ctx || csCtx(model, view, 1), { at, mem, nodeIdx, kids, classByName, liveClassByName, collabByName, liveCollabByName, E } = ctx;
   const ids = [...new Set(CS_ARR(view && view.nodeIds))].filter(id => at.has(id)), shown = new Set(ids), sid = view && view.subject;
   const S = shown.has(sid) && CS_SUBJECTS.includes(at.get(sid).type) ? at.get(sid) : null;
   const parts = S ? kids(S, 'uml.Property') : [], sPorts = S && CS_TYPED.includes(S.type) ? kids(S, 'uml.Port') : [], sPortSet = new Set(sPorts.map(q => q.id));
@@ -125,12 +173,8 @@ function csPic(model, view) {
   const boxed = new Set([...(S && (parts.length || uses.length) ? [sid] : []), ...collabs.map(c => c.x.id)]);
   const rest = ids.filter(id => !boxed.has(id) && !useSet.has(id));
   const partOf = new Map([...parts.map(m => [m.id, S]), ...collabs.flatMap(c => c.roles.map(m => [m.id, c.x]))]); // a part or role: its structure
-  const classByName = new Map(), collabByName = new Map();
-  at.forEach(n => {
-    if (CS_TYPED.includes(n.type)) { const k = elName(n); let a = classByName.get(k); if (!a) classByName.set(k, a = []); a.push(n); }
-    if (n.type === 'uml.Collaboration') { const k = elName(n); if (CS_HAS(k) && !collabByName.has(k)) collabByName.set(k, n); }
-  });
-  const typeOf = p => { const vt = CS_PROPS(p).valueType; return CS_HAS(vt) ? oneNamed(classByName.get(vt) || []) : null; };
+  const typeOf = p => { const vt = CS_PROPS(p).valueType; if (!CS_HAS(vt)) return null; const po = (mem.get(p.id) || {}).owner; return oneNamed((isGone(p) || (po && isGone(po)) ? classByName : liveClassByName).get(vt) || []); };
+  const liveTypeOf = p => { const vt = CS_PROPS(p).valueType; return CS_HAS(vt) ? oneNamed(liveClassByName.get(vt) || []) : null; };
   const el = id => at.get(id) || (mem.get(id) || {}).m || null;
   // a line's end as drawn: { node, port?, id (the model's) }; null where nothing drawn is it
   const end = (e, k) => { const x = e[k], p = (CS_PROPS(e).ends || {})[k], part = CS_OBJ(p) ? p.part : null;
@@ -138,10 +182,20 @@ function csPic(model, view) {
     if (S && sPortSet.has(x)) return { node: sid, port: x, id: x };
     return shown.has(x) || partOf.has(x) ? { node: x, id: x } : null; };
   const within = (b, n) => b === sid ? n !== sid && (partOf.get(n) === S || useSet.has(n)) : collabById.has(b) && partOf.get(n) === collabById.get(b).x;
-  const E = new Map(); CS_ARR(model && model.edges).forEach(e => { if (CS_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
   const edgeIds = new Set(E.keys());
   for (const e of CS_ARR(view && view.edges)) if (CS_OBJ(e) && typeof e.id === 'string') edgeIds.add(e.id);
-  const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => CS_LINES.includes(e.type));
+  let list;
+  if (Array.isArray(view && view.edges)) {
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))];
+  } else {
+    const active = new Set([...ids, ...partOf.keys(), ...sPortSet]), picked = [], seenOrd = new Set();
+    for (const k of active) {
+      const arr = ctx.edgesByKey.get(k);
+      if (arr) for (const rec of arr) if (!seenOrd.has(rec.ord) && CS_LINES.includes(rec.e.type) && E.get(rec.e.id) === rec.e) { seenOrd.add(rec.ord); picked.push(rec); }
+    }
+    if (picked.length > 1) picked.sort((a, b) => a.ord - b.ord);
+    list = picked.map(r => r.e);
+  }
   // connectors from a box, or from a port of a part or of the subject, to itself: not drawn (the router's loop on a node ignores
   // its ports, and a box has none), warned (audit 10)
   const loops = new Map();
@@ -172,7 +226,7 @@ function csPic(model, view) {
   const gone = goneIn(view, el), lost = new Set(lostPorts.map(([q, id]) => csPortId(q, id)));
   const lineGone = e => isGone(e) || CS_OWN(dm, e.id) === 'removed';
   const livePorts = p => partPorts.get(p).filter(m => !isGone(m) && !lost.has(csPortId(p, m.id)));
-  return { at, mem, edgeIds, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, collabByName, bindingsByTo, boxed, rest, partOf, typeOf, lines, loops, partPorts, kids, gone, lineGone, livePorts };
+  return { at, mem, edgeIds, nodeIdx, el, ids, S, sid, parts, sPorts, uses, collabs, collabById, collabSet, classByName, liveClassByName, collabByName, liveCollabByName, bindingsByTo, boxed, rest, partOf, typeOf, liveTypeOf, lines, loops, partPorts, kids, gone, lineGone, livePorts };
 }
 
 /* ---- names (§10.2, A1), reading order and the legend ---- */
@@ -365,91 +419,137 @@ const CS_RULES = {
 };
 const csCollab = (P, u) => (CS_HAS(CS_PROPS(u).collaboration) ? P.collabByName.get(CS_PROPS(u).collaboration) || null : null);
 function csProblems(model, view) {
-  const out = [], P = csPic(model, view || {}), vi = CS_ARR(model && model.views).indexOf(view), S = P.S, say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const q = id => JSON.stringify(P.el(id) ? csName(P.el(id)) : String(id));
   if (!view) return structProblems(model);
+  const ctx = csCtx(model, view, 0), out = [], P = csPic(model, view || {}, ctx), vi = CS_OBJ(view) && ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1, S = P.S, say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const liveS = S && !isGone(S) && !ovGone(view, P.sid) ? S : null, shownS = S && !(!isGone(S) && ovGone(view, P.sid));
+  const q = id => JSON.stringify(P.el(id) ? csName(P.el(id)) : String(id));
   // a view with no subject at all (its subject deleted, or hidden from it, takes it: apply()) draws its other cards: a warning
-  if (!S && view.subject == null) say('warning', 'subject-shown', `views[${vi}]`, [view.id], `view ${jsonText(view.id)} has no subject (deleted, or hidden from it): it draws its other cards, and no structure until one is set`);
-  else if (!S) say('error', 'subject-shown', `views[${vi}].subject`, [view.id, view.subject], `view ${jsonText(view.id)}'s subject ${jsonText(view.subject ?? null)} is not a class, a component or a collaboration it lists in nodeIds`);
+  if (!shownS && view.subject == null) say('warning', 'subject-shown', `views[${vi}]`, [view.id], `view ${jsonText(view.id)} has no subject (deleted, or hidden from it): it draws its other cards, and no structure until one is set`);
+  else if (!shownS) say('error', 'subject-shown', `views[${vi}].subject`, [view.id, view.subject], `view ${jsonText(view.id)}'s subject ${jsonText(view.subject ?? null)} is not a class, a component or a collaboration it lists in nodeIds`);
   const nodeAt = id => P.nodeIdx.get(P.at.get(id)) ?? -1, memPath = id => { const r = P.mem.get(id); return `nodes[${P.nodeIdx.get(r.owner)}].members[${r.j}]`; };
-  if (S && S.type !== 'uml.Collaboration') P.parts.forEach(m => { if (!P.typeOf(m)) say('warning', 'part-type', memPath(m.id) + '.props.valueType', [m.id, S.id],
+  if (liveS && liveS.type !== 'uml.Collaboration') P.parts.forEach(m => { if (!isGone(m) && !P.liveTypeOf(m)) say('warning', 'part-type', memPath(m.id) + '.props.valueType', [m.id, liveS.id],
     // a part given no type (the panel's row "engine") said in words, not "typed null" (audit 24)
-    `part ${q(m.id)} of ${q(S.id)} ${!CS_HAS(CS_PROPS(m).valueType) ? 'has no type' : `is typed ${jsonText(CS_PROPS(m).valueType)}, which names ${P.classByName.has(CS_PROPS(m).valueType) ? 'more than one' : 'no'} class or component`}, so it shows only the ports its connectors reach through it`); });
-  P.parts.forEach(m => { const t = CS_PROPS(m).multiplicity, b = CS_HAS(t) ? multBounds(t) : { lower: 0, upper: 0 };
+    `part ${q(m.id)} of ${q(liveS.id)} ${!CS_HAS(CS_PROPS(m).valueType) ? 'has no type' : `is typed ${jsonText(CS_PROPS(m).valueType)}, which names ${P.liveClassByName.has(CS_PROPS(m).valueType) ? 'more than one' : 'no'} class or component`}, so it shows only the ports its connectors reach through it`); });
+  if (liveS) P.parts.forEach(m => { if (isGone(m)) return; const t = CS_PROPS(m).multiplicity, b = CS_HAS(t) ? multBounds(t) : { lower: 0, upper: 0 };
     if (!b || b.lower > b.upper) say('warning', 'part-multiplicity', memPath(m.id) + '.props.multiplicity', [m.id], `part ${q(m.id)}'s multiplicity [${t}] ${b ? 'has its lower bound above its upper' : 'is not one (1, *, 0..1, 1..*)'}`); });
   // and a collaboration's role's, drawn `r : Type [n]` as a part is (audit 43)
-  P.collabs.forEach(c => c.roles.forEach(m => { const t = CS_PROPS(m).multiplicity, b = CS_HAS(t) ? multBounds(String(t)) : { lower: 0, upper: 0 };
-    if (!b || b.lower > b.upper) say('warning', 'part-multiplicity', memPath(m.id) + '.props.multiplicity', [m.id], `role ${q(m.id)}'s multiplicity [${t}] ${b ? 'has its lower bound above its upper' : 'is not one (1, *, 0..1, 1..*)'}`); }));
+  P.collabs.forEach(c => { if (isGone(c.x) || ovGone(view, c.x.id)) return; c.roles.forEach(m => { if (isGone(m)) return; const t = CS_PROPS(m).multiplicity, b = CS_HAS(t) ? multBounds(String(t)) : { lower: 0, upper: 0 };
+    if (!b || b.lower > b.upper) say('warning', 'part-multiplicity', memPath(m.id) + '.props.multiplicity', [m.id], `role ${q(m.id)}'s multiplicity [${t}] ${b ? 'has its lower bound above its upper' : 'is not one (1, *, 0..1, 1..*)'}`); }); });
   // what the view draws as text that is not text, said at its own path as a label is (audit 43): a drawn port's type (the
   // subject's, or a part's type's), a role's type, a collaboration use's collaboration
   const seenTextMems = new Set();
-  P.sPorts.forEach(m => seenTextMems.add(m));
-  P.partPorts.forEach(qs => qs.forEach(m => seenTextMems.add(m)));
-  P.collabs.forEach(c => c.roles.forEach(m => seenTextMems.add(m)));
+  if (liveS) P.sPorts.forEach(m => { if (!isGone(m)) seenTextMems.add(m); });
+  P.partPorts.forEach((qs, part) => { const po = P.partOf.get(part), pe = P.el(part); if (!po || !pe || isGone(po) || isGone(pe) || ovGone(view, po.id)) return; P.livePorts(part).forEach(m => seenTextMems.add(m)); });
+  P.collabs.forEach(c => { if (isGone(c.x) || ovGone(view, c.x.id)) return; c.roles.forEach(m => { if (!isGone(m)) seenTextMems.add(m); }); });
   seenTextMems.forEach(m => out.push(...propTextProblems(m, memPath(m.id), ['valueType'])));
-  P.ids.forEach(id => { const u = P.at.get(id); if (u.type === 'uml.CollaborationUse') out.push(...propTextProblems(u, `nodes[${nodeAt(id)}]`, ['collaboration'])); });
+  P.ids.forEach(id => { if (ovGone(view, id)) return; const u = P.at.get(id); if (u.type === 'uml.CollaborationUse' && !isGone(u)) out.push(...propTextProblems(u, `nodes[${nodeAt(id)}]`, ['collaboration'])); });
   // where an end lies: the subject's structure ('S'), a collaboration's (its id), or nowhere (null). A collaboration use is in
   // none: UML 2.5.1 §11.2, an end is a part or a port, and a use is neither (audit 21); a role binding's ends are checked apart
-  const owner = id => (P.mem.get(id) || {}).owner, inS = id => S && (id === S.id || owner(id) === S);
-  const structOf = (x, part) => { if (part != null) return S && owner(part) === S ? 'S' : P.partOf.has(part) ? P.partOf.get(part).id : null; // a role: its collaboration's (audit 11)
-    if (inS(x)) return 'S';
-    const o = owner(x); return o && o.type === 'uml.Collaboration' && (P.mem.get(x).m.type === 'uml.Property') ? o.id : null; };
+  const owner = id => (P.mem.get(id) || {}).owner, inS = id => liveS && (id === liveS.id || owner(id) === liveS);
+  const structOf = (x, part) => { if (part != null) return liveS && owner(part) === liveS && !isGone(P.mem.get(part)?.m) ? 'S' : P.partOf.has(part) && !isGone(P.partOf.get(part)) && !isGone(P.el(part)) && !ovGone(view, P.partOf.get(part).id) ? P.partOf.get(part).id : null; // a role: its collaboration's (audit 11)
+    if (inS(x) && (x === liveS.id || !isGone(P.mem.get(x)?.m))) return 'S';
+    const o = owner(x); return o && !isGone(o) && o.type === 'uml.Collaboration' && (P.mem.get(x).m.type === 'uml.Property') && !isGone(P.mem.get(x).m) ? o.id : null; };
   // the model's lines, then the view's own (view.edges objects, drawn as the model's are) at their own paths; one a model line's
   // id (or an earlier own line's) takes is that one (audit 23, as clOwnLines and stProblems)
-  const taken = new Set(CS_ARR(model.edges).filter(CS_OBJ).map(e => e.id)), lines = CS_ARR(model.edges).map((e, i) => [e, `edges[${i}]`]);
-  CS_ARR(view.edges).forEach((e, j) => { if (CS_OBJ(e) && typeof e.id === 'string' && !taken.has(e.id)) { taken.add(e.id); lines.push([e, `views[${vi}].edges[${j}]`]); } });
-  const drawn = new Set(P.lines.map(l => l.e)), shownIds = new Set(P.ids);
+  const drawn = new Set(P.lines.map(l => l.e)), shownIds = new Set(P.ids.filter(id => !ovGone(view, id)));
   const viewEdgeSet = Array.isArray(view.edges) ? new Set(view.edges) : null;
-  let partTypes = null; const getPartTypes = () => (partTypes ||= new Set(P.parts.map(p => P.typeOf(p)).filter(Boolean)));
-  const collabRoleLabels = new Map();
+  let partTypes = null; const getPartTypes = () => (partTypes ||= new Set((liveS ? P.parts.filter(m => !isGone(m)) : []).map(p => P.liveTypeOf(p)).filter(Boolean)));
+  const viewOwnSeen = new Set(), viewOwnLines = [], viewOwnMap = new Map(), baseLen = ctx.modelEdges.length;
+  CS_ARR(view.edges).forEach((e, j) => {
+    if (CS_OBJ(e) && typeof e.id === 'string' && !ctx.edgeTaken.has(e.id) && !viewOwnSeen.has(e.id)) {
+      viewOwnSeen.add(e.id);
+      const rec = { e, path: `views[${vi}].edges[${j}]`, ord: baseLen + j };
+      viewOwnLines.push(rec);
+      if (!viewOwnMap.has(e)) viewOwnMap.set(e, rec);
+    }
+  });
+  let candidateLines;
+  if (viewEdgeSet) {
+    const picked = [], seenOrd = new Set();
+    for (const raw of view.edges) {
+      if (typeof raw === 'string') { const rec = ctx.modelEdgeById.get(raw); if (rec && !seenOrd.has(rec.ord)) { seenOrd.add(rec.ord); picked.push(rec); } }
+      else if (CS_OBJ(raw)) {
+        const rec = typeof raw.id === 'string' ? ctx.modelEdgeById.get(raw.id) : null;
+        if (rec && rec.e === raw && !seenOrd.has(rec.ord)) { seenOrd.add(rec.ord); picked.push(rec); }
+        else { const ov = viewOwnMap.get(raw); if (ov && !seenOrd.has(ov.ord)) { seenOrd.add(ov.ord); picked.push(ov); } }
+      }
+    }
+    if (picked.length > 1) picked.sort((a, b) => a.ord - b.ord);
+    candidateLines = picked;
+  } else {
+    const keys = new Set([...shownIds, ...P.partOf.keys()]);
+    if (liveS) { keys.add(liveS.id); P.sPorts.forEach(p => keys.add(p.id)); }
+    for (const t of getPartTypes()) keys.add(t.id);
+    P.collabs.forEach(c => { if (!isGone(c.x) && !ovGone(view, c.x.id)) c.roles.forEach(r => keys.add(r.id)); });
+    for (const l of P.lines) { keys.add(l.e.from); keys.add(l.e.to); }
+    const picked = [], seenOrd = new Set();
+    for (const k of keys) {
+      const arr = ctx.edgesByKey.get(k);
+      if (arr) for (const rec of arr) if (!seenOrd.has(rec.ord)) { seenOrd.add(rec.ord); picked.push(rec); }
+    }
+    if (viewOwnLines.length) picked.push(...viewOwnLines);
+    if (picked.length > 1) picked.sort((a, b) => a.ord - b.ord);
+    candidateLines = picked;
+  }
+  const collabRoleLabels = new Map(), csLiveCollab = u => (CS_HAS(CS_PROPS(u).collaboration) ? P.liveCollabByName.get(CS_PROPS(u).collaboration) || null : null);
   // a comment link with no comment at either end, of the lines this view draws (connect refuses one), a warning (audit 64)
-  out.push(...commentLinkProblems(lines.filter(([e]) => CS_OBJ(e) && !lineRemoved(view, e) && drawn.has(e)), id => (P.el(id) || {}).type, q));
-  lines.forEach(([e, path]) => { if (!CS_OBJ(e) || lineRemoved(view, e)) return; const ends = CS_OBJ(CS_PROPS(e).ends) ? CS_PROPS(e).ends : {};
+  const drawnCL = [], seenCL = new Set();
+  for (const l of P.lines) {
+    if (seenCL.has(l.e) || lineRemoved(view, l.e)) continue;
+    seenCL.add(l.e);
+    const mp = ctx.modelEdgePath.get(l.e);
+    if (mp !== undefined) drawnCL.push([l.e, mp, ctx.modelEdgeOrd.get(l.e)]);
+    else { const ov = viewOwnMap.get(l.e); if (ov) drawnCL.push([l.e, ov.path, ov.ord]); }
+  }
+  if (drawnCL.length > 1) drawnCL.sort((a, b) => a[2] - b[2]);
+  if (drawnCL.length) out.push(...commentLinkProblems(drawnCL, id => { const x = P.el(id); return x && !isGone(x) ? x.type : undefined; }, q));
+  candidateLines.forEach(({ e, path }) => { if (!CS_OBJ(e) || lineRemoved(view, e)) return; const ends = CS_OBJ(CS_PROPS(e).ends) ? CS_PROPS(e).ends : {};
     if (e.type === 'uml.Connector') {
-      const parts = ['from', 'to'].map(k => (CS_OBJ(ends[k]) ? ends[k].part : null)), touches = ['from', 'to'].some((k, j) => structOf(e[k], parts[j]) || P.collabSet.has(owner(e[k])) || (parts[j] != null && owner(parts[j]) === S));
+      const parts = ['from', 'to'].map(k => (CS_OBJ(ends[k]) ? ends[k].part : null)), touches = ['from', 'to'].some((k, j) => structOf(e[k], parts[j]) || (P.collabSet.has(owner(e[k])) && !isGone(owner(e[k])) && !ovGone(view, owner(e[k]).id)) || (parts[j] != null && liveS && owner(parts[j]) === liveS && !isGone(P.mem.get(parts[j])?.m)));
       // a connector the view lists between ports of types, no part named: in no structure of the view, not drawn (audit 6)
       // a view with no edges list draws every connector: there, one whose port's owner types a part of the subject (audit 11),
       // unless an end names another classifier's part: that classifier's own structure (a delegation in it), its view draws it (audit 12)
       // one the view draws all the same, between boxes or collaboration uses (neither a port nor a part): in no structure, said
       // where it is drawn, and so refused by connect (audit 64)
-      if (!touches && drawn.has(e)) return say(S || view.subject != null ? 'error' : 'warning', 'connector-scope', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and ${q(e.to)}, which lie in no structure of this view: its ends are the subject's ports and parts, or one collaboration's roles`);
-      if (!touches) { const ks = ['from', 'to'].filter((k, j) => parts[j] == null && ((P.mem.get(e[k]) || {}).m || {}).type === 'uml.Port');
-        const k = viewEdgeSet && (viewEdgeSet.has(e.id) || viewEdgeSet.has(e)) ? ks[0] : !viewEdgeSet && !parts.some(p => p != null && owner(p) && owner(p) !== S) && ks.find(k => getPartTypes().has(owner(e[k])));
+      if (!touches && drawn.has(e)) return say(shownS || view.subject != null ? 'error' : 'warning', 'connector-scope', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and ${q(e.to)}, which lie in no structure of this view: its ends are the subject's ports and parts, or one collaboration's roles`);
+      if (!touches) { const ks = ['from', 'to'].filter((k, j) => parts[j] == null && !isGone((P.mem.get(e[k]) || {}).m) && ((P.mem.get(e[k]) || {}).m || {}).type === 'uml.Port');
+        const k = viewEdgeSet && (viewEdgeSet.has(e.id) || viewEdgeSet.has(e)) ? ks[0] : !viewEdgeSet && !parts.some(p => p != null && owner(p) && owner(p) !== liveS) && ks.find(k => getPartTypes().has(owner(e[k])));
         if (k) say('warning', 'connector-part', `${path}.props.ends.${k}.part`, [e.id, e[k]],
           `${e.id}'s ${k} end goes to port ${q(e[k])} of ${q(owner(e[k]).id)} without naming the part it goes through (props.ends.${k}.part), so it is not drawn`);
         return; }
       ['from', 'to'].forEach((k, j) => { const p = parts[j]; if (p == null) return;
-        if (!P.partOf.has(p)) return say('error', 'connector-part', `${path}.props.ends.${k}.part`, [e.id, p], `${e.id}'s ${k} end goes through ${q(p)}, not a part of the subject`);
-        const m = P.mem.get(p).m, T = P.typeOf(m), qm = P.mem.get(e[k]);
-        if (T) { if (!(qm && qm.owner === T && qm.m.type === 'uml.Port')) say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(T.id)}, the type of ${q(p)}`); }
-        else if (!(qm && qm.m.type === 'uml.Port')) {
+        const po = P.partOf.get(p), pe = P.el(p);
+        if (!po || !pe || isGone(po) || isGone(pe) || ovGone(view, po.id)) return say('error', 'connector-part', `${path}.props.ends.${k}.part`, [e.id, p], `${e.id}'s ${k} end goes through ${q(p)}, not a part of the subject`);
+        const m = P.mem.get(p).m, T = P.liveTypeOf(m), qm = P.mem.get(e[k]), qLive = qm && !isGone(qm.owner) && !isGone(qm.m);
+        if (T) { if (!(qLive && qm.owner === T && qm.m.type === 'uml.Port')) say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(T.id)}, the type of ${q(p)}`); }
+        else if (!(qLive && qm.m.type === 'uml.Port')) {
           const vt = CS_PROPS(m).valueType;
           say('error', 'connector-part', `${path}.${k}`, [e.id, e[k], p], CS_HAS(vt) ? `${e.id}'s ${k} end ${q(e[k])} is not a port of ${jsonText(String(vt))}, the type of ${q(p)}` : `${e.id}'s ${k} end ${q(e[k])} is not a port of ${q(p)}, which has no type`);
         } });
-      const a = structOf(e.from, parts[0]), b = structOf(e.to, parts[1]), bare = ['from', 'to'].find((k, j) => S && e[k] === S.id && parts[j] == null);
+      const a = structOf(e.from, parts[0]), b = structOf(e.to, parts[1]), bare = ['from', 'to'].find((k, j) => liveS && e[k] === liveS.id && parts[j] == null);
       // UML 2.5.1 §11.2: a connector's end is a part or a port, never the structured classifier itself
-      if (bare) say('error', 'connector-scope', `${path}.${bare}`, [e.id, S.id], `${e.id}'s ${bare} end is ${q(S.id)} itself: a connector joins the subject's ports and parts`);
+      if (bare) say('error', 'connector-scope', `${path}.${bare}`, [e.id, liveS.id], `${e.id}'s ${bare} end is ${q(liveS.id)} itself: a connector joins the subject's ports and parts`);
       else if (!a || a !== b) say('error', 'connector-scope', path, [e.id, e.from, e.to], `${e.id} joins ${q(e.from)} and ${q(e.to)}, ${a && b ? 'which lie in two structures' : a || b
         ? `and ${q(a ? e.to : e.from)} lies in no structure of this view` : 'which lie in no structure of this view'}: its ends are the subject's ports and parts, or one collaboration's roles`); // one end out of scope: that end named (audit 22)
       else if (P.loops.has(e.id)) say('warning', 'connector-drawn', path, [e.id, P.loops.get(e.id)], `${e.id} runs from ${q(P.loops.get(e.id))} to itself through its ports, which this view does not draw: no line runs from a box or a part to itself`);
     }
-    if (e.type === 'uml.RoleBinding' && (drawn.has(e) || (P.at.get(e.to) || {}).type === 'uml.CollaborationUse' && shownIds.has(e.to) || S && owner(e.from) === S)) {
+    if (e.type === 'uml.RoleBinding' && (drawn.has(e) || ((P.at.get(e.to) || {}).type === 'uml.CollaborationUse' && !isGone(P.at.get(e.to)) && shownIds.has(e.to)) || (liveS && owner(e.from) === liveS && !isGone(P.mem.get(e.from)?.m)))) {
       const u = P.at.get(e.to);
-      if (!(S && owner(e.from) === S && P.mem.get(e.from)?.m?.type === 'uml.Property' && u && u.type === 'uml.CollaborationUse' && u.parent === S.id))
-        return say(S || view.subject != null ? 'error' : 'warning', 'binding-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a role binding runs from a part of the subject to a collaboration use of it`);
-      const C = csCollab(P, u);
+      if (!(liveS && owner(e.from) === liveS && !isGone(P.mem.get(e.from)?.m) && P.mem.get(e.from)?.m?.type === 'uml.Property' && u && !isGone(u) && !ovGone(view, e.to) && u.type === 'uml.CollaborationUse' && u.parent === liveS.id))
+        return say(shownS || view.subject != null ? 'error' : 'warning', 'binding-ends', path, [e.id, e.from, e.to], `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a role binding runs from a part of the subject to a collaboration use of it`);
+      const C = csLiveCollab(u);
       if (C) {
-        let rl = collabRoleLabels.get(C); if (!rl) collabRoleLabels.set(C, rl = new Set(P.kids(C, 'uml.Property').map(m => m.label)));
+        let rl = collabRoleLabels.get(C); if (!rl) collabRoleLabels.set(C, rl = new Set(P.kids(C, 'uml.Property').filter(m => !isGone(m)).map(m => m.label)));
         if (!rl.has(e.label)) say('warning', 'binding-role', `${path}.label`, [e.id, C.id], !CS_HAS(e.label) ? `${e.id} binds no role: name one of ${q(C.id)}'s roles` : `${e.id} binds ${jsonText(e.label)}, not a role of ${q(C.id)}`);
       }
     } });
-  P.uses.forEach(id => { const u = P.at.get(id); if (!csCollab(P, u)) say('warning', 'collaboration-named', `nodes[${nodeAt(id)}].props.collaboration`, [id],
+  P.uses.forEach(id => { if (!liveS || ovGone(view, id)) return; const u = P.at.get(id); if (isGone(u) || csLiveCollab(u)) return; say('warning', 'collaboration-named', `nodes[${nodeAt(id)}].props.collaboration`, [id],
     !CS_HAS(CS_PROPS(u).collaboration) ? `collaboration use ${q(id)} names no collaboration` // said in words, not "names null" (audit 25)
       : `collaboration use ${q(id)} names ${jsonText(CS_PROPS(u).collaboration)}, not a collaboration of the model`); });
   // a port's side as written, misspelled or in another case: ignored, so said (audit 47)
   const pr = CS_OBJ(view.present) ? view.present : {}, side = CS_OWN;
-  P.sPorts.forEach(p => { const w = sideProblem(side(side(pr, p.id), 'side'), `views[${vi}].present.${p.id}.side`, p.id, q(p.id)); if (w) out.push(w); });
-  [...P.partPorts].forEach(([part, qs]) => qs.forEach(p => { const w = sideProblem(side(side(side(side(pr, part), 'ports'), p.id), 'side'), `views[${vi}].present.${part}.ports.${p.id}.side`, p.id, `${q(p.id)} of ${q(part)}`); if (w) out.push(w); }));
+  if (liveS) P.sPorts.forEach(p => { if (isGone(p)) return; const w = sideProblem(side(side(pr, p.id), 'side'), `views[${vi}].present.${p.id}.side`, p.id, q(p.id)); if (w) out.push(w); });
+  [...P.partPorts].forEach(([part, _qs]) => { const po = P.partOf.get(part), pe = P.el(part); if (!po || !pe || isGone(po) || isGone(pe) || ovGone(view, po.id)) return; P.livePorts(part).forEach(p => { const w = sideProblem(side(side(side(side(pr, part), 'ports'), p.id), 'side'), `views[${vi}].present.${part}.ports.${p.id}.side`, p.id, `${q(p.id)} of ${q(part)}`); if (w) out.push(w); }); });
   return [...out, ...structProblems(model, view)];
 }
 

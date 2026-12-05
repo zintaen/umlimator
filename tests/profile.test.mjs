@@ -9,6 +9,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { diff } from '../src/map/diff.js';
 import { apply } from '../src/core/apply.js';
@@ -1261,4 +1262,36 @@ test('audit 94 [5]: stereotype and metaclass ownerRequired omits "none" when own
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('audit 95 [3]: uml.profile validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: [
+      { id: 'prof', type: 'uml.Profile', label: 'Prof' },
+      ...Array.from({ length: n }, (_, i) => ({ id: `st${i}`, type: 'uml.Stereotype', parent: 'prof', label: `s${i}` })),
+    ],
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.profile', nodeIds: ['prof', `st${i}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# profile multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear profile validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[2].label = mut.nodes[1].label;
+  assert.equal(validate(mut).filter(p => p.rule === 'stereotype-names').length, 1);
 });

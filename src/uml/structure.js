@@ -3,7 +3,7 @@ import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
 import { brLines, endLabels, tdBoxGrid } from '../typed/draw.js';
 import { countOf, diagramOf, drawnKind, idTable, kindWord } from '../core/registry.js';
-import { OWNER_RULES, viewLines } from './owners.js';
+import { OWNER_RULES, ovGone, umlPassMemo } from './owners.js';
 
 /* ---------- structure notation: what the component, deployment and composite structure types share (work package 5.3,
    notes/stage-5.md §4, §9.1) ----------
@@ -271,24 +271,96 @@ const SN_ARTIFACTS = ['uml.Artifact', 'uml.DeploymentSpecification'];
 const snKindName = t => kindWord(t) || 'Element';
 // a line's kind at the start of its accessible name: no type, or "", "Line", as the key says (audit 30)
 const snLineName = t => (t == null || t === '' ? 'Line' : snKindName(t));
+const snCtx = umlPassMemo(model => {
+  const safeM = SN_OBJ(model) ? model : {}, nodes = SN_ARR(safeM.nodes), edges = SN_ARR(safeM.edges);
+  const liveAt = new Map(), seenIds = new Set(), taken = new Set(), viewIdx = new Map();
+  nodes.forEach(n => {
+    if (!SN_OBJ(n)) return;
+    if (n.id != null) taken.add(n.id);
+    if (typeof n.id === 'string' && !seenIds.has(n.id)) {
+      seenIds.add(n.id);
+      if (!isGone(n)) {
+        liveAt.set(n.id, n);
+        SN_ARR(n.members).forEach(m => { if (SN_OBJ(m) && !isGone(m) && typeof m.id === 'string' && !liveAt.has(m.id)) liveAt.set(m.id, m); }); // a line may end on a port: named, not "nothing" (audit 17)
+      }
+    }
+  });
+  edges.forEach(e => { if (SN_OBJ(e) && e.id != null) taken.add(e.id); });
+  SN_ARR(safeM.views).forEach((v, i) => { if (SN_OBJ(v) && !viewIdx.has(v)) viewIdx.set(v, i); });
+  const portEntries = [], portById = new Map();
+  nodes.forEach((n, i) => {
+    if (!SN_OBJ(n) || isGone(n)) return;
+    const ports = [];
+    SN_ARR(n.members).forEach((m, j) => { if (SN_OBJ(m) && !isGone(m) && m.type === 'uml.Port') ports.push([m, j]); });
+    if (n.type === 'uml.Port' || ports.length) {
+      const rec = { i, n, ports };
+      portEntries.push(rec);
+      let arr = portById.get(n.id); if (!arr) portById.set(n.id, arr = []);
+      arr.push(rec);
+    }
+  });
+  const manifests = [], manifestByEnd = new Map();
+  edges.forEach((e, i) => {
+    if (!SN_OBJ(e) || isGone(e) || e.type !== 'uml.Manifestation') return;
+    const rec = { e, path: `edges[${i}]`, i };
+    manifests.push(rec);
+    let a = manifestByEnd.get(e.from); if (!a) manifestByEnd.set(e.from, a = []); a.push(rec);
+    if (e.to !== e.from) { let b = manifestByEnd.get(e.to); if (!b) manifestByEnd.set(e.to, b = []); b.push(rec); }
+  });
+  return { liveAt, taken, viewIdx, portEntries, portById, manifests, manifestByEnd };
+});
 function structProblems(model, view) {
-  const out = [], at = new Map(), shown = new Set(SN_ARR(view && view.nodeIds)), seen = id => !view || shown.has(id);
-  SN_ARR(model && model.nodes).forEach(n => { if (SN_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
-  [...at.values()].forEach(n => SN_ARR(n.members).forEach(m => { if (SN_OBJ(m) && typeof m.id === 'string' && !at.has(m.id)) at.set(m.id, m); })); // a line may end on a port: named, not "nothing" (audit 17)
+  const ctx = snCtx(model, view, 0), out = [], liveAt = ctx.liveAt;
+  const shown = view ? new Set(SN_ARR(view.nodeIds).filter(id => !ovGone(view, id))) : null;
   const T = view ? diagramOf(view) : null, asKind = x => drawnKind(T, x); // the kind each element is drawn as in this view (registry.js, audit 30)
   const nm = x => (x ? `${snKindName(x.type).toLowerCase()} ${x.id}${x.label != null && x.label !== '' ? ` ("${x.label}")` : ''}` : 'nothing');
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  SN_ARR(model && model.nodes).forEach((n, i) => { if (!SN_OBJ(n) || !seen(n.id)) return;
+  let pList = ctx.portEntries;
+  if (shown) {
+    const matched = [], seenIdx = new Set();
+    for (const id of shown) {
+      const arr = ctx.portById.get(id);
+      if (arr) for (const rec of arr) if (!seenIdx.has(rec.i)) { seenIdx.add(rec.i); matched.push(rec); }
+    }
+    if (matched.length > 1) matched.sort((a, b) => a.i - b.i);
+    pList = matched;
+  }
+  for (const { i, n, ports } of pList) {
     if (n.type === 'uml.Port') say('error', 'port-owner', `nodes[${i}]`, [n.id], `${nm(n)} is a node; a port is a member of a component or a class`);
     // the component view draws an element of no type as a component, holding its ports (component.js cpGeo, audits 28, 30)
-    const holds = ['uml.Component', 'uml.Class'].includes(asKind(n));
-    SN_ARR(n.members).forEach((m, j) => { if (SN_OBJ(m) && m.type === 'uml.Port' && !holds)
-      say('error', 'port-owner', `nodes[${i}].members[${j}]`, [m.id, n.id], `${nm(m)} is a member of ${nm(n)}; a port is a member of a component or a class`); }); });
-  viewLines(model, view).forEach(([e, path]) => { if (!SN_OBJ(e) || isGone(e) || e.type !== 'uml.Manifestation' || !(seen(e.from) || seen(e.to))) return;
-    const f = at.get(e.from), t = at.get(e.to);
+    if (ports.length && !['uml.Component', 'uml.Class'].includes(asKind(n))) {
+      for (const [m, j] of ports) say('error', 'port-owner', `nodes[${i}].members[${j}]`, [m.id, n.id], `${nm(m)} is a member of ${nm(n)}; a port is a member of a component or a class`);
+    }
+  }
+  const checkManifest = (e, path) => {
+    const f = liveAt.get(e.from) || null, t = liveAt.get(e.to) || null;
     if (!f || !SN_ARTIFACTS.includes(f.type)) say('error', 'manifest-ends', path, [e.id, e.from], `${e.id} runs from ${nm(f)}: a manifestation runs from an artifact`);
-    if (!t || asKind(t) !== 'uml.Component') say('warning', 'manifest-ends', path, [e.id, e.to], `${e.id} runs to ${nm(t)}: «manifest» is drawn to a component only`); });
-  if (view && SN_ARR(view.containers).length) say('warning', 'own-boxes', `views[${SN_ARR(model.views).indexOf(view)}].containers`, [view.id], `view ${jsonText(view.id)} draws its own boxes; its hand-written containers are ignored`);
+    if (!t || asKind(t) !== 'uml.Component') say('warning', 'manifest-ends', path, [e.id, e.to], `${e.id} runs to ${nm(t)}: «manifest» is drawn to a component only`);
+  };
+  if (!shown) {
+    for (const { e, path } of ctx.manifests) checkManifest(e, path);
+  } else {
+    const matchedM = [], seenM = new Set();
+    for (const id of shown) {
+      const arr = ctx.manifestByEnd.get(id);
+      if (arr) for (const rec of arr) if (!seenM.has(rec.i)) { seenM.add(rec.i); matchedM.push(rec); }
+    }
+    if (matchedM.length > 1) matchedM.sort((a, b) => a.i - b.i);
+    for (const { e, path } of matchedM) checkManifest(e, path);
+    const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+    if (vi >= 0) {
+      const seenV = new Set();
+      SN_ARR(view.edges).forEach((e, j) => {
+        if (!SN_OBJ(e) || typeof e.id !== 'string' || ctx.taken.has(e.id) || seenV.has(e.id) || !String(e.type || '').startsWith('uml.')) return;
+        seenV.add(e.id);
+        if (!isGone(e) && e.type === 'uml.Manifestation' && (shown.has(e.from) || shown.has(e.to))) checkManifest(e, `views[${vi}].edges[${j}]`);
+      });
+    }
+  }
+  if (view && SN_ARR(view.containers).length) {
+    const vi = ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1;
+    say('warning', 'own-boxes', `views[${vi}].containers`, [view.id], `view ${jsonText(view.id)} draws its own boxes; its hand-written containers are ignored`);
+  }
   return out;
 }
 

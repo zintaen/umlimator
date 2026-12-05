@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { apply } from '../src/core/apply.js';
 import { history } from '../src/core/history.js';
@@ -1327,4 +1328,34 @@ test('audit 93 [3]: classProblems and validate preserve raw members[j] indices p
   assert.ok(valPaths.some(([p, r]) => p === 'nodes[0].members[2]' && r === 'member-names'), `expected nodes[0].members[2] member-names in ${JSON.stringify(valPaths)}`);
   assert.ok(valPaths.some(([p, r]) => p === 'nodes[0].members[2].props.multiplicity' && r === 'multiplicity'), `expected nodes[0].members[2].props.multiplicity in ${JSON.stringify(valPaths)}`);
   assert.ok(!valPaths.some(([p, r]) => p === 'nodes[0].members[1]' && r === 'member-names'), `unexpected shifted path in ${JSON.stringify(valPaths)}`);
+});
+
+test('audit 95 [3]: uml.class validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, type: 'uml.Class', label: `C${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.class', nodeIds: [`c${i}`, `c${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# class multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear class validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  // In-place mutation must invalidate WeakMap cache on repeat validate()
+  const mut = mk(6);
+  assert.deepEqual(validate(mut), []);
+  mut.nodes[1].label = mut.nodes[0].label;
+  assert.equal(validate(mut).filter(p => p.rule === 'classifier-names').length, 1);
 });

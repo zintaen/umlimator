@@ -835,3 +835,32 @@ test('audit 92 [5]: deployment diff aria, describe, and rows preserve deployed c
   assert.deepEqual(T.rows(dTarget, dTarget.views[0], 'ee'), ['routes.conf', 'app.jar, by «deploy»']);
   assert.equal(aria(dTarget, 'jar'), aria(afterTarget, 'jar'));
 });
+
+test('audit 95 [3]: uml.deployment validate() scales near-linearly across many views and invalidates cache on in-place edits (timed)', () => {
+  const mk = n => ({
+    schemaVersion: 2,
+    nodes: Array.from({ length: n }, (_, i) => ({ id: `dp${i}`, type: 'uml.Node', label: `N${i}` })),
+    edges: [],
+    views: Array.from({ length: n }, (_, i) => ({ id: `v${i}`, diagram: 'uml.deployment', nodeIds: [`dp${i}`, `dp${(i + 1) % n}`] })),
+  });
+  const bestPair = (qM, fM) => {
+    for (let i = 0; i < 2; i++) { validate(qM); validate(fM); }
+    let bq = Infinity, bf = Infinity, pq, pf;
+    for (let i = 0; i < 5; i++) {
+      let t = performance.now(); pq = validate(qM); bq = Math.min(bq, performance.now() - t);
+      t = performance.now(); pf = validate(fM); bf = Math.min(bf, performance.now() - t);
+    }
+    return [bq, bf, pq, pf];
+  };
+  const [tq, tf, pq, pf] = bestPair(mk(300), mk(1200));
+  assert.deepEqual(pq, []);
+  assert.deepEqual(pf, []);
+  const ratio = tf / Math.max(tq, 1);
+  console.log(`# deployment multi-view validate 300=${tq.toFixed(1)}ms 1200=${tf.toFixed(1)}ms (${ratio.toFixed(2)}x)`);
+  assert.ok(ratio < 8, `expected near-linear deployment validate (< 8x for 4x), got ${ratio.toFixed(2)}x (${tq.toFixed(1)}ms -> ${tf.toFixed(1)}ms)`);
+
+  const mut = mk(4);
+  assert.deepEqual(validate(mut), []);
+  mut.edges.push({ id: 'bad', type: 'uml.CommunicationPath', from: 'dp0', to: 'dp0' });
+  assert.equal(validate(mut).filter(p => p.rule === 'path-ends').length, 1);
+});
