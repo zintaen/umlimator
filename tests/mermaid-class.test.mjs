@@ -1668,3 +1668,126 @@ test('audit 93 [17]: readMermaidClass() reports trailing non-comment tokens afte
   assert.equal(clipped.report.length, 1);
   assert.match(clipped.report[0].message, /^note: "x{57}\.\.\." is not read$/);
 });
+
+test('audit 95 [17]: writeMermaidClass skips class and member stereotypes holding { or } with %% not written: so readMermaidClass round-trips cleanly', () => {
+  const err = m => validate(m).filter(p => p.level === 'error');
+  const nonComment = text => text.split('\n').filter(l => !/^\s*%%/.test(l)).join('\n');
+
+  // 1) Class stereotypes with } or { inside a namespace, with and without members / valid stereotypes
+  for (const st of ['foo}bar', '}', '{', 'foo{bar', 'foo{}bar', 'a{b}c', 'a}b{c', 'a"b}c"d']) {
+    const m = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ns', type: 'uml.Package', label: 'ns' },
+        {
+          id: 'A',
+          type: 'uml.Class',
+          label: 'A',
+          parent: 'ns',
+          props: { stereotypes: [st, 'entity'] },
+          members: [{ id: 'm1', type: 'uml.Property', label: 'p1' }],
+        },
+        {
+          id: 'B',
+          type: 'uml.Class',
+          label: 'B',
+          parent: 'ns',
+          props: { stereotypes: [st] },
+        },
+        {
+          id: 'I',
+          type: 'uml.Interface',
+          label: 'I',
+          parent: 'ns',
+          props: { isAbstract: true, stereotypes: [st] },
+          members: [{ id: 'm2', type: 'uml.Operation', label: 'op' }],
+        },
+      ],
+      edges: [],
+      views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['ns', 'A', 'B', 'I'] }],
+    };
+    assert.deepEqual(err(m), []);
+    const text = write(m, 'v1');
+    assert.ok(text.includes(`%% not written: A: stereotype ${st}`), st);
+    assert.ok(text.includes(`%% not written: B: stereotype ${st}`), st);
+    assert.ok(text.includes(`%% not written: I: stereotype ${st}`), st);
+    assert.doesNotMatch(nonComment(text), /<<[^>]*[{}][^>]*>>/, st);
+    const back = read(text);
+    assert.deepEqual(back.report, [], `${st}\n${text}`);
+    assert.deepEqual(err(back.model), [], `${st}\n${text}`);
+    assert.deepEqual(back.model.nodes.map(n => [n.id, n.type, n.parent ?? null]), [
+      ['ns', 'uml.Package', null],
+      ['A', 'uml.Class', 'ns'],
+      ['B', 'uml.Class', 'ns'],
+      ['I', 'uml.Interface', 'ns'],
+    ], st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'A').props, { stereotypes: ['entity'] }, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'A').members.map(x => [x.id, x.label]), [['m1', 'p1']], st);
+    assert.equal(back.model.nodes.find(n => n.id === 'B').props, undefined, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'I').props, { isAbstract: true }, st);
+    assert.deepEqual(back.model.nodes.find(n => n.id === 'I').members.map(x => [x.id, x.label]), [['m2', 'op']], st);
+  }
+
+  // 2) Member stereotypes with } or { across Property, Operation, and EnumerationLiteral
+  for (const mtype of ['uml.Property', 'uml.Operation', 'uml.EnumerationLiteral']) {
+    const ntype = mtype === 'uml.EnumerationLiteral' ? 'uml.Enumeration' : 'uml.Class';
+    for (const st of ['a}b', '}', '{', 'a{b', 'a{}b', 'a{b}c', 'a}b{c', 'a"b}c"d']) {
+      const m = {
+        schemaVersion: 2,
+        nodes: [
+          {
+            id: 'A',
+            type: ntype,
+            label: 'A',
+            members: [
+              { id: 'm1', type: mtype, label: 'p1', props: { stereotypes: [st] } },
+              { id: 'm2', type: mtype, label: 'p2', props: { stereotypes: [st, 'keep'] } },
+              { id: 'm3', type: mtype, label: 'p3' },
+            ],
+          },
+        ],
+        edges: [],
+        views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['A'] }],
+      };
+      assert.deepEqual(err(m), []);
+      const text = write(m, 'v1');
+      assert.ok(text.includes(`%% not written: m1: stereotype ${st}`), `${mtype} ${st}\n${text}`);
+      assert.ok(text.includes(`%% not written: m2: stereotype ${st}`), `${mtype} ${st}\n${text}`);
+      assert.doesNotMatch(nonComment(text), /<<[^>]*[{}][^>]*>>/, `${mtype} ${st}`);
+      const back = read(text);
+      assert.deepEqual(back.report.filter(r => r.status === 'skipped'), [], `${mtype} ${st}\n${text}`);
+      assert.deepEqual(err(back.model), [], `${mtype} ${st}\n${text}`);
+      assert.deepEqual(back.model.nodes.map(n => n.id), ['A'], `${mtype} ${st}`);
+      assert.deepEqual(back.model.nodes[0].members.map(x => [x.id, x.type, x.label, x.props?.stereotypes ?? null]), [
+        ['m1', mtype, 'p1', null],
+        ['m2', mtype, 'p2', ['keep']],
+        ['m3', mtype, 'p3', null],
+      ], `${mtype} ${st}`);
+    }
+  }
+
+  // 3) Single-line colon input parsed by readMermaidClass() round-trips cleanly after writeMermaidClass()
+  const fromColon = read('classDiagram\n  A : <<foo}bar>>\n  A : <<a}b>> +p1\n  A : +p2');
+  const rewritten = write(fromColon.model);
+  assert.ok(rewritten.includes('%% not written: A: stereotype foo}bar'), rewritten);
+  assert.ok(rewritten.includes('%% not written: A.p1: stereotype a}b'), rewritten);
+  const reRead = read(rewritten);
+  assert.deepEqual(reRead.report, [], rewritten);
+  assert.deepEqual(reRead.model.nodes[0].members.map(x => [x.id, x.label]), [['A.p1', 'p1'], ['A.p2', 'p2']]);
+
+  // 4) Edge stereotypes holding } or { still round-trip cleanly via «...»
+  const edgeModel = {
+    schemaVersion: 2,
+    nodes: [
+      { id: 'ns', type: 'uml.Package', label: 'ns' },
+      { id: 'A', type: 'uml.Class', label: 'A', parent: 'ns' },
+      { id: 'B', type: 'uml.Class', label: 'B', parent: 'ns' },
+    ],
+    edges: [{ id: 'e1', type: 'uml.Dependency', from: 'A', to: 'B', props: { stereotypes: ['a}b', 'c{d'] } }],
+    views: [{ id: 'v1', diagram: 'uml.class', nodeIds: ['ns', 'A', 'B'] }],
+  };
+  const edgeOut = write(edgeModel, 'v1');
+  const edgeBack = read(edgeOut);
+  assert.deepEqual(edgeBack.report, [], edgeOut);
+  assert.deepEqual(edgeBack.model.edges[0].props, { stereotypes: ['a}b', 'c{d'] });
+});
