@@ -1103,3 +1103,276 @@ test('audit 95 [2]: validate(diff(m0, m1).model) ignores removed nodes, removed 
     assert.deepEqual(rulesSeen, ['extension-ends', 'import-ends', 'manifest-ends']);
   }
 });
+
+test('audit 95 [9]: validate(diff(m0, m1).model) ignores removed edges, nodes, and subjects across er, flowchart, dfd, uml.information-flow, and c4', () => {
+  const runDiffCase = (label, m0, m1) => {
+    assert.deepEqual(all.validate(m0), [], `${label} m0`);
+    assert.deepEqual(all.validate(m1), [], `${label} m1`);
+    const d = all.diff(m0, m1);
+    assert.deepEqual(all.validate(d.model), [], `${label} diff`);
+    return d;
+  };
+
+  // 1. er: delete weak entity + identifying relationship & dangling FK column, plus whole view delete
+  runDiffCase(
+    'er identifying + FK + deleted view',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ord', type: 'er.Entity', label: 'Order', members: [{ id: 'ord.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] },
+        {
+          id: 'item',
+          type: 'er.Entity',
+          label: 'OrderItem',
+          members: [
+            { id: 'item.ord_id', type: 'er.Column', label: 'ord_id', props: { primaryKey: true, foreignKey: true, dataType: 'int', references: 'ord.id' } },
+            { id: 'item.no', type: 'er.Column', label: 'line_no', props: { primaryKey: true, dataType: 'int' } },
+          ],
+        },
+        { id: 'note', type: 'uml.Comment', label: 'FK note' },
+      ],
+      edges: [
+        { id: 'r_id', type: 'er.Relationship', from: 'ord', to: 'item', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+        { id: 'cl', type: 'uml.CommentLink', from: 'note', to: 'item' },
+      ],
+      views: [
+        { id: 've1', diagram: 'er', nodeIds: ['ord', 'item', 'note'] },
+        { id: 've2', diagram: 'er', nodeIds: ['ord', 'item'], edges: ['r_id'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [{ id: 'ord', type: 'er.Entity', label: 'Order', members: [{ id: 'ord.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] }],
+      edges: [],
+      views: [{ id: 've1', diagram: 'er', nodeIds: ['ord'] }],
+    },
+  );
+  // er negative check: removed identifying edge does not hide identifying-key on live entity/relationship
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'p', type: 'er.Entity', label: 'Parent', members: [{ id: 'p.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }] },
+        { id: 'c', type: 'er.Entity', label: 'Child', members: [{ id: 'c.p_id', type: 'er.Column', label: 'p_id', props: { primaryKey: true, foreignKey: true, dataType: 'int', references: 'p.id' } }] },
+        { id: 's', type: 'er.Entity', label: 'Sub', members: [{ id: 's.id', type: 'er.Column', label: 'id', props: { primaryKey: true, dataType: 'int' } }, { id: 's.c_id', type: 'er.Column', label: 'c_id', props: { foreignKey: true, dataType: 'int', references: 'c.p_id' } }] },
+      ],
+      edges: [
+        { id: 'id_e', type: 'er.Relationship', from: 'p', to: 'c', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+        { id: 'id_live', type: 'er.Relationship', from: 'c', to: 's', props: { identifying: false, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } },
+      ],
+      views: [{ id: 'v', diagram: 'er', nodeIds: ['p', 'c', 's'] }],
+    };
+    const m1 = structuredClone(m0);
+    m1.edges = [{ id: 'id_live', type: 'er.Relationship', from: 'c', to: 's', props: { identifying: true, ends: { from: { multiplicity: '1' }, to: { multiplicity: '1..*' } } } }];
+    m1.nodes[1].members[0].props.foreignKey = false;
+    delete m1.nodes[1].members[0].props.references;
+    m1.nodes.shift();
+    m1.views[0].nodeIds = ['c', 's'];
+    const d = all.diff(m0, m1);
+    assert.ok(all.validate(d.model).some(p => p.rule === 'identifying-key' && p.ids.includes('id_live')), 'live identifying-key error still fires alongside removed identifying edge');
+  }
+
+  // 2. flowchart: delete terminator + decision + flows (reachable, decision-exits, flow-ends, terminator-flows), plus deleted view & hidden node
+  {
+    const m0 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'd', type: 'flow.Decision', label: 'OK?' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+        { id: 'c', type: 'uml.Comment', label: 'Loop' },
+      ],
+      edges: [
+        { id: 'f1', type: 'flow.Flow', from: 'st', to: 'd' },
+        { id: 'f2', type: 'flow.Flow', from: 'd', to: 'p', label: 'yes' },
+        { id: 'f3', type: 'flow.Flow', from: 'd', to: 'en', label: 'no' },
+        { id: 'f4', type: 'flow.Flow', from: 'p', to: 'en' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'd' },
+      ],
+      views: [
+        { id: 'vf1', diagram: 'flowchart', nodeIds: ['st', 'd', 'p', 'en', 'c'] },
+        { id: 'vf2', diagram: 'flowchart', nodeIds: ['st', 'd', 'p', 'en'], edges: ['f1', 'f2', 'f3', 'f4'] },
+      ],
+    };
+    const m1 = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+      ],
+      edges: [
+        { id: 'f1b', type: 'flow.Flow', from: 'st', to: 'p' },
+        { id: 'f4', type: 'flow.Flow', from: 'p', to: 'en' },
+      ],
+      views: [{ id: 'vf1', diagram: 'flowchart', nodeIds: ['st', 'p', 'en'] }],
+    };
+    runDiffCase('flowchart nodes + flows + deleted view', m0, m1);
+
+    const hidden = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'p', type: 'flow.Process', label: 'Work' },
+        { id: 'en', type: 'flow.Terminator', label: 'End' },
+        { id: 'h', type: 'flow.Process', label: 'Hidden' },
+      ],
+      edges: [{ id: 'f', type: 'flow.Flow', from: 'st', to: 'p' }, { id: 'f2', type: 'flow.Flow', from: 'p', to: 'en' }],
+      views: [{ id: 'vf', diagram: 'flowchart', nodeIds: ['st', 'p', 'en', 'h'], nodeOverrides: { h: { change: 'removed' } } }],
+    };
+    assert.deepEqual(all.validate(hidden), [], 'flowchart nodeOverrides removed ignores reachable');
+  }
+
+  // 3. dfd: delete process, data store, flows, level-1 child view, and hidden nodes
+  runDiffCase(
+    'dfd processes + flows + level + balance',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'p1', type: 'dfd.Process', label: 'Intake', props: { number: '1' } },
+        { id: 'p2', type: 'dfd.Process', label: 'Audit', props: { number: '1.1' } },
+        { id: 'ds', type: 'dfd.DataStore', label: 'Orders', props: { number: 'D1' } },
+      ],
+      edges: [
+        { id: 'df1', type: 'dfd.DataFlow', from: 'ext', to: 'p1', label: 'order' },
+        { id: 'df2', type: 'dfd.DataFlow', from: 'p1', to: 'ds', label: 'record' },
+        { id: 'df1_1', type: 'dfd.DataFlow', from: 'ext', to: 'p2', label: 'order' },
+        { id: 'df2_1', type: 'dfd.DataFlow', from: 'p2', to: 'ds', label: 'record' },
+      ],
+      views: [
+        { id: 'vd0', diagram: 'dfd', props: { level: 0 }, nodeIds: ['ext', 'p1', 'ds'], edges: ['df1', 'df2'] },
+        { id: 'vd1', diagram: 'dfd', subject: 'p1', props: { level: 1 }, nodeIds: ['ext', 'p2', 'ds'], edges: ['df1_1', 'df2_1'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'p1', type: 'dfd.Process', label: 'Intake', props: { number: '1' } },
+      ],
+      edges: [
+        { id: 'df1', type: 'dfd.DataFlow', from: 'ext', to: 'p1', label: 'order' },
+        { id: 'df3', type: 'dfd.DataFlow', from: 'p1', to: 'ext', label: 'receipt' },
+      ],
+      views: [{ id: 'vd0', diagram: 'dfd', props: { level: 0 }, nodeIds: ['ext', 'p1'] }],
+    },
+  );
+
+  // 4. uml.information-flow: delete conveyed class, comment + CommentLink, whole view
+  runDiffCase(
+    'uml.information-flow flows + comments + deleted view',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Class', label: 'Sender' },
+        { id: 'b', type: 'uml.Class', label: 'Receiver' },
+        { id: 'msg', type: 'uml.InformationItem', label: 'Signal' },
+        { id: 'c', type: 'uml.Comment', label: 'Async' },
+      ],
+      edges: [
+        { id: 'if1', type: 'uml.InformationFlow', from: 'a', to: 'b', props: { conveyed: ['msg'] } },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'if1' },
+      ],
+      views: [
+        { id: 'vi1', diagram: 'uml.information-flow', nodeIds: ['a', 'b', 'msg', 'c'] },
+        { id: 'vi2', diagram: 'uml.information-flow', nodeIds: ['a', 'b'], edges: ['if1'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'a', type: 'uml.Class', label: 'Sender' },
+        { id: 'b', type: 'uml.Class', label: 'Receiver' },
+      ],
+      edges: [],
+      views: [{ id: 'vi1', diagram: 'uml.information-flow', nodeIds: ['a', 'b'] }],
+    },
+  );
+
+  // 5. c4.container, c4.dynamic, c4.deployment: deleted SoftwareSystem subject, containers, steps, comment links & whole view
+  runDiffCase(
+    'c4 container + dynamic + deployment deleted subject + steps + views',
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'Shop', props: { description: 'Store' } },
+        { id: 'api', type: 'c4.Container', label: 'API', parent: 'sys', props: { technology: 'Go', description: 'API' } },
+        { id: 'db', type: 'c4.Container', label: 'DB', parent: 'sys', props: { technology: 'PG', description: 'DB' } },
+        { id: 'ext', type: 'c4.SoftwareSystem', label: 'Pay', props: { description: 'Gateway', external: true } },
+        { id: 'u', type: 'c4.Person', label: 'Buyer', props: { description: 'User' } },
+        { id: 'dn', type: 'c4.DeploymentNode', label: 'Cloud', props: { technology: 'AWS' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'CacheNode', props: { technology: 'VM' } },
+        { id: 'ci', type: 'c4.ContainerInstance', label: 'API 1', parent: 'dn', props: { container: 'api' } },
+        { id: 'c', type: 'uml.Comment', label: 'Note' },
+      ],
+      edges: [
+        { id: 'r1', type: 'c4.Relationship', from: 'u', to: 'api', label: 'Calls' },
+        { id: 'r2', type: 'c4.Relationship', from: 'api', to: 'db', label: 'SQL' },
+        { id: 'r3', type: 'c4.Relationship', from: 'api', to: 'ext', label: 'Pays' },
+        { id: 'rd', type: 'c4.Relationship', from: 'dn2', to: 'ci', label: 'Routes' },
+        { id: 'cl', type: 'uml.CommentLink', from: 'c', to: 'r2' },
+      ],
+      views: [
+        { id: 'vc', diagram: 'c4.container', title: 'Containers', subject: 'sys', nodeIds: ['u', 'api', 'db', 'ext', 'c'] },
+        { id: 'vd', diagram: 'c4.dynamic', title: 'Dynamic', subject: 'sys', nodeIds: ['u', 'api', 'db'], edges: ['r1', 'r2'] },
+        { id: 'vd_gone', diagram: 'c4.dynamic', title: 'Gone Dynamic', subject: 'sys', nodeIds: ['u', 'api'], edges: ['r1'] },
+        { id: 'vp', diagram: 'c4.deployment', title: 'Deployment', subject: 'sys', nodeIds: ['dn', 'dn2', 'ci'] },
+      ],
+    },
+    {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'ext', type: 'c4.SoftwareSystem', label: 'Pay', props: { description: 'Gateway', external: true } },
+        { id: 'u', type: 'c4.Person', label: 'Buyer', props: { description: 'User' } },
+        { id: 'dn', type: 'c4.DeploymentNode', label: 'Cloud', props: { technology: 'AWS' } },
+        { id: 'dn2', type: 'c4.DeploymentNode', label: 'CacheNode', props: { technology: 'VM' } },
+      ],
+      edges: [{ id: 's1', type: 'c4.Relationship', from: 'u', to: 'ext', label: 'Visits' }],
+      views: [
+        { id: 'vc', diagram: 'c4.landscape', title: 'Landscape', nodeIds: ['u', 'ext'] },
+        { id: 'vd', diagram: 'c4.dynamic', title: 'Dynamic', nodeIds: ['u', 'ext'], edges: ['s1'] },
+        { id: 'vp', diagram: 'c4.deployment', title: 'Deployment', nodeIds: ['dn', 'dn2'] },
+      ],
+    },
+  );
+
+  // 6. Negative check across M2: live invalid/dangling edges still fail while removed siblings are ignored
+  {
+    const broken = {
+      schemaVersion: 2,
+      nodes: [
+        { id: 'st', type: 'flow.Terminator', label: 'Start' },
+        { id: 'en', type: 'flow.Terminator', label: 'End', change: 'removed' },
+        { id: 'ext', type: 'dfd.ExternalEntity', label: 'User' },
+        { id: 'pr', type: 'dfd.Process', label: 'P', change: 'removed', props: { number: '1' } },
+        { id: 'a', type: 'uml.Class', label: 'A' },
+        { id: 'b', type: 'uml.Class', label: 'B', change: 'removed' },
+        { id: 'sys', type: 'c4.SoftwareSystem', label: 'S' },
+        { id: 'c1', type: 'c4.Container', label: 'C1', parent: 'sys', props: { technology: 'Go', description: 'C1' } },
+        { id: 'c2', type: 'c4.Container', label: 'C2', parent: 'sys', change: 'removed', props: { technology: 'PG', description: 'C2' } },
+      ],
+      edges: [
+        { id: 'fe', type: 'flow.Flow', from: 'st', to: 'en' },
+        { id: 'de', type: 'dfd.DataFlow', from: 'ext', to: 'pr', label: 'x' },
+        { id: 'ie', type: 'uml.InformationFlow', from: 'a', to: 'b' },
+        { id: 'ce', type: 'c4.Relationship', from: 'c1', to: 'sys', label: 'Calls' },
+        { id: 'ce_gone', type: 'c4.Relationship', from: 'c1', to: 'sys', change: 'removed', label: 'Old' },
+      ],
+      views: [
+        { id: 'vf', diagram: 'flowchart', nodeIds: ['st'] },
+        { id: 'vd', diagram: 'dfd', nodeIds: ['ext'] },
+        { id: 'vi', diagram: 'uml.information-flow', nodeIds: ['a'], edges: ['ie'] },
+        { id: 'vc', diagram: 'c4.container', title: 'Containers', subject: 'sys', nodeIds: ['c1'] },
+      ],
+    };
+    const probs = all.validate(broken);
+    const seen = new Set(probs.map(p => p.rule));
+    assert.ok(seen.has('flow-ends'), `expected flow-ends, got ${[...seen]}`);
+    assert.ok(seen.has('dfd-flow-process'), `expected dfd-flow-process, got ${[...seen]}`);
+    assert.ok(seen.has('conveyed-some'), `expected conveyed-some, got ${[...seen]}`);
+    const c4Rels = probs.filter(p => p.rule === 'c4-relationship').map(p => p.ids[0]);
+    assert.deepEqual(c4Rels, ['ce'], `expected only live ce, got ${c4Rels}`);
+  }
+});

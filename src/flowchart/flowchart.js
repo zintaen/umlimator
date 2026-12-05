@@ -1,11 +1,11 @@
 import { registerDiagramType } from '../core/registry.js';
 import { esc, fit, textW, widest } from '../core/text.js';
 import { SHAPE, boxOut, portsOn, r2 } from '../draw/shapes.js';
-import { extraEnds, layoutTyped, typedLines } from '../typed/layout.js';
+import { extraEnds, layoutTyped } from '../typed/layout.js';
 import { commentConnect, umlModelMemo } from '../uml/class.js'; // SHAPE.note, a comment's look too
 import { flowWrap } from '../uml/flow.js'; // and SHAPE.diamond, SHAPE.initial's circle, read only
 import { snKindName, snLineName } from '../uml/structure.js';
-import { usedIds, jsonText, labelOr, elName } from '../core/model.js';
+import { usedIds, jsonText, labelOr, elName, isGone } from '../core/model.js';
 import { goneIn, liveLine } from '../typed/draw.js';
 
 /* ---------- the flowchart, flowchart (work package M2.3, notes/milestone-2.md §7.2) ----------
@@ -182,40 +182,227 @@ const FC_RULES = {
   'decision-exits': 'a decision has two or more flows out, each labelled, no two with one label',
   reachable: 'every node is reached from a start',
 };
-function fcProblems(model, view) {
-  const I = fcIndex(model, view), out = [], q = id => { const x = I.N.get(id); return x && FC_TXT(x.label) ? `${id} ("${FC_TXT(x.label)}")` : id; };
-  const say = (rule, path, ids, msg, level = 'warning') => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
-  const shown = new Set(I.ids), mine = id => I.N.has(id) && fcNode(I.N.get(id)), list = es => es.map(e => e.id).join(', ');
-  const views = FC_ARR(model && model.views), vi = views.indexOf(view), firstFc = views.findIndex(v => FC_OBJ(v) && v.diagram === 'flowchart');
+const fcRead = (o, k) => (FC_OBJ(o) && typeof k === 'string' && Object.hasOwn(o, k) ? o[k] : null);
+const fcOvGone = (view, id) => {
+  if (!FC_OBJ(view)) return false;
+  const ov = fcRead(view.nodeOverrides, id);
+  if (ov && isGone(ov)) return true;
+  return FC_OBJ(view.diffMarks) && fcRead(view.diffMarks.marks, id) === 'removed';
+};
+const fcLineRemoved = (view, e) => isGone(e) || (FC_OBJ(e) && typeof e.id === 'string' && FC_OBJ(view) && FC_OBJ(view.diffMarks) && fcRead(view.diffMarks.marks, e.id) === 'removed');
+const FC_CTX_SEEN = new WeakMap(), FC_NULL_VIEW = Symbol('null-view');
+function fcBuildCtx(model) {
+  const N = new Map(), E = new Map(), path = new Map(), mEdgeSet = new Set();
+  const nodes = FC_ARR(model && model.nodes), edges = FC_ARR(model && model.edges), views = FC_ARR(model && model.views);
+  for (let k = 0; k < nodes.length; k++) {
+    const n = nodes[k];
+    if (FC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) { N.set(n.id, n); path.set(n.id, `nodes[${k}]`); }
+  }
+  for (let k = 0; k < edges.length; k++) {
+    const e = edges[k];
+    if (!FC_OBJ(e)) continue;
+    mEdgeSet.add(e);
+    if (typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${k}]`); }
+  }
+  const viewIdx = new Map(), freq = new Map();
+  let firstFc = -1;
+  for (let i = 0; i < views.length; i++) {
+    const v = views[i];
+    if (!FC_OBJ(v)) continue;
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+    if (v.diagram === 'flowchart') {
+      if (firstFc < 0) firstFc = i;
+      const seenV = new Set();
+      for (const id of FC_ARR(v.nodeIds)) {
+        if (typeof id === 'string' && !seenV.has(id)) { seenV.add(id); freq.set(id, (freq.get(id) || 0) + 1); }
+      }
+    }
+  }
+  const q = id => { const x = N.get(id); return x && FC_TXT(x.label) ? `${id} ("${FC_TXT(x.label)}")` : id; };
+  const mine = id => { const x = N.get(id); return !!x && !isGone(x) && fcNode(x); };
   let extra = null;
-  const known = () => (extra ||= extraEnds(model, I.N, view));
-  // the model's flows (once an id), then those written inline in this view's edges
-  [...[...I.E.values()].map(e => [e, I.path.get(e.id), false]), ...typedLines({ views: model && model.views }, v => v === view).filter(([e]) => I.E.get(e.id) !== e).map(([e, p]) => [e, p, true])].forEach(([e, p, inline]) => { const id = e.id;
-    if (e.type !== 'flow.Flow' || (!inline && !(shown.has(e.from) || shown.has(e.to)) && !(vi === firstFc && (!I.N.has(e.from) || !I.N.has(e.to))))) return;
-    [e.from, e.to].forEach(end => {
-      if (I.N.has(end)) { if (!mine(end)) say('flow-ends', p, [id, end], `flow ${id} ends on ${q(end)}, ${fcA(fcLook(I.N.get(end))[1].toLowerCase())}: a flow joins two flowchart nodes`, 'error'); return; }
-      const K = known(), boxes = inline ? (K.viewBoxes.get(vi) || new Map()) : K.allBoxes, x = K.at.get(end) || boxes.get(end);
-      if (!x) return;
-      const lbl = FC_TXT(x.label ?? x.title ?? x.name), qe = lbl ? `${end} ("${lbl}")` : end;
-      const w = boxes.has(end) && !K.at.has(end) ? (FC_TXT(x.type) ? fcKind(x.type).toLowerCase() : 'box')
-        : K.mem.has(end) && !FC_TXT(x.type) ? 'member'
-          : K.edge.has(end) && !FC_TXT(x.type) ? 'line'
-            : K.frag.has(end) && !FC_TXT(x.type) ? 'fragment'
-              : fcLook(x)[1].toLowerCase();
-      say('flow-ends', p, [id, end], `flow ${id} ends on ${qe}, ${fcA(w)}: a flow joins two flowchart nodes`, 'error'); }); });
+  const known = () => (extra ||= extraEnds(model, N));
+  const checkEnd = (e, p, end, K, boxes, res) => {
+    if (N.has(end)) {
+      const n = N.get(end);
+      if (isGone(n) || !fcNode(n)) res.push({ level: 'error', rule: 'flow-ends', path: p, ids: [e.id, end], message: `flow-ends: flow ${e.id} ends on ${q(end)}, ${fcA(fcLook(n)[1].toLowerCase())}: a flow joins two flowchart nodes` });
+      return;
+    }
+    const x = K.at.get(end) || boxes.get(end);
+    if (!x) return;
+    const lbl = FC_TXT(x.label ?? x.title ?? x.name), qe = lbl ? `${end} ("${lbl}")` : end;
+    const w = boxes.has(end) && !K.at.has(end) ? (FC_TXT(x.type) ? fcKind(x.type).toLowerCase() : 'box')
+      : K.mem.has(end) && !FC_TXT(x.type) ? 'member'
+        : K.edge.has(end) && !FC_TXT(x.type) ? 'line'
+          : K.frag.has(end) && !FC_TXT(x.type) ? 'fragment'
+            : fcLook(x)[1].toLowerCase();
+    res.push({ level: 'error', rule: 'flow-ends', path: p, ids: [e.id, end], message: `flow-ends: flow ${e.id} ends on ${qe}, ${fcA(w)}: a flow joins two flowchart nodes` });
+  };
+  const flowEndProbs = (e, p, inline, view, vi) => {
+    const res = [];
+    for (const end of [e.from, e.to]) {
+      if (N.has(end)) checkEnd(e, p, end, null, null, res);
+      else {
+        const K = inline && vi < 0 ? extraEnds(model, N, view) : known();
+        const boxes = inline ? (K.viewBoxes.get(vi) || new Map()) : K.allBoxes;
+        checkEnd(e, p, end, K, boxes, res);
+      }
+    }
+    return res;
+  };
+  const defFlows = [], deg = new Map(), byRep = new Map(), badByEnd = new Map(), badMissing = [];
+  let flowIdx = 0;
+  for (const e of E.values()) {
+    if (isGone(e) || e.type !== 'flow.Flow') continue;
+    const p = path.get(e.id), probs = flowEndProbs(e, p, false, null, -1);
+    if (probs.length) {
+      const rec = [flowIdx, probs];
+      let bf = badByEnd.get(e.from); if (!bf) badByEnd.set(e.from, bf = []); bf.push(rec);
+      if (e.to !== e.from) { let bt = badByEnd.get(e.to); if (!bt) badByEnd.set(e.to, bt = []); bt.push(rec); }
+      if (!N.has(e.from) || !N.has(e.to)) badMissing.push(rec);
+    }
+    defFlows.push(e);
+    if (N.has(e.from) && N.has(e.to)) {
+      deg.set(e.from, (deg.get(e.from) || 0) + 1);
+      if (e.to !== e.from) deg.set(e.to, (deg.get(e.to) || 0) + 1);
+    }
+    flowIdx++;
+  }
+  for (let k = 0; k < defFlows.length; k++) {
+    const e = defFlows[k];
+    if (!N.has(e.from) || !N.has(e.to)) continue;
+    const ff = freq.get(e.from) || 0, ft = freq.get(e.to) || 0;
+    const rep = ff !== ft ? (ff < ft ? e.from : e.to) : (deg.get(e.from) || 0) <= (deg.get(e.to) || 0) ? e.from : e.to;
+    let bucket = byRep.get(rep);
+    if (!bucket) byRep.set(rep, bucket = []);
+    bucket.push([k, e]);
+  }
+  return { N, E, path, mEdgeSet, viewIdx, firstFc, q, mine, flowEndProbs, defFlows, byRep, badByEnd, badMissing };
+}
+function fcCtx(model, view) {
+  if (!FC_OBJ(model)) return fcBuildCtx(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null;
+  const es = Array.isArray(model.edges) ? model.edges : null;
+  const vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nMid = nn ? ns[nn >> 1] : undefined, nLast = nn ? ns[nn - 1] : undefined;
+  const e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = FC_OBJ(view) ? view : FC_NULL_VIEW, c = FC_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nMid === nMid && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk);
+    return c.ctx;
+  }
+  const ctx = fcBuildCtx(model);
+  FC_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nMid, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function fcProblems(model, view) {
+  const ctx = fcCtx(model, view), { N, E, path, mEdgeSet, viewIdx, firstFc, q, mine } = ctx, out = [];
+  const say = (rule, p, ids, msg, level = 'warning') => out.push({ level, rule, path: p, ids, message: `${rule}: ${msg}` });
+  const list = es => es.map(e => e.id).join(', ');
+  const vi = FC_OBJ(view) ? (viewIdx.get(view) ?? -1) : -1;
+  const on = new Set(), ids = [];
+  if (FC_OBJ(view)) {
+    for (const id of FC_ARR(view.nodeIds)) {
+      if (typeof id !== 'string' || on.has(id)) continue;
+      const n = N.get(id);
+      if (!n || isGone(n) || fcOvGone(view, id)) continue;
+      on.add(id);
+      ids.push(id);
+    }
+  }
+  if (ctx.badByEnd.size || (vi === firstFc && ctx.badMissing.length)) {
+    const matched = [], seenBad = new Set();
+    for (const id of ids) {
+      const arr = ctx.badByEnd.get(id);
+      if (!arr) continue;
+      for (const rec of arr) if (!seenBad.has(rec[0])) { seenBad.add(rec[0]); matched.push(rec); }
+    }
+    if (vi === firstFc) for (const rec of ctx.badMissing) if (!seenBad.has(rec[0])) { seenBad.add(rec[0]); matched.push(rec); }
+    if (matched.length > 1) matched.sort((a, b) => a[0] - b[0]);
+    for (const [, probs] of matched) out.push(...probs);
+  }
+  const listed = FC_OBJ(view) && Array.isArray(view.edges), flows = [];
+  if (listed) {
+    const seenLine = new Set(), seenInline = new Set();
+    for (let j = 0; j < view.edges.length; j++) {
+      const raw = view.edges[j];
+      const e = typeof raw === 'string' ? E.get(raw) : raw;
+      if (FC_OBJ(raw) && !mEdgeSet.has(raw) && !seenInline.has(raw)) {
+        seenInline.add(raw);
+        if (raw.type === 'flow.Flow' && !fcLineRemoved(view, raw) && E.get(raw.id) !== raw && vi >= 0) {
+          out.push(...ctx.flowEndProbs(raw, `views[${vi}].edges[${j}]`, true, view, vi));
+        }
+      }
+      if (!FC_OBJ(e) || seenLine.has(e) || typeof e.id !== 'string') continue;
+      seenLine.add(e);
+      if (e.type === 'flow.Flow' && !fcLineRemoved(view, e) && on.has(e.from) && on.has(e.to)) flows.push(e);
+    }
+  } else if (FC_OBJ(view) && on.size) {
+    if (on.size >= ctx.defFlows.length) {
+      for (const e of ctx.defFlows) if (on.has(e.from) && on.has(e.to) && !fcLineRemoved(view, e)) flows.push(e);
+    } else {
+      const hits = [];
+      for (const id of ids) {
+        const bucket = ctx.byRep.get(id);
+        if (!bucket) continue;
+        for (let j = 0; j < bucket.length; j++) {
+          const pair = bucket[j], e = pair[1];
+          if (on.has(e.from) && on.has(e.to) && !fcLineRemoved(view, e)) hits.push(pair);
+        }
+      }
+      if (hits.length > 1) {
+        let ordered = true;
+        for (let j = 1; j < hits.length; j++) if (hits[j][0] < hits[j - 1][0]) { ordered = false; break; }
+        if (!ordered) hits.sort((a, b) => a[0] - b[0]);
+      }
+      for (let j = 0; j < hits.length; j++) flows.push(hits[j][1]);
+    }
+  }
   if (!view) return out;
-  const vp = `views[${FC_ARR(model.views).indexOf(view)}]`;
-  if (I.starts.length !== 1) say('start-end', vp, [view.id, ...I.starts], `view ${view.id} has ${fcPlural(I.starts.length, 'start')}${I.starts.length ? ` (${I.starts.map(q).join(', ')})` : ''}; it wants one`);
-  if (!I.ends.length) say('start-end', vp, [view.id], `view ${view.id} has no end: no terminator without a flow out`);
-  I.ids.forEach(id => { const x = I.N.get(id), i = I.ins(id), o = I.outs(id), p = I.path.get(id);
+  const rawCount = FC_ARR(view.nodeIds).length;
+  if (isGone(view) || (rawCount > 0 && !ids.length)) return out;
+  const inBy = new Map(), outBy = new Map(), add = (m, k, e) => { const l = m.get(k); if (l) l.push(e); else m.set(k, [e]); };
+  for (const e of flows) { add(inBy, e.to, e); add(outBy, e.from, e); }
+  const starts = [], ends = [];
+  for (const id of ids) {
+    if (N.get(id).type !== 'flow.Terminator') continue;
+    if (!inBy.has(id)) starts.push(id);
+    if (!outBy.has(id)) ends.push(id);
+  }
+  const pair = id => { const x = N.get(id); return x.type === 'flow.Connector' && FC_TXT(x.label) ? FC_TXT(x.label).toLowerCase() : ''; };
+  const carry = new Map();
+  for (const o of ids) { const k = pair(o); if (k && !inBy.has(o)) add(carry, k, o); }
+  const at = new Map(), reached = new Set();
+  for (const s of starts) {
+    if (reached.has(s)) continue;
+    const st = [], enter = id => { reached.add(id); const k = outBy.has(id) ? '' : pair(id); st.push(k ? { k, g: carry.get(k) || [] } : { o: outBy.get(id) || [], i: 0 }); };
+    enter(s);
+    while (st.length) {
+      const f = st[st.length - 1]; let to;
+      if (f.k) { let j = at.get(f.k) || 0; while (j < f.g.length && reached.has(f.g[j])) j++; at.set(f.k, j); to = f.g[j]; }
+      else { while (f.i < f.o.length && reached.has(f.o[f.i].to)) f.i++; to = f.i < f.o.length ? f.o[f.i++].to : undefined; }
+      if (to === undefined) st.pop(); else enter(to);
+    }
+  }
+  const vp = `views[${vi}]`;
+  if (starts.length !== 1) say('start-end', vp, [view.id, ...starts], `view ${view.id} has ${fcPlural(starts.length, 'start')}${starts.length ? ` (${starts.map(q).join(', ')})` : ''}; it wants one`);
+  if (!ends.length) say('start-end', vp, [view.id], `view ${view.id} has no end: no terminator without a flow out`);
+  for (const id of ids) {
+    const x = N.get(id), i = inBy.get(id) || [], o = outBy.get(id) || [], p = path.get(id);
     if (x.type === 'flow.Terminator' && !i.length && o.length !== 1) say('terminator-flows', p, [id, ...o.map(e => e.id)], `the start ${q(id)} has ${o.length ? `${o.length} flows out (${list(o)})` : 'no flow out'}; it wants one`);
     if (x.type === 'flow.Terminator' && i.length && o.length) say('terminator-flows', p, [id, ...o.map(e => e.id)], `the end ${q(id)} has flows out (${list(o)}); a terminator with flows in is an end`);
-    if (x.type === 'flow.Decision') { const bare = o.filter(e => !FC_TXT(e.label)), by = new Map(); o.forEach(e => { const k = FC_TXT(e.label).toLowerCase(); if (k) by.set(k, [...(by.get(k) || []), e]); }); // as connect reads them
+    if (x.type === 'flow.Decision') {
+      const bare = o.filter(e => !FC_TXT(e.label)), by = new Map();
+      for (const e of o) { const k = FC_TXT(e.label).toLowerCase(); if (k) { let a = by.get(k); if (!a) by.set(k, a = []); a.push(e); } }
       const twice = [...by.values()].filter(es => es.length > 1).flat();
       if (o.length < 2) say('decision-exits', p, [id, ...o.map(e => e.id)], `${q(id)} has ${fcPlural(o.length, 'exit')}; a decision wants two or more`);
       if (bare.length) say('decision-exits', p, [id, ...bare.map(e => e.id)], `${fcPlural(bare.length, 'exit')} of ${q(id)} ${bare.length === 1 ? 'has' : 'have'} no label (${list(bare)})`);
-      if (twice.length) say('decision-exits', p, [id, ...twice.map(e => e.id)], `exits of ${q(id)} share a label (${list(twice)})`); }
-    if (I.starts.length && mine(id) && !I.reached.has(id)) say('reachable', p, [id], `${q(id)} is reached from no start`); });
+      if (twice.length) say('decision-exits', p, [id, ...twice.map(e => e.id)], `exits of ${q(id)} share a label (${list(twice)})`);
+    }
+    if (starts.length && mine(id) && !reached.has(id)) say('reachable', p, [id], `${q(id)} is reached from no start`);
+  }
   return out;
 }
 

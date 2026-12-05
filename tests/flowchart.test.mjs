@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { performance } from 'node:perf_hooks';
 import { diagramOf } from '../src/core/registry.js';
 import { measured } from '../src/core/text.js';
 import { apply } from '../src/core/apply.js';
@@ -708,4 +709,73 @@ test('audit 92 [13]: fcProblems flags flow-ends on nested member, edge, fragment
   }
   assert.ok(!byEdge.has('f_miss'), 'missing id is core error, not duplicated by flow-ends');
   assert.ok(errs.every(p => p.level === 'error'));
+});
+
+test('audit 95 [10]: validate() scales linearly across multi-view flowchart models under 1 MiB (timed)', () => {
+  const buildFlowViews = (count, { listEdges = false, useOwnNodes = false, badEnd = false } = {}) => {
+    const nodes = [N('st', 'Terminator', 'Start'), N('en', 'Terminator', 'End')];
+    const edges = [];
+    const views = [];
+    for (let i = 0; i < count; i++) {
+      const p = `p_${i}`;
+      nodes.push(N(p, 'Process', `Step ${i}`));
+      edges.push(F(`e1_${i}`, 'st', p));
+      edges.push(F(`e2_${i}`, p, 'en'));
+      const v = { id: `v_${i}`, diagram: 'flowchart', nodeIds: ['st', p, 'en'] };
+      if (listEdges) v.edges = [`e1_${i}`, `e2_${i}`];
+      if (useOwnNodes || (badEnd && i === 0)) {
+        v.nodes = useOwnNodes ? [N(`n_${i}`, 'Comment', 'Note')] : [{ id: 'b_bad', type: 'uml.Class', label: 'Foreign' }];
+      }
+      views.push(v);
+    }
+    if (badEnd) edges.push(F('e_bad', 'p_0', 'b_bad'));
+    const m = { schemaVersion: 2, nodes, edges, views };
+    assert.ok(Buffer.byteLength(JSON.stringify(m)) < 1024 * 1024, `expected < 1 MiB for ${count} views`);
+    return m;
+  };
+  const bench = m => {
+    for (let w = 0; w < 2; w++) validate(m);
+    const times = [];
+    for (let i = 0; i < 5; i++) {
+      const t0 = performance.now();
+      const out = validate(m);
+      times.push(performance.now() - t0);
+      if (i === 0) var last = out;
+    }
+    times.sort((a, b) => a - b);
+    return [times[2], last];
+  };
+  for (const opts of [{}, { listEdges: true }, { useOwnNodes: true }, { badEnd: true }]) {
+    const mQ = buildFlowViews(300, opts), mN = buildFlowViews(1200, opts);
+    const [dq, outQ] = bench(mQ);
+    const [dn, outN] = bench(mN);
+    const ratio = dn / Math.max(dq, 1);
+    assert.ok(ratio < 6, `${JSON.stringify(opts)}: 4x multi-view growth ${dq.toFixed(2)}ms -> ${dn.toFixed(2)}ms (${ratio.toFixed(2)}x) should be linear`);
+    if (opts.badEnd) {
+      assert.ok(outQ.some(p => p.rule === 'flow-ends') && outN.some(p => p.rule === 'flow-ends'));
+    } else {
+      assert.deepEqual(outQ, []);
+      assert.deepEqual(outN, []);
+    }
+  }
+});
+
+test('audit 95 [10]: flowchart validator cache invalidates cleanly on in-place model/view mutations and matches T.validate', () => {
+  const m = one([N('st', 'Terminator', 'Start'), N('p1', 'Process', 'Step 1'), N('en', 'Terminator', 'End')], [F('f1', 'st', 'p1'), F('f2', 'p1', 'en')]);
+  assert.deepEqual(validate(m), []);
+  // In-place array & view mutation
+  m.nodes.push({ id: 'u1', type: 'uml.Class', label: 'Foreign' });
+  m.edges.push(F('f_ext', 'p1', 'u1'));
+  m.views[0].nodeIds.push('u1');
+  assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['flow-ends', ['f_ext', 'u1']]]);
+  assert.deepEqual(T.validate(m, m.views[0]).map(p => [p.rule, p.ids]), [['flow-ends', ['f_ext', 'u1']]]);
+  // In-place pop & nodeIds mutation
+  m.edges.pop();
+  m.nodes.pop();
+  m.views[0].nodeIds.pop();
+  assert.deepEqual(validate(m), []);
+  m.nodes.push(N('p2', 'Process', 'Orphan'));
+  m.views[0].nodeIds.push('p2');
+  assert.deepEqual(validate(m).map(p => [p.rule, p.ids]), [['reachable', ['p2']]]);
+  assert.deepEqual(T.validate(m, m.views[0]).map(p => [p.rule, p.ids]), [['reachable', ['p2']]]);
 });
