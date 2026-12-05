@@ -9,7 +9,7 @@ import { brLines, goneIn, liveLine } from '../typed/draw.js';
 import './class.js'; // SHAPE.note, a comment's
 import { snKindName } from './structure.js';
 import { frame } from './frame.js';
-import { FLOW_RULES, flowOf, flowProblems, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
+import { flBuild, FLOW_RULES, flowOf, flowProblems, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
 import { copyOf, usedIds, jsonText, labelOr, elName } from '../core/model.js';
 import { LINE_SAYS, commentConnect, commentLinkProblems, umlModelMemo, umlViewMemo } from './class.js'; // the "Line" key's words, for a line of another kind (audit 28)
 
@@ -77,10 +77,73 @@ SHAPE.partition = {
 };
 
 /* ---- the view read: its nodes, its partitions and the lane each node is drawn in, its lines ---- */
-function actIndex(model, view) {
-  const N = new Map(), E = new Map(), path = new Map();
-  AC_ARR(model && model.nodes).forEach((n, k) => { if (AC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) { N.set(n.id, n); path.set(n.id, `nodes[${k}]`); } });
-  AC_ARR(model && model.edges).forEach((e, k) => { if (AC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${k}]`); } });
+function actBuild(model) {
+  const ns = AC_ARR(model && model.nodes), es = AC_ARR(model && model.edges), vs = AC_ARR(model && model.views);
+  const N = new Map(), E = new Map(), path = new Map(), nIdx = new Map(), edgeIdx = new Map(), acLinesByEnd = new Map(), views = new Map(), viewIdx = new Map();
+  const addEnd = (id, pair) => { let a = acLinesByEnd.get(id); if (!a) acLinesByEnd.set(id, a = []); a.push(pair); };
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (AC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) { N.set(n.id, n); path.set(n.id, `nodes[${i}]`); nIdx.set(n.id, i); }
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (!edgeIdx.has(e)) edgeIdx.set(e, i);
+    if (AC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) {
+      E.set(e.id, e);
+      path.set(e.id, `edges[${i}]`);
+      if (AC_LINES.includes(e.type)) { const pair = [e, i]; addEnd(e.from, pair); if (e.to !== e.from) addEnd(e.to, pair); }
+    }
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const w = vs[i];
+    if (!viewIdx.has(w)) viewIdx.set(w, i);
+    if (AC_OBJ(w) && !views.has(w.id)) views.set(w.id, w);
+  }
+  const cyc = new Set(), stMap = new Map();
+  for (const id0 of N.keys()) {
+    if (stMap.has(id0)) continue;
+    const pStack = [];
+    let p = id0;
+    while (p != null && N.has(p) && !stMap.has(p)) { stMap.set(p, 1); pStack.push(p); p = N.get(p).parent; }
+    if (p != null && stMap.get(p) === 1) {
+      const idx = pStack.indexOf(p);
+      for (let k = idx; k < pStack.length; k++) cyc.add(pStack[k]);
+    }
+    for (let k = 0; k < pStack.length; k++) stMap.set(pStack[k], 2);
+  }
+  return { N, E, path, nIdx, edgeIdx, acLinesByEnd, views, viewIdx, cyc, fl: flBuild(model) };
+}
+const ACT_CTX_SEEN = new WeakMap(), ACT_NULL_VIEW = Symbol('null-view');
+function actCtx(model, view) {
+  if (!AC_OBJ(model)) return actBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = AC_OBJ(view) ? view : ACT_NULL_VIEW, c = ACT_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = actBuild(model);
+  ACT_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function actIndex(model, view, ctx = null) {
+  let N, E, path, cyc;
+  if (ctx) { ({ N, E, path, cyc } = ctx); }
+  else {
+    N = new Map(); E = new Map(); path = new Map(); cyc = new Set();
+    AC_ARR(model && model.nodes).forEach((n, k) => { if (AC_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) { N.set(n.id, n); path.set(n.id, `nodes[${k}]`); } });
+    AC_ARR(model && model.edges).forEach((e, k) => { if (AC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) { E.set(e.id, e); path.set(e.id, `edges[${k}]`); } });
+    const stMap = new Map();
+    for (const id0 of N.keys()) {
+      if (stMap.has(id0)) continue;
+      const pStack = []; let p = id0;
+      while (p != null && N.has(p) && !stMap.has(p)) { stMap.set(p, 1); pStack.push(p); p = N.get(p).parent; }
+      if (p != null && stMap.get(p) === 1) for (let k = pStack.indexOf(p); k < pStack.length; k++) cyc.add(pStack[k]);
+      for (let k = 0; k < pStack.length; k++) stMap.set(pStack[k], 2);
+    }
+  }
   const ids = [...new Set(AC_ARR(view && view.nodeIds).filter(id => N.has(id)))], shown = new Set(ids);
   // a call behaviour action unfolded in place (src/map/context.js unfold): a box holding its activity's nodes, in the call's
   // lane, the call's lines ending on its border (notes/milestone-2.md §6.3, audit 6); a partition
@@ -88,36 +151,31 @@ function actIndex(model, view) {
   const boxes = AC_ARR(view && view.containers).filter(b => AC_OBJ(b) && b.unfolds != null && N.has(b.id) && !shown.has(b.id)), boxIds = new Set(boxes.map(b => b.id)), inBox = new Map();
   boxes.forEach(b => { AC_ARR(b.nodeIds).forEach(i => inBox.set(i, b.id)); if (boxIds.has(b.parent)) inBox.set(b.id, b.parent); });
   const isPart = id => N.has(id) && N.get(id).type === 'uml.ActivityPartition', parts = ids.filter(id => isPart(id) && !inBox.has(id)), lanes = new Set(parts);
-  // the nearest shown partition above an element (§9.2), or null; cycles resolved in one O(N) pass
-  const cyc = new Set(), upMemo = new Map(), stMap = new Map();
-  for (const id0 of N.keys()) {
-    if (stMap.has(id0)) continue;
-    const path = [];
-    let p = id0;
-    while (p != null && N.has(p) && !stMap.has(p)) { stMap.set(p, 1); path.push(p); p = N.get(p).parent; }
-    if (p != null && stMap.get(p) === 1) {
-      const idx = path.indexOf(p), m = path.length - idx;
-      let nextLane = null;
-      for (let j = 2 * m - 1; j >= 0; j--) {
-        const c = path[idx + (j % m)];
-        cyc.add(c);
-        if (j < m) upMemo.set(c, nextLane === c ? null : nextLane);
-        if (lanes.has(c)) nextLane = c;
-      }
+  // the nearest shown partition above an element (§9.2), or null; cycle nodes resolved lazily per queried node
+  const upMemo = new Map();
+  const upCycNode = id => {
+    if (upMemo.has(id)) return upMemo.get(id);
+    let cur = (N.get(id) || {}).parent, ans = null;
+    while (cur != null && cur !== id) {
+      if (lanes.has(cur)) { ans = cur; break; }
+      cur = (N.get(cur) || {}).parent;
     }
-    for (let k = 0; k < path.length; k++) stMap.set(path[k], 2);
-  }
+    upMemo.set(id, ans);
+    return ans;
+  };
   const up = id => {
     if (upMemo.has(id)) return upMemo.get(id);
-    const path = [];
+    if (cyc.has(id)) return upCycNode(id);
+    const pStack = [];
     let ans = null, p = (N.get(id) || {}).parent;
     while (p != null && N.has(p)) {
       if (lanes.has(p)) { ans = p; break; }
       if (upMemo.has(p)) { ans = upMemo.get(p); break; }
-      path.push(p);
+      if (cyc.has(p)) { ans = upCycNode(p); break; }
+      pStack.push(p);
       p = N.get(p).parent;
     }
-    for (let k = 0; k < path.length; k++) upMemo.set(path[k], ans);
+    for (let k = 0; k < pStack.length; k++) upMemo.set(pStack[k], ans);
     upMemo.set(id, ans);
     return ans;
   };
@@ -156,8 +214,21 @@ function actIndex(model, view) {
     return res;
   };
   const drawn = ids.filter(id => !isPart(id)), on = new Set([...drawn, ...boxes.map(b => b.id)]);
-  const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => AC_LINES.includes(e.type));
-  const lines = list.filter(e => AC_OBJ(e) && typeof e.id === 'string' && on.has(e.from) && on.has(e.to));
+  let lines;
+  if (Array.isArray(view && view.edges)) {
+    lines = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))].filter(e => AC_OBJ(e) && typeof e.id === 'string' && on.has(e.from) && on.has(e.to));
+  } else if (ctx) {
+    const hit = [], seenIdx = new Set();
+    for (const id of on) {
+      const ps = ctx.acLinesByEnd.get(id);
+      if (!ps) continue;
+      for (const p of ps) if (on.has(p[0].from) && on.has(p[0].to) && !seenIdx.has(p[1])) { seenIdx.add(p[1]); hit.push(p); }
+    }
+    hit.sort((a, b) => a[1] - b[1]);
+    lines = hit.map(([e]) => e);
+  } else {
+    lines = [...E.values()].filter(e => AC_LINES.includes(e.type) && on.has(e.from) && on.has(e.to));
+  }
   const n = new Map(), under = p => n.get(p) || 0; // the nodes under each lane, at any depth, counted in one pass
   // on the diff page not one diff() drew back removed, so a partition says the model after's count (audit 55), nor one taken out
   // of the view (audit 56)
@@ -176,8 +247,9 @@ function actIndex(model, view) {
       if (indeg.has(p)) { const d = indeg.get(p) - 1; indeg.set(p, d); if (d === 0) q.push(p); }
     }
   }
-  let views;
-  const viewById = id => { if (!views) { views = new Map(); for (const w of AC_ARR(model && model.views)) if (AC_OBJ(w) && !views.has(w.id)) views.set(w.id, w); } return views.get(id); };
+  const views = ctx ? ctx.views : null;
+  let viewsMap = views;
+  const viewById = id => { if (!viewsMap) { viewsMap = new Map(); for (const w of AC_ARR(model && model.views)) if (AC_OBJ(w) && !viewsMap.has(w.id)) viewsMap.set(w.id, w); } return viewsMap.get(id); };
   // an unfolded call's box: its title a line each where the author broke it (svgOf, 14 px apart), its header room grown for them (audit 23)
   return { N, E, path, ids, shown, parts, drawn, lines, up, laneOf, isPart, under, gone, viewById, boxes: boxes.map(b => ({ id: b.id, label: acName(N.get(b.id)), title: acName(N.get(b.id)),
       ...(brLines(acName(N.get(b.id))).length > 1 ? { head: (brLines(acName(N.get(b.id))).length - 1) * 14 } : {}),
@@ -436,13 +508,14 @@ const ACT_RULES = {
   'comment-link': 'a comment link the view draws has a comment at one end, at least',
 };
 function actProblems(model, view) {
-  const I = actIndex(model, view), out = [...flowProblems(model, view, AC_NODES)], seen = id => !view || I.shown.has(id);
+  const ctx = actCtx(model, view), I = actIndex(model, view, ctx), flows = viewFlows(model, view, ctx.fl);
+  const out = [...flowProblems(model, view, AC_NODES, flows, ctx.fl)];
   const say = (rule, path, ids, msg, level = 'warning') => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
   const q = id => { const x = I.N.get(id); return x && AC_HAS(x.label) ? `${id} ("${x.label}")` : id; };
   // the model's flows and the view's own, as flowProblems weighs them (viewFlows, audit 22)
   // an object flow reaches an object node or a data store through decisions, merges, forks and joins, whose flows carry its
   // tokens on as object flows (UML 2.5.1 15.3, 15.4.3.1; audit 28)
-  const flows = viewFlows(model, view), objOut = new Map();
+  const objOut = new Map();
   const pushObj = (a, b) => { let list = objOut.get(a); if (!list) objOut.set(a, list = []); list.push(b); };
   for (const [e] of flows) if (e.type === 'uml.ObjectFlow') { pushObj(e.from, e.to); pushObj(e.to, e.from); }
   // multi-source traversal from all object/datastore endpoints across control nodes only: exact undirected reachability in O(V + F)
@@ -461,26 +534,32 @@ function actProblems(model, view) {
     if (e.type === 'uml.ObjectFlow') { if (!good.has(e.from) && !good.has(e.to)) say('object-flow', path, [id, e.from, e.to], `object flow ${id} joins ${q(e.from)} and ${q(e.to)}, neither an object node nor a data store`); }
     else if (e.type === 'uml.ControlFlow') { const objs = [e.from, e.to].filter(x => I.N.has(x) && AC_OBJ_SET.has(I.N.get(x).type));
       if (objs.length) say('object-flow', path, [id, ...objs], `control flow ${id} ends on ${objs.map(q).join(' and ')}: a flow to or from an object node is an object flow`); } }
-  I.N.forEach((x, id) => { if (!seen(id) || x.parent == null || !I.N.has(x.parent)) return;
+  const shownOrdered = view ? [...I.shown].filter(id => I.N.has(id)).sort((a, b) => ctx.nIdx.get(a) - ctx.nIdx.get(b)) : [...I.N.keys()];
+  for (const id of shownOrdered) {
+    const x = I.N.get(id); if (x.parent == null || !I.N.has(x.parent)) continue;
     const p = I.N.get(x.parent);
     if (x.type === 'uml.Comment') {
       const okExt = (!view || !I.shown.has(x.parent)) && ['uml.Package', 'uml.Profile', 'sysml.Requirement'].includes(p.type);
       if (!okExt) say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}: a comment is in no lane and has no owner`, 'error');
-    } else if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error'); });
-  I.N.forEach((x, id) => { if (x.type !== 'uml.CallBehaviorAction' || !seen(id)) return;
+    } else if ((AC_NODE_SET.has(x.type) || x.type === 'uml.ActivityPartition') && p.type !== 'uml.ActivityPartition') say('partition-owner', `${I.path.get(id)}.parent`, [id, p.id], `${q(id)} is owned by ${q(p.id)}, ${aKind(ACT_TYPE, p)}, not a partition`, 'error');
+  }
+  for (const id of shownOrdered) {
+    const x = I.N.get(id); if (x.type !== 'uml.CallBehaviorAction') continue;
     const v = I.viewById(x.opensView);
-    if (!v || v.diagram !== 'uml.activity') say('calls-view', I.path.get(id), [id], `${q(id)} ${x.opensView == null ? 'opens no view' : `opens ${jsonText(x.opensView)}, which is ${v ? 'not an activity view' : 'no view of the model'}`}`); });
-  if (view && I.parts.length) { const vi = AC_ARR(model.views).indexOf(view);
+    if (!v || v.diagram !== 'uml.activity') say('calls-view', I.path.get(id), [id], `${q(id)} ${x.opensView == null ? 'opens no view' : `opens ${jsonText(x.opensView)}, which is ${v ? 'not an activity view' : 'no view of the model'}`}`);
+  }
+  const vi = view ? (ctx.viewIdx.get(view) ?? -1) : -1;
+  if (view && I.parts.length) {
     I.drawn.forEach(id => { if (I.N.get(id).type !== 'uml.Comment' && I.laneOf(id) == null) say('in-lane', `views[${vi}].nodeIds`, [id, view.id], `${q(id)} is in no partition view ${jsonText(view.id)} shows: it is drawn after the lanes`); }); }
   // a comment link the view draws with no comment at either end: connect refuses one (audit 45), and a hand-written one is said (audit 47)
   if (view) {
     const cLinks = I.lines.filter(e => e.type === 'uml.CommentLink');
     if (cLinks.length) {
-      const vi = AC_ARR(model.views).indexOf(view), es = AC_ARR(model.edges), ves = AC_ARR(view.edges);
-      let esIdx, vesIdx;
-      const idxIn = (xs, map) => { if (!map) { map = new Map(); for (let i = 0; i < xs.length; i++) if (!map.has(xs[i])) map.set(xs[i], i); } return map; };
-      const at = e => { esIdx = idxIn(es, esIdx); if (esIdx.has(e)) return `edges[${esIdx.get(e)}]`;
-        vesIdx = idxIn(ves, vesIdx); if (vesIdx.has(e)) return `views[${vi}].edges[${vesIdx.get(e)}]`;
+      const ves = AC_ARR(view.edges);
+      let vesIdx;
+      const at = e => { if (ctx.edgeIdx.has(e)) return `edges[${ctx.edgeIdx.get(e)}]`;
+        if (!vesIdx) { vesIdx = new Map(); for (let i = 0; i < ves.length; i++) if (!vesIdx.has(ves[i])) vesIdx.set(ves[i], i); }
+        if (vesIdx.has(e)) return `views[${vi}].edges[${vesIdx.get(e)}]`;
         return I.path.get(e.id) || 'edges'; };
       out.push(...commentLinkProblems(cLinks.map(e => [e, at(e)]), id => (I.N.get(id) || {}).type, id => JSON.stringify(I.N.has(id) && AC_HAS(I.N.get(id).label) ? String(I.N.get(id).label) : String(id))));
     }

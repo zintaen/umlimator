@@ -31,34 +31,57 @@ function cvSource(model, viewId) {
 }
 
 // ids in `D` that survive replacing `old` (the view at `id`, or `was` for sequenceFromSpans); `keepIds` holds ids the caller retains (v.nodeIds)
-function cvUsed(D, id, old, keepIds = []) {
+function cvUsedState(D, id, old, keepIds = []) {
   const views = CV_ARR(D.views), at = views.findIndex(x => CV_OBJ(x) && x.id === id), other = at < 0 ? views : views.filter((_, k) => k !== at);
   const prev = old === undefined ? (at < 0 ? null : views[at]) : old;
   const oldN = new Set(prev ? CV_ARR(prev.nodeIds) : []), oldE = new Set(prev ? CV_ARR(prev.edges).filter(e => typeof e === 'string') : []);
   const otherInteraction = v => CV_OBJ(v) && (v.diagram === 'uml.sequence' || v.diagram === 'uml.communication');
   const ownN = n => CV_OBJ(n) && typeof n.id === 'string' && n.type === 'uml.Lifeline' && oldN.has(n.id)
-    && !other.some(v => CV_OBJ(v) && CV_ARR(v.nodeIds).includes(n.id) && !(prev && prev.diagram === 'uml.sequence' && otherInteraction(v)));
+    && !other.some(v => CV_OBJ(v) && CV_ARR(v.nodeIds).includes(n.id));
   const ownE = e => CV_OBJ(e) && typeof e.id === 'string' && ['uml.Message', 'uml.Connector'].includes(e.type) && oldE.has(e.id)
     && !other.some(v => CV_OBJ(v) && CV_ARR(v.edges).includes(e.id));
   const used = usedIds({ ...D, nodes: CV_ARR(D.nodes).filter(n => !ownN(n)), edges: CV_ARR(D.edges).filter(e => !ownE(e)), views: other });
   used.add(id);
   for (const x of keepIds) if (typeof x === 'string') used.add(x);
-  return used;
+  const reusable = new Map();
+  if (prev && prev.diagram === 'uml.sequence') {
+    const counts = new Map();
+    for (const n of CV_ARR(D.nodes)) if (CV_OBJ(n) && typeof n.id === 'string') counts.set(n.id, (counts.get(n.id) || 0) + 1);
+    const plainLife = n => CV_OBJ(n) && typeof n.id === 'string' && n.type === 'uml.Lifeline'
+      && Object.keys(n).every(k => k === 'id' || k === 'type' || k === 'label' || n[k] === undefined);
+    const cands = CV_ARR(D.nodes).filter(n => plainLife(n) && counts.get(n.id) === 1 && oldN.has(n.id)
+      && other.some(v => CV_OBJ(v) && CV_ARR(v.nodeIds).includes(n.id))
+      && other.every(v => !CV_OBJ(v) || !CV_ARR(v.nodeIds).includes(n.id) || otherInteraction(v)));
+    if (cands.length) {
+      const candSet = new Set(cands);
+      const elsewhere = usedIds({ ...D, nodes: CV_ARR(D.nodes).filter(n => !ownN(n) && !candSet.has(n)), edges: CV_ARR(D.edges).filter(e => !ownE(e)), views: other });
+      elsewhere.add(id);
+      for (const x of keepIds) if (typeof x === 'string') elsewhere.add(x);
+      for (const n of cands) if (!elsewhere.has(n.id)) reusable.set(n.id, n);
+    }
+  }
+  return { used, reusable };
 }
+const cvUsed = (D, id, old, keepIds = []) => cvUsedState(D, id, old, keepIds).used;
 
 // a numbered view's lines as calls of a sequence view `id`: { nodes (new lifelines), view, report }
 function cvNumbered(model, v, id, title, old) {
   if (v.render !== 'sequence') throw new Error(`convert: view ${jsonText(v.id)} is not a numbered view (render: "sequence")`);
-  const ctx = mapContext(model), lines = ctx.viewEdges(ctx.V[v.id]), report = [], fresh = cvFresh(cvUsed(model, id, old));
+  const ctx = mapContext(model), lines = ctx.viewEdges(ctx.V[v.id]), report = [], { used, reusable } = cvUsedState(model, id, old), fresh = cvFresh(used);
   const cards = [...CV_ARR(v.nodeIds).filter(c => ctx.N[c]), ...lines.flatMap(e => [e.from, e.to])].filter((c, k, a) => a.indexOf(c) === k);
-  const lifeOf = new Map(cards.map(c => [c, fresh(`${id}.${cvId(c)}`)])), life = c => lifeOf.get(c);
   const boxes = new Map(CV_ARR(v.containers).filter(CV_OBJ).map(b => [b.id, b]));
-  const nodes = cards.map(c => ({ id: life(c), type: 'uml.Lifeline', label: String((ctx.N[c] || boxes.get(c) || {}).label ?? c) }));
+  const claimed = new Set(), nodes = [], lifeOf = new Map();
+  for (const c of cards) {
+    const label = String((ctx.N[c] || boxes.get(c) || {}).label ?? c), want = `${id}.${cvId(c)}`, keep = reusable.get(want);
+    if (keep && keep.label === label && !claimed.has(want)) { claimed.add(want); lifeOf.set(c, want); }
+    else { const lid = fresh(want); lifeOf.set(c, lid); nodes.push({ id: lid, type: 'uml.Lifeline', label }); }
+  }
+  const life = c => lifeOf.get(c);
   const edges = lines.map((e, i) => { const m = fresh(`${id}.m${i + 1}`), text = [e.label, e.sublabel].filter(x => x != null && x !== '').map(String);
     if (e.step != null && String(e.step) !== String(i + 1)) report.push({ id: m, status: 'approximated', message: `line ${e._id} has step ${jsonText(e.step)}; it is step ${i + 1} in the view's order` });
     return { id: m, type: 'uml.Message', from: life(e.from), to: life(e.to), ...(text.length ? { label: text.length > 1 ? `${text[0]} (${text[1]})` : text[0] } : {}), props: { sort: 'call' } }; });
   return { nodes, report, view: { id, diagram: 'uml.sequence', title: title || labelOr(v.title, v.id), ...(v.caption ? { caption: v.caption } : {}),
-    parent: v.parent ?? null, nodeIds: nodes.map(n => n.id), edges } };
+    parent: v.parent ?? null, nodeIds: cards.map(life), edges } };
 }
 
 // a sequence view as a communication view `id`: { edges (model edges: connectors, then messages), view, report }

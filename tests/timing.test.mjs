@@ -1300,3 +1300,48 @@ test('audit 93 [5]: tmRemove and base canvas remove handle mixed plain-Delete se
     assert.deepEqual(baseCur.views[0].timeline.constraints, []);
   }
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.timing views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}`, props: { states: ['Idle', 'Run'] } },
+        { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}`, props: { states: ['Off', 'On'] } },
+      );
+      edges.push(
+        { id: `m1_${i}`, type: 'uml.Message', from: `a_${i}`, to: `b_${i}`, label: 'go', props: { sort: 'call', sentAt: 1, receivedAt: 2 } },
+        { id: `m2_${i}`, type: 'uml.Message', from: `b_${i}`, to: `a_${i}`, label: 'done', props: { sort: 'reply', replyTo: `m1_${i}`, sentAt: 5, receivedAt: 6 } },
+      );
+      views.push({
+        id: `v_${i}`, diagram: 'uml.timing', nodeIds: [`a_${i}`, `b_${i}`], edges: [`m1_${i}`, `m2_${i}`],
+        timeline: {
+          unit: 'ms',
+          changes: [
+            { id: `c1_${i}`, lifeline: `a_${i}`, at: 0, state: 'Idle' },
+            { id: `c2_${i}`, lifeline: `a_${i}`, at: 1, state: 'Run' },
+            { id: `c3_${i}`, lifeline: `b_${i}`, at: 0, state: 'Off' },
+            { id: `c4_${i}`, lifeline: `b_${i}`, at: 2, state: 'On' },
+          ],
+          constraints: [{ id: `k_${i}`, type: 'uml.DurationConstraint', from: `c2_${i}`, to: `c4_${i}`, label: '1ms' }],
+        },
+      });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(200), fM = build(800);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.timing validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges[0].parent = 'box_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'timing-kinds' && p.ids.includes('m1_0')));
+});

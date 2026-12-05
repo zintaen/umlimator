@@ -7,7 +7,7 @@ import { labelW } from '../layout/layered.js';
 import { layoutTyped } from '../typed/layout.js';
 import { brLines, goneIn, liveLine } from '../typed/draw.js';
 import { commentConnect, umlModelMemo } from './class.js'; // SHAPE.note, a comment
-import { FLOW_CONTROL, FLOW_RULES, flowOf, flowProblems, flowText, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
+import { flBuild, FLOW_CONTROL, FLOW_RULES, flowOf, flowProblems, flowText, flowLabel, flowRename, flowStereo, viewFlows } from './flow.js';
 import { frLines, frameTag, tagSize, useSize } from './frame.js';
 import { snKindName } from './structure.js';
 import { sqDraw, sqDrawnMessages, sqRun } from './sequence.js';
@@ -41,18 +41,84 @@ const ovPlural = (k, w, ws = w + 's') => `${k} ${k === 1 ? w : ws}`;
 const ovStereo = x => OV_ARR(OV_PROPS(x).stereotypes).filter(OV_HAS).map(String);
 
 /* ---- the view read: its nodes, its lines (each with both ends shown), the model's views by id ---- */
-function ovIndex(model, view) {
-  const N = new Map(), E = new Map(), V = new Map();
-  OV_ARR(model && model.nodes).forEach((n, i) => { if (OV_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, [n, `nodes[${i}]`]); });
-  OV_ARR(model && model.edges).forEach(e => { if (OV_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
-  OV_ARR(model && model.views).forEach(v => { if (OV_OBJ(v) && typeof v.id === 'string' && !V.has(v.id)) V.set(v.id, v); });
+function ovBuild(model) {
+  const ns = OV_ARR(model && model.nodes), es = OV_ARR(model && model.edges), vs = OV_ARR(model && model.views);
+  const N = new Map(), E = new Map(), edgeIdx = new Map(), linesByEnd = new Map(), V = new Map(), viewIdx = new Map();
+  const addEnd = (id, pair) => { let a = linesByEnd.get(id); if (!a) linesByEnd.set(id, a = []); a.push(pair); };
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (OV_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, [n, `nodes[${i}]`]);
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (!edgeIdx.has(e)) edgeIdx.set(e, i);
+    if (OV_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) {
+      E.set(e.id, e);
+      if (OV_LINES.includes(e.type)) {
+        const pair = [e, i];
+        addEnd(e.from, pair);
+        if (e.to !== e.from) addEnd(e.to, pair);
+      }
+    }
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+    if (OV_OBJ(v) && typeof v.id === 'string' && !V.has(v.id)) V.set(v.id, v);
+  }
+  let sq = null;
+  const sqMeta = () => {
+    if (!sq) {
+      const nodeById = new Map(), edgeById = new Map();
+      for (const [id, [n]] of N) nodeById.set(id, n);
+      for (let i = 0; i < es.length; i++) { const e = es[i]; if (OV_OBJ(e) && !edgeById.has(e.id)) edgeById.set(e.id, [e, `edges[${i}]`]); }
+      sq = { nodeById, edgeById, viewIdx };
+    }
+    return sq;
+  };
+  return { N, E, edgeIdx, linesByEnd, V, viewIdx, fl: flBuild(model), sqMeta };
+}
+const OV_CTX_SEEN = new WeakMap(), OV_NULL_VIEW = Symbol('null-view');
+function ovCtx(model, view) {
+  if (!OV_OBJ(model)) return ovBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = OV_OBJ(view) ? view : OV_NULL_VIEW, c = OV_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = ovBuild(model);
+  OV_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function ovIndex(model, view, ctx = null) {
+  let N = ctx ? ctx.N : null, E = ctx ? ctx.E : null, V = ctx ? ctx.V : null;
+  if (!N) { N = new Map(); OV_ARR(model && model.nodes).forEach((n, i) => { if (OV_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, [n, `nodes[${i}]`]); }); }
+  if (!E) { E = new Map(); OV_ARR(model && model.edges).forEach(e => { if (OV_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); }
+  if (!V) { V = new Map(); OV_ARR(model && model.views).forEach(v => { if (OV_OBJ(v) && typeof v.id === 'string' && !V.has(v.id)) V.set(v.id, v); }); }
   const ids = [...new Set(OV_ARR(view && view.nodeIds).filter(id => N.has(id)))], shown = new Set(ids);
-  const list = Array.isArray(view && view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => OV_LINES.includes(e.type));
+  let list;
+  if (Array.isArray(view && view.edges)) {
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))];
+  } else if (ctx) {
+    const hit = [], seenIdx = new Set();
+    for (const id of shown) {
+      const ps = ctx.linesByEnd.get(id);
+      if (!ps) continue;
+      for (const p of ps) if (shown.has(p[0].from) && shown.has(p[0].to) && !seenIdx.has(p[1])) { seenIdx.add(p[1]); hit.push(p); }
+    }
+    hit.sort((a, b) => a[1] - b[1]);
+    list = hit.map(([e]) => e);
+  } else {
+    list = [...E.values()].filter(e => OV_LINES.includes(e.type));
+  }
   const both = list.filter(e => OV_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to));
   const lines = both.filter(e => OV_LINES.includes(e.type)), stray = both.filter(e => !OV_LINES.includes(e.type)); // stray: not drawn, warned of
   const el = id => (N.get(id) || [])[0];
   // gone: what the diff page drew back removed, so a node's name counts the flows the model after draws (audit 56)
-  return { N, V, ids, shown, lines, stray, el, flows: lines.filter(e => e.type === 'uml.ControlFlow'), gone: goneIn(view, el) };
+  return { N, V, ids, shown, lines, stray, el, flows: lines.filter(e => e.type === 'uml.ControlFlow'), gone: goneIn(view, el), sqMeta: ctx ? ctx.sqMeta : null };
 }
 // a node's name as drawn: a control node or a comment its label only; a use, an inline interaction or another kind (drawn as an
 // action) by its id when it has no label, as the sequence and activity views draw it (elName; audit 37)
@@ -71,7 +137,7 @@ function ovInline(model, I, n, lay = true) {
   const own = new Map(OV_ARR(sv.nodes).filter(OV_OBJ).map(x => [x.id, x])), ovr = OV_OBJ(sv.nodeOverrides) ? sv.nodeOverrides : {};
   const live = id => !IA_GONE(Object.hasOwn(ovr, id) ? ovr[id] : (I.N.get(id) || [])[0] || own.get(id)); // as ovInner marks it
   const heads = new Set(OV_ARR(sv.nodeIds).filter(id => (I.N.has(id) || own.has(id)) && live(id))).size; // listed twice: one head, as sqHeads draws
-  const messages = sqDrawnMessages(model, sv).filter(o => !IA_GONE(o.el)).length; // the messages its sequence view draws, as its describe() counts them (audit 41)
+  const messages = sqDrawnMessages(model, sv, I.sqMeta ? I.sqMeta() : null).filter(o => !IA_GONE(o.el)).length; // the messages its sequence view draws, as its describe() counts them (audit 41)
   const small = heads <= OV_MAX.heads && messages <= OV_MAX.messages;
   return { view: sv, heads, messages, small, run: small && lay ? sqRun(model, sv) : null };
 }
@@ -222,10 +288,13 @@ const OV_EXT_CMT = ['uml.Package', 'uml.Profile', 'sysml.Requirement'];
 const OV_EXT_PKG = ['uml.Package', 'uml.Profile'];
 function ovProblems(model, view) {
   if (!OV_OBJ(view)) return [];
-  const I = ovIndex(model, view), out = [...flowProblems(model, view, OV_ENDS)], vi = OV_ARR(model.views).indexOf(view);
+  const ctx = ovCtx(model, view), I = ovIndex(model, view, ctx), flows = viewFlows(model, view, ctx.fl);
+  const out = [...flowProblems(model, view, OV_ENDS, flows, ctx.fl)], vi = ctx.viewIdx.get(view) ?? -1;
   const say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids, message: `${rule}: ${msg}` });
+  const nIds = OV_ARR(view.nodeIds), nPos = new Map();
+  for (let i = 0; i < nIds.length; i++) if (!nPos.has(nIds[i])) nPos.set(nIds[i], i);
   I.ids.forEach(id => { const [x, path] = I.N.get(id), nm = `${ovWordOf(x.type).toLowerCase()} ${id}${OV_HAS(x.label) ? ` ("${x.label}")` : ''}`;
-    if (!OV_NODES.includes(x.type)) say('warning', 'overview-kinds', `views[${vi}].nodeIds[${OV_ARR(view.nodeIds).indexOf(id)}]`, [id], `view ${view.id} shows ${nm}, which an interaction overview does not draw: drawn as an action`);
+    if (!OV_NODES.includes(x.type)) say('warning', 'overview-kinds', `views[${vi}].nodeIds[${nPos.get(id) ?? -1}]`, [id], `view ${view.id} shows ${nm}, which an interaction overview does not draw: drawn as an action`);
     const p = x.parent != null ? (I.N.get(x.parent) || [])[0] : null;
     const okExt = p && !I.shown.has(x.parent) && ((x.type === 'uml.Comment' && OV_EXT_CMT.includes(p.type)) || (x.type === 'uml.Package' && OV_EXT_PKG.includes(p.type)));
     if (x.parent != null && !okExt) say('error', 'overview-kinds', `${path}.parent`, [id, x.parent], `${nm} has parent ${jsonText(x.parent)}: an interaction overview diagram has no owner boxes`);
@@ -234,7 +303,10 @@ function ovProblems(model, view) {
     if (!v || v.diagram !== 'uml.sequence') return say('error', 'opens-sequence', `${path}.opensView`, [id], `${nm} opens ${x.opensView == null ? 'no view' : !v ? `${jsonText(x.opensView)}, which is not a view of the model` : `view ${v.id}, a ${v.diagram || 'map'}, not a sequence`}`);
     const sd = x.type === 'uml.Interaction' && ovInline(model, I, x, false);
     if (sd && !sd.small) say('warning', 'inline-size', `${path}.opensView`, [id, v.id], `${nm} shows view ${v.id}, of ${ovPlural(sd.heads, 'lifeline')} and ${ovPlural(sd.messages, 'message')}: over ${OV_MAX.heads} lifelines or ${OV_MAX.messages} messages it is drawn as its frame only`); });
-  const eIdx = e => OV_ARR(view.edges).findIndex(x => x === e || x === e.id), ePath = e => (Array.isArray(view.edges) ? `views[${vi}].edges[${eIdx(e)}]` : `edges[${OV_ARR(model.edges).indexOf(e)}]`);
+  let vePos = null;
+  const eIdx = e => { if (!vePos) { vePos = new Map(); OV_ARR(view.edges).forEach((x, j) => { const k = OV_OBJ(x) ? x : x; if (!vePos.has(k)) vePos.set(k, j); if (OV_OBJ(x) && typeof x.id === 'string' && !vePos.has(x.id)) vePos.set(x.id, j); }); }
+    const hit = vePos.get(e); return hit !== undefined ? hit : (vePos.get(e.id) ?? -1); };
+  const ePath = e => (Array.isArray(view.edges) ? `views[${vi}].edges[${eIdx(e)}]` : `edges[${ctx.edgeIdx.get(e) ?? -1}]`);
   I.stray.forEach(e => say('warning', 'overview-kinds', ePath(e), [e.id], `view ${view.id} shows ${ovWordOf(e.type).toLowerCase()} ${e.id}, a line an interaction overview does not draw: not drawn`));
   I.lines.forEach(e => { if (e.parent != null) say('error', 'overview-kinds', ePath(e) + '.parent', [e.id, e.parent], `${e.id} has parent ${jsonText(e.parent)}: an interaction overview diagram has no owner boxes`); });
   I.lines.filter(e => e.type === 'uml.CommentLink' && ![e.from, e.to].some(id => I.el(id).type === 'uml.Comment'))

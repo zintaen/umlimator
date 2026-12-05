@@ -108,24 +108,77 @@ const flowWord = t => String(t ?? '').split('.').pop().replace(/([a-z])([A-Z])/g
 // the flows a view's checks weigh, each [flow, path]: the model's that touch a node it shows (all of them with no view), and
 // the view's own (view.edges objects), which it draws as it draws the model's (audit 19); one a model flow's id takes is that
 // flow's. flowProblems and the activity's object-flow rule both read this list, so they weigh the same flows (audit 22)
-function viewFlows(model, view) {
+function flBuild(model) {
+  const ns = FL_ARR(model && model.nodes), es = FL_ARR(model && model.edges), vs = FL_ARR(model && model.views);
+  const at = new Map(), nIdx = new Map(), flowByEnd = new Map(), controlNodes = [], viewIdx = new Map();
+  const addEnd = (id, pair) => { let a = flowByEnd.get(id); if (!a) flowByEnd.set(id, a = []); a.push(pair); };
+  for (let i = 0; i < ns.length; i++) {
+    const x = ns[i];
+    if (FL_OBJ(x) && !at.has(x.id)) {
+      const path = `nodes[${i}]`;
+      at.set(x.id, [x, path]);
+      nIdx.set(x.id, i);
+      if (FLOW_CONTROL.includes(x.type)) controlNodes.push([x.id, x, path]);
+    }
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (FL_OBJ(e) && FLOW_LINES.includes(e.type)) {
+      const pair = [e, `edges[${i}]`, i];
+      addEnd(e.from, pair);
+      if (e.to !== e.from) addEnd(e.to, pair);
+    }
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  return { at, nIdx, flowByEnd, controlNodes, viewIdx };
+}
+const FL_CTX_SEEN = new WeakMap(), FL_NULL_VIEW = Symbol('null-view');
+function flCtx(model, view) {
+  if (!FL_OBJ(model)) return flBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = FL_OBJ(view) ? view : FL_NULL_VIEW, c = FL_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = flBuild(model);
+  FL_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function viewFlows(model, view, _fl = null) {
   const shown = new Set(FL_ARR(view && view.nodeIds)), seen = id => !view || shown.has(id);
-  const flows = FL_ARR(model && model.edges).map((e, k) => [e, `edges[${k}]`]).filter(([e]) => FL_OBJ(e) && FLOW_LINES.includes(e.type) && (seen(e.from) || seen(e.to)));
-  const vi = FL_ARR(model && model.views).indexOf(view), ids = new Set(flows.map(([e]) => e.id));
+  let flows;
+  if (view && _fl) {
+    const hit = [], seenIdx = new Set();
+    for (const id of shown) {
+      const list = _fl.flowByEnd.get(id);
+      if (!list) continue;
+      for (const p of list) if (!seenIdx.has(p[2])) { seenIdx.add(p[2]); hit.push(p); }
+    }
+    hit.sort((a, b) => a[2] - b[2]);
+    flows = hit.map(([e, path]) => [e, path]);
+  } else {
+    flows = FL_ARR(model && model.edges).map((e, k) => [e, `edges[${k}]`]).filter(([e]) => FL_OBJ(e) && FLOW_LINES.includes(e.type) && (seen(e.from) || seen(e.to)));
+  }
+  const vi = _fl ? (_fl.viewIdx.get(view) ?? -1) : FL_ARR(model && model.views).indexOf(view), ids = new Set(flows.map(([e]) => e.id));
   FL_ARR(view && view.edges).forEach((e, j) => { if (FL_OBJ(e) && FLOW_LINES.includes(e.type) && !ids.has(e.id) && (seen(e.from) || seen(e.to))) { ids.add(e.id); flows.push([e, `views[${vi}].edges[${j}]`]); } });
   return flows;
 }
-function flowProblems(model, view, ends) {
-  const at = new Map(), out = [], shown = new Set(FL_ARR(view && view.nodeIds)), seen = id => !view || shown.has(id);
-  FL_ARR(model && model.nodes).forEach((x, k) => { if (FL_OBJ(x) && !at.has(x.id)) at.set(x.id, [x, `nodes[${k}]`]); });
+function flowProblems(model, view, ends, _flows = null, _fl = null) {
+  const fl = _fl || flCtx(model, view), at = fl.at, out = [], shown = new Set(FL_ARR(view && view.nodeIds));
   const el = id => (at.get(id) || [])[0], nm = id => { const x = el(id); return x && x.label != null && x.label !== '' ? `${flowWord(x.type)} ${id} ("${x.label}")` : `${x ? flowWord(x.type) + ' ' : ''}${id}`; };
   const say = (rule, path, ids, msg, level = 'error') => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  const flows = viewFlows(model, view);
-  const ins = new Map(), outs = new Map(), add = (m, id, e) => m.set(id, [...(m.get(id) || []), e]);
+  const flows = _flows || viewFlows(model, view, fl);
+  const ins = new Map(), outs = new Map(), add = (m, id, e) => { let a = m.get(id); if (!a) m.set(id, a = []); a.push(e); };
   flows.forEach(([e, path]) => { add(outs, e.from, e); add(ins, e.to, e);
     [e.from, e.to].forEach(id => { const x = el(id); if (x && !FL_ARR(ends).includes(x.type)) say('flow-ends', path, [e.id, id], `${e.id} ends on ${nm(id)}, which a flow may not end on`); }); });
   const list = es => es.map(e => e.id).join(', '), flowsN = (k, how) => `${k} ${how} flow${k === 1 ? '' : 's'}`;
-  at.forEach(([x, path], id) => { if (!seen(id) || !FLOW_CONTROL.includes(x.type)) return;
+  const checkControl = ([id, x, path]) => {
     const i = ins.get(id) || [], o = outs.get(id) || [], ids = es => [id, ...es.map(e => e.id)];
     const many = (rule, es, how, most) => { if (es.length > most) say(rule, path, ids(es), `${nm(id)} has ${flowsN(es.length, how)} (${list(es)}); it may have ${most ? 'one' : 'none'}`); };
     const few = (rule, es, how) => { if (es.length < 2) say(rule, path, ids(es), `${nm(id)} has ${flowsN(es.length, how)}; it wants two or more`, 'warning'); };
@@ -141,7 +194,15 @@ function flowProblems(model, view, ends) {
         if (bare.length) say('decision-guards', path, ids(bare), `${flowsN(bare.length, 'outgoing')} of ${nm(id)} ${bare.length === 1 ? 'has' : 'have'} no guard (${list(bare)})`, 'warning');
         if (elses.length > 1) say('decision-guards', path, ids(elses), `${nm(id)} has ${elses.length} exits guarded else (${list(elses)}); at most one may be`, 'warning'); }
     }
-  });
+  };
+  if (view) {
+    const items = [];
+    for (const id of shown) { const entry = at.get(id); if (entry && FLOW_CONTROL.includes(entry[0].type)) items.push([id, entry[0], entry[1]]); }
+    items.sort((a, b) => fl.nIdx.get(a[0]) - fl.nIdx.get(b[0]));
+    for (const item of items) checkControl(item);
+  } else {
+    for (const item of fl.controlNodes) checkControl(item);
+  }
   return out;
 }
 
@@ -171,4 +232,4 @@ function flowRename(e, text) {
 
 const flowOf = (model, view, id) => [...FL_ARR(view && view.edges), ...FL_ARR(model && model.edges)].find(x => FL_OBJ(x) && x.id === id);
 
-export { flowOf, flowWrap, viewFlows, FLOW_LINES, FLOW_CONTROL, FLOW_RULES, flowProblems, flowText, printFlow, parseFlow, flowStereo, flowLabel, flowRename };
+export { flBuild, flowOf, flowWrap, viewFlows, FLOW_LINES, FLOW_CONTROL, FLOW_RULES, flowProblems, flowText, printFlow, parseFlow, flowStereo, flowLabel, flowRename };

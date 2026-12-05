@@ -12,10 +12,11 @@ const SORTS = ['call', 'async', 'reply', 'create', 'delete'];
 /* The occurrence walk: { occ, ops }. occ, in time order: { id, i, r, path, el, message, from, to, sort, replyTo, parent },
    where i is the entry's index in view.edges (a slot's index), r its row among the occurrences, path where validate()
    finds it, sort one of SORTS (any other is a call) and null on an interaction use. ops: operand id → { id, el, fragment } */
-function interactionWalk(model, view) {
-  const views = IA_ARR(model && model.views), vi = views.includes(view) ? views.indexOf(view) : views.findIndex(v => IA_OBJ(v) && IA_OBJ(view) && v.id === view.id);
-  const byId = new Map(), ops = new Map(), occ = [], seen = new Set();
-  IA_ARR(model && model.edges).forEach((e, k) => { if (IA_OBJ(e) && !byId.has(e.id)) byId.set(e.id, [e, `edges[${k}]`]); });
+function interactionWalk(model, view, byIdOpt = null, viOpt = null) {
+  const views = viOpt != null ? null : IA_ARR(model && model.views);
+  const vi = viOpt != null ? viOpt : (views.includes(view) ? views.indexOf(view) : views.findIndex(v => IA_OBJ(v) && IA_OBJ(view) && v.id === view.id));
+  const byId = byIdOpt || new Map(), ops = new Map(), occ = [], seen = new Set();
+  if (!byIdOpt) IA_ARR(model && model.edges).forEach((e, k) => { if (IA_OBJ(e) && !byId.has(e.id)) byId.set(e.id, [e, `edges[${k}]`]); });
   IA_ARR(view && view.fragments).forEach(f => { if (IA_OBJ(f)) IA_ARR(f.members).forEach(o => { if (IA_OBJ(o) && !ops.has(o.id)) ops.set(o.id, { id: o.id, el: o, fragment: f }); }); });
   IA_ARR(view && view.edges).forEach((x, i) => {
     const [el, path] = typeof x === 'string' ? byId.get(x) || [] : [x, `views[${vi}].edges[${i}]`];
@@ -202,8 +203,8 @@ const INTERACTION_RULES = {
   'delete-once': 'a lifeline is deleted at most once, by the last message to or from it, never by itself',
   sort: 'a message\'s sort is call, async, reply, create or delete; any other is drawn as a call',
 };
-function interactionProblems(model, view) {
-  const w = interactionWalk(model, view), ms = w.occ.filter(o => o.message), byId = new Map(ms.map(m => [m.id, m])), replies = new Map(), out = [];
+function interactionProblems(model, view, w = interactionWalk(model, view)) {
+  const ms = w.occ.filter(o => o.message), byId = new Map(ms.map(m => [m.id, m])), replies = new Map(), out = [];
   const nm = m => `${m.id}${m.el.label != null && m.el.label !== '' ? ` ("${m.el.label}")` : ''}`;
   const say = (rule, m, at, ids, msg, level = 'error') => out.push({ level, rule, path: m.path + at, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
   // each lifeline's messages in row order (ms is), a message's place among its receiver's, and its first create: create-once and

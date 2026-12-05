@@ -1902,3 +1902,34 @@ test('audit 92 [9]: stHide() reports Deleted for view.nodes deletions and accura
   m7.views[0].subject = 'sub_m';
   assert.equal(T.edits.remove(m7, m7.views[0], ['cs_own'], false).say, "Deleted CSOwn; kept SubM, the view's subject: change the view's subject, or Shift + Delete deletes it");
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.state-machine views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `init_${i}`, type: 'uml.Pseudostate', parent: `reg_${i}`, props: { kind: 'initial' } },
+        { id: `s1_${i}`, type: 'uml.State', label: `S1_${i}`, parent: `reg_${i}` },
+        { id: `comp_${i}`, type: 'uml.State', label: `Comp_${i}`, members: [{ id: `reg_${i}`, type: 'uml.Region', label: 'R1' }] },
+      );
+      edges.push({ id: `t_${i}`, type: 'uml.Transition', from: `init_${i}`, to: `s1_${i}`, props: {} });
+      views.push({ id: `v_${i}`, diagram: 'uml.state-machine', nodeIds: [`comp_${i}`, `init_${i}`, `s1_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.state-machine validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes.push({ id: 'cmt_bad', type: 'uml.Comment', label: 'c', parent: 's1_0' });
+  assert.ok(validate(qM).some(p => p.rule === 'owner-kinds' && p.ids.includes('cmt_bad')));
+});

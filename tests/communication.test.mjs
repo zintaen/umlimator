@@ -1350,3 +1350,34 @@ test('audit 93 [6]: cmFreshId and commConnect strip multi-arrow prefixes when ta
     assert.deepEqual(errors(cliCall.model), []);
   }
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.communication views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push({ id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}` }, { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}` });
+      edges.push(
+        { id: `con_${i}`, type: 'uml.Connector', from: `a_${i}`, to: `b_${i}` },
+        { id: `m1_${i}`, type: 'uml.Message', from: `a_${i}`, to: `b_${i}`, label: 'req', props: { sort: 'call' } },
+        { id: `m2_${i}`, type: 'uml.Message', from: `b_${i}`, to: `a_${i}`, label: 'ack', props: { sort: 'reply', replyTo: `m1_${i}` } },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.communication', nodeIds: [`a_${i}`, `b_${i}`], edges: [`con_${i}`, `m1_${i}`, `m2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.communication validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges[1].parent = 'box_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'communication-kinds' && p.ids.includes('m1_0')));
+});

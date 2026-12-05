@@ -1280,3 +1280,38 @@ test('audit 92 [15] sibling: actRemove() breaks partition parent cycles without 
   assert.deepEqual(aOwn.views[0].nodes, []);
   assert.deepEqual(errors(aOwn), []);
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.activity views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `p_${i}`, type: 'uml.ActivityPartition', label: `Lane ${i}` },
+        { id: `init_${i}`, type: 'uml.InitialNode', parent: `p_${i}` },
+        { id: `a_${i}`, type: 'uml.Action', label: `Act ${i}`, parent: `p_${i}` },
+        { id: `fin_${i}`, type: 'uml.ActivityFinalNode', parent: `p_${i}` },
+      );
+      edges.push(
+        { id: `f1_${i}`, type: 'uml.ControlFlow', from: `init_${i}`, to: `a_${i}` },
+        { id: `f2_${i}`, type: 'uml.ControlFlow', from: `a_${i}`, to: `fin_${i}` },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.activity', nodeIds: [`p_${i}`, `init_${i}`, `a_${i}`, `fin_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.activity validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes[2].parent = 'init_0';
+  assert.ok(validate(qM).some(p => p.rule === 'partition-owner' && p.ids.includes('a_0')));
+});

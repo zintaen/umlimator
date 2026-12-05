@@ -51,11 +51,54 @@ const tmPlural = (k, w) => `${k} ${k === 1 ? w : w + 's'}`;
 /* The view read once: its lanes (nodeIds that are nodes), every node by id, the timeline's changes and constraints, its
    messages, the unit, and each lane's form; shown: the constraints drawn (one on a hidden lifeline's change is not, §7.2) */
 const tmOwn = (o, k) => { try { return TM_OBJ(o) && Object.hasOwn(o, k) ? o[k] : undefined; } catch { return undefined; } };
-function tmIndex(model, V) {
-  const N = new Map(); [...TM_ARR(V.nodes), ...TM_ARR(model && model.nodes)].forEach(n => { if (TM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n); });
+function tmBuild(model) {
+  const ns = TM_ARR(model && model.nodes), es = TM_ARR(model && model.edges), vs = TM_ARR(model && model.views), item = x => TM_OBJ(x) && typeof x.id === 'string';
+  const N = new Map(), E = new Map(), mnIdxMap = new Map(), meIdxMap = new Map(), viewIdx = new Map();
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (!mnIdxMap.has(n)) mnIdxMap.set(n, i);
+    if (TM_OBJ(n) && typeof n.id === 'string' && !N.has(n.id)) N.set(n.id, n);
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (!meIdxMap.has(e)) meIdxMap.set(e, i);
+    if (item(e) && !E.has(e.id)) E.set(e.id, e);
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  return { N, E, mnIdx: x => mnIdxMap.get(x) ?? -1, meIdx: x => meIdxMap.get(x) ?? -1, viewIdx };
+}
+const TM_CTX_SEEN = new WeakMap(), TM_NULL_VIEW = Symbol('null-view');
+function tmCtx(model, view) {
+  if (!TM_OBJ(model)) return tmBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = TM_OBJ(view) ? view : TM_NULL_VIEW, c = TM_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = tmBuild(model);
+  TM_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function tmIndex(model, V, ctx = null) {
   const TL = TM_OBJ(V.timeline) ? V.timeline : {}, item = x => TM_OBJ(x) && typeof x.id === 'string';
+  let mN = ctx ? ctx.N : null;
+  if (!mN) { mN = new Map(); TM_ARR(model && model.nodes).forEach(n => { if (TM_OBJ(n) && typeof n.id === 'string' && !mN.has(n.id)) mN.set(n.id, n); }); }
+  const vns = TM_ARR(V.nodes);
+  let N = mN;
+  if (vns.length) {
+    const vN = new Map();
+    for (const n of vns) if (TM_OBJ(n) && typeof n.id === 'string' && !vN.has(n.id)) vN.set(n.id, n);
+    if (vN.size) N = { has: id => vN.has(id) || mN.has(id), get: id => vN.get(id) ?? mN.get(id) };
+  }
   // its messages: each the view holds, or a model message it lists by id, as a sequence view lists one (audit 29); once each
-  const E = new Map(); TM_ARR(model && model.edges).forEach(e => { if (item(e) && !E.has(e.id)) E.set(e.id, e); });
+  let E = ctx ? ctx.E : null;
+  if (!E) { E = new Map(); TM_ARR(model && model.edges).forEach(e => { if (item(e) && !E.has(e.id)) E.set(e.id, e); }); }
   const changes = TM_ARR(TL.changes).filter(item), cons = TM_ARR(TL.constraints).filter(item), msgs = [...new Set(TM_ARR(V.edges).map(e => (typeof e === 'string' ? E.get(e) : e)))].filter(e => item(e) && e.type === 'uml.Message');
   const heads = [...new Set(TM_ARR(V.nodeIds))].filter(id => N.has(id) && N.get(id).type === 'uml.Lifeline').map(id => N.get(id)), P = TM_OBJ(V.present) ? V.present : {};
   const unit = TM_HAS(TL.unit) ? String(TL.unit) : null, t = x => `${x}${unit ? ' ' + unit : ''}`;
@@ -225,12 +268,12 @@ const tmFar = x => typeof x === 'number' && Number.isFinite(x);
 const tmWhy = x => (tmFar(x) ? `is past ±1e300: not drawn` : 'is not a number');
 function tmProblems(model, view) {
   const out = [], V = tmView(model, view); if (!TM_OBJ(model) || !V) return out;
-  const vi = TM_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = tmIndex(model, V), TL = TM_OBJ(V.timeline) ? V.timeline : {};
+  const ctx = tmCtx(model, V), vi = ctx.viewIdx.get(V) ?? -1, at = `views[${vi}]`, X = tmIndex(model, V, ctx), TL = TM_OBJ(V.timeline) ? V.timeline : {};
   const say = (rule, path, who, msg, level = 'error') => out.push({ level, rule, path, ids: who.filter(x => x != null), message: `${rule}: ${msg}` });
   const idxMap = xs => { let m; return x => { if (!m) { m = new Map(); for (let i = 0; i < xs.length; i++) if (!m.has(xs[i])) m.set(xs[i], i); } return m.get(x) ?? -1; }; };
   const cIdx = idxMap(TM_ARR(TL.changes)), kIdx = idxMap(TM_ARR(TL.constraints));
-  const veIdx = idxMap(TM_ARR(V.edges)), meIdx = idxMap(TM_ARR(model.edges));
-  const vnIdx = idxMap(TM_ARR(V.nodes)), mnIdx = idxMap(TM_ARR(model.nodes));
+  const veIdx = idxMap(TM_ARR(V.edges)), meIdx = ctx.meIdx;
+  const vnIdx = idxMap(TM_ARR(V.nodes)), mnIdx = ctx.mnIdx;
   const cPath = c => `${at}.timeline.changes[${cIdx(c)}]`, kPath = c => `${at}.timeline.constraints[${kIdx(c)}]`;
   const ePath = m => { const i = veIdx(m); return i >= 0 ? `${at}.edges[${i}]` : `edges[${meIdx(m)}]`; }; // a model message the view lists: at its own place
   const nPath = n => { const i = vnIdx(n); return i >= 0 ? `${at}.nodes[${i}]` : `nodes[${mnIdx(n)}]`; }, text = p => { if (p) out.push(p); };
