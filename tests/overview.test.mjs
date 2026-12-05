@@ -667,3 +667,43 @@ test('audit 89 [9]: V opens the Opens view picker on a view-owned (view.nodes) i
     }
   } finally { globalThis.document = was; }
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.interaction-overview views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `la_${i}`, type: 'uml.Lifeline', label: `LA${i}` },
+        { id: `lb_${i}`, type: 'uml.Lifeline', label: `LB${i}` },
+        { id: `in_${i}`, type: 'uml.InitialNode' },
+        { id: `sd_${i}`, type: 'uml.Interaction', label: `Sub ${i}`, opensView: `sv_${i}` },
+        { id: `fn_${i}`, type: 'uml.FlowFinalNode' },
+      );
+      edges.push(
+        { id: `sm_${i}`, type: 'uml.Message', from: `la_${i}`, to: `lb_${i}`, label: 'step', props: { sort: 'call' } },
+        { id: `f1_${i}`, type: 'uml.ControlFlow', from: `in_${i}`, to: `sd_${i}` },
+        { id: `f2_${i}`, type: 'uml.ControlFlow', from: `sd_${i}`, to: `fn_${i}` },
+      );
+      views.push(
+        { id: `sv_${i}`, diagram: 'uml.sequence', nodeIds: [`la_${i}`, `lb_${i}`], edges: [`sm_${i}`] },
+        { id: `v_${i}`, diagram: 'uml.interaction-overview', nodeIds: [`in_${i}`, `sd_${i}`, `fn_${i}`] },
+      );
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.interaction-overview validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges.push({ id: 'f_bad', type: 'uml.ControlFlow', from: 'la_0', to: 'in_0' });
+  assert.ok(validate(qM).some(p => p.rule === 'flow-ends' && p.ids.includes('la_0')));
+});

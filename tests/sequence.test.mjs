@@ -1222,3 +1222,89 @@ test('audit 93 [4]: sqProblems() and sqOwner() terminate cleanly with badAcyc.si
   assert.equal(out.owSelfDone, true);
   assert.equal(out.owTwoDone, true);
 });
+
+test('audit 95 [5]: sqGuard blocks sqWrap, sqOwner, and sqMoveTo from reparenting shared model edges across sibling views', () => {
+  const mkShared = sibView => ({
+    schemaVersion: 2,
+    nodes: [{ id: 'A', type: 'uml.Lifeline', label: 'A' }, { id: 'B', type: 'uml.Lifeline', label: 'B' }],
+    edges: [
+      M('m1', 'A', 'B', 'call', { label: 'go()', props: { sentAt: 1, receivedAt: 2 } }),
+      M('m2', 'A', 'B', 'async', { label: 'ping()', props: { sentAt: 3, receivedAt: 4 } }),
+    ],
+    views: [
+      { id: 'v1', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m1', 'm2'], fragments: [FR('f1', 'opt', null, 'o1')] },
+      sibView,
+    ],
+  });
+
+  // 1. Sibling uml.sequence view sharing m1 refuses sqWrap, sqOwner, sqMoveTo, T.edits.*, and umlimator_edit.mjs move_to_box
+  const mSeq = mkShared({ id: 'v2', diagram: 'uml.sequence', nodeIds: ['A', 'B'], edges: ['m1'] });
+  assert.match(sqWrap(mSeq, 'v1', ['m1'], 'opt')?.error || '', /parent-operand:/);
+  assert.match(sqOwner(mSeq, 'v1', 'm1', 'o1')?.error || '', /parent-operand:/);
+  assert.match(sqMoveTo(mSeq, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /parent-operand:/);
+  const T = diagramOf(mSeq.views[0]);
+  assert.match(T.edits.wrap(mSeq, mSeq.views[0], ['m1'], 'opt')?.error || '', /parent-operand:/);
+  assert.match(T.edits.owner(mSeq, mSeq.views[0], 'm1', 'o1')?.error || '', /parent-operand:/);
+  assert.match(T.edits.moveTo(mSeq, mSeq.views[0], 'm1', { index: 0, parent: 'o1' })?.error || '', /parent-operand:/);
+
+  const cliEdit = JSON.parse(spawnSync(process.execPath, [new URL('../umlimator_edit.mjs', import.meta.url).pathname], {
+    input: JSON.stringify({ model: mSeq, steps: [{ tool: 'move_to_box', view: 'v1', id: 'm1', box: 'o1' }] }),
+    encoding: 'utf8',
+  }).stdout);
+  assert.match(cliEdit.error || '', /parent-operand:/);
+
+  // 2. Sibling uml.communication and uml.timing views sharing m1 refuse fragment reparenting
+  const mComm = mkShared({ id: 'c1', diagram: 'uml.communication', nodeIds: ['A', 'B'], edges: [{ id: 'con', type: 'uml.Connector', from: 'A', to: 'B' }, 'm1'] });
+  assert.match(sqWrap(mComm, 'v1', ['m1'], 'opt')?.error || '', /communication-kinds:/);
+  assert.match(sqOwner(mComm, 'v1', 'm1', 'o1')?.error || '', /communication-kinds:/);
+  assert.match(sqMoveTo(mComm, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /communication-kinds:/);
+
+  const mTime = mkShared({ id: 't1', diagram: 'uml.timing', nodeIds: ['A', 'B'], edges: ['m1'],
+    timeline: { unit: 'ms', changes: [{ id: 'ch1', lifeline: 'A', at: 0, state: 'S' }, { id: 'ch2', lifeline: 'B', at: 10, state: 'R' }], constraints: [] } });
+  assert.match(sqWrap(mTime, 'v1', ['m1'], 'opt')?.error || '', /timing-kinds:/);
+  assert.match(sqOwner(mTime, 'v1', 'm1', 'o1')?.error || '', /timing-kinds:/);
+  assert.match(sqMoveTo(mTime, 'v1', 'm1', { index: 0, parent: 'o1' })?.error || '', /timing-kinds:/);
+
+  // 3. Reordering shared top-level message in v1 still succeeds; single-view model.edges edits still succeed; bare apply() still permits raw reparent for validate()
+  const mvTop = sqMoveTo(mSeq, 'v1', 'm2', { by: [0, -1] });
+  assert.ok(Array.isArray(mvTop) && mvTop.length, JSON.stringify(mvTop));
+  assert.deepEqual(errors(apply(mSeq, mvTop)), []);
+
+  const mSingle = structuredClone(mSeq);
+  mSingle.views = [mSingle.views[0]];
+  assert.deepEqual(errors(apply(mSingle, sqWrap(mSingle, 'v1', ['m1'], 'opt'))), []);
+  assert.deepEqual(errors(apply(mSingle, sqOwner(mSingle, 'v1', 'm1', 'o1'))), []);
+
+  const rawBad = apply(mSeq, [{ op: 'reparent', id: 'm1', parent: 'o1' }]);
+  assert.ok(validate(rawBad).some(p => p.level === 'error' && p.rule === 'parent-operand' && p.ids.includes('m1')));
+});
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.sequence views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push({ id: `a_${i}`, type: 'uml.Lifeline', label: `A${i}` }, { id: `b_${i}`, type: 'uml.Lifeline', label: `B${i}` });
+      edges.push(
+        M(`m1_${i}`, `a_${i}`, `b_${i}`, 'call'),
+        M(`m2_${i}`, `b_${i}`, `a_${i}`, 'reply', { props: { replyTo: `m1_${i}` } }),
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.sequence', nodeIds: [`a_${i}`, `b_${i}`], edges: [`m1_${i}`, `m2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(errors(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.sequence validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.nodes[0].parent = 'o_bad';
+  assert.ok(validate(qM).some(p => p.rule === 'parent-operand' && p.ids.includes('a_0')));
+});

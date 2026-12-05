@@ -1,4 +1,4 @@
-import { registerDiagramType, idTable } from '../core/registry.js';
+import { registerDiagramType, diagramOf, idTable } from '../core/registry.js';
 import { apply } from '../core/apply.js';
 import { esc, textW, widest } from '../core/text.js';
 import { SHAPE } from '../draw/shapes.js';
@@ -30,16 +30,57 @@ const SQ_END = { call: { from: 'none', to: 'arrow' }, async: { from: 'none', to:
 
 const sqView = (model, view) => (SQ_OBJ(view) ? view : SQ_ARR(model && model.views).find(v => SQ_OBJ(v) && v.id === view)) || null;
 const sqProps = x => (SQ_OBJ(x && x.props) ? x.props : {});
+function sqBuild(model) {
+  const ns = SQ_ARR(model && model.nodes), es = SQ_ARR(model && model.edges), vs = SQ_ARR(model && model.views);
+  const nodeById = new Map(), nodePath = new Map(), edgeById = new Map(), viewIdx = new Map();
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (SQ_OBJ(n) && typeof n.id === 'string' && !nodeById.has(n.id)) {
+      nodeById.set(n.id, n);
+      nodePath.set(n.id, `nodes[${i}]`);
+    }
+  }
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i];
+    if (SQ_OBJ(e) && !edgeById.has(e.id)) edgeById.set(e.id, [e, `edges[${i}]`]);
+  }
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  return { ns, es, vs, nodeById, nodePath, edgeById, viewIdx };
+}
+const SQ_CTX_SEEN = new WeakMap(), SQ_NULL_VIEW = Symbol('null-view');
+function sqCtx(model, view) {
+  if (!SQ_OBJ(model)) return sqBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = SQ_OBJ(view) ? view : SQ_NULL_VIEW, c = SQ_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = sqBuild(model);
+  SQ_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
 // the view's lifelines by id: a model node, or one of the view's own
-function sqHeads(model, view) {
-  const at = new Map(); [...SQ_ARR(view.nodes), ...SQ_ARR(model.nodes)].forEach(n => { if (SQ_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
-  return [...new Set(SQ_ARR(view.nodeIds))].filter(id => at.has(id)).map(id => at.get(id)); // listed twice: one head
+function sqHeads(model, view, ctx = null) {
+  const vAt = new Map(); SQ_ARR(view && view.nodes).forEach(n => { if (SQ_OBJ(n) && typeof n.id === 'string' && !vAt.has(n.id)) vAt.set(n.id, n); });
+  let mAt = ctx ? ctx.nodeById : null;
+  if (!mAt) { mAt = new Map(); SQ_ARR(model && model.nodes).forEach(n => { if (SQ_OBJ(n) && typeof n.id === 'string' && !mAt.has(n.id)) mAt.set(n.id, n); }); }
+  return [...new Set(SQ_ARR(view && view.nodeIds))].map(id => vAt.get(id) ?? mAt.get(id)).filter(Boolean); // listed twice: one head
 }
 // a message drawn: both its ends lifelines of the view (H, by id), as sqInput's rows are drawn; one to a lifeline the view does
 // not list is not (message-ends says it). An interaction use is. The picture's names, describe(), an overview's inline count
 // and paths() count these alone (audits 40, 41)
 const sqDrawn = H => o => !o.message || (H.has(o.from) && H.has(o.to));
-function sqDrawnMessages(model, view) { const H = new Set(sqHeads(model, view).map(n => n.id)); return interactionWalk(model, view).occ.filter(o => o.message && sqDrawn(H)(o)); }
+function sqDrawnMessages(model, view, ctx = null) {
+  const H = new Set(sqHeads(model, view, ctx).map(n => n.id));
+  const vi = ctx ? (ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1) : null;
+  return interactionWalk(model, view, ctx ? ctx.edgeById : null, vi).occ.filter(o => o.message && sqDrawn(H)(o));
+}
 const sqName = elName;
 const sqHeadText = n => sqName(n) + (SQ_HAS(sqProps(n).represents) ? ' : ' + sqProps(n).represents : ''); // "api : ShopApi"
 const sqStereo = n => SQ_ARR(sqProps(n).stereotypes).filter(SQ_HAS).map(String);
@@ -49,8 +90,9 @@ const sqOperator = f => { try { return String(sqProps(f).operator ?? ''); } catc
 
 /* The view's structure, read once: the walk (interaction.js), each operand's fragment, each fragment's parent and its
    operands, which operand chain each occurrence lies in, and each fragment's block of occurrences (rows lo to hi) */
-function sqIndex(model, view) {
-  const w = interactionWalk(model, view), once = new Set(), frags = SQ_ARR(view.fragments).filter(f => SQ_OBJ(f) && typeof f.id === 'string' && !once.has(f.id) && once.add(f.id)); // listed twice: the first (the core reports it)
+function sqIndex(model, view, ctx = null) {
+  const vi = ctx ? (ctx.viewIdx.has(view) ? ctx.viewIdx.get(view) : -1) : null;
+  const w = interactionWalk(model, view, ctx ? ctx.edgeById : null, vi), once = new Set(), frags = SQ_ARR(view.fragments).filter(f => SQ_OBJ(f) && typeof f.id === 'string' && !once.has(f.id) && once.add(f.id)); // listed twice: the first (the core reports it)
   const F = new Map(frags.map(f => [f.id, f])), opOf = new Map(), opEl = new Map(), fragsByOp = new Map(); // operand id → its fragment
   frags.forEach(f => SQ_ARR(f.members).forEach(o => { if (SQ_OBJ(o) && typeof o.id === 'string' && !opOf.has(o.id)) { opOf.set(o.id, f); opEl.set(o.id, o); } }));
   frags.forEach(f => {
@@ -217,12 +259,11 @@ const SQ_RULES = {
 };
 function sqProblems(model, view) {
   const out = [], V = sqView(model, view); if (!SQ_OBJ(model) || !V) return out;
-  const vi = SQ_ARR(model.views).indexOf(V), at = `views[${vi}]`, X = sqIndex(model, V), heads = sqHeads(model, V), ids = heads.map(n => n.id), col = new Map(ids.map((id, j) => [id, j])); // the lifelines drawn, left to right: a nodeIds entry that is no element is none (audit 43)
+  const ctx = sqCtx(model, V), vi = ctx.viewIdx.has(V) ? ctx.viewIdx.get(V) : -1, at = `views[${vi}]`, X = sqIndex(model, V, ctx), heads = sqHeads(model, V, ctx), ids = heads.map(n => n.id), col = new Map(ids.map((id, j) => [id, j])); // the lifelines drawn, left to right: a nodeIds entry that is no element is none (audit 43)
   const say = (rule, path, who, msg, level = 'error') => out.push({ level, rule, path, ids: who.filter(x => x != null), message: `${rule}: ${msg}` });
-  const nodePath = new Map();
-  SQ_ARR(model.nodes).forEach((n, i) => { if (SQ_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `nodes[${i}]`); });
-  SQ_ARR(V.nodes).forEach((n, i) => { if (SQ_OBJ(n) && typeof n.id === 'string' && !nodePath.has(n.id)) nodePath.set(n.id, `${at}.nodes[${i}]`); });
-  heads.forEach(h => { if (h.parent != null) say('parent-operand', (nodePath.get(h.id) || at) + '.parent', [h.id], `lifeline ${h.id} has parent ${jsonText(h.parent)}: a lifeline has no owner`); });
+  const vNodePath = new Map();
+  SQ_ARR(V.nodes).forEach((n, i) => { if (SQ_OBJ(n) && typeof n.id === 'string' && !vNodePath.has(n.id)) vNodePath.set(n.id, `${at}.nodes[${i}]`); });
+  heads.forEach(h => { if (h.parent != null) say('parent-operand', (ctx.nodePath.get(h.id) || vNodePath.get(h.id) || at) + '.parent', [h.id], `lifeline ${h.id} has parent ${jsonText(h.parent)}: a lifeline has no owner`); });
   const fIdx = new Map(); SQ_ARR(V.fragments).forEach((f, i) => { if (!fIdx.has(f)) fIdx.set(f, i); });
   const fPath = f => `${at}.fragments[${fIdx.get(f) ?? -1}]`;
   // parent-operand: an occurrence's or a fragment's parent; a fragment inside itself
@@ -318,7 +359,7 @@ function sqProblems(model, view) {
   // message-ends
   X.occ.filter(o => o.message).forEach(o => { const off = [o.from, o.to].filter(id => !col.has(id));
     if (off.length) say('message-ends', o.path, [o.id, ...off], `${o.id} runs from ${o.from} to ${o.to}, and ${[...new Set(off)].join(' and ')} ${new Set(off).size > 1 ? 'are not lifelines' : 'is not a lifeline'} of view ${V.id}`); });
-  out.push(...interactionProblems(model, V));
+  out.push(...interactionProblems(model, V, X.w));
   // covers
   X.occ.filter(o => !o.message).forEach(o => { const cs = SQ_ARR(sqProps(o.el).covers);
     if (!cs.length) return say('covers', o.path + '.props', [o.id], `${o.id} covers no lifeline: drawn across all of them`, 'warning');
@@ -410,13 +451,76 @@ function sqNewId(model, base, more = []) { // the base and the first number free
   const b = String(base).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'el'; let k = 1; while (['', '.1', '.2'].some(x => used.has(b + k + x))) k++; return b + k; // a fragment's operands free too
 }
 const sqErr = message => ({ error: message });
-const sqErrKey = p => `${p.rule}|${[...p.ids].sort().join()}`;
-// the commands, unless they throw or bring an error the view did not have
+const sqErrKey = (p, vKey = null) => `${vKey != null ? vKey + '|' : ''}${p.rule}|${[...p.ids].sort().join()}`;
+// fallback when communication/timing modules are not registered (isolated sequence.js unit tests)
+function sqSiblingParentCheck(model, v) {
+  const out = [], edgeMap = new Map();
+  for (const e of SQ_ARR(model && model.edges)) if (SQ_OBJ(e) && typeof e.id === 'string' && !edgeMap.has(e.id)) edgeMap.set(e.id, e);
+  const list = [...new Set(SQ_ARR(v.edges).map(x => (typeof x === 'string' ? edgeMap.get(x) : x)))].filter(e => SQ_OBJ(e) && typeof e.id === 'string');
+  if (v.diagram === 'uml.timing') {
+    for (const m of list) if (m.type === 'uml.Message' && m.parent != null) {
+      out.push({ level: 'error', rule: 'timing-kinds', ids: [m.id, m.parent], message: `timing-kinds: message ${m.id} has parent ${jsonText(m.parent)}: a timing diagram has no owner boxes` });
+    }
+  } else if (v.diagram === 'uml.communication') {
+    const shown = new Set(SQ_ARR(v.nodeIds));
+    for (const e of list) if (e.parent != null && (e.type === 'uml.Message' || (e.type === 'uml.Connector' && shown.has(e.from) && shown.has(e.to)))) {
+      out.push({ level: 'error', rule: 'communication-kinds', ids: [e.id, e.parent], message: `communication-kinds: ${e.id} has parent ${jsonText(e.parent)}: a communication diagram has no owner boxes` });
+    }
+  }
+  return out;
+}
+function sqTouchesSibling(model, V, commands) {
+  const shared = new Set();
+  const collect = xs => { for (const q = [...SQ_ARR(xs)], seen = new Set(); q.length;) { const x = q.pop();
+    if (!SQ_OBJ(x) || typeof x.id !== 'string' || seen.has(x)) continue;
+    seen.add(x); shared.add(x.id);
+    for (const m of SQ_ARR(x.members)) q.push(m); } };
+  const ownSet = new Set(SQ_ARR(V.nodes).filter(SQ_OBJ));
+  collect(SQ_ARR(model.nodes).filter(n => !ownSet.has(n)));
+  collect(model.edges);
+  return commands.some(c => {
+    if (!SQ_OBJ(c)) return true;
+    if (c.view != null && c.view !== V.id) return true;
+    if (c.op === 'reparent' || c.op === 'delete' || c.op === 'set') return shared.has(c.id) || (c.parent != null && shared.has(c.parent));
+    if (c.op === 'move') return c.owner != null && shared.has(c.owner);
+    if (c.op === 'add' || c.op === 'hide' || c.op === 'show') return false;
+    return true;
+  });
+}
+// the commands, unless they throw or bring an error the view (or any sibling view) did not have
 function sqGuard(model, V, commands) {
   if (!Array.isArray(commands) || !commands.length) return commands;
   let next; try { next = apply(model, commands); } catch (x) { return sqErr(String(x && x.message || x)); }
-  const was = new Set(sqProblems(model, V).filter(p => p.level === 'error').map(sqErrKey));
-  const bad = sqProblems(next, sqView(next, V.id)).find(p => p.level === 'error' && !was.has(sqErrKey(p)));
+  if (SQ_ARR(model.views).length <= 1 || !sqTouchesSibling(model, V, commands)) {
+    const was = new Set(sqProblems(model, V).filter(p => p.level === 'error').map(p => sqErrKey(p)));
+    const bad = sqProblems(next, sqView(next, V.id)).find(p => p.level === 'error' && !was.has(sqErrKey(p)));
+    return bad ? sqErr(bad.message) : commands;
+  }
+  const vOwn = new Set(SQ_ARR(V.nodes).filter(n => SQ_OBJ(n) && typeof n.id === 'string' && SQ_ARR(model.nodes).includes(n)).map(n => n.id));
+  const errs = m => {
+    const base = vOwn.size ? { ...m, nodes: SQ_ARR(m.nodes).filter(n => !SQ_OBJ(n) || !vOwn.has(n.id)) } : m;
+    const seen1 = new Set(), out = [];
+    SQ_ARR(m.views).forEach((v, vi) => {
+      if (!SQ_OBJ(v)) return;
+      const active = v.id === V.id;
+      let ps;
+      if (active) ps = sqProblems(m, v);
+      else {
+        const T = typeof v.diagram === 'string' ? diagramOf(v) : null;
+        if (T && typeof T.validate === 'function') {
+          if (T.validate.length < 2) { if (!seen1.has(T)) { seen1.add(T); ps = T.validate(base); } else ps = []; }
+          else ps = T.validate(base, v);
+        } else if (v.diagram === 'uml.sequence') ps = sqProblems(base, v);
+        else if (v.diagram === 'uml.communication' || v.diagram === 'uml.timing') ps = sqSiblingParentCheck(base, v);
+        else ps = [];
+      }
+      const vKey = v.id != null ? String(v.id) : `#${vi}`;
+      for (const p of SQ_ARR(ps)) if (SQ_OBJ(p) && p.level === 'error') out.push({ key: sqErrKey(p, vKey), message: p.message });
+    });
+    return out;
+  };
+  const was = new Set(errs(model).map(e => e.key));
+  const bad = errs(next).find(e => !was.has(e.key));
   return bad ? sqErr(bad.message) : commands;
 }
 // the slots of a view (layoutTimeAxis's): their index and parent do not hang on any size

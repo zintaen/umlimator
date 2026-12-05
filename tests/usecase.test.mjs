@@ -974,3 +974,38 @@ test('audit 92 sibling [12]: ucRemove handles mixed plain-Delete selections of v
   assert.ok(afterSubj.edges.some(e => e.id === 'inc1'));
   assert.match(rSubj.say, /kept "Redeem"/);
 });
+
+test('audit 95 [6]: multi-view validate() scales linearly across uml.use-case views and invalidates on in-place edits (timed)', () => {
+  const build = V => {
+    const nodes = [], edges = [], views = [];
+    for (let i = 0; i < V; i++) {
+      nodes.push(
+        { id: `sub_${i}`, type: 'uml.Subject', label: `Sys ${i}` },
+        { id: `ac_${i}`, type: 'uml.Actor', label: `User ${i}` },
+        { id: `uc1_${i}`, type: 'uml.UseCase', label: `Buy ${i}`, parent: `sub_${i}`, members: [{ id: `ep_${i}`, type: 'uml.ExtensionPoint', label: 'pay' }] },
+        { id: `uc2_${i}`, type: 'uml.UseCase', label: `Pay ${i}`, parent: `sub_${i}` },
+      );
+      edges.push(
+        { id: `as_${i}`, type: 'uml.Association', from: `ac_${i}`, to: `uc1_${i}` },
+        { id: `ex_${i}`, type: 'uml.Extend', from: `uc2_${i}`, to: `uc1_${i}`, props: { extensionPoints: [`ep_${i}`] } },
+      );
+      views.push({ id: `v_${i}`, diagram: 'uml.use-case', nodeIds: [`sub_${i}`, `ac_${i}`, `uc1_${i}`, `uc2_${i}`] });
+    }
+    return { schemaVersion: 2, nodes, edges, views };
+  };
+  const measure = fn => {
+    fn(); fn();
+    const ts = [];
+    for (let i = 0; i < 5; i++) { const t0 = performance.now(); fn(); ts.push(performance.now() - t0); }
+    ts.sort((a, b) => a - b);
+    return ts[2];
+  };
+  const qM = build(150), fM = build(600);
+  assert.deepEqual(validate(qM), []);
+  const dq = measure(() => validate(qM)), df = measure(() => validate(fM));
+  const ratio = df / Math.max(dq, 1);
+  assert.ok(ratio < 8, `uml.use-case validate() 4x ratio ${ratio.toFixed(2)} (${dq.toFixed(2)}ms -> ${df.toFixed(2)}ms) exceeded linear budget`);
+
+  qM.edges.push({ id: 'cl_bad', type: 'uml.CommentLink', from: 'ac_0', to: 'uc1_0' });
+  assert.ok(validate(qM).some(p => p.rule === 'comment-link' && p.ids.includes('cl_bad')));
+});

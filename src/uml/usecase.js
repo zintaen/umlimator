@@ -7,7 +7,7 @@ import { layoutTyped } from '../typed/layout.js';
 import { leaveIssues, overlapIssues, routeAudit, throughIssues } from '../layout/audit.js';
 import { brLines } from '../typed/draw.js';
 import { closesCycle, commentConnect, commentLinkProblems, lineIn, lineItem } from './class.js'; // SHAPE.note, a comment's look too
-import { ownersOn, placeTabs, readingOrder } from './owners.js';
+import { ownIndex, ownersOn, placeTabs, readingOrder } from './owners.js';
 import { snKindName } from './structure.js';
 import { usedIds, jsonText, labelOr, elName, propTextProblems, copyOf, isGone } from '../core/model.js';
 
@@ -117,8 +117,8 @@ SHAPE.subject = {
 /* ---- the view read: its owners (§8.2), its lines, and every element's words ---- */
 const UC_LOOK = { boxTypes: ['uml.Subject', 'uml.Package'], qualify: false, shape: x => (x.type === 'uml.Subject' ? 'subject' : 'package'), word: x => (x.type === 'uml.Subject' ? 'Subject' : 'Package') };
 // the view's boxes, a subject's accessible name counting its use cases: "Subject Online bookshop, holding 8 use cases"
-function ucPic(model, view) {
-  const pic = ownersOn(model, view, UC_LOOK);
+function ucPic(model, view, ownIdx = null) {
+  const pic = ownersOn(model, view, UC_LOOK, ownIdx);
   const boxes = pic.boxes.map(b => { const held = pic.holds(b.id), x = pic.at.get(b.id), st = ucStereo(x);
     const k = x.type === 'uml.Subject' ? brLines(b.title ?? b.label).length : 1, c = k > 1 ? { ...b, head: (k - 1) * UC.lh } : b;
     // the model after's count on the diff page (audit 55), none when it holds no live one, as the model after's subject card
@@ -129,9 +129,25 @@ function ucPic(model, view) {
 }
 // the lines drawn: those the view lists, or with no list the model's of this type's kinds, between two elements it shows; a
 // line from a box to what it holds is left out
-function ucLines(model, view, pic) {
-  const E = new Map(); UC_ARR(model.edges).forEach(e => { if (UC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); });
-  const shown = new Set(pic.ids), list = Array.isArray(view.edges) ? [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))] : [...E.values()].filter(e => UC_LINES.includes(e.type));
+function ucLines(model, view, pic, edgeById = null) {
+  let E = edgeById;
+  if (!E) { E = new Map(); UC_ARR(model.edges).forEach(e => { if (UC_OBJ(e) && typeof e.id === 'string' && !E.has(e.id)) E.set(e.id, e); }); }
+  const shown = new Set(pic.ids);
+  let list;
+  if (Array.isArray(view.edges)) {
+    list = [...new Set(view.edges.map(x => (typeof x === 'string' ? E.get(x) : x)))];
+  } else if (edgeById && edgeById._byEnd) {
+    const hit = [], seenIdx = new Set();
+    for (const id of shown) {
+      const ps = edgeById._byEnd.get(id);
+      if (!ps) continue;
+      for (const p of ps) if (shown.has(p[0].from) && shown.has(p[0].to) && !seenIdx.has(p[1])) { seenIdx.add(p[1]); hit.push(p); }
+    }
+    hit.sort((a, b) => a[1] - b[1]);
+    list = hit.map(([e]) => e);
+  } else {
+    list = [...E.values()].filter(e => UC_LINES.includes(e.type));
+  }
   return list.filter(e => UC_OBJ(e) && typeof e.id === 'string' && shown.has(e.from) && shown.has(e.to)
     && ![[e.from, e.to], [e.to, e.from]].some(([b, x]) => pic.open.has(b) && (b === x || pic.under(x, b))));
 }
@@ -351,55 +367,188 @@ const UC_OWNER = {
   'uml.Comment': [['uml.Package'], 'a comment\'s owner is a package, or none'],
   'uml.Package': [['uml.Package'], 'a package\'s owner is a package, or none'],
 };
-function ucProblems(model, view) {
-  const out = [], at = new Map(), say = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
-  UC_ARR(model && model.nodes).forEach(n => { if (UC_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n); });
-  const shown = UC_OBJ(view) ? new Set([...UC_ARR(view.nodeIds), ...UC_ARR(view.nodes).filter(UC_OBJ).map(n => n.id)]) : null;
-  const ty = id => (at.get(id) || {}).type, q = id => JSON.stringify(at.has(id) ? ucName(at.get(id)) : String(id)), uc = id => ty(id) === 'uml.UseCase';
-  UC_ARR(model && model.nodes).forEach((n, i) => { if (!UC_OBJ(n)) return;
-    if (UC_KINDS.includes(n.type) && (!UC_HAS(n.label) || !String(n.label).trim())) say('error', 'named', `nodes[${i}]`, [n.id], `${n.type === 'uml.Actor' ? 'actor' : 'use case'} ${n.id} has no name`);
-    if (Object.hasOwn(UC_OWNER, n.type)) {
-      const p = n.parent != null && at.get(n.parent), [ok, why] = UC_OWNER[n.type];
-      const extOwner = n.type === 'uml.Comment' && p && (p.type === 'uml.Profile' || p.type === 'sysml.Requirement') && (!shown || !shown.has(p.id));
-      const relevant = !shown || UC_SPECIFIC.includes(n.type) || shown.has(n.id) || (p && UC_SPECIFIC.includes(p.type));
-      if (relevant && p && !extOwner && !ok.includes(p.type)) say('warning', 'use-case-owner', `nodes[${i}].parent`, [n.id, p.id], `${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}`); }
-    if (n.type !== 'uml.UseCase') return;
-    const seen = new Map(); UC_ARR(n.members).forEach((m, j) => { if (!UC_OBJ(m) || m.type !== 'uml.ExtensionPoint') return; const k = ucName(m), was = seen.get(k);
-      if (was) say('warning', 'point-names', `nodes[${i}].members[${j}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); }); });
-  const inc = new Map(), gen = new Map(), epSets = new Map(), lines = UC_ARR(model && model.edges).map((e, i) => [e, `edges[${i}]`]).filter(([e]) => UC_OBJ(e));
+function ucCheckEdges(lines, at, ty, q, say) {
+  const out = [], inc = new Map(), gen = new Map(), epSets = new Map();
   const epSet = id => { let s = epSets.get(id); if (!s) { s = new Set(); for (const m of UC_ARR((at.get(id) || {}).members)) if (UC_OBJ(m) && m.type === 'uml.ExtensionPoint') s.add(m.id); epSets.set(id, s); } return s; };
-  // and the view's own lines (view.edges objects), which ucLines draws; one a model line's id takes is that one (audit 20, as
-  // flowProblems since audit 19). That view's alone: validate() asks once a view, so two views' own lines are never weighed together (audit 21)
-  const lids = new Set(lines.map(([e]) => e.id)), vi = UC_ARR(model && model.views).indexOf(view);
-  if (vi >= 0 && view.diagram === 'uml.use-case') UC_ARR(view.edges).forEach((e, j) => { if (UC_OBJ(e) && !lids.has(e.id)) { lids.add(e.id); lines.push([e, `views[${vi}].edges[${j}]`]); } });
+  const uc = id => ty(id) === 'uml.UseCase';
+  const emit = (level, rule, path, ids, msg) => out.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  const put = say || emit;
   lines.forEach(([e, path]) => { const ends = [e.id, e.from, e.to];
     if (e.type === 'uml.Association' && (UC_KINDS.includes(ty(e.from)) || UC_KINDS.includes(ty(e.to))) && ![ty(e.from), ty(e.to)].sort().every((t, k) => t === UC_KINDS[k]))
-      say('error', 'association-ends', path, ends, `${e.id} joins ${q(e.from)} and ${q(e.to)}: an association joins an actor and a use case`);
+      put('error', 'association-ends', path, ends, `${e.id} joins ${q(e.from)} and ${q(e.to)}: an association joins an actor and a use case`);
     if ((e.type === 'uml.Include' || e.type === 'uml.Extend') && (!uc(e.from) || !uc(e.to) || e.from === e.to))
-      say('error', e.type === 'uml.Include' ? 'include-ends' : 'extend-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: from a use case to another use case`);
+      put('error', e.type === 'uml.Include' ? 'include-ends' : 'extend-ends', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: from a use case to another use case`);
     if (e.type === 'uml.Include' && uc(e.from) && uc(e.to)) { let a = inc.get(e.from); if (!a) inc.set(e.from, a = []); a.push([e.to, path, e.id]); }
     if (e.type === 'uml.Extend') out.push(...propTextProblems(e, path, ['condition'])); // drawn `[condition]` as text (audit 43)
     if (e.type === 'uml.Extend' && !isGone(e) && uc(e.to)) { const pts = UC_ARR(UC_PROPS(e).extensionPoints), mine = epSet(e.to), bad = pts.filter(p => !mine.has(p));
-      if (!pts.length) say('error', 'extend-points', path, [e.id, e.to], `${e.id} names no extension point of ${q(e.to)}`);
-      else if (bad.length) say('error', 'extend-points', `${path}.props.extensionPoints`, [e.id, e.to, ...bad.map(String)], `${e.id} names ${bad.map(p => JSON.stringify(String(p))).join(', ')}, not ${bad.length === 1 ? 'an extension point' : 'extension points'} of ${q(e.to)}`); }
+      if (!pts.length) put('error', 'extend-points', path, [e.id, e.to], `${e.id} names no extension point of ${q(e.to)}`);
+      else if (bad.length) put('error', 'extend-points', `${path}.props.extensionPoints`, [e.id, e.to, ...bad.map(String)], `${e.id} names ${bad.map(p => JSON.stringify(String(p))).join(', ')}, not ${bad.length === 1 ? 'an extension point' : 'extension points'} of ${q(e.to)}`); }
     if (e.type === 'uml.Generalization' && (UC_KINDS.includes(ty(e.from)) || UC_KINDS.includes(ty(e.to))) && ty(e.from) !== ty(e.to))
-      say('error', 'generalization-kinds', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a generalization joins two actors or two use cases`);
+      put('error', 'generalization-kinds', path, ends, `${e.id} runs from ${q(e.from)} to ${q(e.to)}: a generalization joins two actors or two use cases`);
     // a self-generalization is generalization-cycle's, as in the class view: its two ends are of one kind (audit 30)
     else if (e.type === 'uml.Generalization' && UC_KINDS.includes(ty(e.from))) { let a = gen.get(e.from); if (!a) gen.set(e.from, a = []); a.push([e.to, path, e.id]); } });
   // an include cycle, and a generalization cycle between actors or use cases (UML 2.5.1 forbids one for every classifier, as
   // the class view's rule says it, audit 29): each said once, at the line that closes it, naming every element on it
   const cycles = (next, rule, said) => { const state = new Map(), stack = [];
-    const walk = id => { const at = [0]; state.set(id, 1); stack.push(id); // a stack of frames, not recursion: a chain of any depth
-      while (at.length) { const top = stack[stack.length - 1], ps = next.get(top) || [];
-        if (at[at.length - 1] === ps.length) { at.pop(); stack.pop(); state.set(top, 2); continue; }
-        const [p, path, eid] = ps[at[at.length - 1]++];
-        if (state.get(p) === 1) { const loop = stack.slice(stack.indexOf(p)); say('error', rule, path, [...loop, eid], `${[...loop, p].map(q).join(' → ')} ${said} (${eid})`); }
-        else if (!state.has(p)) { state.set(p, 1); stack.push(p); at.push(0); } } };
+    const walk = id => { const at2 = [0]; state.set(id, 1); stack.push(id); // a stack of frames, not recursion: a chain of any depth
+      while (at2.length) { const top = stack[stack.length - 1], ps = next.get(top) || [];
+        if (at2[at2.length - 1] === ps.length) { at2.pop(); stack.pop(); state.set(top, 2); continue; }
+        const [p, path, eid] = ps[at2[at2.length - 1]++];
+        if (state.get(p) === 1) { const loop = stack.slice(stack.indexOf(p)); put('error', rule, path, [...loop, eid], `${[...loop, p].map(q).join(' → ')} ${said} (${eid})`); }
+        else if (!state.has(p)) { state.set(p, 1); stack.push(p); at2.push(0); } } };
     [...next.keys()].forEach(id => { if (!state.has(id)) walk(id); }); };
   cycles(inc, 'include-cycle', 'includes itself'); cycles(gen, 'generalization-cycle', 'is its own ancestor');
+  return out;
+}
+function ucBuild(model) {
+  const ns = UC_ARR(model && model.nodes), es = UC_ARR(model && model.edges), vs = UC_ARR(model && model.views);
+  const at = new Map(), baseProbs = [], flexOwner = [], flexOwnerById = new Map(), viewIdx = new Map();
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i];
+    if (UC_OBJ(n) && typeof n.id === 'string' && !at.has(n.id)) at.set(n.id, n);
+  }
+  const ty = id => (at.get(id) || {}).type, q = id => JSON.stringify(at.has(id) ? ucName(at.get(id)) : String(id));
+  const say = (level, rule, path, ids, msg) => baseProbs.push({ level, rule, path, ids: ids.filter(x => x != null), message: `${rule}: ${msg}` });
+  for (let i = 0; i < ns.length; i++) {
+    const n = ns[i]; if (!UC_OBJ(n)) continue;
+    if (UC_KINDS.includes(n.type) && (!UC_HAS(n.label) || !String(n.label).trim())) say('error', 'named', `nodes[${i}]`, [n.id], `${n.type === 'uml.Actor' ? 'actor' : 'use case'} ${n.id} has no name`);
+    if (Object.hasOwn(UC_OWNER, n.type)) {
+      const p = n.parent != null && at.get(n.parent), [ok, why] = UC_OWNER[n.type];
+      if (p && !ok.includes(p.type)) {
+        const reqExt = n.type === 'uml.Comment' && (p.type === 'uml.Profile' || p.type === 'sysml.Requirement');
+        const prob = { level: 'warning', rule: 'use-case-owner', path: `nodes[${i}].parent`, ids: [n.id, p.id].filter(x => x != null), message: `use-case-owner: ${q(n.id)} is owned by ${q(p.id)}, ${aKind(UC_TYPE, p)}: ${why}` };
+        if (!reqExt && (UC_SPECIFIC.includes(n.type) || UC_SPECIFIC.includes(p.type))) baseProbs.push(prob);
+        else {
+          const item = { id: n.id, pid: p.id, reqExt, prob };
+          flexOwner.push(item);
+          let a = flexOwnerById.get(n.id); if (!a) flexOwnerById.set(n.id, a = []); a.push(item);
+        }
+      }
+    }
+    if (n.type !== 'uml.UseCase') continue;
+    const seen = new Map(); UC_ARR(n.members).forEach((m, j) => { if (!UC_OBJ(m) || m.type !== 'uml.ExtensionPoint') return; const k = ucName(m), was = seen.get(k);
+      if (was) say('warning', 'point-names', `nodes[${i}].members[${j}]`, [n.id, was, m.id], `${q(n.id)} has two extension points named "${k}" (${was}, ${m.id})`); else seen.set(k, m.id); });
+  }
+  const modelLines = [], lids = new Set(), E = new Map(), ucByEnd = new Map(), clByEnd = new Map(), clById = new Map(), modelCommentLinks = [];
+  const addEnd = (m, id, pair) => { let a = m.get(id); if (!a) m.set(id, a = []); a.push(pair); };
+  for (let i = 0; i < es.length; i++) {
+    const e = es[i]; if (!UC_OBJ(e)) continue;
+    lids.add(e.id);
+    modelLines.push([e, `edges[${i}]`]);
+    if (typeof e.id === 'string' && !E.has(e.id)) {
+      E.set(e.id, e);
+      if (UC_LINES.includes(e.type)) {
+        const pair = [e, i];
+        addEnd(ucByEnd, e.from, pair);
+        if (e.to !== e.from) addEnd(ucByEnd, e.to, pair);
+      }
+    }
+    if (e.type === 'uml.CommentLink') {
+      const pair = [e, `edges[${i}]`, i];
+      modelCommentLinks.push([e, `edges[${i}]`]);
+      if (!clById.has(e.id)) clById.set(e.id, pair);
+      addEnd(clByEnd, e.from, pair);
+      if (e.to !== e.from) addEnd(clByEnd, e.to, pair);
+    }
+  }
+  E._byEnd = ucByEnd;
+  const modelEdgeProbs = ucCheckEdges(modelLines, at, ty, q);
+  for (let i = 0; i < vs.length; i++) {
+    const v = vs[i];
+    if (!viewIdx.has(v)) viewIdx.set(v, i);
+  }
+  let ownIdx = null;
+  const getOwnIdx = () => (ownIdx ||= ownIndex(model, []));
+  return { at, ty, q, baseProbs, flexOwner, flexOwnerById, modelLines, lids, E, clByEnd, clById, modelCommentLinks, modelEdgeProbs, viewIdx, getOwnIdx };
+}
+const UC_CTX_SEEN = new WeakMap(), UC_NULL_VIEW = Symbol('null-view');
+function ucCtx(model, view) {
+  if (!UC_OBJ(model)) return ucBuild(model);
+  const ns = Array.isArray(model.nodes) ? model.nodes : null, es = Array.isArray(model.edges) ? model.edges : null, vs = Array.isArray(model.views) ? model.views : null;
+  const nn = ns ? ns.length : 0, en = es ? es.length : 0, vn = vs ? vs.length : 0;
+  const n0 = nn ? ns[0] : undefined, nLast = nn ? ns[nn - 1] : undefined, e0 = en ? es[0] : undefined, eLast = en ? es[en - 1] : undefined;
+  const vk = UC_OBJ(view) ? view : UC_NULL_VIEW, c = UC_CTX_SEEN.get(model);
+  if (c && c.nodes === ns && c.edges === es && c.views === vs && c.nn === nn && c.en === en && c.vn === vn
+    && c.n0 === n0 && c.nLast === nLast && c.e0 === e0 && c.eLast === eLast && !c.seen.has(vk)) {
+    c.seen.add(vk); return c.ctx;
+  }
+  const ctx = ucBuild(model);
+  UC_CTX_SEEN.set(model, { nodes: ns, edges: es, views: vs, nn, en, vn, n0, nLast, e0, eLast, seen: new Set([vk]), ctx });
+  return ctx;
+}
+function ucProblems(model, view) {
+  const ctx = ucCtx(model, view), out = [...ctx.baseProbs];
+  const shown = UC_OBJ(view) ? new Set([...UC_ARR(view.nodeIds), ...UC_ARR(view.nodes).filter(UC_OBJ).map(n => n.id)]) : null;
+  if (!shown) {
+    for (const f of ctx.flexOwner) out.push(f.prob);
+  } else if (ctx.flexOwnerById.size) {
+    for (const id of shown) {
+      const items = ctx.flexOwnerById.get(id);
+      if (!items) continue;
+      for (const f of items) if (!f.reqExt || shown.has(f.pid)) out.push(f.prob);
+    }
+  }
+  const vi = ctx.viewIdx.get(view) ?? -1, isUC = vi >= 0 && view.diagram === 'uml.use-case';
+  const vEdges = UC_OBJ(view) ? UC_ARR(view.edges) : null;
+  let inlineEdges = null;
+  if (isUC && vEdges) {
+    const seenIds = new Set();
+    for (let j = 0; j < vEdges.length; j++) {
+      const e = vEdges[j];
+      if (UC_OBJ(e) && !ctx.lids.has(e.id) && !seenIds.has(e.id)) {
+        seenIds.add(e.id);
+        (inlineEdges ||= []).push([e, `views[${vi}].edges[${j}]`]);
+      }
+    }
+  }
+  if (!inlineEdges) {
+    out.push(...ctx.modelEdgeProbs);
+  } else {
+    out.push(...ucCheckEdges([...ctx.modelLines, ...inlineEdges], ctx.at, ctx.ty, ctx.q));
+  }
   // a comment link with no comment at either end (audit 46), of the lines this view draws: one another view draws is that view's to judge (audit 47)
-  const drawn = UC_OBJ(view) ? new Set(ucLines(model, view, ucPic(model, view)).map(e => e.id)) : null;
-  out.push(...commentLinkProblems(drawn ? lines.filter(([e]) => drawn.has(e.id)) : lines, ty, q));
+  if (!UC_OBJ(view)) {
+    if (ctx.modelCommentLinks.length) out.push(...commentLinkProblems(ctx.modelCommentLinks, ctx.ty, ctx.q));
+    return out;
+  }
+  let hasCL = false;
+  if (Array.isArray(view.edges)) {
+    for (let j = 0; j < view.edges.length; j++) {
+      const x = view.edges[j], e = typeof x === 'string' ? ctx.E.get(x) : x;
+      if (UC_OBJ(e) && e.type === 'uml.CommentLink' && shown.has(e.from) && shown.has(e.to)) { hasCL = true; break; }
+    }
+  } else if (ctx.clByEnd.size) {
+    for (const id of shown) {
+      const ps = ctx.clByEnd.get(id);
+      if (!ps) continue;
+      for (const [e] of ps) if (shown.has(e.from) && shown.has(e.to)) { hasCL = true; break; }
+      if (hasCL) break;
+    }
+  }
+  if (hasCL) {
+    const drawn = new Set(ucLines(model, view, ucPic(model, view, ctx.getOwnIdx()), ctx.E).map(e => e.id));
+    const clLines = [];
+    if (Array.isArray(view.edges)) {
+      const seenCl = new Set();
+      for (const id of shown) {
+        const ps = ctx.clByEnd.get(id);
+        if (!ps) continue;
+        for (const p of ps) if (drawn.has(p[0].id) && !seenCl.has(p[2])) { seenCl.add(p[2]); clLines.push(p); }
+      }
+      clLines.sort((a, b) => a[2] - b[2]);
+    } else {
+      const seenCl = new Set();
+      for (const id of shown) {
+        const ps = ctx.clByEnd.get(id);
+        if (!ps) continue;
+        for (const p of ps) if (drawn.has(p[0].id) && !seenCl.has(p[2])) { seenCl.add(p[2]); clLines.push(p); }
+      }
+      clLines.sort((a, b) => a[2] - b[2]);
+    }
+    const checkList = clLines.map(([e, path]) => [e, path]);
+    if (inlineEdges) for (const p of inlineEdges) if (p[0].type === 'uml.CommentLink' && drawn.has(p[0].id)) checkList.push(p);
+    if (checkList.length) out.push(...commentLinkProblems(checkList, ctx.ty, ctx.q));
+  }
   return out;
 }
 
