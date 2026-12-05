@@ -44,7 +44,7 @@ part = shards.Parts(__file__, {
     "typed order-service-structure": "typed checkout-sequence",  # one check reads both PDFs
     "import mindmap": 1, "pdf odd models": 15, "four renders at once": 3, "mcp": 6, "animated PNG delays": 1, "audit 26": 8, "audit 27": 6, "audit 28": 6, "audit 29": 4, "audit 30": 12, "audit 31": 14, "audit 32": 10, "audit 33": 6, "audit 34": 8, "audit 35": 2, "audit 36": 3, "audit 40": 2, "audit 41": 3, "audit 42": 4, "audit 44": 18, "audit 45": 4, "audit 51": 3, "audit 54 tools": 1, "audit 55 tools": 2, "audit 56 diff": 2, "audit 57 diff": 2, "audit 60 no git": 6, "audit 74": 8, "audit 75 node errors": 4, "audit cf1": 6, "audit 77": 6, "audit 78": 12, "bench views": 1, "bench score": 4,
     "audit 78 fix78-py": 6, "audit 85 fix85-cli-packs-gal": 4, "audit 87 fix87-cli-page": 6, "audit 88 fix88b-cli": 4, "audit 91 fix91a-cli-tl": 22,
-    "audit 92 fix92a-cli-ui": 6, "audit 93 fix93b-cli-mcp": 8})
+    "audit 92 fix92a-cli-ui": 6, "audit 93 fix93b-cli-mcp": 8, "audit 95 fix95a-cli-mcp": 4})
 
 
 def ok(name, cond, info=""):
@@ -3889,6 +3889,120 @@ if part("audit 93 fix93b-cli-mcp"):
             mcp93.MODEL, mcp93.MAPID = keep93[:2]
             mcp93.drawn[:] = keep93[2]
             mcp93.tried, mcp93.why = keep93[3], keep93[4]
+
+if part("audit 95 fix95a-cli-mcp"):
+    with tempfile.TemporaryDirectory() as tmp95:
+        t95 = Path(tmp95)
+        db95, da95 = t95 / "before_dir", t95 / "after_dir"
+        (db95 / "sub").mkdir(parents=True)
+        da95.mkdir()
+        svg_before95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- BEFORE-95 --></svg>"
+        svg_sub95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- SUB-95 --></svg>"
+        svg_after95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- AFTER-95 --></svg>"
+        svg_only_after95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- ONLY-AFTER-95 --></svg>"
+        svg_secret95 = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='20'><!-- SECRET-95 --></svg>"
+        (t95 / "secret.svg").write_text(svg_secret95, encoding="utf-8")
+        (db95 / "logo.svg").write_text(svg_before95, encoding="utf-8")
+        (db95 / "sub" / "sub.svg").write_text(svg_sub95, encoding="utf-8")
+        (db95 / "link_ok.svg").symlink_to(db95 / "sub" / "sub.svg")
+        (db95 / "link_bad.svg").symlink_to(t95 / "secret.svg")
+        bfile_only95, afile_only95 = db95 / "before_only.json", da95 / "after_only.json"
+        bfile_only95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a"]},
+                {"id": "v_old", "title": "Old", "nodeIds": ["a"], "intake": [{"label": "In", "to": "a", "logo": "logo.svg"}]},
+            ],
+        }), encoding="utf-8")
+        afile_only95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [{"id": "v1", "title": "Main", "nodeIds": ["a", "b"]}],
+        }), encoding="utf-8")
+        out_only95 = t95 / "diff_only.html"
+        r_only95 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", str(bfile_only95), str(afile_only95), "--out", str(out_only95)],
+                                  capture_output=True, text=True)
+        data_only95 = u.page_data(out_only95)[0] if out_only95.is_file() else {}
+        old_only95 = next((v for v in data_only95.get("views", []) if v.get("id") == "v_old"), {})
+        dec95 = lambda s: base64.b64decode(s.split(",", 1)[1]).decode() if isinstance(s, str) and "base64," in s else ""
+
+        (da95 / "logo.svg").write_text(svg_after95, encoding="utf-8")
+        (da95 / "only_after.svg").write_text(svg_only_after95, encoding="utf-8")
+        bfile95, afile95 = db95 / "before.json", da95 / "after.json"
+        bfile95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a"], "intake": [{"label": "kept", "to": "a", "logo": "logo.svg"}]},
+                {"id": "v_old", "title": "Old", "nodeIds": ["a"], "intake": [
+                    {"label": "ok", "to": "a", "logo": "logo.svg"},
+                    {"label": "sub", "to": "a", "logo": "sub/sub.svg"},
+                    {"label": "link_ok", "to": "a", "logo": "link_ok.svg"},
+                    {"label": "missing_in_before", "to": "a", "logo": "only_after.svg"},
+                    {"label": "escape", "to": "a", "logo": "../secret.svg"},
+                    {"label": "link_bad", "to": "a", "logo": "link_bad.svg"},
+                    {"label": "bad_data", "to": "a", "logo": "data:text/html;base64,PHNjcmlwdD4="},
+                    {"label": "good_data", "to": "a", "logo": "DATA:IMAGE/PNG;base64,iVBORw0KGgo="},
+                ]},
+            ],
+        }), encoding="utf-8")
+        afile95.write_text(json.dumps({
+            "title": "Sys",
+            "nodes": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+            "edges": [],
+            "views": [
+                {"id": "v1", "title": "Main", "nodeIds": ["a", "b"], "intake": [{"label": "kept", "to": "a", "logo": "logo.svg"}]},
+                {"id": "v_new", "title": "New", "nodeIds": ["b"], "intake": [
+                    {"label": "new_ok", "to": "b", "logo": "only_after.svg"},
+                    {"label": "new_missing", "to": "b", "logo": "sub/sub.svg"},
+                ]},
+            ],
+        }), encoding="utf-8")
+        both95 = []
+        for idx95, extra95 in enumerate(([], ["--no-stable"])):
+            out95 = t95 / f"diff_{idx95}.html"
+            r95 = subprocess.run([sys.executable, str(ROOT / "umlimator.py"), "diff", str(bfile95), str(afile95), "--out", str(out95), *extra95],
+                                 capture_output=True, text=True)
+            html95 = out95.read_text(encoding="utf-8") if out95.is_file() else ""
+            d95 = u.page_data(out95)[0] if out95.is_file() else {}
+            by95 = {v["id"]: v for v in d95.get("views", []) if isinstance(v, dict) and "id" in v}
+            v1_i = by95.get("v1", {}).get("intake") or [{}]
+            vn_i = by95.get("v_new", {}).get("intake") or [{}, {}]
+            vo_i = by95.get("v_old", {}).get("intake") or [{}] * 8
+            base_ok95 = True
+            if not extra95:
+                m_base95 = re.search(r'<script id="umlimator-base" type="application/json">(.*?)</script>', html95, re.S)
+                b_views95 = {v["id"]: v for v in json.loads(m_base95.group(1).replace("<\\/", "</")).get("views", [])} if m_base95 else {}
+                base_ok95 = dec95((b_views95.get("v1", {}).get("intake") or [{}])[0].get("logo")) == svg_before95
+            both95.append((
+                r95.returncode == 0
+                and "SECRET-95" not in html95
+                and base64.b64encode(svg_secret95.encode()).decode() not in html95
+                and dec95(v1_i[0].get("logo")) == svg_after95
+                and dec95(vn_i[0].get("logo")) == svg_only_after95
+                and "logo" not in vn_i[1]
+                and f"{afile95}: views[1].intake[1].logo is no SVG file in the model's folder" in r95.stderr
+                and dec95(vo_i[0].get("logo")) == svg_before95
+                and dec95(vo_i[1].get("logo")) == svg_sub95
+                and dec95(vo_i[2].get("logo")) == svg_sub95
+                and all("logo" not in vo_i[k] for k in (3, 4, 5, 6))
+                and vo_i[7].get("logo") == "DATA:IMAGE/PNG;base64,iVBORw0KGgo="
+                and f"{bfile95}: views[2].intake[3].logo is no SVG file in the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[4].logo is a path outside the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[5].logo is a path outside the model's folder" in r95.stderr
+                and f"{bfile95}: views[2].intake[6].logo is a data URI that is not an image" in r95.stderr
+                and base_ok95,
+                r95.returncode, r95.stderr[-500:], [x.get("logo", "")[:32] for x in vo_i], base_ok95,
+            ))
+        ok("diff · removed views resolve relative intake[].logo paths and validation warnings against BEFORE's directory while kept/added views resolve against AFTER's (audit 95 [19])",
+           r_only95.returncode == 0 and r_only95.stderr.strip() == ""
+           and dec95((old_only95.get("intake") or [{}])[0].get("logo")) == svg_before95
+           and all(row[0] for row in both95),
+           (r_only95.returncode, r_only95.stderr, old_only95, both95))
 
 part.done()
 sys.exit(1 if failed else 0)

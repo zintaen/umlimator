@@ -170,6 +170,70 @@ ok("audit 83 [29] · falsy non-object params and arguments ([], 0, false, '') re
    and unk29.get("error") == {"code": -32602, "message": "Unknown tool: no_such_tool"}
    and all("result" in r and "error" not in r for r in ok29),
    (bad_p29, bad_a29, unk29, ok29))
+# audit 95 [18]: reply(), tool_calls(), and wire() reject boolean, object, and array JSON-RPC request IDs with
+# -32600 Invalid Request and id null, never executing the method or echoing the invalid id
+keep95_18 = mcp.MODEL
+d95_18 = Path(tempfile.mkdtemp())
+shutil.copy(ROOT / "tests" / "fixtures" / "mcp-class.json", d95_18 / "model.json")
+mcp.MODEL = d95_18 / "model.json"
+bad_id95 = [
+    b'{"jsonrpc":"2.0","id":true,"method":"ping"}',
+    b'{"jsonrpc":"2.0","id":false,"method":"ping"}',
+    b'{"jsonrpc":"2.0","id":{},"method":"ping"}',
+    b'{"jsonrpc":"2.0","id":[],"method":"ping"}',
+    b'{"jsonrpc":"2.0","id":true,"method":"tools/list"}',
+    b'{"jsonrpc":"2.0","id":false,"method":"tools/call","params":{"name":"list_views","arguments":{}}}',
+    b'{"jsonrpc":"1.0","id":{"bad":1},"method":"ping"}',
+    b'{"jsonrpc":"2.0","id":{"bad":1}}',
+]
+bad_ans95 = [mcp.answer(raw) for raw in bad_id95]
+bad_tc95 = [mcp.tool_calls(raw) for raw in bad_id95]
+ok_id95 = [
+    (b'{"jsonrpc":"2.0","id":1,"method":"ping"}', 1),
+    (b'{"jsonrpc":"2.0","id":0,"method":"ping"}', 0),
+    (b'{"jsonrpc":"2.0","id":-5,"method":"ping"}', -5),
+    (b'{"jsonrpc":"2.0","id":1.5,"method":"ping"}', 1.5),
+    (b'{"jsonrpc":"2.0","id":"req-1","method":"ping"}', "req-1"),
+    (b'{"jsonrpc":"2.0","id":"","method":"ping"}', ""),
+    (b'{"jsonrpc":"2.0","id":null,"method":"ping"}', None),
+]
+ok_ans95 = [(mcp.answer(raw), want_id) for raw, want_id in ok_id95]
+batch95 = mcp.answer(b'[{"jsonrpc":"2.0","id":true,"method":"ping"},{"jsonrpc":"2.0","id":1,"method":"ping"}]')
+mixed_tc95 = mcp.tool_calls(b'[{"jsonrpc":"2.0","id":true,"method":"tools/call","params":{"name":"list_views"}},{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_views"}}]')
+wire_bad95 = json.loads(mcp.wire({"jsonrpc": "2.0", "id": True, "result": {"x": float("nan")}}))
+srv_proc95 = subprocess.Popen(
+    [sys.executable, str(ROOT / "umlimator.py"), "mcp", str(d95_18 / "model.json"), "--port", "0"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+)
+try:
+    srv_reqs95 = [
+        {"jsonrpc": "2.0", "id": True, "method": "ping"},
+        {"jsonrpc": "2.0", "id": False, "method": "tools/call", "params": {"name": "list_views", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": {"bad": 1}, "method": "tools/call", "params": {"name": "list_views", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": [1, 2], "method": "tools/call", "params": {"name": "list_views", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": "ok-1", "method": "tools/call", "params": {"name": "list_views", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": None, "method": "tools/call", "params": {"name": "list_views", "arguments": {}}},
+    ]
+    srv_out95, _ = srv_proc95.communicate("".join(json.dumps(r) + "\n" for r in srv_reqs95), timeout=30)
+    srv_res95 = [json.loads(line) for line in srv_out95.splitlines()]
+finally:
+    if srv_proc95.poll() is None:
+        srv_proc95.kill()
+mcp.MODEL = keep95_18
+shutil.rmtree(d95_18, ignore_errors=True)
+want_invalid95 = mcp.failure(None, -32600, "Invalid Request")
+ok("audit 95 [18] · reply(), tool_calls(), wire(), and serve() reject boolean, object, and array JSON-RPC request IDs with -32600 and id null while keeping valid IDs",
+   all(r == want_invalid95 for r in bad_ans95)
+   and all(tc is None for tc in bad_tc95)
+   and all(r.get("id") == want_id and "result" in r and "error" not in r for r, want_id in ok_ans95)
+   and isinstance(batch95, list) and len(batch95) == 2 and batch95[0] == want_invalid95 and batch95[1].get("id") == 1 and "result" in batch95[1]
+   and mixed_tc95 == ["1"]
+   and wire_bad95.get("id") is None and wire_bad95.get("error", {}).get("code") == -32603
+   and len(srv_res95) == 6
+   and all(r == want_invalid95 for r in srv_res95[:4])
+   and srv_res95[4].get("id") == "ok-1" and "result" in srv_res95[4]
+   and srv_res95[5].get("id") is None and "result" in srv_res95[5],
+   (bad_ans95, bad_tc95, ok_ans95, batch95, mixed_tc95, wire_bad95, srv_res95))
 # audit 48: cards that no one view shows (a->b on v1, b->c on v2) are refused as that, not blamed on a line missing from the
 # first view, where c is not even drawn (the tour check fell back to a view when none showed them all)
 with tempfile.TemporaryDirectory() as d48:
