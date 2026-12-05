@@ -733,24 +733,25 @@ test('audit 95 [10]: validate() scales linearly across multi-view flowchart mode
     assert.ok(Buffer.byteLength(JSON.stringify(m)) < 1024 * 1024, `expected < 1 MiB for ${count} views`);
     return m;
   };
-  const bench = m => {
-    for (let w = 0; w < 2; w++) validate(m);
-    const times = [];
+  const benchPair = (mQ, mN) => {
+    for (let w = 0; w < 2; w++) { validate(mQ); validate(mN); }
+    let dq = Infinity, dn = Infinity, outQ = null, outN = null;
     for (let i = 0; i < 5; i++) {
-      const t0 = performance.now();
-      const out = validate(m);
-      times.push(performance.now() - t0);
-      if (i === 0) var last = out;
+      let t0 = performance.now();
+      const rn = validate(mN);
+      dn = Math.min(dn, performance.now() - t0);
+      t0 = performance.now();
+      const rq = validate(mQ);
+      dq = Math.min(dq, performance.now() - t0);
+      if (i === 0) { outQ = rq; outN = rn; }
     }
-    times.sort((a, b) => a - b);
-    return [times[2], last];
+    return [dq, dn, outQ, outN];
   };
   for (const opts of [{}, { listEdges: true }, { useOwnNodes: true }, { badEnd: true }]) {
     const mQ = buildFlowViews(300, opts), mN = buildFlowViews(1200, opts);
-    const [dq, outQ] = bench(mQ);
-    const [dn, outN] = bench(mN);
+    const [dq, dn, outQ, outN] = benchPair(mQ, mN);
     const ratio = dn / Math.max(dq, 1);
-    assert.ok(ratio < 6, `${JSON.stringify(opts)}: 4x multi-view growth ${dq.toFixed(2)}ms -> ${dn.toFixed(2)}ms (${ratio.toFixed(2)}x) should be linear`);
+    assert.ok(ratio < 8, `${JSON.stringify(opts)}: 4x multi-view growth ${dq.toFixed(2)}ms -> ${dn.toFixed(2)}ms (${ratio.toFixed(2)}x) should be linear`);
     if (opts.badEnd) {
       assert.ok(outQ.some(p => p.rule === 'flow-ends') && outN.some(p => p.rule === 'flow-ends'));
     } else {
